@@ -191,7 +191,7 @@ fn collect_access_types_in_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 if let PreHirLValue::Deref { ptr, ty } = lhs {
                     if !matches!(ty, NirType::Unknown) {
                         let key = alias_key_for_ptr(ptr, nir_byte_size(ty));
@@ -228,7 +228,7 @@ fn collect_access_types_in_stmts(
                 }
                 collect_access_types_in_stmts(default, promotable, out);
             }
-            PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => {
+            PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => {
                 collect_access_types_in_expr(e, promotable, out);
             }
             _ => {}
@@ -342,7 +342,7 @@ impl<'a> Rewriter<'a> {
     fn rewrite_stmt(&mut self, stmt: &mut PreHirStmt) -> Vec<PreHirStmt> {
         let mut pre_insert = Vec::new();
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 // Rewrite rhs uses first
                 self.rewrite_expr(rhs);
 
@@ -380,7 +380,7 @@ impl<'a> Rewriter<'a> {
                     }
                 }
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 self.rewrite_expr(expr);
             }
             PreHirStmt::Block(body) => {
@@ -390,6 +390,7 @@ impl<'a> Rewriter<'a> {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let site_id = self.alloc_merge_site();
                 self.rewrite_expr(cond);
@@ -415,6 +416,7 @@ impl<'a> Rewriter<'a> {
                                 append_to_branch_before_cf(
                                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                                     PreHirStmt::Assign {
+                                        origin: Default::default(),
                                         lhs: PreHirLValue::Var(phi_var.clone()),
                                         rhs: PreHirExpr::Var(then_var.clone()),
                                     },
@@ -427,6 +429,7 @@ impl<'a> Rewriter<'a> {
                                 append_to_branch_before_cf(
                                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                                     PreHirStmt::Assign {
+                                        origin: Default::default(),
                                         lhs: PreHirLValue::Var(phi_var.clone()),
                                         rhs: PreHirExpr::Var(else_var.clone()),
                                     },
@@ -436,7 +439,7 @@ impl<'a> Rewriter<'a> {
                     }
                 }
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 let site_id = self.alloc_merge_site();
                 self.rewrite_expr(cond);
 
@@ -455,6 +458,7 @@ impl<'a> Rewriter<'a> {
                             if let Some(pre_var) = self.var_names.get(&(phi.key.clone(), pre_input))
                             {
                                 pre_insert.push(PreHirStmt::Assign {
+                                    origin: Default::default(),
                                     lhs: PreHirLValue::Var(phi_var.clone()),
                                     rhs: PreHirExpr::Var(pre_var.clone()),
                                 });
@@ -466,6 +470,7 @@ impl<'a> Rewriter<'a> {
                                 splice_loop_carried_phi(
                                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                                     PreHirStmt::Assign {
+                                        origin: Default::default(),
                                         lhs: PreHirLValue::Var(phi_var.clone()),
                                         rhs: PreHirExpr::Var(body_var.clone()),
                                     },
@@ -475,7 +480,7 @@ impl<'a> Rewriter<'a> {
                     }
                 }
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 let site_id = self.alloc_merge_site();
                 let merge_phis = self.take_site_merge_phis(site_id);
 
@@ -491,6 +496,7 @@ impl<'a> Rewriter<'a> {
                             if let Some(pre_var) = self.var_names.get(&(phi.key.clone(), pre_input))
                             {
                                 pre_insert.push(PreHirStmt::Assign {
+                                    origin: Default::default(),
                                     lhs: PreHirLValue::Var(phi_var.clone()),
                                     rhs: PreHirExpr::Var(pre_var.clone()),
                                 });
@@ -501,6 +507,7 @@ impl<'a> Rewriter<'a> {
                                 splice_loop_carried_phi(
                                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                                     PreHirStmt::Assign {
+                                        origin: Default::default(),
                                         lhs: PreHirLValue::Var(phi_var.clone()),
                                         rhs: PreHirExpr::Var(body_var.clone()),
                                     },
@@ -515,6 +522,7 @@ impl<'a> Rewriter<'a> {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let site_id = self.alloc_merge_site();
                 if let Some(s) = init {
@@ -553,6 +561,7 @@ impl<'a> Rewriter<'a> {
                             if let Some(pre_var) = self.var_names.get(&(phi.key.clone(), pre_input))
                             {
                                 pre_insert.push(PreHirStmt::Assign {
+                                    origin: Default::default(),
                                     lhs: PreHirLValue::Var(phi_var.clone()),
                                     rhs: PreHirExpr::Var(pre_var.clone()),
                                 });
@@ -563,6 +572,7 @@ impl<'a> Rewriter<'a> {
                                 splice_loop_carried_phi(
                                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                                     PreHirStmt::Assign {
+                                        origin: Default::default(),
                                         lhs: PreHirLValue::Var(phi_var.clone()),
                                         rhs: PreHirExpr::Var(body_var.clone()),
                                     },
@@ -576,6 +586,7 @@ impl<'a> Rewriter<'a> {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let site_id = self.alloc_merge_site();
                 self.rewrite_expr(expr);
@@ -620,6 +631,7 @@ impl<'a> Rewriter<'a> {
                                                 &mut case.body,
                                             ),
                                             PreHirStmt::Assign {
+                                                origin: Default::default(),
                                                 lhs: PreHirLValue::Var(phi_var.clone()),
                                                 rhs: PreHirExpr::Var(v),
                                             },
@@ -633,6 +645,7 @@ impl<'a> Rewriter<'a> {
                                     append_to_branch_before_cf(
                                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                                         PreHirStmt::Assign {
+                                            origin: Default::default(),
                                             lhs: PreHirLValue::Var(phi_var.clone()),
                                             rhs: PreHirExpr::Var(v),
                                         },
@@ -786,7 +799,7 @@ fn ends_with_cf(body: &[PreHirStmt]) -> bool {
             PreHirStmt::Break
             | PreHirStmt::Continue
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_) => true,
+            | PreHirStmt::Return(_, _) => true,
             PreHirStmt::Block(inner) => ends_with_cf(inner),
             _ => false,
         }
@@ -799,7 +812,10 @@ fn append_to_branch_before_cf(body: &mut Vec<PreHirStmt>, stmt: PreHirStmt) {
     if let Some(last) = body.last_mut() {
         if matches!(
             last,
-            PreHirStmt::Break | PreHirStmt::Continue | PreHirStmt::Goto(_) | PreHirStmt::Return(_)
+            PreHirStmt::Break
+                | PreHirStmt::Continue
+                | PreHirStmt::Goto(_)
+                | PreHirStmt::Return(_, _)
         ) {
             let idx = body.len() - 1;
             body.insert(idx, stmt);
@@ -818,9 +834,10 @@ fn append_to_branch_before_cf(body: &mut Vec<PreHirStmt>, stmt: PreHirStmt) {
 
 fn stmt_ends_in_unconditional_jump(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Break | PreHirStmt::Continue | PreHirStmt::Goto(_) | PreHirStmt::Return(_) => {
-            true
-        }
+        PreHirStmt::Break
+        | PreHirStmt::Continue
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Return(_, _) => true,
         PreHirStmt::Block(inner) => inner.last().is_some_and(stmt_ends_in_unconditional_jump),
         PreHirStmt::If {
             then_body,
@@ -904,17 +921,20 @@ mod tests {
     #[test]
     fn loop_phi_splices_before_nested_continue_and_fallthrough() {
         let phi_assign = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("var_phi".to_string()),
             rhs: PreHirExpr::Var("var_update".to_string()),
         };
 
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 then_body: vec![PreHirStmt::Continue].into(),
                 else_body: vec![].into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(
                     42,
@@ -957,6 +977,7 @@ mod tests {
     #[test]
     fn branch_phi_splices_inside_block_before_terminal_return() {
         let phi_assign = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("var_phi".to_string()),
             rhs: PreHirExpr::Var("then_val".to_string()),
         };
@@ -964,6 +985,7 @@ mod tests {
         let mut branch = vec![PreHirStmt::Block(
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_string()),
                     rhs: PreHirExpr::Const(
                         1,
@@ -973,7 +995,7 @@ mod tests {
                         },
                     ),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ]
             .into(),
         )];
@@ -991,7 +1013,7 @@ mod tests {
                     ..
                 } if name == "var_phi"
             ));
-            assert!(matches!(&inner[2], PreHirStmt::Return(None)));
+            assert!(matches!(&inner[2], PreHirStmt::Return(None, _)));
         } else {
             panic!("expected Block");
         }
@@ -1033,6 +1055,7 @@ mod tests {
             offset: 4,
         };
         let deref_store = |v: i64| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(slot_plus_4()),
                 ty: u32_ty.clone(),
@@ -1040,6 +1063,7 @@ mod tests {
             rhs: PreHirExpr::Const(v, u32_ty.clone()),
         };
         let field_store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::FieldAccess {
                 base: Box::new(PreHirExpr::Var("local_20".to_string())),
                 field_name: "field_4".to_string(),
@@ -1049,6 +1073,7 @@ mod tests {
             rhs: PreHirExpr::Const(1, u32_ty.clone()),
         };
         let index_store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Index {
                 base: Box::new(PreHirExpr::Var("local_20".to_string())),
                 index: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
@@ -1056,17 +1081,20 @@ mod tests {
             },
             rhs: PreHirExpr::Const(1, u32_ty.clone()),
         };
-        let load = PreHirStmt::Return(Some(PreHirExpr::Load {
-            ptr: Box::new(slot_plus_4()),
-            ty: u32_ty.clone(),
-        }));
+        let load = PreHirStmt::Return(
+            Some(PreHirExpr::Load {
+                ptr: Box::new(slot_plus_4()),
+                ty: u32_ty.clone(),
+            }),
+            Default::default(),
+        );
         // The value returned must be the `Deref` store's 2, through memory or
         // through a promoted name that is assigned 2.
         let returns_two = |func: &PreHirFunction| {
             match func.body.last() {
-            Some(PreHirStmt::Return(Some(PreHirExpr::Load { .. }))) => true,
-            Some(PreHirStmt::Return(Some(PreHirExpr::Var(v)))) => func.body.iter().any(|s| {
-                matches!(s, PreHirStmt::Assign { lhs: PreHirLValue::Var(n), rhs: PreHirExpr::Const(2, _) } if n == v)
+            Some(PreHirStmt::Return(Some(PreHirExpr::Load { .. }), _)) => true,
+            Some(PreHirStmt::Return(Some(PreHirExpr::Var(v)), _)) => func.body.iter().any(|s| {
+                matches!(s, PreHirStmt::Assign { lhs: PreHirLValue::Var(n), rhs: PreHirExpr::Const(2, _), .. } if n == v)
             }),
             _ => false,
         }
@@ -1084,7 +1112,7 @@ mod tests {
         assert!(
             matches!(
                 func.body.last(),
-                Some(PreHirStmt::Return(Some(PreHirExpr::Var(_))))
+                Some(PreHirStmt::Return(Some(PreHirExpr::Var(_)), _))
             ),
             "{:#?}",
             func.body
@@ -1101,6 +1129,7 @@ mod tests {
 
     fn slot_store(slot_name: &str, val: i64) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var(format!("stack_{slot_name}"))),
                 ty: i32_ty(),
@@ -1137,21 +1166,26 @@ mod tests {
             name: "seq_ifs".to_string(),
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c1".to_string()),
                     then_body: vec![slot_store("s1", 10)].into(),
                     else_body: vec![slot_store("s1", 20)].into(),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c2".to_string()),
                     then_body: vec![slot_store("s2", 30)].into(),
                     else_body: vec![slot_store("s2", 40)].into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(slot_load("s1")),
-                    rhs: Box::new(slot_load("s2")),
-                    ty: i32_ty(),
-                })),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(slot_load("s1")),
+                        rhs: Box::new(slot_load("s2")),
+                        ty: i32_ty(),
+                    }),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1189,8 +1223,10 @@ mod tests {
             body: vec![
                 slot_store("outer", 0),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c_outer".to_string()),
                     then_body: vec![PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("c_inner".to_string()),
                         then_body: vec![slot_store("inner", 1)].into(),
                         else_body: vec![slot_store("inner", 2)].into(),
@@ -1198,7 +1234,7 @@ mod tests {
                     .into(),
                     else_body: vec![slot_store("outer", 3)].into(),
                 },
-                PreHirStmt::Return(Some(slot_load("outer"))),
+                PreHirStmt::Return(Some(slot_load("outer")), Default::default()),
             ],
             ..Default::default()
         };
@@ -1236,20 +1272,25 @@ mod tests {
             body: vec![
                 slot_store("loop_v", 1),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c1".to_string()),
                     then_body: vec![slot_store("flag", 10)].into(),
                     else_body: vec![slot_store("flag", 20)].into(),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c_loop".to_string()),
                     body: vec![slot_store("loop_v", 2)].into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(slot_load("flag")),
-                    rhs: Box::new(slot_load("loop_v")),
-                    ty: i32_ty(),
-                })),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(slot_load("flag")),
+                        rhs: Box::new(slot_load("loop_v")),
+                        ty: i32_ty(),
+                    }),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };

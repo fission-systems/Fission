@@ -13,8 +13,9 @@ pub enum HirStmt {
     Assign {
         lhs: HirLValue,
         rhs: HirExpr,
+        origin: StmtOrigin,
     },
-    Expr(HirExpr),
+    Expr(HirExpr, StmtOrigin),
     VaStart {
         va_list: HirExpr,
         last_named_param: String,
@@ -24,31 +25,71 @@ pub enum HirStmt {
         expr: HirExpr,
         cases: Vec<HirSwitchCase>,
         default: Vec<HirStmt>,
+        origin: StmtOrigin,
     },
     If {
         cond: HirExpr,
         then_body: Vec<HirStmt>,
         else_body: Vec<HirStmt>,
+        origin: StmtOrigin,
     },
     While {
         cond: HirExpr,
         body: Vec<HirStmt>,
+        origin: StmtOrigin,
     },
     DoWhile {
         body: Vec<HirStmt>,
         cond: HirExpr,
+        origin: StmtOrigin,
     },
     For {
         init: Option<Box<HirStmt>>,
         cond: Option<HirExpr>,
         update: Option<Box<HirStmt>>,
         body: Vec<HirStmt>,
+        origin: StmtOrigin,
     },
     Label(String),
     Goto(String),
-    Return(Option<HirExpr>),
+    Return(Option<HirExpr>, StmtOrigin),
     Break,
     Continue,
+}
+
+impl HirStmt {
+    /// The instruction this statement was lowered from, when it carries one.
+    /// Only statements that stand for an instruction have a slot: an
+    /// assignment, a conditional or loop test, a `switch`, a `return`.
+    pub fn origin(&self) -> StmtOrigin {
+        match self {
+            Self::Assign { origin, .. }
+            | Self::If { origin, .. }
+            | Self::While { origin, .. }
+            | Self::DoWhile { origin, .. }
+            | Self::For { origin, .. }
+            | Self::Switch { origin, .. }
+            | Self::Expr(_, origin)
+            | Self::Return(_, origin) => *origin,
+            _ => StmtOrigin::NONE,
+        }
+    }
+
+    /// Give this statement `origin` unless it already names an instruction.
+    /// Nested statements are left alone: they carry their own.
+    pub fn fill_origin(&mut self, fill: StmtOrigin) {
+        match self {
+            Self::Assign { origin, .. }
+            | Self::If { origin, .. }
+            | Self::While { origin, .. }
+            | Self::DoWhile { origin, .. }
+            | Self::For { origin, .. }
+            | Self::Switch { origin, .. }
+            | Self::Expr(_, origin)
+            | Self::Return(_, origin) => *origin = origin.or(fill),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -326,10 +367,98 @@ impl std::fmt::Debug for HirExpr {
     }
 }
 
+/// The machine instruction a statement was lowered from: the store or copy an
+/// assignment performs, the conditional branch an `if`/loop/`switch` tests, the
+/// return a `return` leaves through. The printer reports it as the line's
+/// instruction address (`RecoveredLineMapping`).
+///
+/// Provenance only. Every origin compares equal and hashes alike, so it never
+/// changes folding, CSE, deduplication or which of two trees a pass picks; a
+/// rewrite that builds a fresh statement without one loses the evidence but
+/// never the semantics. Its `Debug` form is constant for the same reason.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+pub struct StmtOrigin(Option<u64>);
+
+impl StmtOrigin {
+    /// No instruction: a statement synthesized by a pass.
+    pub const NONE: Self = Self(None);
+
+    pub const fn at(instruction_address: u64) -> Self {
+        Self(Some(instruction_address))
+    }
+
+    pub const fn address(self) -> Option<u64> {
+        self.0
+    }
+
+    pub const fn is_none(self) -> bool {
+        self.0.is_none()
+    }
+
+    /// `self` when it names an instruction, else `other`.
+    pub const fn or(self, other: Self) -> Self {
+        match self.0 {
+            Some(_) => self,
+            None => other,
+        }
+    }
+}
+
+impl PartialEq for StmtOrigin {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for StmtOrigin {}
+
+impl std::hash::Hash for StmtOrigin {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
+impl std::fmt::Debug for StmtOrigin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("_")
+    }
+}
+
 /// A real p-code CALL/CALLIND operation. Synthetic helpers and tail-transfer
 /// summaries have no origin. Cloned expressions retain the original identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CallOrigin {
     pub instruction_address: u64,
     pub pcode_sequence: u32,
+}
+
+#[cfg(test)]
+mod stmt_origin_tests {
+    use super::*;
+
+    #[test]
+    fn origin_never_decides_equality_or_hash() {
+        use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+        let stmt = |origin| HirStmt::Assign {
+            origin,
+            lhs: HirLValue::Var("x".into()),
+            rhs: HirExpr::Const(1, NirType::Bool),
+        };
+        let (a, b) = (stmt(StmtOrigin::at(0x10)), stmt(StmtOrigin::NONE));
+        assert_eq!(a, b);
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        let hash =
+            |origin: StmtOrigin| BuildHasherDefault::<DefaultHasher>::default().hash_one(origin);
+        assert_eq!(hash(StmtOrigin::at(0x10)), hash(StmtOrigin::at(0x20)));
+        assert_eq!(a.origin().address(), Some(0x10));
+    }
+
+    #[test]
+    fn fill_keeps_an_existing_origin() {
+        let mut ret = HirStmt::Return(None, StmtOrigin::NONE);
+        ret.fill_origin(StmtOrigin::at(0x30));
+        ret.fill_origin(StmtOrigin::at(0x40));
+        assert_eq!(ret.origin().address(), Some(0x30));
+        let mut label = HirStmt::Label("L".into());
+        label.fill_origin(StmtOrigin::at(0x50));
+        assert!(label.origin().is_none());
+    }
 }

@@ -44,7 +44,15 @@ pub static TARGET: Target = Target {
     repeats,
     mask,
     extra,
+    directed_prefix,
+    directed_len: 4,
 };
+
+/// Bytes before a root-table pattern for the constructor-directed search:
+/// AArch64 has no prefixes.
+fn directed_prefix(_next: &mut dyn FnMut() -> u64) -> Vec<u8> {
+    Vec::new()
+}
 
 const SP: usize = 31;
 const X1: usize = 1;
@@ -169,6 +177,9 @@ const CURATED: &[(&str, &[u8])] = &[
     ("casal w2, w3, [x1]", &[0x23, 0xfc, 0xe2, 0x88]),
     ("casp w2, w3, w4, w5, [x1]", &[0x24, 0x7c, 0x22, 0x08]),
     ("casp x2, x3, x4, x5, [x1]", &[0x24, 0x7c, 0x22, 0x48]),
+    // A pair that ends in XZR (Rs = 30): X[31] reads as zero and its writeback is dropped.
+    ("casp x30, xzr, x2, x3, [x1]", &[0x22, 0x7c, 0x3e, 0x48]),
+    ("casp w30, wzr, w2, w3, [x1]", &[0x22, 0x7c, 0x3e, 0x08]),
     ("ldapr w3, [x1]", &[0x23, 0xc0, 0xbf, 0xb8]),
     // MTE tag instructions: the lift keeps the allocation tag, the CPU does not (#1474).
     ("addg x8, x9, #0x60, #0xa", &[0x28, 0x29, 0x86, 0x91]),
@@ -471,9 +482,19 @@ fn state(rng: &mut Rng, curated: Option<&str>) -> CpuState {
             };
             let first = word(0, size);
             let second = name.starts_with("casp").then(|| word(size, size));
-            s.gpr[2] = first;
-            if let Some(second) = second {
-                s.gpr[3] = second;
+            if name.starts_with("casp x30, xzr") || name.starts_with("casp w30, wzr") {
+                // The compare pair is (x30, XZR) / (w30, WZR). Half the matches also zero the
+                // second element (compare succeeds, pair stored); the rest leave it random so
+                // the second compare fails and memory must stay unchanged.
+                s.gpr[30] = first;
+                if rng.chance(50) {
+                    s.buf[off + size..off + 2 * size].fill(0);
+                }
+            } else {
+                s.gpr[2] = first;
+                if let Some(second) = second {
+                    s.gpr[3] = second;
+                }
             }
         }
         // FPProcessNaNs3 takes a signalling NaN in a source before a quiet NaN
@@ -576,6 +597,13 @@ fn skip(_bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Stri
         return Some("sve".into());
     }
     let mn = lifted.mnemonic.as_str();
+    // Pointer authentication: PAC*/AUT* and LDRAA/LDRAB compute with the
+    // process's APxxKey registers, which EL0 cannot read and the kernel
+    // chooses (zero on a host that leaves PAC off, so those agree by
+    // accident). XPAC* strips without a key and stays compared.
+    if mn.starts_with("PAC") || mn.starts_with("AUT") || mn.starts_with("LDRA") {
+        return Some("pac key".into());
+    }
     // Exclusive monitors can fail spuriously on hardware (Arm ARM B2.9).
     if ["LDX", "STX", "LDAX", "STLX"]
         .iter()

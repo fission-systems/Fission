@@ -22,5 +22,5 @@ mod sections;
 mod types;
 
 // Re-export public API
-pub use analyzer::DwarfAnalyzer;
+pub use analyzer::{DwarfAnalysis, DwarfAnalyzer};
 pub use types::{DwarfFunctionTypeInfo, DwarfMemberInfo, DwarfPointerTypeInfo, DwarfTypeInfo};

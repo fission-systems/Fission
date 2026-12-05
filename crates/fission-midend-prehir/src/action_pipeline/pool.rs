@@ -83,11 +83,11 @@ fn apply_rules_to_stmt(stmt: &mut PreHirStmt, rules: &[Box<dyn Rule>]) -> bool {
     }
 
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= apply_rules_to_lvalue(lhs, rules);
             changed |= apply_rules_to_expr(rhs, rules);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= apply_rules_to_expr(expr, rules);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -96,11 +96,11 @@ fn apply_rules_to_stmt(stmt: &mut PreHirStmt, rules: &[Box<dyn Rule>]) -> bool {
         PreHirStmt::Block(body) => {
             changed |= apply_rules_to_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), rules);
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             changed |= apply_rules_to_expr(cond, rules);
             changed |= apply_rules_to_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), rules);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             changed |= apply_rules_to_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), rules);
             changed |= apply_rules_to_expr(cond, rules);
         }
@@ -109,6 +109,7 @@ fn apply_rules_to_stmt(stmt: &mut PreHirStmt, rules: &[Box<dyn Rule>]) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init_stmt) = init {
                 changed |= apply_rules_to_stmt(init_stmt, rules);
@@ -125,6 +126,7 @@ fn apply_rules_to_stmt(stmt: &mut PreHirStmt, rules: &[Box<dyn Rule>]) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= apply_rules_to_expr(cond, rules);
             changed |=
@@ -136,6 +138,7 @@ fn apply_rules_to_stmt(stmt: &mut PreHirStmt, rules: &[Box<dyn Rule>]) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= apply_rules_to_expr(expr, rules);
             for case in cases {
@@ -269,20 +272,25 @@ mod tests {
             locals: vec![],
             body: vec![
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("old_var".to_string()),
                     body: Rc::new(vec![]),
                 },
                 PreHirStmt::DoWhile {
+                    origin: Default::default(),
                     body: Rc::new(vec![]),
                     cond: PreHirExpr::Var("old_var".to_string()),
                 },
                 PreHirStmt::For {
+                    origin: Default::default(),
                     init: Some(Box::new(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("dummy".to_string()),
                         rhs: PreHirExpr::Var("old_var".to_string()),
                     })),
                     cond: Some(PreHirExpr::Var("old_var".to_string())),
                     update: Some(Box::new(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("dummy".to_string()),
                         rhs: PreHirExpr::Var("old_var".to_string()),
                     })),
@@ -292,13 +300,17 @@ mod tests {
                     va_list: PreHirExpr::Var("old_var".to_string()),
                     last_named_param: "p".to_string(),
                 },
-                PreHirStmt::Expr(PreHirExpr::FieldAccess {
-                    base: Box::new(PreHirExpr::Var("old_var".to_string())),
-                    field_name: "f".to_string(),
-                    offset: 0,
-                    ty: u32_ty(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::FieldAccess {
+                        base: Box::new(PreHirExpr::Var("old_var".to_string())),
+                        field_name: "f".to_string(),
+                        offset: 0,
+                        ty: u32_ty(),
+                    },
+                    Default::default(),
+                ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::Var("old_var".to_string())),
                         field_name: "f".to_string(),
@@ -356,7 +368,7 @@ mod tests {
         } else {
             panic!("expected VaStart");
         }
-        if let PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. }) = &func.body[4] {
+        if let PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. }, _) = &func.body[4] {
             assert_eq!(base.as_ref(), &PreHirExpr::Var("new_var".to_string()));
         } else {
             panic!("expected FieldAccess expr");

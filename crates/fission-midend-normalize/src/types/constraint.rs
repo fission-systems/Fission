@@ -270,10 +270,10 @@ fn scalarize_fieldless_aggregate_values(stmts: &mut [PreHirStmt]) -> bool {
     let mut changed = false;
     for stmt in stmts {
         changed |= match stmt {
-            PreHirStmt::Assign { lhs, rhs } => lvalue(lhs) | expr(rhs),
+            PreHirStmt::Assign { lhs, rhs, .. } => lvalue(lhs) | expr(rhs),
             PreHirStmt::VaStart { va_list, .. }
-            | PreHirStmt::Expr(va_list)
-            | PreHirStmt::Return(Some(va_list)) => expr(va_list),
+            | PreHirStmt::Expr(va_list, _)
+            | PreHirStmt::Return(Some(va_list), _) => expr(va_list),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. } => {
@@ -283,6 +283,7 @@ fn scalarize_fieldless_aggregate_values(stmts: &mut [PreHirStmt]) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 expr(cond)
                     | scalarize_fieldless_aggregate_values(
@@ -297,6 +298,7 @@ fn scalarize_fieldless_aggregate_values(stmts: &mut [PreHirStmt]) -> bool {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 init.as_mut().is_some_and(|stmt| {
                     scalarize_fieldless_aggregate_values(std::slice::from_mut(stmt.as_mut()))
@@ -312,6 +314,7 @@ fn scalarize_fieldless_aggregate_values(stmts: &mut [PreHirStmt]) -> bool {
                 expr: switch_expr,
                 cases,
                 default,
+                ..
             } => {
                 let mut inner_changed = expr(switch_expr);
                 for case in cases {
@@ -325,7 +328,7 @@ fn scalarize_fieldless_aggregate_values(stmts: &mut [PreHirStmt]) -> bool {
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     )
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -364,24 +367,24 @@ fn collect_constraints(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 if let PreHirLValue::Var(lhs_name) = lhs {
                     assignments.push((lhs_name.clone(), rhs.clone()));
                 }
                 collect_constraints_expr(rhs, field_accesses, pointer_bases);
                 collect_constraints_lvalue(lhs, field_accesses, pointer_bases);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_constraints_expr(expr, field_accesses, pointer_bases);
             }
             PreHirStmt::Block(body) => {
                 collect_constraints(body, field_accesses, pointer_bases, assignments);
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 collect_constraints_expr(cond, field_accesses, pointer_bases);
                 collect_constraints(body, field_accesses, pointer_bases, assignments);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_constraints(body, field_accesses, pointer_bases, assignments);
                 collect_constraints_expr(cond, field_accesses, pointer_bases);
             }
@@ -390,6 +393,7 @@ fn collect_constraints(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init_stmt) = init {
                     collect_constraints(
@@ -416,6 +420,7 @@ fn collect_constraints(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_constraints_expr(cond, field_accesses, pointer_bases);
                 collect_constraints(then_body, field_accesses, pointer_bases, assignments);
@@ -425,6 +430,7 @@ fn collect_constraints(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_constraints_expr(expr, field_accesses, pointer_bases);
                 for case in cases {
@@ -454,7 +460,7 @@ fn direct_value_binding(expr: &PreHirExpr) -> Option<&str> {
 fn collect_whole_aggregate_store_values(stmts: &[PreHirStmt], out: &mut HashSet<(String, u32)>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 let access_ty = match lhs {
                     PreHirLValue::Deref { ty, .. } => Some(ty),
                     PreHirLValue::Index { elem_ty, .. } => Some(elem_ty),
@@ -497,9 +503,9 @@ fn collect_whole_aggregate_store_values(stmts: &[PreHirStmt], out: &mut HashSet<
                 }
                 collect_whole_aggregate_store_values(default, out);
             }
-            PreHirStmt::Expr(_)
+            PreHirStmt::Expr(_, _)
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -809,7 +815,7 @@ fn reconcile_assignment_access_types(
     let mut changed = false;
     for stmt in stmts {
         changed |= match stmt {
-            PreHirStmt::Assign { lhs, rhs } => assignment(lhs, rhs, var_types, pointer_bytes),
+            PreHirStmt::Assign { lhs, rhs, .. } => assignment(lhs, rhs, var_types, pointer_bytes),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. } => reconcile_assignment_access_types(
@@ -1121,7 +1127,7 @@ fn cast_mismatched_field_access_bases(
     let mut changed = false;
     for stmt in stmts {
         changed |= match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 lvalue(
                     lhs,
                     var_types,
@@ -1137,8 +1143,8 @@ fn cast_mismatched_field_access_bases(
                 )
             }
             PreHirStmt::VaStart { va_list, .. }
-            | PreHirStmt::Expr(va_list)
-            | PreHirStmt::Return(Some(va_list)) => expr(
+            | PreHirStmt::Expr(va_list, _)
+            | PreHirStmt::Return(Some(va_list), _) => expr(
                 va_list,
                 var_types,
                 field_accesses,
@@ -1158,6 +1164,7 @@ fn cast_mismatched_field_access_bases(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 expr(
                     cond,
@@ -1184,6 +1191,7 @@ fn cast_mismatched_field_access_bases(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 init.as_mut().is_some_and(|stmt| {
                     cast_mismatched_field_access_bases(
@@ -1221,6 +1229,7 @@ fn cast_mismatched_field_access_bases(
                 expr: switch_expr,
                 cases,
                 default,
+                ..
             } => {
                 let mut inner_changed = expr(
                     switch_expr,
@@ -1260,11 +1269,11 @@ fn update_ast_types(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 update_ast_lvalue(lhs, var_types, pointer_bytes);
                 update_ast_expr(rhs, var_types, pointer_bytes);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 update_ast_expr(expr, var_types, pointer_bytes);
             }
             PreHirStmt::Block(body) => {
@@ -1274,7 +1283,7 @@ fn update_ast_types(
                     pointer_bytes,
                 );
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 update_ast_expr(cond, var_types, pointer_bytes);
                 update_ast_types(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -1282,7 +1291,7 @@ fn update_ast_types(
                     pointer_bytes,
                 );
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 update_ast_types(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     var_types,
@@ -1295,6 +1304,7 @@ fn update_ast_types(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init_stmt) = init {
                     update_ast_types(
@@ -1323,6 +1333,7 @@ fn update_ast_types(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 update_ast_expr(cond, var_types, pointer_bytes);
                 update_ast_types(
@@ -1340,6 +1351,7 @@ fn update_ast_types(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 update_ast_expr(expr, var_types, pointer_bytes);
                 for case in cases {
@@ -1511,10 +1523,12 @@ mod tests {
                 locals: vec![binding("x", u32_ty.clone()), binding("y", NirType::Unknown)],
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("x".to_owned()),
                         rhs: load(u32_ty.clone()),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_owned()),
                         rhs: PreHirExpr::Var("x".to_owned()),
                     },
@@ -1539,6 +1553,7 @@ mod tests {
             body: vec![
                 stmt,
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_owned()),
                     rhs: PreHirExpr::Var("p".to_owned()),
                 },
@@ -1559,6 +1574,7 @@ mod tests {
     #[test]
     fn a_store_keeps_its_width_when_the_pointee_is_wider() {
         let store = |ty: NirType| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                 ty,
@@ -1574,6 +1590,7 @@ mod tests {
     #[test]
     fn an_indexed_store_keeps_its_element_width() {
         let store = |elem_ty: NirType| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Index {
                 base: Box::new(PreHirExpr::Var("p".to_owned())),
                 index: Box::new(PreHirExpr::Const(3, NirType::Unknown)),
@@ -1592,6 +1609,7 @@ mod tests {
     #[test]
     fn a_same_width_pointee_still_refines_a_store() {
         let store = |ty: NirType| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                 ty,
@@ -1643,6 +1661,7 @@ mod tests {
         let mut func = PreHirFunction {
             locals: vec![binding("wide", agg.clone())],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("wide".to_owned()),
                 rhs: PreHirExpr::Const(0, agg),
             }],
@@ -1680,10 +1699,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("buffer".to_owned()),
                     rhs: PreHirExpr::Var("initial_bytes".to_owned()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::Var("output".to_owned())),
                         field_name: "field_20".to_owned(),
@@ -1702,6 +1723,7 @@ mod tests {
         let PreHirStmt::Assign {
             lhs: PreHirLValue::FieldAccess { ty, .. },
             rhs: PreHirExpr::Var(value),
+            ..
         } = &func.body[1]
         else {
             panic!("expected whole-value aggregate store");
@@ -1716,6 +1738,7 @@ mod tests {
         let mut func = PreHirFunction {
             locals: vec![binding("p", NirType::Ptr(Box::new(agg.clone())))],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                     ty: agg.clone(),
@@ -1764,6 +1787,7 @@ mod tests {
         let mut func = PreHirFunction {
             locals: vec![base, binding("value", u8_ty.clone())],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("value".to_owned()),
                 rhs: PreHirExpr::FieldAccess {
                     base: Box::new(PreHirExpr::Var("text".to_owned())),
@@ -1797,6 +1821,7 @@ mod tests {
         let mut func = PreHirFunction {
             locals: vec![binding("pt", NirType::Unknown)],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::FieldAccess {
                     base: Box::new(PreHirExpr::Var("pt".to_owned())),
                     field_name: "field_0".to_owned(),
@@ -1826,6 +1851,7 @@ mod tests {
         let mut func = PreHirFunction {
             locals: vec![binding("p", NirType::Unknown)],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::PtrOffset {
                         base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -1866,6 +1892,7 @@ mod tests {
         let mut func = PreHirFunction {
             locals: vec![binding("p", ptr_unknown.clone())],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p".to_owned()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -1899,6 +1926,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("a".to_owned()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("b".to_owned())),
@@ -1906,6 +1934,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("b".to_owned()),
                     rhs: PreHirExpr::Var("a".to_owned()),
                 },
@@ -1949,6 +1978,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("out".to_owned()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -1956,6 +1986,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("q".to_owned())),
                         ty: u32_ty.clone(),
@@ -1996,6 +2027,7 @@ mod tests {
                 binding("out", NirType::Unknown),
             ],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("out".to_owned()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::PtrOffset {
@@ -2028,6 +2060,7 @@ mod tests {
 
         for is_64bit in [true, false] {
             let store = PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                     ty: byte(false),
@@ -2042,6 +2075,7 @@ mod tests {
                 body: vec![
                     store.clone(),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_owned()),
                         rhs: PreHirExpr::Var("p".to_owned()),
                     },
@@ -2053,6 +2087,7 @@ mod tests {
             assert_eq!(store_fn.body[0], store, "is_64bit={is_64bit}");
 
             let halfword_load = PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("v".to_owned()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -2068,6 +2103,7 @@ mod tests {
                 body: vec![
                     halfword_load.clone(),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_owned()),
                         rhs: PreHirExpr::Var("p".to_owned()),
                     },
@@ -2079,6 +2115,7 @@ mod tests {
             assert_eq!(load_fn.body[0], halfword_load, "is_64bit={is_64bit}");
 
             let indexed = PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Index {
                     base: Box::new(PreHirExpr::Var("p".to_owned())),
                     index: Box::new(PreHirExpr::Const(
@@ -2100,6 +2137,7 @@ mod tests {
                 body: vec![
                     indexed.clone(),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_owned()),
                         rhs: PreHirExpr::Var("p".to_owned()),
                     },
@@ -2133,6 +2171,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                         ty: u64_ty,
@@ -2140,6 +2179,7 @@ mod tests {
                     rhs: PreHirExpr::Const(0, byte(false)),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_owned()),
                     rhs: PreHirExpr::Var("p".to_owned()),
                 },
@@ -2162,6 +2202,7 @@ mod tests {
                 ],
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Deref {
                             ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                             ty: u32_ty.clone(),
@@ -2169,6 +2210,7 @@ mod tests {
                         rhs: PreHirExpr::Const(0, u32_ty.clone()),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_owned()),
                         rhs: PreHirExpr::Var("p".to_owned()),
                     },
@@ -2207,6 +2249,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("s".to_owned()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -2214,6 +2257,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("t".to_owned()),
                     rhs: PreHirExpr::Index {
                         base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -2250,6 +2294,7 @@ mod tests {
                 binding("s", u32_ty.clone()),
             ],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("s".to_owned()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -2264,5 +2309,111 @@ mod tests {
             &func.body[0],
             PreHirStmt::Assign { rhs: PreHirExpr::Load { ty, .. }, .. } if *ty == u32_ty
         ));
+    }
+
+    #[test]
+    fn initial_upgrade_uses_target_pointer_width_for_32bit_struct_size() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let ptr_u8 = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }));
+
+        for (is_64bit, expected_size) in [(false, 100u32), (true, 104u32)] {
+            let mut func = PreHirFunction {
+                locals: vec![binding("p", NirType::Unknown)],
+                body: vec![
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("p".to_owned())),
+                                offset: 0x58,
+                            }),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("p".to_owned())),
+                                offset: 0x60,
+                            }),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+
+            apply_type_constraint_propagation(&mut func);
+            let NirType::Ptr(inner) = &func.locals[0].ty else {
+                panic!("expected pointer to aggregate, got {:?}", func.locals[0].ty);
+            };
+            let NirType::Aggregate { size, .. } = inner.as_ref() else {
+                panic!("expected aggregate pointee, got {:?}", inner);
+            };
+            assert_eq!(*size, expected_size, "is_64bit={is_64bit}");
+        }
+    }
+
+    #[test]
+    fn mismatched_field_access_cast_uses_target_pointer_width_for_32bit_struct_size() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let ptr_u8 = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }));
+
+        for (is_64bit, expected_size) in [(false, 100u32), (true, 104u32)] {
+            let mut func = PreHirFunction {
+                locals: vec![binding("p", NirType::Ptr(Box::new(u32_ty.clone())))],
+                body: vec![
+                    PreHirStmt::Expr(
+                        PreHirExpr::FieldAccess {
+                            base: Box::new(PreHirExpr::Var("p".to_owned())),
+                            offset: 0x58,
+                            field_name: "field_58".to_owned(),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::FieldAccess {
+                            base: Box::new(PreHirExpr::Var("p".to_owned())),
+                            offset: 0x60,
+                            field_name: "field_60".to_owned(),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+
+            apply_type_constraint_propagation(&mut func);
+            let PreHirStmt::Expr(PreHirExpr::FieldAccess { base, .. }, _) = &func.body[0] else {
+                panic!("expected FieldAccess stmt");
+            };
+            let PreHirExpr::Cast { ty, .. } = base.as_ref() else {
+                panic!("expected cast around mismatched FieldAccess base, got {base:?}");
+            };
+            let NirType::Ptr(inner) = ty else {
+                panic!("expected pointer cast, got {ty:?}");
+            };
+            let NirType::Aggregate { size, .. } = inner.as_ref() else {
+                panic!("expected aggregate cast pointee, got {inner:?}");
+            };
+            assert_eq!(*size, expected_size, "is_64bit={is_64bit}");
+        }
     }
 }

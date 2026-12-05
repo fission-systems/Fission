@@ -103,17 +103,23 @@ mod tests {
             locals: vec![binding("carrier")],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("carrier".to_string()),
                     rhs: HirExpr::Var("param_2".to_string()),
                 },
                 HirStmt::DoWhile {
+                    origin: Default::default(),
                     body: vec![HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("param_2".to_string()),
                         rhs: HirExpr::Const(0, int32()),
                     }],
                     cond: HirExpr::Var("param_2".to_string()),
                 },
-                HirStmt::Return(Some(HirExpr::Var("carrier".to_string()))),
+                HirStmt::Return(
+                    Some(HirExpr::Var("carrier".to_string())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -123,12 +129,11 @@ mod tests {
             &func.body[0],
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
-                rhs: HirExpr::Var(source),
-            } if name == "carrier" && source == "param_2"
+                rhs: HirExpr::Var(source), .. } if name == "carrier" && source == "param_2"
         ));
         assert!(matches!(
             &func.body[2],
-            HirStmt::Return(Some(HirExpr::Var(name))) if name == "carrier"
+            HirStmt::Return(Some(HirExpr::Var(name)), _) if name == "carrier"
         ));
     }
 
@@ -139,10 +144,14 @@ mod tests {
             locals: vec![binding("carrier")],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("carrier".to_string()),
                     rhs: HirExpr::Var("param_1".to_string()),
                 },
-                HirStmt::Return(Some(HirExpr::Var("carrier".to_string()))),
+                HirStmt::Return(
+                    Some(HirExpr::Var("carrier".to_string())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -150,7 +159,7 @@ mod tests {
         assert!(propagate_pure_var_aliases(&mut func, &HashSet::new()));
         assert!(matches!(
             &func.body[0],
-            HirStmt::Return(Some(HirExpr::Var(name))) if name == "param_1"
+            HirStmt::Return(Some(HirExpr::Var(name)), _) if name == "param_1"
         ));
     }
 
@@ -161,14 +170,16 @@ mod tests {
             locals: vec![binding("x")],
             body: vec![
                 HirStmt::If {
+                    origin: Default::default(),
                     cond: HirExpr::Var("cond".to_string()),
                     then_body: vec![HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("x".to_string()),
                         rhs: HirExpr::Var("param_1".to_string()),
                     }],
                     else_body: Vec::new(),
                 },
-                HirStmt::Return(Some(HirExpr::Var("x".to_string()))),
+                HirStmt::Return(Some(HirExpr::Var("x".to_string())), Default::default()),
             ],
             ..Default::default()
         };
@@ -176,7 +187,7 @@ mod tests {
         assert!(!propagate_pure_var_aliases(&mut func, &HashSet::new()));
         assert!(matches!(
             &func.body[1],
-            HirStmt::Return(Some(HirExpr::Var(name))) if name == "x"
+            HirStmt::Return(Some(HirExpr::Var(name)), _) if name == "x"
         ));
     }
 
@@ -187,14 +198,16 @@ mod tests {
             locals: vec![binding("x"), binding("y")],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("y".to_string()),
                     rhs: HirExpr::Var("x".to_string()),
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("x".to_string()),
                     rhs: HirExpr::Var("param_1".to_string()),
                 },
-                HirStmt::Return(Some(HirExpr::Var("y".to_string()))),
+                HirStmt::Return(Some(HirExpr::Var("y".to_string())), Default::default()),
             ],
             ..Default::default()
         };
@@ -204,8 +217,7 @@ mod tests {
             &func.body[0],
             HirStmt::Assign {
                 lhs: HirLValue::Var(lhs),
-                rhs: HirExpr::Var(rhs),
-            } if lhs == "y" && rhs == "x"
+                rhs: HirExpr::Var(rhs), .. } if lhs == "y" && rhs == "x"
         ));
     }
 }
@@ -227,6 +239,7 @@ fn collect_pure_var_copies(
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
                 rhs: HirExpr::Var(source),
+                ..
             } if name != source
                 && !formal.contains(name.as_str())
                 // A global store is an observable effect, not a temporary
@@ -242,11 +255,11 @@ fn collect_pure_var_copies(
                 out.insert(name.clone(), source.clone());
                 used_before.insert(source.clone());
             }
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 collect_used_vars_in_lvalue(lhs, used_before);
                 collect_free_vars_in_expr(rhs, used_before);
             }
-            HirStmt::Expr(expr) => {
+            HirStmt::Expr(expr, _) => {
                 collect_free_vars_in_expr(expr, used_before);
             }
             HirStmt::VaStart {
@@ -268,7 +281,7 @@ fn collect_pure_var_copies(
             | HirStmt::Switch { .. }
             | HirStmt::Goto(_)
             | HirStmt::Label(_)
-            | HirStmt::Return(_)
+            | HirStmt::Return(_, _)
             | HirStmt::Break
             | HirStmt::Continue => {
                 return false;
@@ -299,8 +312,7 @@ fn remove_copy_assigns(stmts: &mut Vec<HirStmt>, copy_map: &HashMap<String, Stri
             stmt,
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
-                rhs: HirExpr::Var(_),
-            } if copy_map.contains_key(name)
+                rhs: HirExpr::Var(_), .. } if copy_map.contains_key(name)
         )
     });
     if stmts.len() != before {

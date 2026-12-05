@@ -7,9 +7,8 @@ Reads `fission-<target>.tar.gz.sha256` for the four Unix targets and prints
 `fission-cli.rb` on stdout. It is `fission-cli`, not `fission`, because
 Homebrew already has an unrelated cask named `fission`.
 
-The formula installs into the prefix layout the
-archives already use (`bin/fission_cli`, `share/fission/...`), which the
-binary resolves on its own as `exe_parent/../share/fission`.
+The formula installs the binary, which carries its resources (ADR 0022), and
+the archive's licence and notices.
 """
 
 from __future__ import annotations
@@ -68,13 +67,15 @@ class FissionCli < Formula
 
   def install
     bin.install "bin/fission_cli"
-    (share/"fission").install Dir["share/fission/*"]
+    # LICENSE, NOTICE and README.md are Homebrew metafiles: it copies them
+    # into the prefix itself. THIRD_PARTY.md is not one.
+    doc.install "THIRD_PARTY.md"
   end
 
   test do
     assert_match version.to_s, shell_output("#{{bin}}/fission_cli --version")
     status = shell_output("#{{bin}}/fission_cli resources status --json")
-    assert_match "share/fission/signatures", status
+    assert_match "embedded:ghidra-data", status
   end
 end
 '''

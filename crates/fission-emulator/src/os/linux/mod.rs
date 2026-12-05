@@ -56,6 +56,11 @@ impl LinuxEnv {
         simos.register_procedure("strlen", Box::new(libc::Strlen));
         simos.register_procedure("strcmp", Box::new(libc::Strcmp));
         simos.register_procedure("strncmp", Box::new(libc::Strncmp));
+        simos.register_procedure("strchr", Box::new(libc::Strchr));
+        simos.register_procedure("memcmp", Box::new(libc::Memcmp));
+        // Clang lowers `memcmp(...) == 0` to `bcmp`, whose contract is only
+        // zero vs non-zero; memcmp's answer satisfies it.
+        simos.register_procedure("bcmp", Box::new(libc::Memcmp));
         simos.register_procedure("memcpy", Box::new(libc::Memcpy));
         simos.register_procedure("memmove", Box::new(libc::Memmove));
         simos.register_procedure("memset", Box::new(libc::Memset));
@@ -266,6 +271,53 @@ const ENOSYS: u64 = (-38i64) as u64;
 impl OsEnvironment for LinuxEnv {
     fn delivers_fault_signals(&self) -> bool {
         true
+    }
+
+    fn capture_concolic_state(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
+        if self
+            .plt_lazy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            anyhow::bail!(
+                "concolic state snapshot does not support active Linux lazy PLT binding state"
+            );
+        }
+        let snapshot = self
+            .task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .capture_concolic_snapshot()?;
+        Ok(Some(std::sync::Arc::new(snapshot)))
+    }
+
+    fn restore_concolic_state(
+        &self,
+        snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<()> {
+        if self
+            .plt_lazy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+        {
+            anyhow::bail!(
+                "concolic state restore does not support active Linux lazy PLT binding state"
+            );
+        }
+        let Some(any) = snapshot else {
+            anyhow::bail!("missing LinuxEnv concolic task scheduler snapshot during restore");
+        };
+        let Some(saved) = any.downcast_ref::<task::LinuxTaskScheduler>() else {
+            anyhow::bail!("mismatched OS concolic snapshot type for LinuxEnv");
+        };
+        self.task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .restore_concolic_snapshot(saved)
     }
 
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {

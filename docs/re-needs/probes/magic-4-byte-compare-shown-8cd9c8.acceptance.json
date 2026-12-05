@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x10014ec",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "FSN-"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "serial_check.Os.x86_64",
+  "timeout_s": 120
+}

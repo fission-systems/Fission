@@ -19,6 +19,7 @@ fn narrows_byte_accumulator_used_as_byte_pointer_offset() {
     let byte_ptr_ty = NirType::Ptr(Box::new(u8_ty.clone()));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("idx".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -26,6 +27,7 @@ fn narrows_byte_accumulator_used_as_byte_pointer_offset() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("idx".to_owned()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -38,6 +40,7 @@ fn narrows_byte_accumulator_used_as_byte_pointer_offset() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cursor".to_owned()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -80,6 +83,7 @@ fn does_not_narrow_plain_large_pointer_offset() {
     };
     let byte_ptr_ty = NirType::Ptr(Box::new(u8_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("cursor".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -123,6 +127,7 @@ fn wide_int_ty() -> NirType {
 
 fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(name.to_owned()),
         rhs,
     }
@@ -158,12 +163,15 @@ fn qualifying_accumulator_body(name: &str, ptr_name: &str) -> Vec<PreHirStmt> {
             },
         ),
         // byte_pointer_offset_uses
-        PreHirStmt::Expr(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(var(ptr_name)),
-            rhs: Box::new(var(name)),
-            ty: byte_ptr_ty(),
-        }),
+        PreHirStmt::Expr(
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(var(ptr_name)),
+                rhs: Box::new(var(name)),
+                ty: byte_ptr_ty(),
+            },
+            Default::default(),
+        ),
     ]
 }
 
@@ -194,12 +202,15 @@ fn narrow_byte_index_accumulators_narrows_multiple_candidates_in_one_pass() {
 fn narrow_byte_index_accumulators_skips_candidate_with_disallowed_use() {
     let mut body = qualifying_accumulator_body("x", "bptr");
     // A plain, unrecognized use of `x` elsewhere disqualifies it.
-    body.push(PreHirStmt::Expr(PreHirExpr::Call {
-        origin: None,
-        target: "sink".to_owned(),
-        args: vec![var("x")],
-        ty: NirType::Unknown,
-    }));
+    body.push(PreHirStmt::Expr(
+        PreHirExpr::Call {
+            origin: None,
+            target: "sink".to_owned(),
+            args: vec![var("x")],
+            ty: NirType::Unknown,
+        },
+        Default::default(),
+    ));
     let mut func = make_func(
         vec![
             make_typed_binding("bptr", byte_ptr_ty(), NirBindingOrigin::ParamIndex(0)),

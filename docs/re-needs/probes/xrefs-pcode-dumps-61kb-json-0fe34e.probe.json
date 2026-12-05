@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "xrefs",
+    "{{BIN}}",
+    "--pcode",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout_bytes": "ge",
+      "value": 50000
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "frame_parser.O2.aarch64",
+  "timeout_s": 120
+}

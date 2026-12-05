@@ -242,7 +242,7 @@ fn fold_selects_in_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= fold_selects_in_expr(rhs, facts);
             changed |= fold_selects_in_lvalue(lhs, facts);
             if let PreHirLValue::Var(name) = lhs {
@@ -250,9 +250,9 @@ fn fold_selects_in_stmt(
                 drop_facts_reading(facts, &written);
             }
         }
-        PreHirStmt::Expr(expr) => changed |= fold_selects_in_expr(expr, facts),
+        PreHirStmt::Expr(expr, _) => changed |= fold_selects_in_expr(expr, facts),
         PreHirStmt::VaStart { va_list, .. } => changed |= fold_selects_in_expr(va_list, facts),
-        PreHirStmt::Return(expr) => {
+        PreHirStmt::Return(expr, _) => {
             if let Some(expr) = expr {
                 changed |= fold_selects_in_expr(expr, facts);
             }
@@ -266,6 +266,7 @@ fn fold_selects_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= fold_selects_in_expr(cond, facts);
             let mut then_facts = facts.clone();
@@ -283,7 +284,7 @@ fn fold_selects_in_stmt(
                 drop_facts_reading(facts, &written);
             }
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             let mut written = HashSet::default();
             collect_written_vars(body, &mut written);
             drop_facts_reading(facts, &written);
@@ -299,6 +300,7 @@ fn fold_selects_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             let mut written = HashSet::default();
             if let Some(init) = init {
@@ -322,6 +324,7 @@ fn fold_selects_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= fold_selects_in_expr(expr, facts);
             let mut written = HashSet::default();
@@ -411,7 +414,7 @@ fn fold_selects_in_expr(expr: &mut PreHirExpr, facts: &[PathFact]) -> bool {
 fn collect_address_taken_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 collect_address_taken_expr(rhs, out);
                 match lhs {
                     PreHirLValue::Var(_) => {}
@@ -423,7 +426,7 @@ fn collect_address_taken_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                     PreHirLValue::FieldAccess { base, .. } => collect_address_taken_expr(base, out),
                 }
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_address_taken_expr(expr, out)
             }
             PreHirStmt::VaStart { va_list, .. } => collect_address_taken_expr(va_list, out),
@@ -432,12 +435,13 @@ fn collect_address_taken_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_address_taken_expr(cond, out);
                 collect_address_taken_stmts(then_body, out);
                 collect_address_taken_stmts(else_body, out);
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
                 collect_address_taken_expr(cond, out);
                 collect_address_taken_stmts(body, out);
             }
@@ -446,6 +450,7 @@ fn collect_address_taken_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_address_taken_stmts(std::slice::from_ref(init.as_ref()), out);
@@ -462,6 +467,7 @@ fn collect_address_taken_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_address_taken_expr(expr, out);
                 for case in cases {
@@ -469,7 +475,7 @@ fn collect_address_taken_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) 
                 }
                 collect_address_taken_stmts(default, out);
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -919,7 +925,7 @@ fn visit_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             // 1. Substitute in RHS
             changed |= substitute_expr(rhs, env);
             // 2. Substitute in LHS (indices / dereferences)
@@ -931,11 +937,11 @@ fn visit_stmt(
             }
             invalidate_call_escaped_locals(rhs, env, ranges);
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             changed |= substitute_expr(expr, env);
             invalidate_call_escaped_locals(expr, env, ranges);
         }
-        PreHirStmt::Return(expr) => {
+        PreHirStmt::Return(expr, _) => {
             if let Some(e) = expr {
                 changed |= substitute_expr(e, env);
             }
@@ -954,7 +960,7 @@ fn visit_stmt(
                 binding_types,
             );
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             let mut loop_env = env.clone();
             let mut loop_ranges = ranges.clone();
             let mut written = HashSet::default();
@@ -982,6 +988,7 @@ fn visit_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             let mut loop_env = env.clone();
             let mut loop_ranges = ranges.clone();
@@ -1025,6 +1032,7 @@ fn visit_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= substitute_expr(cond, env);
 
@@ -1079,6 +1087,7 @@ fn visit_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= substitute_expr(expr, env);
             for case in &mut *cases {
@@ -1270,11 +1279,11 @@ fn extract_constraints(
 pub(crate) fn collect_written_vars(stmts: &[PreHirStmt], written: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 collect_written_vars_lvalue(lhs, written);
                 collect_written_vars_expr(rhs, written);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_written_vars_expr(expr, written);
             }
             PreHirStmt::Block(body)
@@ -1287,6 +1296,7 @@ pub(crate) fn collect_written_vars(stmts: &[PreHirStmt], written: &mut HashSet<S
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init {
                     collect_written_vars(std::slice::from_ref(i.as_ref()), written);
@@ -1303,6 +1313,7 @@ pub(crate) fn collect_written_vars(stmts: &[PreHirStmt], written: &mut HashSet<S
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_written_vars_expr(cond, written);
                 collect_written_vars(then_body, written);
@@ -1312,6 +1323,7 @@ pub(crate) fn collect_written_vars(stmts: &[PreHirStmt], written: &mut HashSet<S
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_written_vars_expr(expr, written);
                 for case in cases {
@@ -1501,6 +1513,7 @@ mod tests {
                 },
             ],
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Var("x".to_string())),
@@ -1508,6 +1521,7 @@ mod tests {
                     ty: NirType::Bool,
                 },
                 then_body: vec![PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Lt,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
@@ -1515,6 +1529,7 @@ mod tests {
                         ty: NirType::Bool,
                     },
                     body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("x".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -1575,6 +1590,7 @@ mod tests {
                 },
             ],
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Var("x".to_string())),
@@ -1584,6 +1600,7 @@ mod tests {
                 then_body: vec![
                     PreHirStmt::Label("target".to_string()),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_string()),
                         rhs: PreHirExpr::Var("x".to_string()),
                     },
@@ -1632,6 +1649,7 @@ mod tests {
                 },
             ],
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Var("x".to_string())),
@@ -1639,13 +1657,17 @@ mod tests {
                     ty: NirType::Bool,
                 },
                 then_body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Call {
-                        origin: None,
-                        target: "mutate".to_string(),
-                        args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
-                        ty: u32_ty(),
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            origin: None,
+                            target: "mutate".to_string(),
+                            args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
+                            ty: u32_ty(),
+                        },
+                        Default::default(),
+                    ),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".to_string()),
                         rhs: PreHirExpr::Var("x".to_string()),
                     },
@@ -1681,22 +1703,25 @@ mod tests {
 
     /// `msg(!set ? 1 : 2)`, the tail every arm of `if (set)` carries.
     fn tail_call() -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "msg".to_string(),
-            args: vec![PreHirExpr::Select {
-                cond: Box::new(not_set()),
-                then_expr: Box::new(PreHirExpr::Const(1, u32_ty())),
-                else_expr: Box::new(PreHirExpr::Const(2, u32_ty())),
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "msg".to_string(),
+                args: vec![PreHirExpr::Select {
+                    cond: Box::new(not_set()),
+                    then_expr: Box::new(PreHirExpr::Const(1, u32_ty())),
+                    else_expr: Box::new(PreHirExpr::Const(2, u32_ty())),
+                    ty: u32_ty(),
+                }],
                 ty: u32_ty(),
-            }],
-            ty: u32_ty(),
-        })
+            },
+            Default::default(),
+        )
     }
 
     fn call_arg(stmt: &PreHirStmt) -> &PreHirExpr {
         match stmt {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => &args[0],
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => &args[0],
             other => panic!("expected the tail call, got {other:?}"),
         }
     }
@@ -1705,6 +1730,7 @@ mod tests {
         let mut then_body = then_prefix;
         then_body.push(tail_call());
         vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("set".to_string()),
             then_body: then_body.into(),
             else_body: vec![tail_call()].into(),
@@ -1743,6 +1769,7 @@ mod tests {
     fn select_after_its_condition_is_reassigned_or_rejoined_stays() {
         // `set = 0;` before the tail: the branch no longer decides it.
         let mut reassigned = branch_with_tails(vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("set".to_string()),
             rhs: PreHirExpr::Const(0, u32_ty()),
         }]);
@@ -1765,12 +1792,15 @@ mod tests {
         );
 
         // `&set` escapes: a call may change it, so it is no path fact.
-        let mut escaped = branch_with_tails(vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "mutate".to_string(),
-            args: vec![PreHirExpr::AddressOfLocal("set".to_string())],
-            ty: u32_ty(),
-        })]);
+        let mut escaped = branch_with_tails(vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "mutate".to_string(),
+                args: vec![PreHirExpr::AddressOfLocal("set".to_string())],
+                ty: u32_ty(),
+            },
+            Default::default(),
+        )]);
         fold_branch_decided_selects(&mut escaped);
         let (then_body, _) = arms(&escaped);
         assert!(
@@ -1805,6 +1835,7 @@ mod tests {
                 },
             ],
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Var("k".to_string())),
@@ -1813,15 +1844,19 @@ mod tests {
                 },
                 then_body: vec![
                     PreHirStmt::Switch {
+                        origin: Default::default(),
                         expr: PreHirExpr::Var("x".to_string()),
                         cases: vec![PreHirSwitchCase {
                             values: vec![1],
                             body: vec![PreHirStmt::Break].into(),
                         }],
-                        default: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, u32_ty())))]
-                            .into(),
+                        default: vec![PreHirStmt::Return(
+                            Some(PreHirExpr::Const(0, u32_ty())),
+                            Default::default(),
+                        )]
+                        .into(),
                     },
-                    PreHirStmt::Return(Some(PreHirExpr::Var("k".to_string()))),
+                    PreHirStmt::Return(Some(PreHirExpr::Var("k".to_string())), Default::default()),
                 ]
                 .into(),
                 else_body: vec![].into(),
@@ -1835,7 +1870,7 @@ mod tests {
         };
         assert!(matches!(
             &then_body[1],
-            PreHirStmt::Return(Some(PreHirExpr::Const(7, _)))
+            PreHirStmt::Return(Some(PreHirExpr::Const(7, _)), _)
         ));
     }
 }

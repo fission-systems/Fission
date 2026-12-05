@@ -33,7 +33,7 @@ impl SpaceMap {
         by_id.insert(
             0,
             CompiledSpaceRef {
-                name: "const".to_string(),
+                name: "const".into(),
                 index: 0,
                 word_size: 0,
                 addr_size: 0,
@@ -45,7 +45,7 @@ impl SpaceMap {
     fn resolve_name(&self, space_id: u64) -> String {
         self.by_id
             .get(&space_id)
-            .map(|space| space.name.clone())
+            .map(|space| space.name.to_string())
             .unwrap_or_else(|| format!("space_{space_id}"))
     }
 
@@ -347,7 +347,7 @@ fn main() -> Result<()> {
     let space_map_json: BTreeMap<String, u64> = space_map
         .by_id
         .iter()
-        .map(|(id, space)| (space.name.clone(), *id))
+        .map(|(id, space)| (space.name.to_string(), *id))
         .collect();
 
     let report = ProbeReport {

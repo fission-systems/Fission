@@ -30,7 +30,7 @@ unsatisfiability for exhaustive 4-bit inputs or operand pairs.
 | `extract` | Every 4-bit source value for a valid slice; invalid slices must return `Unknown` |
 | `concat` | Every pair of 4-bit source values |
 
-The exhaustive checks are in `crates/fission-solver/tests/soundness_probe.rs`.
+The exhaustive checks are in `crates/fission-solver/tests/integration/soundness_probe.rs`.
 Wider boundary coverage lives in `tests/bit_width_contract.rs` and the AST
 unit tests. The optional `tests/differential_z3.rs` process oracle is a second
 implementation check; it is ignored by default and has no Z3 or FFI dependency.

@@ -1225,14 +1225,14 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         let visit_key = (VarnodeKey::from(ptr), use_site);
-        if !visiting.insert(visit_key.clone()) {
+        if visiting.contains(&visit_key) {
             return None;
         }
-        let resolved = self
-            .lookup_def_site_at(ptr, Some(use_site))
-            .and_then(|(def_site, op)| {
-                self.resolve_fixed_frame_stack_address_of_op_at(op, def_site, visiting)
-            });
+        let Some((def_site, op)) = self.lookup_def_site_at(ptr, Some(use_site)) else {
+            return None;
+        };
+        visiting.insert(visit_key.clone());
+        let resolved = self.resolve_fixed_frame_stack_address_of_op_at(op, def_site, visiting);
         visiting.remove(&visit_key);
         resolved
     }
@@ -1624,7 +1624,7 @@ impl<'a> PreviewBuilder<'a> {
     /// vs `WindowsX64`. Confirmed via a real `x86_64-w64-mingw32-gcc`
     /// build (`movq %gs:0x60, %rax`) that SLEIGH lifts this exactly as
     /// `IntAdd(GS_OFFSET, const(0x60))` -- `FS_OFFSET`/`GS_OFFSET` are
-    /// real named registers in `utils/sleigh-specs/languages/x86/
+    /// real named registers in `crates/fission-sleigh/specs/languages/x86/
     /// ia.sinc`, both at register-space offset `0x110` (the applicable
     /// one selected by bitness at assemble time, so no separate 32-
     /// vs-64-bit branch is needed here).
@@ -1866,20 +1866,20 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let key = VarnodeKey::from(vn);
-        if !visiting.insert(key.clone()) {
+        if visiting.contains(&key) {
             return None;
         }
-        let resolved = match self.lookup_def_site_at(vn, use_site) {
-            Some((definition_site, op)) => match op.opcode {
-                PcodeOpcode::Copy
-                | PcodeOpcode::Cast
-                | PcodeOpcode::IntZExt
-                | PcodeOpcode::IntSExt => op.inputs.first().and_then(|input| {
+        let Some((definition_site, op)) = self.lookup_def_site_at(vn, use_site) else {
+            return None;
+        };
+        visiting.insert(key.clone());
+        let resolved = match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                op.inputs.first().and_then(|input| {
                     self.resolve_constant_operand_at(input, Some(definition_site), visiting)
-                }),
-                _ => None,
-            },
-            None => None,
+                })
+            }
+            _ => None,
         };
         visiting.remove(&key);
         resolved

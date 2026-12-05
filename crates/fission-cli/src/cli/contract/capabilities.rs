@@ -127,6 +127,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "leads",
+        category: "analysis",
+        effects: &["read"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "identify",
         category: "analysis",
         effects: &["read"],
@@ -193,6 +199,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "mcp",
+        category: "contract",
+        effects: &["read", "execute"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "languages",
         category: "resources",
         effects: &["read"],
@@ -205,6 +217,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "fuzz",
+        category: "verification",
+        effects: &["read", "execute", "write"],
+        feature_gate: Some("fuzz"),
+    },
+    CommandSemantics {
         name: "quotient",
         category: "verification",
         effects: &["read", "execute"],
@@ -213,6 +231,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
     CommandSemantics {
         name: "evidence",
         category: "project",
+        effects: &["read", "write"],
+        feature_gate: None,
+    },
+    CommandSemantics {
+        name: "fid",
+        category: "resources",
         effects: &["read", "write"],
         feature_gate: None,
     },
@@ -247,6 +271,7 @@ fn feature_enabled(name: &str) -> bool {
         "allocator-mimalloc" => cfg!(feature = "allocator-mimalloc"),
         "allocator-jemallocator" => cfg!(feature = "allocator-jemallocator"),
         "sentry" => cfg!(feature = "sentry"),
+        "fuzz" => cfg!(feature = "fuzz"),
         _ => false,
     }
 }
@@ -327,6 +352,7 @@ fn feature_gates_json() -> Value {
             "allocator_mimalloc": feature_enabled("allocator-mimalloc"),
             "allocator_jemallocator": feature_enabled("allocator-jemallocator"),
             "sentry": feature_enabled("sentry"),
+            "fuzz": feature_enabled("fuzz"),
         },
         "debugger_session_support": {
             "emulated": feature_enabled("debugger"),
@@ -370,6 +396,7 @@ fn resource_status_json() -> Value {
         },
         "workspace_root": res.workspace_root,
         "signatures_base": res.signatures_base,
+        "required_resources": snap.required_resources,
         "availability": {
             "fid": res.fid_present,
             "fidb_java": res.fidb_java_present,
@@ -516,7 +543,7 @@ fn describe_command(cmd: &Command, name: &str) -> Value {
         supports_json = true;
     }
 
-    let in_contract = !matches!(name, "schema" | "skill");
+    let in_contract = !matches!(name, "schema" | "skill" | "mcp");
     let feature_gate = semantics.and_then(|s| s.feature_gate);
     // Clap's own help marks a command experimental; read it from there so the
     // catalog cannot call it supported.
@@ -816,6 +843,8 @@ mod tests {
         use crate::cli::args::runtime_ignored_flags_for_test;
 
         let globals = [
+            "--library-path",
+            "libs",
             "--language",
             "x86:LE:64:default",
             "--arch",

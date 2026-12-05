@@ -93,11 +93,11 @@ pub(super) fn memory_clobbered_between(stmts: &[HirStmt], from: usize, to: usize
 
 pub(super) fn stmt_clobbers_memory(stmt: &HirStmt) -> bool {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             !matches!(lhs, HirLValue::Var(_)) || !expr_is_movable_read(rhs)
         }
-        HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => !expr_is_movable_read(expr),
-        HirStmt::Return(None)
+        HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => !expr_is_movable_read(expr),
+        HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue
         | HirStmt::Label(_)

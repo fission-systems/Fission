@@ -1,0 +1,27 @@
+{
+  "cmd": [
+    "sandbox",
+    "{{BIN}}",
+    "--json",
+    "--coverage",
+    "--",
+    "bob:1b3a"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit_in": [
+        0,
+        1
+      ]
+    },
+    {
+      "stdout": "contains",
+      "value": "blocks_executed"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "multi_fn.Os.aarch64",
+  "timeout_s": 120
+}

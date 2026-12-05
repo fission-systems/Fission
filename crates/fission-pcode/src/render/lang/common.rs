@@ -19,9 +19,8 @@ pub(crate) const OPAQUE_INDIRECT_CALL: &str = "__fission_callind_opaque";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Callee {
     pub params: Vec<Scalar>,
-    /// The parameter types came from the checked-in API signature data
-    /// (`utils/signatures`, through `SIGNATURE_RESOURCES`), not from a call
-    /// site.
+    /// The parameter types came from API signature tables loaded through
+    /// `SIGNATURE_RESOURCES` from a resource bundle or embedded data.
     pub from_signature_data: bool,
     pub ret: Scalar,
     /// Called with a variable argument list: a known variadic runtime
@@ -278,17 +277,18 @@ pub(crate) fn for_each_expr_in_function(function: &HirFunction, visit: &mut impl
 fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 for_each_expr_in_lvalue(lhs, visit);
                 for_each_expr(rhs, visit);
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => for_each_expr(expr, visit),
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => for_each_expr(expr, visit),
             HirStmt::VaStart { va_list, .. } => for_each_expr(va_list, visit),
             HirStmt::Block(body) => for_each_expr_in_stmts(body, visit),
             HirStmt::Switch {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 for_each_expr(expr, visit);
                 for case in cases {
@@ -300,12 +300,13 @@ fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 for_each_expr(cond, visit);
                 for_each_expr_in_stmts(then_body, visit);
                 for_each_expr_in_stmts(else_body, visit);
             }
-            HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
                 for_each_expr(cond, visit);
                 for_each_expr_in_stmts(body, visit);
             }
@@ -314,6 +315,7 @@ fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     for_each_expr_in_stmts(std::slice::from_ref(&**init), visit);
@@ -326,7 +328,7 @@ fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
                 }
                 for_each_expr_in_stmts(body, visit);
             }
-            HirStmt::Return(None)
+            HirStmt::Return(None, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
             | HirStmt::Break

@@ -104,11 +104,11 @@ fn rename_var_in_expr(expr: &mut HirExpr, old: &str, new: &str) {
 
 fn rename_var_in_stmt(stmt: &mut HirStmt, old: &str, new: &str) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             rename_var_in_lvalue(lhs, old, new);
             rename_var_in_expr(rhs, old, new);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) => rename_var_in_expr(e, old, new),
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) => rename_var_in_expr(e, old, new),
         HirStmt::VaStart {
             va_list,
             last_named_param,
@@ -118,7 +118,7 @@ fn rename_var_in_stmt(stmt: &mut HirStmt, old: &str, new: &str) {
                 *last_named_param = new.to_string();
             }
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
@@ -128,13 +128,13 @@ fn rename_var_in_stmt(stmt: &mut HirStmt, old: &str, new: &str) {
                 rename_var_in_stmt(s, old, new);
             }
         }
-        HirStmt::While { cond, body } => {
+        HirStmt::While { cond, body, .. } => {
             rename_var_in_expr(cond, old, new);
             for s in body {
                 rename_var_in_stmt(s, old, new);
             }
         }
-        HirStmt::DoWhile { body, cond } => {
+        HirStmt::DoWhile { body, cond, .. } => {
             for s in body {
                 rename_var_in_stmt(s, old, new);
             }
@@ -144,6 +144,7 @@ fn rename_var_in_stmt(stmt: &mut HirStmt, old: &str, new: &str) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rename_var_in_expr(cond, old, new);
             for s in then_body {
@@ -158,6 +159,7 @@ fn rename_var_in_stmt(stmt: &mut HirStmt, old: &str, new: &str) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 rename_var_in_stmt(i, old, new);
@@ -176,6 +178,7 @@ fn rename_var_in_stmt(stmt: &mut HirStmt, old: &str, new: &str) {
             expr,
             cases,
             default,
+            ..
         } => {
             rename_var_in_expr(expr, old, new);
             for case in cases {

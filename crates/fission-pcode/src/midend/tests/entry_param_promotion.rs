@@ -31,10 +31,11 @@ fn entry_spill_sysv_rsi_becomes_param_2() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("tmp_x".into()),
                 rhs: PreHirExpr::Var("rsi".into()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("tmp_x".into()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("tmp_x".into())), Default::default()),
         ],
         calling_convention: CallingConvention::SystemVAmd64,
         is_64bit: true,
@@ -59,10 +60,11 @@ fn entry_spill_win64_ecx_alias_becomes_param_1() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("saved_n".into()),
                 rhs: PreHirExpr::Var("ecx".into()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("saved_n".into()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("saved_n".into())), Default::default()),
         ],
         calling_convention: CallingConvention::WindowsX64,
         is_64bit: true,
@@ -102,19 +104,22 @@ fn win64_variadic_shape_trims_unused_tail_params() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "sub_1400c05e8".into(),
-            args: vec![
-                PreHirExpr::Var("param_1".into()),
-                PreHirExpr::Var("param_2".into()),
-                PreHirExpr::Const(-1, int64.clone()),
-                PreHirExpr::Var("param_2".into()),
-                PreHirExpr::Const(0, int64.clone()),
-                PreHirExpr::Var("va_cursor".into()),
-            ],
-            ty: NirType::Unknown,
-        })],
+        body: vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "sub_1400c05e8".into(),
+                args: vec![
+                    PreHirExpr::Var("param_1".into()),
+                    PreHirExpr::Var("param_2".into()),
+                    PreHirExpr::Const(-1, int64.clone()),
+                    PreHirExpr::Var("param_2".into()),
+                    PreHirExpr::Const(0, int64.clone()),
+                    PreHirExpr::Var("va_cursor".into()),
+                ],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         calling_convention: CallingConvention::WindowsX64,
         is_64bit: true,
         ..Default::default()
@@ -148,12 +153,15 @@ fn loongarch32_existing_param_local_becomes_function_param_before_self_call_prun
         }],
         return_type: int32.clone(),
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Call {
-            origin: None,
-            target: "recursive_fib".into(),
-            args: vec![PreHirExpr::Var("param_1".into())],
-            ty: int32,
-        }))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Call {
+                origin: None,
+                target: "recursive_fib".into(),
+                args: vec![PreHirExpr::Var("param_1".into())],
+                ty: int32,
+            }),
+            Default::default(),
+        )],
         calling_convention: CallingConvention::LoongArch32,
         is_64bit: false,
         ..Default::default()
@@ -187,10 +195,11 @@ fn win64_xmm_slot_becomes_the_param_at_its_group_index() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("prod".into()),
                 rhs: PreHirExpr::Var("xmm1_qa".into()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("prod".into()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("prod".into())), Default::default()),
         ],
         calling_convention: CallingConvention::WindowsX64,
         is_64bit: true,
@@ -228,10 +237,11 @@ fn sysv_xmm_read_is_not_claimed_as_a_param_slot() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("v".into()),
                 rhs: PreHirExpr::Var("xmm1_qa".into()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("v".into()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("v".into())), Default::default()),
         ],
         calling_convention: CallingConvention::SystemVAmd64,
         is_64bit: true,
@@ -258,13 +268,14 @@ fn arm32_frame_spilled_register_is_still_not_a_param() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("sp".into())),
                     ty: NirType::Unknown,
                 },
                 rhs: PreHirExpr::Var("r3".into()),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         calling_convention: CallingConvention::Arm32,
         is_64bit: false,
@@ -291,13 +302,14 @@ fn arm32_store_through_param_pointer_is_a_param() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("r0".into())),
                     ty: NirType::Unknown,
                 },
                 rhs: PreHirExpr::Var("r1".into()),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ],
         calling_convention: CallingConvention::Arm32,
         is_64bit: false,

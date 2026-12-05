@@ -81,8 +81,625 @@ thread_local! {
     static NORMALIZE_EXPR_CALL_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+struct FunctionFingerprintHasher(u64, u64);
+
+impl FunctionFingerprintHasher {
+    #[inline]
+    fn new() -> Self {
+        Self(0xcbf29ce484222325, 0x9e3779b97f4a7c15)
+    }
+
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0 ^ v).wrapping_mul(0x100000001b3);
+        self.0 ^= self.0 >> 33;
+        self.1 = (self.1 ^ v).wrapping_mul(0x517cc1b727220a95);
+        self.1 = self.1.rotate_left(17) ^ self.0;
+    }
+
+    #[inline]
+    fn write_u8(&mut self, v: u8) {
+        self.write_u64(u64::from(v));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, v: u32) {
+        self.write_u64(u64::from(v));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, v: usize) {
+        self.write_u64(v as u64);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, v: i64) {
+        self.write_u64(v as u64);
+    }
+
+    #[inline]
+    fn write_bool(&mut self, v: bool) {
+        self.write_u64(u64::from(v));
+    }
+
+    #[inline]
+    fn write_str(&mut self, s: &str) {
+        self.write_usize(s.len());
+        let mut chunks = s.as_bytes().chunks_exact(8);
+        for chunk in chunks.by_ref() {
+            let word = u64::from_le_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+            self.write_u64(word);
+        }
+        let mut rem_word = 0u64;
+        for (i, &b) in chunks.remainder().iter().enumerate() {
+            rem_word |= u64::from(b) << (i * 8);
+        }
+        if !chunks.remainder().is_empty() {
+            self.write_u64(rem_word);
+        }
+    }
+
+    #[inline]
+    fn write_opt_str(&mut self, s: Option<&str>) {
+        match s {
+            Some(s) => {
+                self.write_u8(1);
+                self.write_str(s);
+            }
+            None => self.write_u8(0),
+        }
+    }
+
+    fn write_nir_type(&mut self, ty: &NirType) {
+        match ty {
+            NirType::Unknown => self.write_u8(0),
+            NirType::Bool => self.write_u8(1),
+            NirType::Int { bits, signed } => {
+                self.write_u8(2);
+                self.write_u32(*bits);
+                self.write_bool(*signed);
+            }
+            NirType::Ptr(pointee) => {
+                self.write_u8(3);
+                self.write_nir_type(pointee);
+            }
+            NirType::Aggregate { size, fields } => {
+                self.write_u8(4);
+                self.write_u32(*size);
+                self.write_usize(fields.len());
+                for field in fields {
+                    self.write_u32(field.offset);
+                    self.write_nir_type(&field.ty);
+                    self.write_str(&field.name);
+                }
+            }
+            NirType::Float { bits } => {
+                self.write_u8(5);
+                self.write_u32(*bits);
+            }
+        }
+    }
+
+    fn write_expr(&mut self, expr: &PreHirExpr) {
+        match expr {
+            PreHirExpr::Var(name) => {
+                self.write_u8(0);
+                self.write_str(name);
+            }
+            PreHirExpr::AddressOfGlobal(name) => {
+                self.write_u8(1);
+                self.write_str(name);
+            }
+            PreHirExpr::AddressOfLocal(name) => {
+                self.write_u8(2);
+                self.write_str(name);
+            }
+            PreHirExpr::Const(val, ty) => {
+                self.write_u8(3);
+                self.write_i64(*val);
+                self.write_nir_type(ty);
+            }
+            PreHirExpr::Cast { ty, expr } => {
+                self.write_u8(4);
+                self.write_nir_type(ty);
+                self.write_expr(expr);
+            }
+            PreHirExpr::Unary { op, expr, ty } => {
+                self.write_u8(5);
+                self.write_u8(match op {
+                    PreHirUnaryOp::Neg => 0,
+                    PreHirUnaryOp::Not => 1,
+                    PreHirUnaryOp::BitNot => 2,
+                });
+                self.write_expr(expr);
+                self.write_nir_type(ty);
+            }
+            PreHirExpr::Binary { op, lhs, rhs, ty } => {
+                self.write_u8(6);
+                self.write_u8(match op {
+                    PreHirBinaryOp::Add => 0,
+                    PreHirBinaryOp::Sub => 1,
+                    PreHirBinaryOp::Mul => 2,
+                    PreHirBinaryOp::Div => 3,
+                    PreHirBinaryOp::Mod => 4,
+                    PreHirBinaryOp::LogicalAnd => 5,
+                    PreHirBinaryOp::LogicalOr => 6,
+                    PreHirBinaryOp::And => 7,
+                    PreHirBinaryOp::Or => 8,
+                    PreHirBinaryOp::Xor => 9,
+                    PreHirBinaryOp::Shl => 10,
+                    PreHirBinaryOp::Shr => 11,
+                    PreHirBinaryOp::Sar => 12,
+                    PreHirBinaryOp::Eq => 13,
+                    PreHirBinaryOp::Ne => 14,
+                    PreHirBinaryOp::Lt => 15,
+                    PreHirBinaryOp::Le => 16,
+                    PreHirBinaryOp::Gt => 17,
+                    PreHirBinaryOp::Ge => 18,
+                    PreHirBinaryOp::SLt => 19,
+                    PreHirBinaryOp::SLe => 20,
+                    PreHirBinaryOp::SGt => 21,
+                    PreHirBinaryOp::SGe => 22,
+                });
+                self.write_expr(lhs);
+                self.write_expr(rhs);
+                self.write_nir_type(ty);
+            }
+            PreHirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ty,
+            } => {
+                self.write_u8(7);
+                self.write_expr(cond);
+                self.write_expr(then_expr);
+                self.write_expr(else_expr);
+                self.write_nir_type(ty);
+            }
+            // Mirrors `PreHirExpr::PartialEq`: excludes `origin`.
+            PreHirExpr::Call {
+                origin: _,
+                target,
+                args,
+                ty,
+            } => {
+                self.write_u8(8);
+                self.write_str(target);
+                self.write_usize(args.len());
+                for arg in args {
+                    self.write_expr(arg);
+                }
+                self.write_nir_type(ty);
+            }
+            PreHirExpr::Load { ptr, ty } => {
+                self.write_u8(9);
+                self.write_expr(ptr);
+                self.write_nir_type(ty);
+            }
+            PreHirExpr::PtrOffset { base, offset } => {
+                self.write_u8(10);
+                self.write_expr(base);
+                self.write_i64(*offset);
+            }
+            PreHirExpr::Index {
+                base,
+                index,
+                elem_ty,
+            } => {
+                self.write_u8(11);
+                self.write_expr(base);
+                self.write_expr(index);
+                self.write_nir_type(elem_ty);
+            }
+            PreHirExpr::FieldAccess {
+                base,
+                field_name,
+                offset,
+                ty,
+            } => {
+                self.write_u8(12);
+                self.write_expr(base);
+                self.write_str(field_name);
+                self.write_u32(*offset);
+                self.write_nir_type(ty);
+            }
+            PreHirExpr::AggregateCopy { src, size } => {
+                self.write_u8(13);
+                self.write_expr(src);
+                self.write_u32(*size);
+            }
+        }
+    }
+
+    fn write_lvalue(&mut self, lhs: &PreHirLValue) {
+        match lhs {
+            PreHirLValue::Var(name) => {
+                self.write_u8(0);
+                self.write_str(name);
+            }
+            PreHirLValue::Deref { ptr, ty } => {
+                self.write_u8(1);
+                self.write_expr(ptr);
+                self.write_nir_type(ty);
+            }
+            PreHirLValue::Index {
+                base,
+                index,
+                elem_ty,
+            } => {
+                self.write_u8(2);
+                self.write_expr(base);
+                self.write_expr(index);
+                self.write_nir_type(elem_ty);
+            }
+            PreHirLValue::FieldAccess {
+                base,
+                field_name,
+                offset,
+                ty,
+            } => {
+                self.write_u8(3);
+                self.write_expr(base);
+                self.write_str(field_name);
+                self.write_u32(*offset);
+                self.write_nir_type(ty);
+            }
+        }
+    }
+
+    #[inline]
+    fn write_origin(&mut self, _origin: StmtOrigin) {
+        // Mirrors `StmtOrigin::PartialEq` / `Hash`: provenance never changes equality.
+    }
+
+    fn write_stmts(&mut self, stmts: &[PreHirStmt]) {
+        self.write_usize(stmts.len());
+        for stmt in stmts {
+            self.write_stmt(stmt);
+        }
+    }
+
+    fn write_stmt(&mut self, stmt: &PreHirStmt) {
+        match stmt {
+            PreHirStmt::Assign { lhs, rhs, origin } => {
+                self.write_u8(0);
+                self.write_lvalue(lhs);
+                self.write_expr(rhs);
+                self.write_origin(*origin);
+            }
+            PreHirStmt::Expr(expr, origin) => {
+                self.write_u8(1);
+                self.write_expr(expr);
+                self.write_origin(*origin);
+            }
+            PreHirStmt::VaStart {
+                va_list,
+                last_named_param,
+            } => {
+                self.write_u8(2);
+                self.write_expr(va_list);
+                self.write_str(last_named_param);
+            }
+            PreHirStmt::Block(body) => {
+                self.write_u8(3);
+                self.write_stmts(body);
+            }
+            PreHirStmt::Switch {
+                expr,
+                cases,
+                default,
+                origin,
+            } => {
+                self.write_u8(4);
+                self.write_expr(expr);
+                self.write_usize(cases.len());
+                for case in cases {
+                    self.write_usize(case.values.len());
+                    for &v in &case.values {
+                        self.write_i64(v);
+                    }
+                    self.write_stmts(&case.body);
+                }
+                self.write_stmts(default);
+                self.write_origin(*origin);
+            }
+            PreHirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                origin,
+            } => {
+                self.write_u8(5);
+                self.write_expr(cond);
+                self.write_stmts(then_body);
+                self.write_stmts(else_body);
+                self.write_origin(*origin);
+            }
+            PreHirStmt::While { cond, body, origin } => {
+                self.write_u8(6);
+                self.write_expr(cond);
+                self.write_stmts(body);
+                self.write_origin(*origin);
+            }
+            PreHirStmt::DoWhile { body, cond, origin } => {
+                self.write_u8(7);
+                self.write_stmts(body);
+                self.write_expr(cond);
+                self.write_origin(*origin);
+            }
+            PreHirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                origin,
+            } => {
+                self.write_u8(8);
+                match init {
+                    Some(s) => {
+                        self.write_u8(1);
+                        self.write_stmt(s);
+                    }
+                    None => self.write_u8(0),
+                }
+                match cond {
+                    Some(c) => {
+                        self.write_u8(1);
+                        self.write_expr(c);
+                    }
+                    None => self.write_u8(0),
+                }
+                match update {
+                    Some(s) => {
+                        self.write_u8(1);
+                        self.write_stmt(s);
+                    }
+                    None => self.write_u8(0),
+                }
+                self.write_stmts(body);
+                self.write_origin(*origin);
+            }
+            PreHirStmt::Label(s) => {
+                self.write_u8(9);
+                self.write_str(s);
+            }
+            PreHirStmt::Goto(s) => {
+                self.write_u8(10);
+                self.write_str(s);
+            }
+            PreHirStmt::Return(expr, origin) => {
+                self.write_u8(11);
+                match expr {
+                    Some(e) => {
+                        self.write_u8(1);
+                        self.write_expr(e);
+                    }
+                    None => self.write_u8(0),
+                }
+                self.write_origin(*origin);
+            }
+            PreHirStmt::Break => self.write_u8(12),
+            PreHirStmt::Continue => self.write_u8(13),
+        }
+    }
+
+    fn write_binding(&mut self, binding: &PreHirBinding) {
+        self.write_str(&binding.name);
+        self.write_nir_type(&binding.ty);
+        self.write_opt_str(binding.surface_type_name.as_deref());
+        match binding.origin {
+            Some(origin) => {
+                self.write_u8(1);
+                match origin {
+                    NirBindingOrigin::ParamIndex(i) => {
+                        self.write_u8(0);
+                        self.write_usize(i);
+                    }
+                    NirBindingOrigin::StackOffset(o) => {
+                        self.write_u8(1);
+                        self.write_i64(o);
+                    }
+                    NirBindingOrigin::HomeSlot(o) => {
+                        self.write_u8(2);
+                        self.write_i64(o);
+                    }
+                    NirBindingOrigin::OutgoingArgSlot(o) => {
+                        self.write_u8(3);
+                        self.write_i64(o);
+                    }
+                    NirBindingOrigin::VaRegion => self.write_u8(4),
+                    NirBindingOrigin::ReturnScaffold => self.write_u8(5),
+                    NirBindingOrigin::DerivedFromStackOffset(o) => {
+                        self.write_u8(6);
+                        self.write_i64(o);
+                    }
+                    NirBindingOrigin::Temp => self.write_u8(7),
+                    NirBindingOrigin::TempPreserved => self.write_u8(8),
+                }
+            }
+            None => self.write_u8(0),
+        }
+        match &binding.initializer {
+            Some(expr) => {
+                self.write_u8(1);
+                self.write_expr(expr);
+            }
+            None => self.write_u8(0),
+        }
+    }
+
+    fn write_call_target(&mut self, target: &CallTargetRef) {
+        match target.address {
+            Some(addr) => {
+                self.write_u8(1);
+                self.write_u64(addr);
+            }
+            None => self.write_u8(0),
+        }
+        self.write_str(&target.symbol);
+        self.write_u8(match target.provenance {
+            CallTargetProvenance::Direct => 0,
+            CallTargetProvenance::Import => 1,
+            CallTargetProvenance::Export => 2,
+            CallTargetProvenance::ExportThunkTarget => 3,
+            CallTargetProvenance::Fact => 4,
+            CallTargetProvenance::Global => 5,
+            CallTargetProvenance::Intrinsic => 6,
+            CallTargetProvenance::Reference => 7,
+            CallTargetProvenance::IndirectCandidate => 8,
+        });
+        self.write_u8(match target.edge_kind {
+            CallEdgeKind::Direct => 0,
+            CallEdgeKind::Import => 1,
+            CallEdgeKind::Reference => 2,
+            CallEdgeKind::IndirectCandidate => 3,
+        });
+        self.write_u8(target.confidence);
+    }
+
+    fn write_call_summary(&mut self, summary: &CallSummary) {
+        self.write_call_target(&summary.target);
+        let proto = &summary.prototype;
+        self.write_usize(proto.min_arity);
+        self.write_usize(proto.max_arity);
+        match proto.locked_exact_arity {
+            Some(v) => {
+                self.write_u8(1);
+                self.write_usize(v);
+            }
+            None => self.write_u8(0),
+        }
+        match proto.variadic_fixed_arity {
+            Some(v) => {
+                self.write_u8(1);
+                self.write_usize(v);
+            }
+            None => self.write_u8(0),
+        }
+        self.write_bool(proto.returns_void);
+        self.write_nir_type(&proto.return_lattice);
+        self.write_usize(proto.param_lattices.len());
+        for p in &proto.param_lattices {
+            self.write_nir_type(p);
+        }
+        self.write_usize(proto.param_surface_type_names.len());
+        for name in &proto.param_surface_type_names {
+            self.write_opt_str(name.as_deref());
+        }
+        self.write_usize(proto.param_pointer_contracts.len());
+        for &b in &proto.param_pointer_contracts {
+            self.write_bool(b);
+        }
+        self.write_u8(match proto.soundness {
+            SummarySoundness::Pessimistic => 0,
+            SummarySoundness::Optimistic => 1,
+        });
+        let eff = &summary.effect_summary;
+        for opt in [eff.reads_memory, eff.writes_memory, eff.escapes_args] {
+            match opt {
+                Some(b) => {
+                    self.write_u8(1);
+                    self.write_bool(b);
+                }
+                None => self.write_u8(0),
+            }
+        }
+        self.write_usize(eff.regions.len());
+        for region in &eff.regions {
+            self.write_u8(match region {
+                MemoryEffectRegion::Stack => 0,
+                MemoryEffectRegion::Aggregate => 1,
+                MemoryEffectRegion::HeapLike => 2,
+                MemoryEffectRegion::GlobalLike => 3,
+                MemoryEffectRegion::Unknown => 4,
+            });
+        }
+        self.write_u8(match eff.wrapper_class {
+            WrapperClass::None => 0,
+            WrapperClass::TailForwarder => 1,
+            WrapperClass::ImportThunk => 2,
+            WrapperClass::PureAdapter => 3,
+        });
+        match &eff.wrapper_of {
+            Some(target) => {
+                self.write_u8(1);
+                self.write_call_target(target);
+            }
+            None => self.write_u8(0),
+        }
+        self.write_u8(eff.confidence);
+    }
+
+    fn finish(self) -> (u64, u64) {
+        (self.0, self.1)
+    }
+}
+
+fn prehir_function_fingerprint(func: &PreHirFunction) -> (u64, u64) {
+    let mut h = FunctionFingerprintHasher::new();
+    h.write_str(&func.name);
+    h.write_usize(func.params.len());
+    for param in &func.params {
+        h.write_binding(param);
+    }
+    match func.variadic_fixed_arity {
+        Some(v) => {
+            h.write_u8(1);
+            h.write_usize(v);
+        }
+        None => h.write_u8(0),
+    }
+    h.write_usize(func.locals.len());
+    for local in &func.locals {
+        h.write_binding(local);
+    }
+    h.write_nir_type(&func.return_type);
+    h.write_opt_str(func.surface_return_type_name.as_deref());
+    h.write_stmts(&func.body);
+    h.write_u8(match func.calling_convention {
+        CallingConvention::WindowsX64 => 0,
+        CallingConvention::SystemVAmd64 => 1,
+        CallingConvention::AArch64 => 2,
+        CallingConvention::Arm32 => 3,
+        CallingConvention::PowerPc32 => 4,
+        CallingConvention::PowerPc64 => 5,
+        CallingConvention::LoongArch32 => 6,
+        CallingConvention::LoongArch64 => 7,
+        CallingConvention::Mips32 => 8,
+        CallingConvention::Mips64 => 9,
+        CallingConvention::X86_32 => 10,
+    });
+    h.write_usize(func.int_param_offsets.len());
+    for &off in &func.int_param_offsets {
+        h.write_u64(off);
+    }
+    h.write_usize(func.float_param_offsets.len());
+    for &off in &func.float_param_offsets {
+        h.write_u64(off);
+    }
+    h.write_bool(func.float_shares_int_slots);
+    h.write_bool(func.is_64bit);
+    h.write_bool(func.is_big_endian);
+    h.write_bool(func.suppress_entry_register_params);
+    h.write_usize(func.callee_observed_max_arity.len());
+    for (k, &v) in &func.callee_observed_max_arity {
+        h.write_str(k);
+        h.write_usize(v);
+    }
+    h.write_usize(func.callee_summaries.len());
+    for (k, summary) in func.callee_summaries.iter() {
+        h.write_str(k);
+        h.write_call_summary(summary);
+    }
+    h.finish()
+}
+
 pub fn apply_type_signature_fixed_point(func: &mut PreHirFunction, diag: bool, perf: bool) {
     let mut interproc_signature_rounds = 0usize;
+    let mut round_start_fp = prehir_function_fingerprint(func);
     for round in 0..TYPE_SIGNATURE_FIXED_POINT_MAX_ROUNDS {
         let (before_stmts, before_locals) = if perf { hir_shape(func) } else { (0, 0) };
         let round_start = if perf { Some(Instant::now()) } else { None };
@@ -93,7 +710,6 @@ pub fn apply_type_signature_fixed_point(func: &mut PreHirFunction, diag: bool, p
         // dataset 90% of rounds did, so almost every fixed point ran to its
         // cap. The passes read nothing but `func`, so a round that returns to
         // its starting state would repeat itself identically: stop there.
-        let round_start_state = func.clone();
         let def_changed = run_pass_logged(func, "type_inference", perf, apply_type_inference_pass);
         let callsite_changed = run_pass_logged(
             func,
@@ -146,9 +762,14 @@ pub fn apply_type_signature_fixed_point(func: &mut PreHirFunction, diag: bool, p
             );
         }
 
-        if !round_changed || *func == round_start_state {
+        if !round_changed {
             break;
         }
+        let next_fp = prehir_function_fingerprint(func);
+        if next_fp == round_start_fp {
+            break;
+        }
+        round_start_fp = next_fp;
     }
 
     if interproc_signature_rounds > 0 {
@@ -233,8 +854,8 @@ fn contains_call_lvalue(lhs: &PreHirLValue) -> bool {
 
 fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => contains_call_lvalue(lhs) || contains_call_expr(rhs),
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::Assign { lhs, rhs, .. } => contains_call_lvalue(lhs) || contains_call_expr(rhs),
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             contains_call_expr(va_list)
         }
         PreHirStmt::Block(stmts)
@@ -244,6 +865,7 @@ fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             contains_call_expr(cond)
                 || contains_call_stmts(then_body)
@@ -254,6 +876,7 @@ fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(contains_call_stmt)
                 || cond.as_ref().is_some_and(contains_call_expr)
@@ -264,13 +887,14 @@ fn contains_call_stmt(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             contains_call_expr(expr)
                 || cases.iter().any(|case| contains_call_stmts(&case.body))
                 || contains_call_stmts(default)
         }
-        PreHirStmt::Return(Some(expr)) => contains_call_expr(expr),
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(Some(expr), _) => contains_call_expr(expr),
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -284,10 +908,10 @@ pub fn body_contains_popcount_call(body: &[PreHirStmt]) -> bool {
 
 fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_contains_popcount_call(lhs) || expr_contains_popcount_call(rhs)
         }
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             expr_contains_popcount_call(va_list)
         }
         PreHirStmt::Block(stmts)
@@ -297,6 +921,7 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_contains_popcount_call(cond)
                 || then_body.iter().any(stmt_contains_popcount_call)
@@ -307,6 +932,7 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(stmt_contains_popcount_call)
                 || cond.as_ref().is_some_and(expr_contains_popcount_call)
@@ -317,6 +943,7 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_contains_popcount_call(expr)
                 || cases
@@ -324,8 +951,8 @@ fn stmt_contains_popcount_call(stmt: &PreHirStmt) -> bool {
                     .any(|case| case.body.iter().any(stmt_contains_popcount_call))
                 || default.iter().any(stmt_contains_popcount_call)
         }
-        PreHirStmt::Return(Some(expr)) => expr_contains_popcount_call(expr),
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(Some(expr), _) => expr_contains_popcount_call(expr),
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -488,7 +1115,7 @@ fn stmt_has_sccp_control_seed(stmt: &PreHirStmt) -> bool {
     match stmt {
         PreHirStmt::If { .. } | PreHirStmt::Switch { .. } => true,
         PreHirStmt::Block(body) => body_has_sccp_control_seed(body),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_contains_const(cond) || body_has_sccp_control_seed(body)
         }
         PreHirStmt::For {
@@ -496,6 +1123,7 @@ fn stmt_has_sccp_control_seed(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(stmt_has_sccp_const_seed)
                 || cond.as_ref().is_some_and(expr_contains_const)
@@ -512,13 +1140,14 @@ fn body_has_sccp_const_seed(body: &[PreHirStmt]) -> bool {
 
 fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { rhs, .. } | PreHirStmt::Expr(rhs) | PreHirStmt::Return(Some(rhs)) => {
-            expr_contains_const(rhs)
-        }
+        PreHirStmt::Assign { rhs, .. }
+        | PreHirStmt::Expr(rhs, _)
+        | PreHirStmt::Return(Some(rhs), _) => expr_contains_const(rhs),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_contains_const(cond)
                 || body_has_sccp_const_seed(then_body)
@@ -528,6 +1157,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_contains_const(expr)
                 || cases
@@ -536,7 +1166,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
                 || body_has_sccp_const_seed(default)
         }
         PreHirStmt::Block(body) => body_has_sccp_const_seed(body),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_contains_const(cond) || body_has_sccp_const_seed(body)
         }
         PreHirStmt::For {
@@ -544,6 +1174,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref().is_some_and(stmt_has_sccp_const_seed)
                 || cond.as_ref().is_some_and(expr_contains_const)
@@ -551,7 +1182,7 @@ fn stmt_has_sccp_const_seed(stmt: &PreHirStmt) -> bool {
                 || body_has_sccp_const_seed(body)
         }
         PreHirStmt::VaStart { .. }
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
@@ -565,16 +1196,17 @@ fn body_has_memory_surface_interest(body: &[PreHirStmt]) -> bool {
 
 fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_has_memory_surface_interest(lhs) || expr_has_memory_surface_interest(rhs)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             expr_has_memory_surface_interest(expr)
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_has_memory_surface_interest(cond)
                 || body_has_memory_surface_interest(then_body)
@@ -584,6 +1216,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_has_memory_surface_interest(expr)
                 || cases
@@ -592,7 +1225,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
                 || body_has_memory_surface_interest(default)
         }
         PreHirStmt::Block(body) => body_has_memory_surface_interest(body),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_has_memory_surface_interest(cond) || body_has_memory_surface_interest(body)
         }
         PreHirStmt::For {
@@ -600,6 +1233,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref()
                 .is_some_and(stmt_has_memory_surface_interest)
@@ -610,7 +1244,7 @@ fn stmt_has_memory_surface_interest(stmt: &PreHirStmt) -> bool {
                 || body_has_memory_surface_interest(body)
         }
         PreHirStmt::VaStart { .. }
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
@@ -733,6 +1367,7 @@ mod tests {
     #[test]
     fn sccp_admission_rejects_linear_body_without_control_seed() {
         let body = vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Const(
                 1,
@@ -748,6 +1383,7 @@ mod tests {
     #[test]
     fn sccp_admission_accepts_if_with_const_guard() {
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Eq,
                 lhs: Box::new(PreHirExpr::Var("uVar0".to_string())),
@@ -760,7 +1396,7 @@ mod tests {
                 )),
                 ty: NirType::Bool,
             },
-            then_body: vec![PreHirStmt::Return(None)].into(),
+            then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
             else_body: Vec::new().into(),
         }];
         assert!(sccp_admission_summary(&body).eligible);
@@ -769,7 +1405,7 @@ mod tests {
     #[test]
     fn memory_fact_prefilter_rejects_non_pointer_function() {
         let mut func = empty_func();
-        func.body.push(PreHirStmt::Return(None));
+        func.body.push(PreHirStmt::Return(None, Default::default()));
         assert!(!memory_fact_prefilter_allows_full(&func));
     }
 
@@ -815,6 +1451,7 @@ mod tests {
         ];
         func.body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("end".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -827,6 +1464,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("value".into()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("base".into())),
@@ -834,6 +1472,7 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
                     lhs: Box::new(PreHirExpr::Var("end".into())),
@@ -887,17 +1526,21 @@ mod tests {
         ];
         func.body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("end".into()),
                 rhs: PreHirExpr::Var("offset".into()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("offset".into()),
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("cursor".into()),
                         rhs: PreHirExpr::Var("base".into()),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("end".into()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -910,6 +1553,7 @@ mod tests {
                         },
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("value".into()),
                         rhs: PreHirExpr::Load {
                             ptr: Box::new(PreHirExpr::Var("cursor".into())),
@@ -921,6 +1565,7 @@ mod tests {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
                     lhs: Box::new(PreHirExpr::Var("end".into())),
@@ -948,15 +1593,19 @@ mod tests {
     fn cleanup_func_stmt_list_keeps_protected_lsda_landing_pad() {
         let mut func = empty_func();
         func.body = vec![
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+                Default::default(),
+            ),
             PreHirStmt::Label("landing_pad".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cleanup".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -966,7 +1615,7 @@ mod tests {
                     },
                 ),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         PROTECTED_LSDA_LABELS.with(|protected| {
@@ -997,14 +1646,18 @@ mod tests {
             signed: false,
         };
         let call = |target: &str| {
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: target.to_string(),
-                args: Vec::new(),
-                ty: u32_ty(),
-            })
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: target.to_string(),
+                    args: Vec::new(),
+                    ty: u32_ty(),
+                },
+                Default::default(),
+            )
         };
         let guard = |body: Vec<PreHirStmt>| PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("a".to_string()),
             then_body: body.into(),
             else_body: Vec::new().into(),
@@ -1018,10 +1671,12 @@ mod tests {
             initializer: Some(PreHirExpr::AddressOfLocal("a".to_string())),
         }];
         func.body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             body: vec![
                 guard(vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Deref {
                             ptr: Box::new(PreHirExpr::Var("p".to_string())),
                             ty: u32_ty(),
@@ -1065,9 +1720,11 @@ mod tests {
         let mut func = empty_func();
         func.body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("param_1".into()),
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("xVar16".into()),
                         rhs: PreHirExpr::Cast {
                             ty: u8_ty.clone(),
@@ -1075,13 +1732,16 @@ mod tests {
                         },
                     },
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: at_least_24(),
                         then_body: vec![PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("a".into()),
                             rhs: PreHirExpr::Const(1, u32_ty.clone()),
                         }]
                         .into(),
                         else_body: vec![PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("b".into()),
                             rhs: PreHirExpr::Const(2, u32_ty.clone()),
                         }]
@@ -1089,18 +1749,21 @@ mod tests {
                     },
                 ]
                 .into(),
-                else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    u32_ty.clone(),
-                )))]
+                else_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, u32_ty.clone())),
+                    Default::default(),
+                )]
                 .into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Select {
-                cond: Box::new(at_least_24()),
-                then_expr: Box::new(PreHirExpr::Var("a".into())),
-                else_expr: Box::new(PreHirExpr::Var("b".into())),
-                ty: u32_ty,
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Select {
+                    cond: Box::new(at_least_24()),
+                    then_expr: Box::new(PreHirExpr::Var("a".into())),
+                    else_expr: Box::new(PreHirExpr::Var("b".into())),
+                    ty: u32_ty,
+                }),
+                Default::default(),
+            ),
         ];
 
         cleanup_func_stmt_list(&mut func);
@@ -1373,10 +2036,10 @@ pub fn body_has_loopish_shapes(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1418,8 +2081,8 @@ fn body_has_boundary_label_shapes(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1437,10 +2100,10 @@ fn body_has_conditional_return_shapes(stmts: &[PreHirStmt]) -> bool {
             } => {
                 let then_ret = then_body
                     .last()
-                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_)));
+                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_, _)));
                 let else_ret = else_body
                     .last()
-                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_)));
+                    .is_some_and(|stmt| matches!(stmt, PreHirStmt::Return(_, _)));
                 if (then_ret && else_ret)
                     || body_has_conditional_return_shapes(then_body)
                     || body_has_conditional_return_shapes(else_body)
@@ -1467,10 +2130,10 @@ fn body_has_conditional_return_shapes(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1485,7 +2148,7 @@ fn body_needs_stmt_fold_cleanup(stmts: &[PreHirStmt]) -> bool {
                 lhs: PreHirLValue::Var(name),
                 ..
             } if looks_like_trivial_temp_name(name) => return true,
-            PreHirStmt::Return(Some(PreHirExpr::Var(name)))
+            PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)
                 if looks_like_trivial_temp_name(name) =>
             {
                 return true;
@@ -1494,6 +2157,7 @@ fn body_needs_stmt_fold_cleanup(stmts: &[PreHirStmt]) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 if matches!(cond, PreHirExpr::Const(_, _))
                     || then_body.is_empty()
@@ -1523,10 +2187,10 @@ fn body_needs_stmt_fold_cleanup(stmts: &[PreHirStmt]) -> bool {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1564,10 +2228,10 @@ fn count_hir_blocks(stmts: &[PreHirStmt]) -> usize {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => 0,
         }
@@ -1580,7 +2244,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
     match stmt {
         PreHirStmt::Assign { rhs, .. } => normalize_expr(rhs),
         PreHirStmt::VaStart { va_list, .. } => normalize_expr(va_list),
-        PreHirStmt::Expr(expr) => normalize_expr(expr),
+        PreHirStmt::Expr(expr, _) => normalize_expr(expr),
         PreHirStmt::Block(stmts) => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts) {
                 normalize_stmt(stmt);
@@ -1590,6 +2254,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             expr,
             cases,
             default,
+            ..
         } => {
             normalize_expr(expr);
             for case in cases {
@@ -1605,6 +2270,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             normalize_condition_expr(cond);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -1614,13 +2280,13 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
                 normalize_stmt(stmt);
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             normalize_condition_expr(cond);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 normalize_stmt(stmt);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 normalize_stmt(stmt);
             }
@@ -1631,6 +2297,7 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 normalize_stmt(i);
@@ -1646,8 +2313,8 @@ pub fn normalize_stmt(stmt: &mut PreHirStmt) {
             }
         }
         PreHirStmt::Label(_) | PreHirStmt::Goto(_) => {}
-        PreHirStmt::Return(Some(expr)) => normalize_expr(expr),
-        PreHirStmt::Return(None) | PreHirStmt::Break | PreHirStmt::Continue => {}
+        PreHirStmt::Return(Some(expr), _) => normalize_expr(expr),
+        PreHirStmt::Return(None, _) | PreHirStmt::Break | PreHirStmt::Continue => {}
     }
 }
 
@@ -1902,10 +2569,10 @@ fn cleanup_stmt_list_with_options_and_preserved(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -2153,10 +2820,10 @@ fn cleanup_boundary_labels_recursive(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -2206,10 +2873,10 @@ fn collapse_redundant_conditional_returns_recursive(stmts: &mut Vec<PreHirStmt>)
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -2344,5 +3011,66 @@ mod condition_normalization_work_tests {
             calls <= expr_nodes + 1,
             "value normalization revisited nested condition subtrees: calls={calls}, nodes={expr_nodes}"
         );
+    }
+
+    #[test]
+    fn prehir_function_fingerprint_tracks_type_and_ignores_call_origin() {
+        let mut func = PreHirFunction {
+            name: "sample_fn".to_string(),
+            params: vec![PreHirBinding {
+                name: "a1".to_string(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
+            locals: vec![PreHirBinding {
+                name: "x".to_string(),
+                ty: NirType::Unknown,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: None,
+            }],
+            body: vec![PreHirStmt::Assign {
+                lhs: PreHirLValue::Var("x".to_string()),
+                rhs: PreHirExpr::Call {
+                    origin: Some(CallOrigin {
+                        instruction_address: 0x1000,
+                        pcode_sequence: 1,
+                    }),
+                    target: "helper".to_string(),
+                    args: vec![PreHirExpr::Var("a1".to_string())],
+                    ty: NirType::Unknown,
+                },
+                origin: StmtOrigin::at(0x1000),
+            }],
+            ..Default::default()
+        };
+
+        let fp0 = prehir_function_fingerprint(&func);
+
+        // Changing a local type changes the fingerprint; reverting restores it.
+        func.locals[0].ty = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: true,
+        }));
+        assert_ne!(prehir_function_fingerprint(&func), fp0);
+        func.locals[0].ty = NirType::Unknown;
+        assert_eq!(prehir_function_fingerprint(&func), fp0);
+
+        // `Call.origin` and `StmtOrigin` are excluded from `PartialEq` and from the fingerprint.
+        if let PreHirStmt::Assign {
+            rhs: PreHirExpr::Call { origin, .. },
+            origin: stmt_origin,
+            ..
+        } = &mut func.body[0]
+        {
+            *origin = None;
+            *stmt_origin = StmtOrigin::NONE;
+        }
+        assert_eq!(prehir_function_fingerprint(&func), fp0);
     }
 }

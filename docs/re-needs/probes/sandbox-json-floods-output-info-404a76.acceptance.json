@@ -1,0 +1,27 @@
+{
+  "cmd": [
+    "sandbox",
+    "{{BIN}}",
+    "--json",
+    "--",
+    "304127"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stderr": "not_contains",
+      "value": "Executing PC="
+    },
+    {
+      "stdout": "contains",
+      "value": "guest_output"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "dispatch_table.O0.aarch64",
+  "timeout_s": 120
+}

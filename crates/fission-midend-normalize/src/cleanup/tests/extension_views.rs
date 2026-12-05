@@ -40,10 +40,11 @@ fn assign_wide(bindings: Vec<PreHirBinding>, rhs: PreHirExpr) -> PreHirFunction 
         return_type: ty(64, true),
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("wide".to_string()),
                 rhs,
             },
-            PreHirStmt::Return(Some(var("wide"))),
+            PreHirStmt::Return(Some(var("wide")), Default::default()),
         ],
         ..Default::default()
     }
@@ -181,22 +182,27 @@ fn extensions_in_conditions_calls_and_stores_are_canonicalized() {
         return_type: NirType::Unknown,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLt,
                     lhs: Box::new(sext()),
                     rhs: Box::new(PreHirExpr::Const(0, ty(64, true))),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "consume".to_string(),
-                    args: vec![sext()],
-                    ty: NirType::Unknown,
-                })]
+                then_body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "consume".to_string(),
+                        args: vec![sext()],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                )]
                 .into(),
                 else_body: vec![].into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -241,22 +247,29 @@ fn the_normalize_pipeline_keeps_a_sign_extension_of_an_unsigned_parameter() {
         return_type: ty(64, true),
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
                     lhs: Box::new(var("param_1")),
                     rhs: Box::new(PreHirExpr::Const(10, ty(32, false))),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, ty(64, true))))]
-                    .into(),
+                then_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, ty(64, true))),
+                    Default::default(),
+                )]
+                .into(),
                 else_body: vec![].into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Mul,
-                lhs: Box::new(cast(ty(64, true), var("param_1"))),
-                rhs: Box::new(PreHirExpr::Const(3, ty(64, true))),
-                ty: ty(64, true),
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Mul,
+                    lhs: Box::new(cast(ty(64, true), var("param_1"))),
+                    rhs: Box::new(PreHirExpr::Const(3, ty(64, true))),
+                    ty: ty(64, true),
+                }),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -342,13 +355,16 @@ fn cast_elision_keeps_an_extension_returned_directly() {
         int_param_offsets: Vec::new(),
         params: vec![binding("x", NirType::Unknown)],
         return_type: ty(64, true),
-        body: vec![PreHirStmt::Return(Some(cast(ty(64, true), var("x"))))],
+        body: vec![PreHirStmt::Return(
+            Some(cast(ty(64, true), var("x"))),
+            Default::default(),
+        )],
         ..Default::default()
     };
     cast_elision_pass(&mut func);
     assert_eq!(
         func.body[0],
-        PreHirStmt::Return(Some(cast(ty(64, true), var("x")))),
+        PreHirStmt::Return(Some(cast(ty(64, true), var("x"))), Default::default()),
         "a returned extension of an unknown-typed operand must stay explicit"
     );
 }
@@ -364,10 +380,11 @@ fn cast_elision_keeps_a_conversion_from_a_float_binding() {
         locals: vec![binding("i", ty(32, true))],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("i".to_string()),
                 rhs: cast(ty(32, true), var("f")),
             },
-            PreHirStmt::Return(Some(var("i"))),
+            PreHirStmt::Return(Some(var("i")), Default::default()),
         ],
         return_type: ty(32, true),
         ..Default::default()
@@ -390,10 +407,11 @@ fn cast_elision_still_strips_casts_that_cannot_extend() {
         locals: vec![binding("y", ty(32, true))],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_string()),
                 rhs: cast(ty(32, true), var("x")),
             },
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ],
         return_type: ty(32, true),
         ..Default::default()
@@ -410,10 +428,11 @@ fn cast_elision_still_strips_casts_that_cannot_extend() {
         locals: vec![binding("y", ty(32, false))],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_string()),
                 rhs: cast(ty(64, true), var("x")),
             },
-            PreHirStmt::Return(Some(var("y"))),
+            PreHirStmt::Return(Some(var("y")), Default::default()),
         ],
         return_type: ty(32, false),
         ..Default::default()

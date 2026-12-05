@@ -169,6 +169,7 @@ fn collect_defs_for(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if wanted.contains(name.as_str()) => {
                 defs.entry(name.clone()).or_insert_with(|| rhs.clone());
             }
@@ -462,6 +463,7 @@ fn recover_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 recover_in_cond(cond, defs, changed);
                 recover_in_stmts(
@@ -475,7 +477,7 @@ fn recover_in_stmts(
                     changed,
                 );
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 recover_in_cond(cond, defs, changed);
                 recover_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -483,7 +485,7 @@ fn recover_in_stmts(
                     changed,
                 );
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 recover_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     defs,
@@ -577,7 +579,7 @@ fn stmt_clobbers_list(stmts: &[&PreHirStmt]) -> Clobbers {
         let slice = std::slice::from_ref(*stmt);
         collect_written_vars(slice, &mut vars);
         if let PreHirStmt::While { cond, .. } | PreHirStmt::DoWhile { cond, .. } = stmt {
-            let cond_stmt = PreHirStmt::Expr(cond.clone());
+            let cond_stmt = PreHirStmt::Expr(cond.clone(), Default::default());
             collect_written_vars(std::slice::from_ref(&cond_stmt), &mut vars);
             memory |= expr_has_side_effects(cond);
         }
@@ -712,13 +714,14 @@ fn recover_in_stmts_with_reaching_defs(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if is_flag_var(name) => {
                 recover_flag_value_use(rhs, defs, changed);
                 if is_recordable_flag_def(name, rhs) {
                     new_def = Some((name.clone(), rhs.clone()));
                 }
             }
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     PreHirLValue::Deref { ptr, .. } => recover_flag_value_use(ptr, defs, changed),
                     PreHirLValue::Index { base, index, .. } => {
@@ -732,7 +735,7 @@ fn recover_in_stmts_with_reaching_defs(
                 }
                 recover_flag_value_use(rhs, defs, changed);
             }
-            PreHirStmt::Expr(expr) => recover_flag_value_use(expr, defs, changed),
+            PreHirStmt::Expr(expr, _) => recover_flag_value_use(expr, defs, changed),
             PreHirStmt::VaStart { va_list, .. } => recover_flag_value_use(va_list, defs, changed),
             PreHirStmt::Block(body) => {
                 let mut nested_defs = defs.clone();
@@ -747,6 +750,7 @@ fn recover_in_stmts_with_reaching_defs(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 recover_in_cond(cond, defs, changed);
                 if let Some(clobbers) = &clobbers
@@ -769,9 +773,9 @@ fn recover_in_stmts_with_reaching_defs(
                     changed,
                 );
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 if !defs.is_empty() && expr_has_side_effects(cond) {
-                    let cond_stmt = PreHirStmt::Expr(cond.clone());
+                    let cond_stmt = PreHirStmt::Expr(cond.clone(), Default::default());
                     let cond_clobbers = stmt_clobbers(&cond_stmt);
                     let mut body_defs = defs.clone();
                     recover_in_cond(cond, defs, changed);
@@ -793,10 +797,10 @@ fn recover_in_stmts_with_reaching_defs(
                     );
                 }
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 let mut body_defs = defs.clone();
                 if !body_defs.is_empty() && expr_has_side_effects(cond) {
-                    let cond_stmt = PreHirStmt::Expr(cond.clone());
+                    let cond_stmt = PreHirStmt::Expr(cond.clone(), Default::default());
                     let cond_clobbers = stmt_clobbers(&cond_stmt);
                     kill_clobbered_defs(&mut body_defs, &cond_clobbers, escaped);
                 }
@@ -813,6 +817,7 @@ fn recover_in_stmts_with_reaching_defs(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let mut loop_defs = defs.clone();
                 if let Some(init) = init {
@@ -827,7 +832,7 @@ fn recover_in_stmts_with_reaching_defs(
                     if let Some(cond) = cond.as_ref()
                         && expr_has_side_effects(cond)
                     {
-                        let cond_stmt = PreHirStmt::Expr(cond.clone());
+                        let cond_stmt = PreHirStmt::Expr(cond.clone(), Default::default());
                         let cond_clobbers = stmt_clobbers(&cond_stmt);
                         loop_clobbers.vars.extend(cond_clobbers.vars);
                         loop_clobbers.memory |= cond_clobbers.memory;
@@ -857,6 +862,7 @@ fn recover_in_stmts_with_reaching_defs(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 recover_flag_value_use(expr, defs, changed);
                 for case in cases {
@@ -876,7 +882,7 @@ fn recover_in_stmts_with_reaching_defs(
                     changed,
                 );
             }
-            PreHirStmt::Return(expr) => {
+            PreHirStmt::Return(expr, _) => {
                 if let Some(expr) = expr {
                     recover_flag_value_use(expr, defs, changed);
                 }
@@ -989,7 +995,8 @@ fn build_flag_cfg(stmts: &[PreHirStmt]) -> Vec<FlagBasicBlock> {
         if index != 0 && matches!(stmt, PreHirStmt::Label(_)) {
             starts.push(index);
         }
-        if index + 1 < stmts.len() && matches!(stmt, PreHirStmt::Goto(_) | PreHirStmt::Return(_)) {
+        if index + 1 < stmts.len() && matches!(stmt, PreHirStmt::Goto(_) | PreHirStmt::Return(_, _))
+        {
             starts.push(index + 1);
         }
     }
@@ -1028,7 +1035,7 @@ fn build_flag_cfg(stmts: &[PreHirStmt]) -> Vec<FlagBasicBlock> {
             .collect();
 
         let terminal = &stmts[end - 1];
-        if !matches!(terminal, PreHirStmt::Goto(_) | PreHirStmt::Return(_))
+        if !matches!(terminal, PreHirStmt::Goto(_) | PreHirStmt::Return(_, _))
             && block_index + 1 < blocks.len()
         {
             successors.push(block_index + 1);
@@ -1053,6 +1060,7 @@ fn flag_definition(stmt: &PreHirStmt) -> Option<(&str, &PreHirExpr)> {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } if is_flag_var(name) => Some((name, rhs)),
         _ => None,
     }
@@ -1299,6 +1307,7 @@ fn prune_dead_flag_sites_recursive(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let then_live = prune_dead_flag_sites_recursive(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
@@ -1318,6 +1327,7 @@ fn prune_dead_flag_sites_recursive(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let mut live_in = HashSet::default();
                 for case in cases {
@@ -1551,6 +1561,7 @@ mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs,
         }
@@ -1574,6 +1585,7 @@ mod tests {
                 assign("tmp", int(0)),
                 assign("zf", eq(var("row"), var("limit"))),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: not(var("zf")),
                     then_body: Vec::new().into(),
                     else_body: Vec::new().into(),
@@ -1591,6 +1603,7 @@ mod tests {
 
     fn guarded(cond: PreHirExpr, body: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond,
             then_body: body.into(),
             else_body: Vec::new().into(),
@@ -1628,7 +1641,7 @@ mod tests {
                 assign("tmpzr", eq(var("r0"), int(1))),
                 guarded(not(var("tmpzr")), vec![assign("r0", int(1))]),
                 guarded(var("tmpzr"), vec![assign("r0", int(0))]),
-                PreHirStmt::Return(Some(var("r0"))),
+                PreHirStmt::Return(Some(var("r0")), Default::default()),
             ],
             ..PreHirFunction::default()
         };
@@ -1650,6 +1663,7 @@ mod tests {
             body: vec![
                 assign("zf", eq(load(var("p")), int(0))),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(var("q")),
                         ty: NirType::Int {
@@ -1750,6 +1764,7 @@ mod tests {
                 assign("zf", eq(var("stale_row"), var("stale_limit"))),
                 PreHirStmt::Label("join".to_string()),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: not(var("zf")),
                     then_body: Vec::new().into(),
                     else_body: Vec::new().into(),
@@ -1776,6 +1791,7 @@ mod tests {
             body: vec![
                 assign("tmpzr", eq(var("value"), int(0))),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: not(var("tmpzr")),
                     then_body: vec![
                         assign("value", int(1)),
@@ -1784,7 +1800,7 @@ mod tests {
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(var("value"))),
+                PreHirStmt::Return(Some(var("value")), Default::default()),
             ],
             ..PreHirFunction::default()
         };
@@ -1803,7 +1819,7 @@ mod tests {
             body: vec![
                 assign("cf", eq(var("stale_value"), var("stale_limit"))),
                 assign("cf", live_rhs.clone()),
-                PreHirStmt::Return(Some(var("cf"))),
+                PreHirStmt::Return(Some(var("cf")), Default::default()),
             ],
             ..PreHirFunction::default()
         };
@@ -1814,8 +1830,7 @@ mod tests {
             &func.body[0],
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
-                rhs,
-            } if name == "cf" && rhs == &live_rhs
+                rhs, .. } if name == "cf" && rhs == &live_rhs
         ));
     }
 
@@ -1826,10 +1841,12 @@ mod tests {
             body: vec![
                 assign("cf", eq(var("entry_stack"), int(16))),
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: int(1),
                     body: vec![
                         assign("cf", live_rhs.clone()),
                         PreHirStmt::If {
+                            origin: Default::default(),
                             cond: var("cf"),
                             then_body: Vec::new().into(),
                             else_body: Vec::new().into(),
@@ -1850,8 +1867,7 @@ mod tests {
                     &body[0],
                     PreHirStmt::Assign {
                         lhs: PreHirLValue::Var(name),
-                        rhs,
-                    } if name == "cf" && rhs == &live_rhs
+                        rhs, .. } if name == "cf" && rhs == &live_rhs
                 )
         ));
     }
@@ -1888,6 +1904,7 @@ mod tests {
                         assign("zf", eq(var("stale_a"), var("stale_b"))),
                         assign("zf", eq(var("live_a"), var("live_b"))),
                         PreHirStmt::If {
+                            origin: Default::default(),
                             cond: var("zf"),
                             then_body: Vec::new().into(),
                             else_body: Vec::new().into(),
@@ -1895,7 +1912,7 @@ mod tests {
                     ]
                     .into(),
                 ),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..PreHirFunction::default()
         };
@@ -1909,11 +1926,12 @@ mod tests {
         let mut func = PreHirFunction {
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("selector"),
                     then_body: vec![assign("cf", eq(var("left"), var("limit")))].into(),
                     else_body: vec![assign("cf", eq(var("right"), var("limit")))].into(),
                 },
-                PreHirStmt::Return(Some(var("cf"))),
+                PreHirStmt::Return(Some(var("cf")), Default::default()),
             ],
             ..PreHirFunction::default()
         };
@@ -1927,6 +1945,7 @@ mod tests {
         let mut func = PreHirFunction {
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("selector"),
                     then_body: vec![PreHirStmt::Goto("left_path".to_string())].into(),
                     else_body: vec![PreHirStmt::Goto("right_path".to_string())].into(),
@@ -1938,7 +1957,7 @@ mod tests {
                 assign("cf", eq(var("right"), var("limit"))),
                 PreHirStmt::Goto("join".to_string()),
                 PreHirStmt::Label("join".to_string()),
-                PreHirStmt::Return(Some(var("cf"))),
+                PreHirStmt::Return(Some(var("cf")), Default::default()),
             ],
             ..PreHirFunction::default()
         };
@@ -1958,7 +1977,7 @@ mod tests {
                 assign("cf", live_rhs.clone()),
                 PreHirStmt::Goto("use_flag".to_string()),
                 PreHirStmt::Label("use_flag".to_string()),
-                PreHirStmt::Return(Some(var("cf"))),
+                PreHirStmt::Return(Some(var("cf")), Default::default()),
             ],
             ..PreHirFunction::default()
         };
@@ -1969,8 +1988,7 @@ mod tests {
             stmt,
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
-                rhs,
-            } if name == "cf" && rhs == &live_rhs
+                rhs, .. } if name == "cf" && rhs == &live_rhs
         )));
     }
 
@@ -2007,6 +2025,7 @@ mod tests {
                     },
                 ),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: bool_binary(PreHirBinaryOp::Ne, var("sf.1"), var("of.1")),
                     then_body: Vec::new().into(),
                     else_body: Vec::new().into(),
@@ -2048,7 +2067,7 @@ mod tests {
             body: vec![PreHirStmt::Block(
                 vec![
                     assign("zf.1", eq(var("x"), var("y"))),
-                    PreHirStmt::Return(Some(int(0))),
+                    PreHirStmt::Return(Some(int(0)), Default::default()),
                 ]
                 .into(),
             )],
@@ -2063,6 +2082,7 @@ mod tests {
     fn for_init_flag_def_is_killed_when_loop_update_clobbers_operand() {
         let mut func = PreHirFunction {
             body: vec![PreHirStmt::For {
+                origin: Default::default(),
                 init: Some(Box::new(assign("zf", eq(var("a"), int(0))))),
                 cond: Some(PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,

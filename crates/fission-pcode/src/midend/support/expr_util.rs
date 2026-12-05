@@ -42,7 +42,7 @@ pub(crate) fn is_identity_var_assign(lhs: &PreHirLValue, rhs: &PreHirExpr) -> bo
 pub(crate) fn is_identity_var_assign_stmt(stmt: &PreHirStmt) -> bool {
     matches!(
         stmt,
-        PreHirStmt::Assign { lhs, rhs } if is_identity_var_assign(lhs, rhs)
+        PreHirStmt::Assign { lhs, rhs, .. } if is_identity_var_assign(lhs, rhs)
     )
 }
 
@@ -125,6 +125,7 @@ mod tests {
             }
         ));
         assert!(is_identity_var_assign_stmt(&PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("rbx".into()),
             rhs: PreHirExpr::Var("rbx".into()),
         }));

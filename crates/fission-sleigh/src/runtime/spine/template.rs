@@ -35,7 +35,7 @@ mod tests {
         RuntimeMatchTrace {
             root_bucket: "test".into(),
             probes: crate::runtime::spine::RuntimeMatchProbes::default(),
-            leaf_constructor_indexes: Vec::new(),
+            leaf_constructor_indexes: Default::default(),
             matched_leaf_pattern: None,
         }
     }

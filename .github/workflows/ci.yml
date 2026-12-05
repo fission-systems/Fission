@@ -46,6 +46,7 @@ jobs:
       run_tests: ${{ steps.filter.outputs.run_tests }}
       run_debugger_tests: ${{ steps.filter.outputs.run_debugger_tests }}
       run_cli_smoke: ${{ steps.impact.outputs.run_cli_smoke == 'true' || steps.filter.outputs.run_cli_smoke == 'true' }}
+      run_wasm: ${{ steps.filter.outputs.run_wasm }}
       run_macos_test: ${{ steps.filter.outputs.run_macos_test }}
       run_actionlint: ${{ steps.filter.outputs.run_actionlint }}
       run_platform_debugger: ${{ steps.filter.outputs.run_platform_debugger }}
@@ -54,6 +55,7 @@ jobs:
       run_loader_fixtures: ${{ steps.filter.outputs.run_loader_fixtures }}
       run_decomp_corpus: ${{ steps.filter.outputs.run_decomp_corpus }}
       run_verify_gate: ${{ steps.filter.outputs.run_verify_gate }}
+      run_single_binary: ${{ steps.filter.outputs.run_single_binary }}
       run_release_cli: ${{ steps.filter.outputs.run_release_cli }}
       run_package_check: ${{ steps.filter.outputs.run_package_check }}
       run_sweep_smoke: ${{ steps.filter.outputs.run_sweep_smoke }}
@@ -250,6 +252,9 @@ jobs:
           chmod +x scripts/check/owner_boundaries.sh
           ./scripts/check/owner_boundaries.sh
 
+      - name: Resource path literal guard (ADR 0022)
+        run: bash scripts/test/check_resource_path_literals.sh
+
       # CI-only PRs also exercise this shallow-checkout comparison.
       - name: Collect PR changes for scoped gates
         id: pr_changes
@@ -329,6 +334,62 @@ jobs:
     with:
       profile: debug
 
+  # The fission-wasm module: build it for wasm32-wasip1 and drive it under
+  # node's WASI with no files to read (crates/fission-wasm/README.md). Fails
+  # when a crate in its graph stops building for the target, or when a run
+  # reads a resource from disk instead of from the embedded copy.
+  wasm:
+    name: WebAssembly module (wasm32-wasip1)
+    needs: [changes]
+    if: needs.changes.outputs.run_wasm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+      WASI_SYSROOT_VERSION: "25.0"
+      WASI_SYSROOT_SHA256: d09c62c18efcddffe4b2fdd8c5830109cc8e36130cdbc9acdc0bd1b204c942bb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          targets: wasm32-wasip1
+      - name: Setup sccache
+        id: sccache
+        uses: ./.github/actions/setup-sccache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: wasm-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # zstd-sys compiles C for the target; the runner's clang has the wasm
+      # backend but no libc for it.
+      - name: Install the WASI sysroot
+        shell: bash
+        run: |
+          set -euo pipefail
+          major="${WASI_SYSROOT_VERSION%%.*}"
+          archive="$RUNNER_TEMP/wasi-sysroot.tar.gz"
+          curl -sSfL -o "$archive" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${major}/wasi-sysroot-${WASI_SYSROOT_VERSION}.tar.gz"
+          echo "${WASI_SYSROOT_SHA256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "CFLAGS_wasm32_wasip1=--sysroot=$RUNNER_TEMP/wasi-sysroot-${WASI_SYSROOT_VERSION}" >> "$GITHUB_ENV"
+      - name: Build fission-wasm (quick-release)
+        run: cargo build --locked --profile quick-release -p fission-wasm --target wasm32-wasip1
+      - name: Node smoke (no filesystem)
+        run: |
+          set -euo pipefail
+          node --version
+          node crates/fission-wasm/tests/node/smoke.mjs \
+            target/wasm32-wasip1/quick-release/fission_wasm.wasm \
+            crates/fission-dir/testdata/ground_truth_fixture.elf \
+            crates/fission-loader/testdata/go_hello_linux_amd64.elf
+      - name: sccache stats
+        if: always() && steps.sccache.outputs.enabled == 'true'
+        run: sccache --show-stats || true
+
   # macOS test smoke: main push + dispatch, rust/utils lane only.
   # Release CLI builds are owned by CI Heavy; these jobs keep platform test
   # coverage without compiling the same CLI a second time in Fast Gate.
@@ -366,8 +427,8 @@ jobs:
 
   # One Linux `fission_cli` per run for every job that only runs it: the
   # fixture smokes and the verify gate used to compile the same release CLI
-  # in each job (5.5 min median each, fat LTO). quick-release is release
-  # without fat LTO: the same optimized code, built in a fraction of the time.
+  # in each job (5.5 min median each, thin LTO). quick-release is release
+  # without LTO: the same optimized code, built in a fraction of the time.
   # It is not a shipping build; release artifacts and benchmark measurements
   # still use [profile.release]. Overflow checks and debug assertions stay on,
   # as in the fixture job before (a plain release build hid real overflows).
@@ -463,6 +524,35 @@ jobs:
     with:
       suite: verify
       cli_artifact: fission-cli-linux-x64
+
+  # ADR 0022: the CLI copied alone into an empty directory, with a fresh HOME
+  # and no utils/, must resolve every required resource and decompile the
+  # fixtures exactly as from the checkout; the negative control removes one
+  # embedded file and requires the gate to catch it.
+  single-binary:
+    name: Single-binary gate
+    needs: [changes, release-cli]
+    if: >-
+      !cancelled()
+      && needs.changes.outputs.run_single_binary == 'true'
+      && needs.release-cli.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: fission-cli-linux-x64
+          path: ${{ runner.temp }}/cli
+      - name: The CLI runs on its own
+        run: |
+          set -euo pipefail
+          chmod +x "${RUNNER_TEMP}/cli/fission_cli"
+          bash scripts/release/smoke_single_binary.sh "${RUNNER_TEMP}/cli/fission_cli"
+      - name: Negative control (one embedded resource removed)
+        run: bash scripts/release/smoke_single_binary.sh "${RUNNER_TEMP}/cli/fission_cli" --negative-control
 
   package-check:
     name: Package candidate rehearsal
@@ -614,6 +704,7 @@ jobs:
         test-linux,
         test-linux-debugger,
         cli-smoke-linux,
+        wasm,
         test-macos,
         platform-debugger,
         solver-diff,
@@ -623,6 +714,7 @@ jobs:
         loader-fixtures-macos,
         decomp-corpus,
         verify-gate,
+        single-binary,
         package-check,
         sweep-smoke,
         sccache-fallback,
@@ -678,6 +770,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_tests }}" "Linux tests" "${{ needs.test-linux.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_debugger_tests }}" "Linux debugger tests" "${{ needs.test-linux-debugger.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_cli_smoke }}" "CLI smoke" "${{ needs.cli-smoke-linux.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_wasm }}" "WebAssembly module" "${{ needs.wasm.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_macos_test }}" "macOS tests" "${{ needs.test-macos.result }}" || FAILED=1
 
           require_if "${{ needs.changes.outputs.run_platform_debugger }}" "platform-debugger" "${{ needs.platform-debugger.result }}" || FAILED=1
@@ -688,6 +781,7 @@ jobs:
           require_if "${{ needs.changes.outputs.run_decomp_corpus }}" "decomp-corpus" "${{ needs.decomp-corpus.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_release_cli }}" "Release CLI (shared)" "${{ needs.release-cli.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_verify_gate }}" "verify-gate" "${{ needs.verify-gate.result }}" || FAILED=1
+          require_if "${{ needs.changes.outputs.run_single_binary }}" "Single-binary gate" "${{ needs.single-binary.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_package_check }}" "Package rehearsal" "${{ needs.package-check.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_sweep_smoke }}" "FreshBench sweep smoke" "${{ needs.sweep-smoke.result }}" || FAILED=1
           require_if "${{ needs.changes.outputs.run_sccache_fallback }}" "sccache outage fallback" "${{ needs.sccache-fallback.result }}" || FAILED=1

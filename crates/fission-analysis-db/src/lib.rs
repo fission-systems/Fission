@@ -2308,6 +2308,12 @@ fn build_symbols(binary: &LoadedBinary, functions: &[FunctionRecord]) -> Vec<Sym
             // Exported by name, implemented elsewhere: an export of this
             // image whose address is its forwarder string, not code.
             LoaderSymbolKind::ExportForwarder => (SymbolKind::Export, None),
+            // Not projected yet. Every symbol row becomes a name fact for its
+            // address, and the decompiler picks among equal-priority facts by
+            // order, so a second name for a function would change which one
+            // its output prints. The loader keeps aliases for consumers that
+            // resolve calls by name (`fission_decompiler::fid::build`).
+            LoaderSymbolKind::FunctionAlias { .. } => continue,
         };
         rows.insert(
             (symbol.address, kind, symbol.name.clone()),

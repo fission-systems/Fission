@@ -1005,13 +1005,18 @@ fn reconstruct_sese_final_body_impl(
         }
         node_body.extend(host.lower_block_stmts(idx)?);
         match host.lower_block_terminator(idx)? {
-            LoweredTerminator::Return(expr) => node_body.push(PreHirStmt::Return(expr)),
+            LoweredTerminator::Return(expr, origin) => {
+                node_body.push(PreHirStmt::Return(expr, origin))
+            }
             LoweredTerminator::Goto(target) => {
                 if let Some(target_idx) = host.find_block_index_by_address(target) {
                     if let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(idx, target_idx)?
                     {
-                        node_body.push(PreHirStmt::Return(Some(expr)));
+                        node_body.push(PreHirStmt::Return(
+                            Some(expr),
+                            host.block_terminator_origin(target_idx),
+                        ));
                         explicit_edge_surface = true;
                     } else if host.next_block_address(idx) != Some(target) {
                         node_body.push(PreHirStmt::Goto(block_label(target)));
@@ -1027,7 +1032,10 @@ fn reconstruct_sese_final_body_impl(
                     && let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(idx, target_idx)?
                 {
-                    node_body.push(PreHirStmt::Return(Some(expr)));
+                    node_body.push(PreHirStmt::Return(
+                        Some(expr),
+                        host.block_terminator_origin(target_idx),
+                    ));
                     explicit_edge_surface = true;
                 } else if host.next_block_address(idx) != Some(target) {
                     node_body.push(PreHirStmt::Goto(block_label(target)));
@@ -1038,6 +1046,8 @@ fn reconstruct_sese_final_body_impl(
                 cond,
                 true_target,
                 false_target,
+                origin,
+                ..
             } => {
                 let next_addr = host.next_block_address(idx);
                 let true_idx = host.find_block_index_by_address(true_target);
@@ -1056,7 +1066,10 @@ fn reconstruct_sese_final_body_impl(
                     if let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(idx, true_idx)?
                     {
-                        then_body = vec![PreHirStmt::Return(Some(expr))];
+                        then_body = vec![PreHirStmt::Return(
+                            Some(expr),
+                            host.block_terminator_origin(true_idx),
+                        )];
                     }
                 }
                 let else_body = match false_target {
@@ -1070,7 +1083,10 @@ fn reconstruct_sese_final_body_impl(
                             if let Some(expr) =
                                 host.lower_return_join_expr_for_predecessor(idx, false_idx)?
                             {
-                                else_body = vec![PreHirStmt::Return(Some(expr))];
+                                else_body = vec![PreHirStmt::Return(
+                                    Some(expr),
+                                    host.block_terminator_origin(false_idx),
+                                )];
                             }
                         }
                         else_body
@@ -1078,6 +1094,7 @@ fn reconstruct_sese_final_body_impl(
                     _ => Vec::new(),
                 };
                 node_body.push(PreHirStmt::If {
+                    origin,
                     cond,
                     then_body: std::rc::Rc::new(then_body),
                     else_body: std::rc::Rc::new(else_body),
@@ -1098,6 +1115,8 @@ fn reconstruct_sese_final_body_impl(
                 default_target,
                 min_val,
                 proof,
+                origin,
+                ..
             } => {
                 let cases: Vec<PreHirSwitchCase> = if let Some(proof) = proof.as_ref() {
                     if EmitReadyDecision::from_dispatcher_proof(Some(proof)).emit_ready {
@@ -1143,6 +1162,7 @@ fn reconstruct_sese_final_body_impl(
                     ordinal_goto_cases(&targets, default_target, min_val)
                 };
                 node_body.push(PreHirStmt::Switch {
+                    origin,
                     expr,
                     cases,
                     default: std::rc::Rc::new(
@@ -1213,9 +1233,11 @@ mod tests {
         use fission_midend_core::ir::NirType;
 
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: fission_midend_prehir::PreHirExpr::Const(1, NirType::Bool),
             then_body: std::rc::Rc::new(vec![PreHirStmt::Goto("then".into())]),
             else_body: std::rc::Rc::new(vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: fission_midend_prehir::PreHirExpr::Const(1, NirType::Bool),
                 body: std::rc::Rc::new(vec![PreHirStmt::Goto("loop".into())]),
             }]),

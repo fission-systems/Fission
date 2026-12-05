@@ -7,8 +7,13 @@ use serde::{Deserialize, Serialize};
 /// first use and kept. It is not part of that data: serde and rkyv skip it,
 /// and equality ignores it, so a value that has computed it and one that has
 /// not compare equal.
-#[derive(Default)]
 pub struct DerivedOnce<T>(std::sync::OnceLock<T>);
+
+impl<T> Default for DerivedOnce<T> {
+    fn default() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+}
 
 impl<T: Copy> DerivedOnce<T> {
     pub fn get(&self) -> Option<T> {
@@ -17,6 +22,13 @@ impl<T: Copy> DerivedOnce<T> {
 
     pub fn set(&self, value: T) {
         let _ = self.0.set(value);
+    }
+}
+
+impl<T> DerivedOnce<T> {
+    /// The value, computed by `init` on first use.
+    pub fn get_or_init(&self, init: impl FnOnce() -> T) -> &T {
+        self.0.get_or_init(init)
     }
 }
 
@@ -40,28 +52,28 @@ impl<T> std::fmt::Debug for DerivedOnce<T> {
     }
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompiledSubtableDefinition {
     pub name: String,
     #[serde(default)]
     pub sla_subtable_id: u32,
     #[serde(default)]
     pub constructors_by_sla_id: BTreeMap<u32, usize>,
-    /// Immutable executable metadata shared by selected runtime states.
-    pub constructors: Vec<std::sync::Arc<CompiledExecutableConstructor>>,
+    /// Immutable executable metadata shared by selected runtime states;
+    /// built in memory, or decoded on first use from a runtime artifact.
+    pub constructors: super::constructors::ExecutableConstructors,
     pub decision_tree: CompiledDecisionTree,
     /// Whether decoding this subtable consumes sequential instruction bytes
     /// (`token::subtable_consumes_sequential_bytes` from depth 0).
     #[serde(skip)]
-    #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_bytes: DerivedOnce<bool>,
+    /// The name this table is looked up by, as decoded states and the parser
+    /// path record it: one allocation per table rather than one per decode.
+    #[serde(skip)]
+    pub shared_name: DerivedOnce<std::sync::Arc<str>>,
 }
 
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompiledFrontend {
     pub arch: String,
     pub default_context: crate::packed_context::ContextWords,
@@ -94,6 +106,10 @@ pub struct CompiledFrontend {
     /// Ghidra unique allocation mask (`ATTR_UNIQMASK`); used with instruction PC for temp bases.
     #[serde(default = "default_sla_uniqmask")]
     pub sla_uniqmask: u64,
+    /// Instruction alignment in bytes (`define alignment=N;` in the spec,
+    /// `align` on the `.sla` root). A resyncing sweep never steps by less.
+    #[serde(default = "default_sla_alignment")]
+    pub sla_alignment: u64,
     /// User-defined p-code operations (`<userop_head>` index -> name).
     /// `Arc`, not a bare map: this is the whole SLA spec's userop table
     /// (unchanged for the lifetime of a compiled frontend), cloned into
@@ -110,6 +126,10 @@ fn default_sla_uniqmask() -> u64 {
     0
 }
 
+fn default_sla_alignment() -> u64 {
+    1
+}
+
 impl CompiledFrontend {
     /// Ghidra `ConstTpl.J_CURSPACE` / `ParserWalker.getCurSpace()`: the default
     /// non-const address space for pcode emission (typically `ram`).
@@ -117,12 +137,12 @@ impl CompiledFrontend {
     /// Algorithm: prefer the SLA space named `ram`; otherwise the first space
     /// that is not `const`, `unique`, or `register`. No numeric index guess.
     pub fn sla_default_cur_space_index(&self) -> anyhow::Result<u64> {
-        if let Some((idx, _)) = self.sla_spaces.iter().find(|(_, s)| s.name == "ram") {
+        if let Some((idx, _)) = self.sla_spaces.iter().find(|(_, s)| &*s.name == "ram") {
             return Ok(*idx);
         }
         self.sla_spaces
             .iter()
-            .find(|(_, s)| s.name != "const" && s.name != "unique" && s.name != "register")
+            .find(|(_, s)| &*s.name != "const" && &*s.name != "unique" && &*s.name != "register")
             .map(|(idx, _)| *idx)
             .ok_or_else(|| {
                 anyhow::anyhow!(
@@ -153,7 +173,8 @@ impl CompiledFrontend {
         self.sla_spaces
             .values()
             .find(|s| {
-                s.name == "ram" || (s.name != "const" && s.name != "unique" && s.name != "register")
+                &*s.name == "ram"
+                    || (&*s.name != "const" && &*s.name != "unique" && &*s.name != "register")
             })
             .map(|s| s.addr_size)
             .filter(|&sz| sz > 0)
@@ -363,6 +384,16 @@ pub struct CompiledExecutableConstructor {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub consumes_sequential_operand_bytes: DerivedOnce<bool>,
+    /// Which operand handles `constructor_template` references
+    /// (`runtime_index::constructor_template_handle_reference_bitmap`), or
+    /// `None` if computing that failed.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub handle_references: DerivedOnce<Option<std::sync::Arc<[bool]>>>,
+    /// The operand spec of the handle this constructor exports when walked.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub export_handle_spec: DerivedOnce<std::sync::Arc<CompiledOperandSpec>>,
 }
 
 #[derive(
@@ -472,6 +503,11 @@ pub struct CompiledDecisionNode {
     pub branches: Vec<CompiledDecisionEdge>,
     pub leaf_constructor_indexes: Vec<usize>,
     pub leaf_entries: Vec<CompiledDecisionLeafEntry>,
+    /// The constructor indexes a selection at this terminal records in its
+    /// match trace, shared by every selection made here.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub shared_leaf_constructor_indexes: DerivedOnce<std::sync::Arc<[usize]>>,
 }
 
 #[derive(
@@ -1074,7 +1110,7 @@ pub enum CompiledConstTpl {
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Archive, RkyvSerialize, RkyvDeserialize,
 )]
 pub struct CompiledSpaceRef {
-    pub name: String,
+    pub name: std::sync::Arc<str>,
     pub index: u64,
     /// Addressable unit size in bytes (ATTRIB_WORDSIZE in Ghidra).
     /// 1 for byte-addressed spaces (RAM, register). Defaults to 1.
@@ -1123,6 +1159,7 @@ mod tests {
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: default_sla_uniqmask(),
+            sla_alignment: default_sla_alignment(),
             userops: std::sync::Arc::new(BTreeMap::new()),
         }
     }
@@ -1157,7 +1194,7 @@ mod tests {
         spaces.insert(
             1,
             CompiledSpaceRef {
-                name: "ram".to_string(),
+                name: "ram".into(),
                 index: 1,
                 word_size: 1,
                 addr_size: 0,
@@ -1174,7 +1211,7 @@ mod tests {
         spaces.insert(
             1,
             CompiledSpaceRef {
-                name: "ram".to_string(),
+                name: "ram".into(),
                 index: 1,
                 word_size: 1,
                 addr_size: 4,
@@ -1522,6 +1559,7 @@ mod constructor_ownership_tests {
                 constructors_by_sla_id: table.constructors_by_sla_id.clone(),
                 constructors: table
                     .constructors
+                    .expect_built()
                     .iter()
                     .map(|value| (**value).clone())
                     .collect(),
@@ -1553,18 +1591,24 @@ mod constructor_ownership_tests {
     }
 
     #[test]
-    fn constructor_ownership_current_rkyv_roundtrip_preserves_metadata_and_sharing() {
+    fn constructor_table_push_keeps_shared_metadata() {
         let compiled = crate::compiler::compile_x86_64_frontend().unwrap();
         let mut table = compiled.subtables["instruction"].clone();
         // Shared references may occur naturally after cloning a compiled table.
-        table.constructors.push(table.constructors[0].clone());
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&table).unwrap();
-        let decoded =
-            rkyv::from_bytes::<CompiledSubtableDefinition, rkyv::rancor::Error>(&bytes).unwrap();
+        let first = table.constructors.get(0).unwrap().unwrap().clone();
+        table.constructors.push(first);
+        let decoded = bincode::deserialize::<CompiledSubtableDefinition>(
+            &bincode::serialize(&table).unwrap(),
+        )
+        .unwrap();
         assert_eq!(decoded, table);
         assert!(std::sync::Arc::ptr_eq(
-            &decoded.constructors[0],
-            decoded.constructors.last().unwrap()
+            table.constructors.get(0).unwrap().unwrap(),
+            table
+                .constructors
+                .get(table.constructors.len() - 1)
+                .unwrap()
+                .unwrap()
         ));
     }
 }

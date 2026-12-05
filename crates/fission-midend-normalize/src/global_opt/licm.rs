@@ -244,7 +244,7 @@ fn extract_invariants_from_loop(
         // proof for the target, moving an assignment before either loop would
         // be an observable speculative write.  `DoWhile` is the one loop
         // shape whose body is guaranteed to run at least once.
-        PreHirStmt::DoWhile { body, cond } => (body, cond),
+        PreHirStmt::DoWhile { body, cond, .. } => (body, cond),
         _ => return vec![],
     };
 
@@ -313,7 +313,7 @@ fn collect_expr_effects(expr: &PreHirExpr, out: &mut LoopEffects) {
 
 fn collect_stmt_effects(stmt: &PreHirStmt, out: &mut LoopEffects) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(name) => {
                     *out.var_defs.entry(name.clone()).or_default() += 1;
@@ -337,7 +337,7 @@ fn collect_stmt_effects(stmt: &PreHirStmt, out: &mut LoopEffects) {
             }
             collect_expr_effects(rhs, out);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_expr_effects(expr, out);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -349,12 +349,13 @@ fn collect_stmt_effects(stmt: &PreHirStmt, out: &mut LoopEffects) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_expr_effects(cond, out);
             collect_all_effects(then_body, out);
             collect_all_effects(else_body, out);
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             collect_expr_effects(cond, out);
             collect_all_effects(body, out);
         }
@@ -363,6 +364,7 @@ fn collect_stmt_effects(stmt: &PreHirStmt, out: &mut LoopEffects) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 collect_stmt_effects(s, out);
@@ -379,6 +381,7 @@ fn collect_stmt_effects(stmt: &PreHirStmt, out: &mut LoopEffects) {
             expr,
             cases,
             default,
+            ..
         } => {
             collect_expr_effects(expr, out);
             for case in cases {
@@ -391,7 +394,7 @@ fn collect_stmt_effects(stmt: &PreHirStmt, out: &mut LoopEffects) {
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
         | PreHirStmt::Continue
-        | PreHirStmt::Return(None) => {}
+        | PreHirStmt::Return(None, _) => {}
     }
 }
 
@@ -406,6 +409,7 @@ fn is_invariant_stmt(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(target),
         rhs,
+        ..
     } = stmt
     else {
         return false; // Only Var-lhs assigns are hoistable.
@@ -483,7 +487,7 @@ pub(crate) fn collect_address_taken_in_stmts(stmts: &[PreHirStmt], out: &mut Has
 
 fn collect_address_taken_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(_) => {}
                 PreHirLValue::Deref { ptr, .. } => collect_address_taken_in_expr(ptr, out),
@@ -495,7 +499,7 @@ fn collect_address_taken_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             }
             collect_address_taken_in_expr(rhs, out);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_address_taken_in_expr(expr, out);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -506,12 +510,13 @@ fn collect_address_taken_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_address_taken_in_expr(cond, out);
             collect_address_taken_in_stmts(then_body, out);
             collect_address_taken_in_stmts(else_body, out);
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             collect_address_taken_in_expr(cond, out);
             collect_address_taken_in_stmts(body, out);
         }
@@ -520,6 +525,7 @@ fn collect_address_taken_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 collect_address_taken_in_stmt(s, out);
@@ -536,6 +542,7 @@ fn collect_address_taken_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
             expr,
             cases,
             default,
+            ..
         } => {
             collect_address_taken_in_expr(expr, out);
             for case in cases {
@@ -545,7 +552,7 @@ fn collect_address_taken_in_stmt(stmt: &PreHirStmt, out: &mut HashSet<String>) {
         }
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -605,6 +612,7 @@ mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_owned()),
             rhs,
         }
@@ -612,6 +620,7 @@ mod tests {
 
     fn do_while(body: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::DoWhile {
+            origin: Default::default(),
             body: Rc::new(body),
             cond: PreHirExpr::Var("loop_cond".to_owned()),
         }
@@ -632,8 +641,7 @@ mod tests {
             &func.body[..],
             [PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
-                rhs: PreHirExpr::Const(7, _),
-            }, PreHirStmt::DoWhile { body, .. }] if name == "invariant" && body.is_empty()
+                rhs: PreHirExpr::Const(7, _), .. }, PreHirStmt::DoWhile { body, .. }] if name == "invariant" && body.is_empty()
         ));
     }
 
@@ -655,6 +663,7 @@ mod tests {
     fn does_not_speculate_into_a_maybe_zero_iteration_loop() {
         let mut func = PreHirFunction {
             body: vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loop_cond".to_owned()),
                 body: Rc::new(vec![assign("value", PreHirExpr::Const(1, u32_ty()))]),
             }],
@@ -670,7 +679,10 @@ mod tests {
         let mut func = PreHirFunction {
             body: vec![
                 do_while(vec![assign("value", PreHirExpr::Const(1, u32_ty()))]),
-                PreHirStmt::Return(Some(PreHirExpr::Var("value".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("value".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -681,6 +693,7 @@ mod tests {
 
     fn guarded(body: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("guard".to_owned()),
             then_body: Rc::new(body),
             else_body: Rc::new(vec![]),
@@ -725,7 +738,10 @@ mod tests {
                     PreHirExpr::Const(1, u32_ty()),
                 )])]),
                 assign("after", PreHirExpr::Const(0, u32_ty())),
-                PreHirStmt::Return(Some(PreHirExpr::Var("value".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("value".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -745,6 +761,7 @@ mod tests {
         let mut func = PreHirFunction {
             body: vec![do_while(vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("guard".to_owned()),
                     then_body: Rc::new(vec![]),
                     else_body: Rc::new(vec![]),
@@ -782,6 +799,7 @@ mod tests {
                     },
                 ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::Var("s".to_owned())),
                         field_name: "f".to_owned(),
@@ -808,6 +826,7 @@ mod tests {
                     },
                 ),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Index {
                         base: Box::new(PreHirExpr::Var("arr".to_owned())),
                         index: Box::new(PreHirExpr::Const(0, u32_ty())),
@@ -825,12 +844,15 @@ mod tests {
         let mut call_mut = PreHirFunction {
             body: vec![do_while(vec![
                 assign("y", field_expr("s", "f")),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "helper".to_owned(),
-                    args: vec![],
-                    ty: u32_ty(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "helper".to_owned(),
+                        args: vec![],
+                        ty: u32_ty(),
+                    },
+                    Default::default(),
+                ),
             ])],
             ..Default::default()
         };
@@ -880,6 +902,7 @@ mod tests {
                         },
                     ),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Deref {
                             ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                             ty: u32_ty(),
@@ -903,6 +926,7 @@ mod tests {
                 do_while(vec![
                     assign("y", PreHirExpr::Const(1, u32_ty())),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Deref {
                             ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                             ty: u32_ty(),
@@ -924,6 +948,7 @@ mod tests {
             body: vec![
                 assign("p", PreHirExpr::AddressOfLocal("a".to_owned())),
                 PreHirStmt::DoWhile {
+                    origin: Default::default(),
                     body: Rc::new(vec![assign("x", PreHirExpr::Var("a".to_owned()))]),
                     cond: PreHirExpr::Call {
                         origin: None,
@@ -943,6 +968,7 @@ mod tests {
         // `s` is not address-taken, so only the lvalue-base def (not the
         // memory-write gate) says the store changes what `t = s` reads.
         let field_store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::FieldAccess {
                 base: Box::new(PreHirExpr::Var("s".to_owned())),
                 field_name: "f".to_owned(),
@@ -952,6 +978,7 @@ mod tests {
             rhs: PreHirExpr::Const(1, u32_ty()),
         };
         let index_store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Index {
                 base: Box::new(PreHirExpr::Var("s".to_owned())),
                 index: Box::new(PreHirExpr::Const(0, u32_ty())),

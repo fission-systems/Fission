@@ -1,0 +1,78 @@
+//! The crate's integration tests, one module per former test binary.
+//!
+//! Every `tests/*.rs` file used to be its own test binary, each linked
+//! against the whole dependency graph. Linking them one by one was most of a
+//! test build's time and disk (docs/BUILD_PERFORMANCE.md). A test's name is
+//! now `<file>::<test>` in the binary `integration`; nextest still runs each
+//! test in a process of its own.
+//!
+//! Kept as binaries of their own: `debug_session_cli`.
+//! Each is run by name (`--test`), installs a global allocator, or changes
+//! the process environment in a way other tests must not share.
+//!
+//! A new file here must be declared below; `every_file_is_a_module` fails
+//! when one is not, so a test cannot be silently left out.
+
+mod aarch64_csel_cli;
+mod analysis_db_cli;
+mod archive_member_cli;
+mod call_and_reverse_step_cli;
+mod call_argument_fixtures_cli;
+mod callee_arity_cli;
+mod contract_v1_cli;
+mod debug_capabilities_cli;
+mod debug_oneshot_cli;
+mod decomp_layout_cli;
+mod decomp_timeout_cli;
+mod dense_switch_cli;
+mod disasm_window_cli;
+mod docs_command_drift_cli;
+mod elf_local_labels_cli;
+mod evidence_cli;
+mod firmware_record_formats_cli;
+mod host_file_and_output_safety;
+mod ignored_flags_cli;
+mod json_contract_cli;
+mod landing_pad_registers_cli;
+mod lookup_cli;
+mod mcp_cli;
+mod pcode_topology_cli;
+mod plugin_api_contract_cli;
+mod quotient_cli;
+mod raw_image_languages_cli;
+mod repeat_prefix_loop_cli;
+mod resource_manifest_cli;
+mod sandbox_dynamic_cli;
+mod sandbox_output_cli;
+mod schema_capabilities_cli;
+mod signature_path_cli;
+mod skill_cli;
+mod string_navigation_cli;
+mod switch_selector_cli;
+mod upx_unpack_cli;
+mod verify_assurance_cli;
+mod verify_embed_parity_cli;
+mod work_budget_cli;
+
+#[test]
+fn every_file_is_a_module() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let declared = include_str!("main.rs");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("read tests/integration") {
+        let path = entry.expect("directory entry").path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.extension().is_some_and(|e| e == "rs")
+            && stem != "main"
+            && !declared.contains(&format!("\nmod {stem};\n"))
+        {
+            missing.push(stem.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "tests/integration files not declared in main.rs: {missing:?}"
+    );
+}

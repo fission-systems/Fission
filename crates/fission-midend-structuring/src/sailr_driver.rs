@@ -274,7 +274,7 @@ fn explain_unlowerable(
                     crate::linear_types::LoweredTerminator::Unsupported { .. } => "Unsupported",
                     crate::linear_types::LoweredTerminator::Goto(_) => "Goto",
                     crate::linear_types::LoweredTerminator::Cond { .. } => "Cond",
-                    crate::linear_types::LoweredTerminator::Return(_) => "Return",
+                    crate::linear_types::LoweredTerminator::Return(_, _) => "Return",
                     crate::linear_types::LoweredTerminator::Fallthrough(_) => "Fallthrough",
                     #[allow(unreachable_patterns)]
                     _ => "other",
@@ -349,14 +349,14 @@ pub(crate) fn is_plain_return(body: &[PreHirStmt]) -> bool {
     if body.len() > MAX_RETURN_STMTS {
         return false;
     }
-    let PreHirStmt::Return(value) = last else {
+    let PreHirStmt::Return(value, _) = last else {
         return false;
     };
     if value.as_ref().is_some_and(expr_has_side_effecting_call) {
         return false;
     }
     rest.iter().all(|stmt| match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             matches!(lhs, PreHirLValue::Var(_)) && !expr_has_side_effecting_call(rhs)
         }
         _ => false,
@@ -775,36 +775,49 @@ mod tests {
     fn a_short_effect_free_return_is_plain() {
         let body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("r".to_string()),
                 rhs: var("x"),
             },
-            PreHirStmt::Return(Some(var("r"))),
+            PreHirStmt::Return(Some(var("r")), Default::default()),
         ];
         assert!(is_plain_return(&body));
-        assert!(is_plain_return(&[PreHirStmt::Return(None)]));
+        assert!(is_plain_return(&[PreHirStmt::Return(
+            None,
+            Default::default()
+        )]));
     }
 
     #[test]
     fn a_return_with_more_work_or_no_return_is_not_plain() {
         assert!(!is_plain_return(&[]));
-        assert!(!is_plain_return(&[PreHirStmt::Expr(var("x"))]));
+        assert!(!is_plain_return(&[PreHirStmt::Expr(
+            var("x"),
+            Default::default()
+        )]));
         let long = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("a".to_string()),
                 rhs: var("x"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("b".to_string()),
                 rhs: var("y"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("c".to_string()),
                 rhs: var("z"),
             },
-            PreHirStmt::Return(Some(var("c"))),
+            PreHirStmt::Return(Some(var("c")), Default::default()),
         ];
         assert!(!is_plain_return(&long), "longer than MAX_RETURN_STMTS");
-        let store = vec![PreHirStmt::Expr(var("side")), PreHirStmt::Return(None)];
+        let store = vec![
+            PreHirStmt::Expr(var("side"), Default::default()),
+            PreHirStmt::Return(None, Default::default()),
+        ];
         assert!(
             !is_plain_return(&store),
             "an expression statement is not an assignment"
@@ -816,7 +829,7 @@ mod tests {
     #[test]
     fn splitting_an_exit_gives_each_predecessor_its_own_copy() {
         let mut g = CollapseGraph::from_cfg(&[vec![1, 2], vec![3], vec![3], vec![]]);
-        let body = vec![PreHirStmt::Return(None)];
+        let body = vec![PreHirStmt::Return(None, Default::default())];
         let copy = g.split_exit_for(3, 2, body.clone()).expect("split");
         assert_eq!(g.successors(2), &[copy]);
         assert_eq!(g.predecessors(3), &[1]);

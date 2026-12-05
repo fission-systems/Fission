@@ -142,6 +142,7 @@ pub fn lower_structured_switch_terminator(
     };
     Ok(Some((
         PreHirStmt::Switch {
+            origin: Default::default(),
             expr: expr.clone(),
             cases,
             default,
@@ -211,13 +212,16 @@ pub fn build_linear_multiblock_body(
         }
         body.extend(host.lower_block_stmts(idx)?);
         match host.lower_block_terminator(idx)? {
-            LoweredTerminator::Return(expr) => body.push(PreHirStmt::Return(expr)),
+            LoweredTerminator::Return(expr, origin) => body.push(PreHirStmt::Return(expr, origin)),
             LoweredTerminator::Goto(target) => {
                 if let Some(target_idx) = host.find_block_index_by_address(target)
                     && let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(idx, target_idx)?
                 {
-                    body.push(PreHirStmt::Return(Some(expr)));
+                    body.push(PreHirStmt::Return(
+                        Some(expr),
+                        host.block_terminator_origin(target_idx),
+                    ));
                 } else if host.next_block_address(idx) != Some(target) {
                     body.push(PreHirStmt::Goto(block_label(target)));
                 }
@@ -227,7 +231,10 @@ pub fn build_linear_multiblock_body(
                     && let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(idx, target_idx)?
                 {
-                    body.push(PreHirStmt::Return(Some(expr)));
+                    body.push(PreHirStmt::Return(
+                        Some(expr),
+                        host.block_terminator_origin(target_idx),
+                    ));
                 } else if host.next_block_address(idx) != Some(target) {
                     body.push(PreHirStmt::Goto(block_label(target)));
                 }
@@ -236,13 +243,18 @@ pub fn build_linear_multiblock_body(
                 cond,
                 true_target,
                 false_target,
+                origin,
+                ..
             } => {
                 let then_body = if let Some(true_idx) =
                     host.find_block_index_by_address(true_target)
                     && let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(idx, true_idx)?
                 {
-                    vec![PreHirStmt::Return(Some(expr))]
+                    vec![PreHirStmt::Return(
+                        Some(expr),
+                        host.block_terminator_origin(true_idx),
+                    )]
                 } else {
                     vec![PreHirStmt::Goto(block_label(true_target))]
                 };
@@ -251,7 +263,10 @@ pub fn build_linear_multiblock_body(
                         && let Some(expr) =
                             host.lower_return_join_expr_for_predecessor(idx, false_idx)?
                     {
-                        vec![PreHirStmt::Return(Some(expr))]
+                        vec![PreHirStmt::Return(
+                            Some(expr),
+                            host.block_terminator_origin(false_idx),
+                        )]
                     } else {
                         vec![PreHirStmt::Goto(block_label(false_target))]
                     }
@@ -259,6 +274,7 @@ pub fn build_linear_multiblock_body(
                     Vec::new()
                 };
                 body.push(PreHirStmt::If {
+                    origin,
                     cond,
                     then_body: std::rc::Rc::new(then_body),
                     else_body: std::rc::Rc::new(else_body),
@@ -278,6 +294,8 @@ pub fn build_linear_multiblock_body(
                 default_target,
                 min_val,
                 proof,
+                origin,
+                ..
             } => {
                 if let Some((switch_stmt, skip_to)) = lower_structured_switch_terminator(
                     host,
@@ -310,6 +328,7 @@ pub fn build_linear_multiblock_body(
                     ordinal_goto_cases(&targets, default_target, min_val)
                 };
                 body.push(PreHirStmt::Switch {
+                    origin,
                     expr,
                     cases,
                     default: std::rc::Rc::new(

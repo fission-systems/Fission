@@ -34,6 +34,7 @@ fn main() -> io::Result<()> {
             error: Some(format!(
                 "Fission NIR worker request exceeded {MAX_WORKER_REQUEST_BYTES} byte limit"
             )),
+            runtime_artifact_failure: None,
         }
     } else {
         match serde_json::from_slice::<NirWorkerRequest>(&input) {
@@ -46,6 +47,7 @@ fn main() -> io::Result<()> {
                 build_stats: None,
                 hint_stats: None,
                 error: Some(format!("Fission NIR worker request parse failed: {err}")),
+                runtime_artifact_failure: None,
             },
         }
     };

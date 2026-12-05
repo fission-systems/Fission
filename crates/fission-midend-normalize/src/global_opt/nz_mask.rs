@@ -25,49 +25,69 @@ fn type_bits(ty: &NirType) -> u32 {
     }
 }
 
-fn get_expr_type(expr: &PreHirExpr, type_map: &HashMap<String, NirType>) -> NirType {
-    match expr {
-        PreHirExpr::Var(name) => type_map.get(name).cloned().unwrap_or(NirType::Unknown),
-        _ => expr_type(expr),
+trait TypeLookup {
+    fn get_type(&self, name: &str) -> Option<&NirType>;
+}
+
+impl TypeLookup for HashMap<String, NirType> {
+    fn get_type(&self, name: &str) -> Option<&NirType> {
+        self.get(name)
     }
 }
 
-pub fn eval_expr_nz_mask(
+impl TypeLookup for HashMap<&str, &NirType> {
+    fn get_type(&self, name: &str) -> Option<&NirType> {
+        self.get(name).copied()
+    }
+}
+
+fn eval_expr_nz_mask_inner<T: TypeLookup>(
     expr: &PreHirExpr,
     var_masks: &HashMap<String, u64>,
-    type_map: &HashMap<String, NirType>,
+    type_map: &T,
 ) -> u64 {
     match expr {
         PreHirExpr::Const(val, _) => *val as u64,
         PreHirExpr::Var(name) => *var_masks.get(name).unwrap_or(&u64::MAX),
         PreHirExpr::Cast { ty, expr } => {
-            let inner_mask = eval_expr_nz_mask(expr, var_masks, type_map);
+            let inner_mask = eval_expr_nz_mask_inner(expr, var_masks, type_map);
             let outer_mask = type_mask(ty);
-            let inner_ty = get_expr_type(expr, type_map);
-            if let NirType::Int {
-                bits: inner_bits,
-                signed: true,
-            } = inner_ty
-            {
-                if let NirType::Int {
+            let signed_bits = match expr.as_ref() {
+                PreHirExpr::Var(name) => match type_map.get_type(name) {
+                    Some(NirType::Int { bits, signed: true }) => Some(*bits),
+                    _ => None,
+                },
+                other => match expr_type(other) {
+                    NirType::Int { bits, signed: true } => Some(bits),
+                    _ => None,
+                },
+            };
+            if let (
+                Some(inner_bits),
+                NirType::Int {
                     bits: outer_bits, ..
-                } = ty
-                {
-                    if *outer_bits > inner_bits {
-                        // Sign extension check
-                        // A width outside 1..=64 has no sign bit in a `u64` mask.
-                        let sign_bit = 1u64.checked_shl(inner_bits.wrapping_sub(1)).unwrap_or(0);
-                        if (inner_mask & sign_bit) != 0 {
-                            return inner_mask | (outer_mask & !type_mask(&inner_ty));
-                        }
+                },
+            ) = (signed_bits, ty)
+            {
+                if *outer_bits > inner_bits {
+                    // Sign extension check
+                    // A width outside 1..=64 has no sign bit in a `u64` mask.
+                    let sign_bit = 1u64.checked_shl(inner_bits.wrapping_sub(1)).unwrap_or(0);
+                    if (inner_mask & sign_bit) != 0 {
+                        let inner_type_mask = if inner_bits >= 64 {
+                            u64::MAX
+                        } else {
+                            (1u64 << inner_bits) - 1
+                        };
+                        return inner_mask | (outer_mask & !inner_type_mask);
                     }
                 }
             }
             inner_mask & outer_mask
         }
         PreHirExpr::Binary { op, lhs, rhs, ty } => {
-            let left_mask = eval_expr_nz_mask(lhs, var_masks, type_map);
-            let right_mask = eval_expr_nz_mask(rhs, var_masks, type_map);
+            let left_mask = eval_expr_nz_mask_inner(lhs, var_masks, type_map);
+            let right_mask = eval_expr_nz_mask_inner(rhs, var_masks, type_map);
             let out_mask = type_mask(ty);
             match op {
                 PreHirBinaryOp::And => left_mask & right_mask & out_mask,
@@ -147,11 +167,11 @@ pub fn eval_expr_nz_mask(
             ty,
             ..
         } => {
-            let t_mask = eval_expr_nz_mask(then_expr, var_masks, type_map);
-            let e_mask = eval_expr_nz_mask(else_expr, var_masks, type_map);
+            let t_mask = eval_expr_nz_mask_inner(then_expr, var_masks, type_map);
+            let e_mask = eval_expr_nz_mask_inner(else_expr, var_masks, type_map);
             (t_mask | e_mask) & type_mask(ty)
         }
-        PreHirExpr::Unary { op, expr, ty } => {
+        PreHirExpr::Unary { op, ty, .. } => {
             let out_mask = type_mask(ty);
             match op {
                 PreHirUnaryOp::Not => 1,
@@ -165,32 +185,49 @@ pub fn eval_expr_nz_mask(
     }
 }
 
+pub fn eval_expr_nz_mask(
+    expr: &PreHirExpr,
+    var_masks: &HashMap<String, u64>,
+    type_map: &HashMap<String, NirType>,
+) -> u64 {
+    eval_expr_nz_mask_inner(expr, var_masks, type_map)
+}
+
 fn collect_assignments_in_stmt(
     stmt: &PreHirStmt,
     var_masks: &mut HashMap<String, u64>,
-    type_map: &HashMap<String, NirType>,
+    type_map: &HashMap<&str, &NirType>,
 ) -> bool {
     let mut changed = false;
     match stmt {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => {
-            let new_mask = eval_expr_nz_mask(rhs, var_masks, type_map);
-            let old_mask = var_masks.get(name).copied().unwrap_or(0);
-            let merged = old_mask | new_mask;
-            if merged != old_mask {
-                var_masks.insert(name.clone(), merged);
+            let new_mask = eval_expr_nz_mask_inner(rhs, var_masks, type_map);
+            if let Some(slot) = var_masks.get_mut(name.as_str()) {
+                let merged = *slot | new_mask;
+                if merged != *slot {
+                    *slot = merged;
+                    changed = true;
+                }
+            } else if new_mask != 0 {
+                var_masks.insert(name.clone(), new_mask);
                 changed = true;
             }
         }
         PreHirStmt::Assign { lhs, .. } => {
             if let Some(base_name) = lvalue_root_var(lhs) {
-                let full_mask = type_map.get(base_name).map_or(u64::MAX, type_mask);
-                let old_mask = var_masks.get(base_name).copied().unwrap_or(0);
-                let merged = old_mask | full_mask;
-                if merged != old_mask {
-                    var_masks.insert(base_name.to_string(), merged);
+                let full_mask = type_map.get(base_name).map_or(u64::MAX, |ty| type_mask(ty));
+                if let Some(slot) = var_masks.get_mut(base_name) {
+                    let merged = *slot | full_mask;
+                    if merged != *slot {
+                        *slot = merged;
+                        changed = true;
+                    }
+                } else if full_mask != 0 {
+                    var_masks.insert(base_name.to_string(), full_mask);
                     changed = true;
                 }
             }
@@ -264,12 +301,60 @@ fn lvalue_root_var(lhs: &PreHirLValue) -> Option<&str> {
     }
 }
 
-pub fn compute_nz_masks(func: &PreHirFunction) -> HashMap<String, u64> {
-    let mut type_map = HashMap::default();
-    for binding in func.params.iter().chain(func.locals.iter()) {
-        type_map.insert(binding.name.clone(), binding.ty.clone());
+fn collect_address_taken_in_expr(expr: &PreHirExpr, out: &mut crate::HashSet<String>) {
+    match expr {
+        PreHirExpr::AddressOfLocal(name) => {
+            out.insert(name.clone());
+        }
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => collect_address_taken_in_expr(expr, out),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            collect_address_taken_in_expr(lhs, out);
+            collect_address_taken_in_expr(rhs, out);
+        }
+        PreHirExpr::Index { base, index, .. } => {
+            collect_address_taken_in_expr(base, out);
+            collect_address_taken_in_expr(index, out);
+        }
+        PreHirExpr::Call { args, .. } => {
+            for arg in args {
+                collect_address_taken_in_expr(arg, out);
+            }
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            collect_address_taken_in_expr(cond, out);
+            collect_address_taken_in_expr(then_expr, out);
+            collect_address_taken_in_expr(else_expr, out);
+        }
+        PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(_, _) => {}
     }
+}
 
+fn build_borrowed_type_map<'a>(
+    params: &'a [PreHirBinding],
+    locals: &'a [PreHirBinding],
+) -> HashMap<&'a str, &'a NirType> {
+    let mut type_map =
+        HashMap::with_capacity_and_hasher(params.len() + locals.len(), Default::default());
+    for binding in params.iter().chain(locals.iter()) {
+        type_map.insert(binding.name.as_str(), &binding.ty);
+    }
+    type_map
+}
+
+fn compute_nz_masks_with_types(
+    func: &PreHirFunction,
+    type_map: &HashMap<&str, &NirType>,
+) -> HashMap<String, u64> {
     // A local starts with no bits and gains those its assignments can
     // store. That is only its whole value set if no read can see what it
     // held on entry -- a global, a register live into the function, a slot
@@ -277,18 +362,15 @@ pub fn compute_nz_masks(func: &PreHirFunction) -> HashMap<String, u64> {
     // a parameter.
     let mut entry_values = crate::analysis::entry_values::names_reading_entry_values(&func.body);
     entry_values.extend(collect_address_taken_locals(&func.body));
-    let init_stmts: Vec<PreHirStmt> = func
-        .locals
-        .iter()
-        .filter_map(|local| local.initializer.clone().map(PreHirStmt::Expr))
-        .collect();
-    if !init_stmts.is_empty() {
-        entry_values.extend(collect_address_taken_locals(&init_stmts));
+    for local in &func.locals {
+        if let Some(init) = &local.initializer {
+            collect_address_taken_in_expr(init, &mut entry_values);
+        }
     }
     // A global also changes where no assignment here shows it: in a callee,
     // in another thread, before any read.
     entry_values.extend(crate::pipeline::global_storage_names());
-    let mut var_masks = HashMap::default();
+    let mut var_masks = HashMap::with_capacity_and_hasher(type_map.len(), Default::default());
     for param in &func.params {
         var_masks.insert(param.name.clone(), type_mask(&param.ty));
     }
@@ -306,17 +388,21 @@ pub fn compute_nz_masks(func: &PreHirFunction) -> HashMap<String, u64> {
         let mut changed = false;
         for local in &func.locals {
             if let Some(init) = &local.initializer {
-                let init_mask = eval_expr_nz_mask(init, &var_masks, &type_map);
-                let old_mask = var_masks.get(&local.name).copied().unwrap_or(0);
-                let merged = old_mask | init_mask;
-                if merged != old_mask {
-                    var_masks.insert(local.name.clone(), merged);
+                let init_mask = eval_expr_nz_mask_inner(init, &var_masks, type_map);
+                if let Some(slot) = var_masks.get_mut(local.name.as_str()) {
+                    let merged = *slot | init_mask;
+                    if merged != *slot {
+                        *slot = merged;
+                        changed = true;
+                    }
+                } else if init_mask != 0 {
+                    var_masks.insert(local.name.clone(), init_mask);
                     changed = true;
                 }
             }
         }
         for stmt in &func.body {
-            changed |= collect_assignments_in_stmt(stmt, &mut var_masks, &type_map);
+            changed |= collect_assignments_in_stmt(stmt, &mut var_masks, type_map);
         }
         if !changed {
             break;
@@ -324,19 +410,129 @@ pub fn compute_nz_masks(func: &PreHirFunction) -> HashMap<String, u64> {
         iterations += 1;
     }
 
-    for (name, ty) in &type_map {
+    for (&name, &ty) in type_map {
         if !var_masks.contains_key(name) {
-            var_masks.insert(name.clone(), type_mask(ty));
+            var_masks.insert(name.to_string(), type_mask(ty));
         }
     }
 
     var_masks
 }
 
+pub fn compute_nz_masks(func: &PreHirFunction) -> HashMap<String, u64> {
+    let type_map = build_borrowed_type_map(&func.params, &func.locals);
+    compute_nz_masks_with_types(func, &type_map)
+}
+
+fn expr_has_const_bitand(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs,
+            rhs,
+            ..
+        } => {
+            matches!(lhs.as_ref(), PreHirExpr::Const(_, _))
+                || matches!(rhs.as_ref(), PreHirExpr::Const(_, _))
+                || expr_has_const_bitand(lhs)
+                || expr_has_const_bitand(rhs)
+        }
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_has_const_bitand(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_has_const_bitand(lhs) || expr_has_const_bitand(rhs)
+        }
+        PreHirExpr::Call { args, .. } => args.iter().any(expr_has_const_bitand),
+        PreHirExpr::Index { base, index, .. } => {
+            expr_has_const_bitand(base) || expr_has_const_bitand(index)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_has_const_bitand(cond)
+                || expr_has_const_bitand(then_expr)
+                || expr_has_const_bitand(else_expr)
+        }
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::FieldAccess { .. }
+        | PreHirExpr::Const(_, _) => false,
+    }
+}
+
+fn stmts_have_const_bitand(stmts: &[PreHirStmt]) -> bool {
+    stmts.iter().any(stmt_has_const_bitand)
+}
+
+fn stmt_has_const_bitand(stmt: &PreHirStmt) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            let lhs_has = match lhs {
+                PreHirLValue::Deref { ptr, .. } => expr_has_const_bitand(ptr),
+                PreHirLValue::Index { base, index, .. } => {
+                    expr_has_const_bitand(base) || expr_has_const_bitand(index)
+                }
+                _ => false,
+            };
+            lhs_has || expr_has_const_bitand(rhs)
+        }
+        PreHirStmt::Expr(expr, _)
+        | PreHirStmt::Return(Some(expr), _)
+        | PreHirStmt::VaStart { va_list: expr, .. } => expr_has_const_bitand(expr),
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. } => stmts_have_const_bitand(body),
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref().is_some_and(stmt_has_const_bitand)
+                || cond.as_ref().is_some_and(expr_has_const_bitand)
+                || update.as_deref().is_some_and(stmt_has_const_bitand)
+                || stmts_have_const_bitand(body)
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            expr_has_const_bitand(cond)
+                || stmts_have_const_bitand(then_body)
+                || stmts_have_const_bitand(else_body)
+        }
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            expr_has_const_bitand(expr)
+                || cases.iter().any(|c| stmts_have_const_bitand(&c.body))
+                || stmts_have_const_bitand(default)
+        }
+        PreHirStmt::Return(None, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    }
+}
+
 fn simplify_expr(
     expr: &mut PreHirExpr,
     nz_masks: &HashMap<String, u64>,
-    type_map: &HashMap<String, NirType>,
+    type_map: &HashMap<&str, &NirType>,
 ) -> bool {
     let mut changed = false;
 
@@ -381,18 +577,48 @@ fn simplify_expr(
         ..
     } = expr
     {
-        if let PreHirExpr::Const(mask, _) = &**rhs {
-            let active = eval_expr_nz_mask(lhs, nz_masks, type_map);
+        enum KeepSide {
+            None,
+            Left,
+            Right,
+        }
+        let keep = if let PreHirExpr::Const(mask, _) = &**rhs {
+            let active = eval_expr_nz_mask_inner(lhs, nz_masks, type_map);
             if (active & !(*mask as u64)) == 0 {
-                *expr = (**lhs).clone();
-                return true;
+                KeepSide::Left
+            } else {
+                KeepSide::None
             }
         } else if let PreHirExpr::Const(mask, _) = &**lhs {
-            let active = eval_expr_nz_mask(rhs, nz_masks, type_map);
+            let active = eval_expr_nz_mask_inner(rhs, nz_masks, type_map);
             if (active & !(*mask as u64)) == 0 {
-                *expr = (**rhs).clone();
+                KeepSide::Right
+            } else {
+                KeepSide::None
+            }
+        } else {
+            KeepSide::None
+        };
+        match keep {
+            KeepSide::Left => {
+                let PreHirExpr::Binary { lhs, .. } =
+                    std::mem::replace(expr, PreHirExpr::Const(0, NirType::Bool))
+                else {
+                    unreachable!();
+                };
+                *expr = *lhs;
                 return true;
             }
+            KeepSide::Right => {
+                let PreHirExpr::Binary { rhs, .. } =
+                    std::mem::replace(expr, PreHirExpr::Const(0, NirType::Bool))
+                else {
+                    unreachable!();
+                };
+                *expr = *rhs;
+                return true;
+            }
+            KeepSide::None => {}
         }
     }
 
@@ -402,11 +628,11 @@ fn simplify_expr(
 fn simplify_stmt(
     stmt: &mut PreHirStmt,
     nz_masks: &HashMap<String, u64>,
-    type_map: &HashMap<String, NirType>,
+    type_map: &HashMap<&str, &NirType>,
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Deref { ptr, .. } => {
                     changed |= simplify_expr(ptr, nz_masks, type_map);
@@ -419,7 +645,7 @@ fn simplify_stmt(
             }
             changed |= simplify_expr(rhs, nz_masks, type_map);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= simplify_expr(expr, nz_masks, type_map);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -427,7 +653,9 @@ fn simplify_stmt(
         }
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
-        | PreHirStmt::DoWhile { body, .. } => {
+        | PreHirStmt::DoWhile { body, .. }
+            if !body.is_empty() =>
+        {
             changed |= simplify_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 nz_masks,
@@ -439,6 +667,7 @@ fn simplify_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= simplify_stmt(i, nz_masks, type_map);
@@ -449,47 +678,59 @@ fn simplify_stmt(
             if let Some(u) = update {
                 changed |= simplify_stmt(u, nz_masks, type_map);
             }
-            changed |= simplify_stmts(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                nz_masks,
-                type_map,
-            );
+            if !body.is_empty() {
+                changed |= simplify_stmts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    nz_masks,
+                    type_map,
+                );
+            }
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= simplify_expr(cond, nz_masks, type_map);
-            changed |= simplify_stmts(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                nz_masks,
-                type_map,
-            );
-            changed |= simplify_stmts(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                nz_masks,
-                type_map,
-            );
+            if !then_body.is_empty() {
+                changed |= simplify_stmts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                    nz_masks,
+                    type_map,
+                );
+            }
+            if !else_body.is_empty() {
+                changed |= simplify_stmts(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                    nz_masks,
+                    type_map,
+                );
+            }
         }
         PreHirStmt::Switch {
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= simplify_expr(expr, nz_masks, type_map);
             for case in cases {
+                if !case.body.is_empty() {
+                    changed |= simplify_stmts(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        nz_masks,
+                        type_map,
+                    );
+                }
+            }
+            if !default.is_empty() {
                 changed |= simplify_stmts(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     nz_masks,
                     type_map,
                 );
             }
-            changed |= simplify_stmts(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                nz_masks,
-                type_map,
-            );
         }
         _ => {}
     }
@@ -499,7 +740,7 @@ fn simplify_stmt(
 fn simplify_stmts(
     stmts: &mut [PreHirStmt],
     nz_masks: &HashMap<String, u64>,
-    type_map: &HashMap<String, NirType>,
+    type_map: &HashMap<&str, &NirType>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
@@ -509,11 +750,11 @@ fn simplify_stmts(
 }
 
 pub fn apply_nz_mask_simplification_pass(func: &mut PreHirFunction) -> bool {
-    let nz_masks = compute_nz_masks(func);
-    let mut type_map = HashMap::default();
-    for binding in func.params.iter().chain(func.locals.iter()) {
-        type_map.insert(binding.name.clone(), binding.ty.clone());
+    if !stmts_have_const_bitand(&func.body) {
+        return false;
     }
+    let nz_masks = compute_nz_masks(func);
+    let type_map = build_borrowed_type_map(&func.params, &func.locals);
     simplify_stmts(&mut func.body, &nz_masks, &type_map)
 }
 
@@ -554,6 +795,7 @@ mod tests {
             ty: u32_ty.clone(),
         };
         let assign = |rhs| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("u".into()),
             rhs,
         };
@@ -629,7 +871,7 @@ mod tests {
                 origin: None,
                 initializer: Some(PreHirExpr::Const(0x100, u32_ty.clone())),
             }],
-            body: vec![PreHirStmt::Return(Some(mask_255("x")))],
+            body: vec![PreHirStmt::Return(Some(mask_255("x")), Default::default())],
             ..Default::default()
         };
         assert!(!apply_nz_mask_simplification_pass(&mut init_func));
@@ -639,16 +881,20 @@ mod tests {
             locals: vec![local("x", u32_ty.clone())],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, u32_ty.clone()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "foo".to_string(),
-                    args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
-                    ty: NirType::Unknown,
-                }),
-                PreHirStmt::Return(Some(mask_255("x"))),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "foo".to_string(),
+                        args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Return(Some(mask_255("x")), Default::default()),
             ],
             ..Default::default()
         };
@@ -659,10 +905,12 @@ mod tests {
             locals: vec![local("x", u32_ty.clone())],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(0, u32_ty.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(var("x")),
                         field_name: "hi".to_string(),
@@ -671,10 +919,25 @@ mod tests {
                     },
                     rhs: PreHirExpr::Const(1, u32_ty.clone()),
                 },
-                PreHirStmt::Return(Some(mask_255("x"))),
+                PreHirStmt::Return(Some(mask_255("x")), Default::default()),
             ],
             ..Default::default()
         };
         assert!(!apply_nz_mask_simplification_pass(&mut field_func));
+
+        // 4. Function without any bitwise-AND constant mask returns false via fast-path.
+        let mut no_and_func = PreHirFunction {
+            locals: vec![local("x", u32_ty.clone())],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("x".to_string()),
+                    rhs: PreHirExpr::Const(1, u32_ty),
+                },
+                PreHirStmt::Return(Some(var("x")), Default::default()),
+            ],
+            ..Default::default()
+        };
+        assert!(!apply_nz_mask_simplification_pass(&mut no_and_func));
     }
 }

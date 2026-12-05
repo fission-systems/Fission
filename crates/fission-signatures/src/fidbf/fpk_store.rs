@@ -1,16 +1,18 @@
 //! `.fpk` representation of a parsed FID database.
 //!
-//! `utils/signatures/fid/` ships 254M of Ghidra containers -- B-tree interior
-//! nodes, page padding and a record index keyed by database id. None of that
-//! survives loading: `collect_records` walks the tree, discards every interior
-//! key, and `FidbfDatabase` then builds its own index keyed by `full_hash`,
+//! The original FID corpus occupied 254M in Ghidra containers, with B-tree
+//! interior nodes, page padding and a record index keyed by database id.
+//! `collect_records` walks the tree and discards every interior key on load.
+//! `FidbfDatabase` then builds its own index keyed by `full_hash`,
 //! which is what lookups actually use. The on-disk structure exists so Ghidra
 //! can read and WRITE a database incrementally; Fission only ever reads one
 //! whole.
 //!
 //! So the same content is written here as three sorted record tables, each an
 //! `.fpk`. Measured over four representative databases, functions pack 4.9x and
-//! relations 2.5x, taking `fid/` from 254M to roughly 60M.
+//! relations 2.5x, taking the corpus from 254M to roughly 60M.
+//! `scripts/install-resources.sh` installs the FID packs from
+//! `fission-systems/fission-data`.
 //!
 //! Every field of every table is preserved. Dropping the relation table would
 //! be a larger saving and would also quietly discard what `force_relation`
@@ -223,6 +225,46 @@ pub fn encode(db: &FidbfDatabase) -> FidFpkImages {
     }
 }
 
+/// The file names of one database's tables, in the order
+/// `libraries, functions, relations, domain paths`: what
+/// `PathConfig::fid_databases_in_dir` finds (`<stem>.fn.fpk`) and
+/// [`LazyFidDatabase::open`] reads beside it.
+pub fn table_file_names(stem: &str) -> [String; 4] {
+    [
+        format!("{stem}.lib.fpk"),
+        format!("{stem}.fn.fpk"),
+        format!("{stem}.rel.fpk"),
+        format!("{stem}.dom.fpk"),
+    ]
+}
+
+/// Encode `db` and write its four tables into `dir` as `<stem>.*.fpk`.
+///
+/// Each table is written to a temporary name and renamed into place, and the
+/// function table -- the one discovery keys on -- last, so a reader never
+/// sees a half-written set under the final names.
+pub fn write_tables(
+    db: &FidbfDatabase,
+    dir: &Path,
+    stem: &str,
+) -> std::io::Result<[std::path::PathBuf; 4]> {
+    let images = encode(db);
+    let names = table_file_names(stem);
+    let order = [
+        (&names[0], &images.libraries),
+        (&names[2], &images.relations),
+        (&names[3], &images.domain_paths),
+        (&names[1], &images.functions),
+    ];
+    for (name, bytes) in order {
+        let final_path = dir.join(name);
+        let temporary = dir.join(format!(".{name}.tmp"));
+        std::fs::write(&temporary, bytes)?;
+        std::fs::rename(&temporary, &final_path)?;
+    }
+    Ok(names.map(|name| dir.join(name)))
+}
+
 fn parse_u64_hex(text: &str) -> u64 {
     u64::from_str_radix(text, 16).unwrap_or(0)
 }
@@ -350,7 +392,9 @@ mod tests {
     /// return before comparing anything in every checkout. Re-encoding what
     /// decoding produced still has to reproduce every field.
     fn a_real_database_round_trips_field_for_field() {
-        let dir = utils_dir().join("signatures/fid");
+        let Some(dir) = fission_core::test_inputs::installed_fid_dir() else {
+            return;
+        };
         let stem = "libc-x86.LE.64.default";
         let table = |suffix: &str| dir.join(format!("{stem}.{suffix}.fpk"));
         let original = decode(
@@ -716,11 +760,8 @@ impl LazyFidDatabase {
             .map(|(_, code_units)| u32::from(*code_units))
             .sum();
 
-        let mut parent_hashes = HashSet::new();
-        let parent_score = context
-            .parents
+        let parent_score = super::types::scored_parents(context.parents)
             .iter()
-            .filter(|(hash, _)| parent_hashes.insert(*hash))
             .filter(|(hash, _)| {
                 index
                     .inferior
@@ -732,19 +773,16 @@ impl LazyFidDatabase {
         (child_score, parent_score)
     }
 
-    pub fn has_force_relation_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
+    /// Same contract as [`FidbfDatabase::has_eligible_candidate`].
+    pub fn has_eligible_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
         let Ok(records) = self
             .candidates
             .get_or_load(full_hash, || self.functions.records_by_key(full_hash))
         else {
             return false;
         };
-        // Same reasoning as the eager database: relation scores are added to
-        // the standalone score afterwards, so it cannot gate the context.
         records.iter().any(|func| {
-            func.force_relation
-                && !func.auto_fail
-                && (!func.force_specific || func.specific_hash == specific_hash)
+            !func.auto_fail && (!func.force_specific || func.specific_hash == specific_hash)
         })
     }
 

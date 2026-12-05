@@ -589,7 +589,7 @@ fn returning_nodes(
         .copied()
         .filter(|n| {
             bodies.get(n).is_some_and(|stmts| {
-                matches!(stmts.last(), Some(PreHirStmt::Return(_)))
+                matches!(stmts.last(), Some(PreHirStmt::Return(_, _)))
                     && !escapes_by_break_or_continue(stmts, false, false)
             })
         })
@@ -790,6 +790,7 @@ fn apply_virtual_goto_facts(
         };
         let transfer = match &fact.cond {
             Some(cond) => PreHirStmt::If {
+                origin: Default::default(),
                 cond: cond.clone(),
                 then_body: std::rc::Rc::new(vec![PreHirStmt::Goto(fact.label.clone())]),
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -945,6 +946,7 @@ fn collect_virtual_goto_facts<H: StructuringHost>(
                 cond,
                 true_target,
                 false_target,
+                ..
             } if !virtual_targets.is_empty() => {
                 let true_virtual = host
                     .find_block_index_by_address(true_target)
@@ -1126,10 +1128,11 @@ pub(crate) fn materialize_concession(
             let Some(other) = outs.iter().copied().find(|s| *s != to) else {
                 return Ok(false);
             };
-            let Some(cond) = condition_towards(host, graph, from, to, other)? else {
+            let Some((cond, origin)) = condition_towards(host, graph, from, to, other)? else {
                 return Ok(false);
             };
             source.push(PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(vec![PreHirStmt::Goto(label.clone())]),
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -1561,10 +1564,11 @@ fn collect_branches_for(
             0 | 1 => continue,
             2 => {
                 let (t, f) = (outs[0], outs[1]);
-                let Some(cond) = condition_towards(host, graph, n, t, f)? else {
+                let Some((cond, origin)) = condition_towards(host, graph, n, t, f)? else {
                     return Ok(Err(DeclineReason::ConditionUnrecoverable));
                 };
                 branches.push(Branch {
+                    origin: Default::default(),
                     node: n,
                     cond,
                     true_target: t,
@@ -1583,7 +1587,7 @@ mod tests {
     use fission_midend_prehir::PreHirExpr;
 
     fn expr(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Var(name.to_string()))
+        PreHirStmt::Expr(PreHirExpr::Var(name.to_string()), Default::default())
     }
 
     #[test]
@@ -1694,7 +1698,7 @@ mod tests {
         let mut bodies = crate::HashMap::default();
         bodies.insert(0, vec![expr("source")]);
         bodies.insert(1, vec![expr("middle")]);
-        bodies.insert(2, vec![PreHirStmt::Return(None)]);
+        bodies.insert(2, vec![PreHirStmt::Return(None, Default::default())]);
         let facts = [
             VirtualGotoFact {
                 source: 0,
@@ -1727,7 +1731,7 @@ mod tests {
             bodies[&2],
             vec![
                 PreHirStmt::Label("L2".to_string()),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ]
         );
     }
@@ -1771,7 +1775,10 @@ mod tests {
     fn a_node_ending_in_return_returns() {
         let bodies = bodies_of(vec![
             (0, vec![expr("a")]),
-            (1, vec![expr("b"), PreHirStmt::Return(None)]),
+            (
+                1,
+                vec![expr("b"), PreHirStmt::Return(None, Default::default())],
+            ),
         ]);
         let leaves = returning_nodes(&[0, 1], &bodies);
         assert_eq!(leaves.into_iter().collect::<Vec<_>>(), vec![1]);
@@ -1780,19 +1787,27 @@ mod tests {
     #[test]
     fn a_return_behind_an_escaping_break_does_not_count() {
         let escape = PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             then_body: std::rc::Rc::new(vec![PreHirStmt::Break]),
             else_body: std::rc::Rc::new(vec![]),
         };
-        let bodies = bodies_of(vec![(0, vec![escape, PreHirStmt::Return(None)])]);
+        let bodies = bodies_of(vec![(
+            0,
+            vec![escape, PreHirStmt::Return(None, Default::default())],
+        )]);
         assert!(returning_nodes(&[0], &bodies).is_empty());
 
         // A `break` that belongs to a loop inside the node stays inside it.
         let inner = PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             body: std::rc::Rc::new(vec![PreHirStmt::Break]),
         };
-        let bodies = bodies_of(vec![(0, vec![inner, PreHirStmt::Return(None)])]);
+        let bodies = bodies_of(vec![(
+            0,
+            vec![inner, PreHirStmt::Return(None, Default::default())],
+        )]);
         assert_eq!(returning_nodes(&[0], &bodies).len(), 1);
     }
 
@@ -1801,7 +1816,7 @@ mod tests {
         // Control can reach a label without passing the guards before it, so
         // no guard may assume that an earlier return was not taken.
         let bodies = bodies_of(vec![
-            (0, vec![PreHirStmt::Return(None)]),
+            (0, vec![PreHirStmt::Return(None, Default::default())]),
             (1, vec![PreHirStmt::Label("L".to_string()), expr("x")]),
         ]);
         assert!(returning_nodes(&[0, 1], &bodies).is_empty());

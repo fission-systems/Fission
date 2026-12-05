@@ -25,6 +25,48 @@ fn assert_spec_derived_lift(
     ops
 }
 
+/// A decoded state's match trace records its table name and the leaf's
+/// constructor indexes by sharing what the frontend's tables hold, so two
+/// decodes of the same bytes carry the same allocations. Building them per
+/// selection was two heap allocations at every table of every decode.
+#[test]
+fn match_traces_share_table_names_and_leaf_indexes_across_decodes() {
+    fn traces(state: &spine::RuntimeConstructState, out: &mut Vec<spine::RuntimeMatchTrace>) {
+        out.push(state.match_trace.clone());
+        for handle in &state.handles {
+            if let Some(sub) = &handle.subtable_state {
+                traces(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        traces(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        traces(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(first.len() > 1, "{bytes:02x?}: expected nested tables");
+        assert_eq!(first, second);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(std::sync::Arc::ptr_eq(&a.root_bucket, &b.root_bucket));
+            assert!(std::sync::Arc::ptr_eq(
+                &a.leaf_constructor_indexes,
+                &b.leaf_constructor_indexes
+            ));
+        }
+    }
+}
+
 #[test]
 fn runtime_window_and_length_helpers_fail_closed_on_invalid_widths() {
     assert_eq!(checked_memory_window_offset(0x1000, 0x1003).unwrap(), 3);
@@ -65,7 +107,7 @@ fn context_commit_const_space_check_requires_primary_space_metadata() {
 
     let mut const_handle = handle;
     const_handle.fixed.space = Some(CompiledSpaceRef {
-        name: "const".to_string(),
+        name: "const".into(),
         index: 0,
         word_size: 1,
         addr_size: 8,
@@ -77,7 +119,7 @@ fn context_commit_const_space_check_requires_primary_space_metadata() {
 fn sla_template_feature_audit_smoke() {
     require_packaged_ghidra_sla!();
     let compiled = compile_x86_64_frontend().expect("compile frontend");
-    let audit = audit_sla_template_features(&compiled);
+    let audit = audit_sla_template_features(&compiled).unwrap();
     let ctor_count: usize = compiled
         .subtables
         .values()
@@ -327,6 +369,61 @@ fn fid_full_hash_matches_ghidra_exactly_for_sib_addressing() {
     assert_eq!(hashes.full_hash, 0xf66301fb4931933a);
 }
 
+/// A walked constructor's fixed facts are computed once and shared: the spec
+/// of the handle it exports is the same allocation on every decode, and its
+/// construct nodes are allocated at their final size instead of regrown.
+/// Each of these was a heap allocation per constructor of every decode.
+#[test]
+fn walked_constructors_reuse_their_fixed_facts_across_decodes() {
+    fn exports(
+        state: &spine::RuntimeConstructState,
+        out: &mut Vec<std::sync::Arc<CompiledOperandSpec>>,
+    ) {
+        assert_eq!(
+            state.construct_nodes.capacity(),
+            state.construct_nodes.len(),
+            "{}: construct nodes were regrown",
+            state.constructor.mnemonic
+        );
+        if let Some(handle) = &state.exported_handle {
+            out.push(std::sync::Arc::clone(&handle.spec));
+        }
+        for handle in &state.handles {
+            if let Some(sub) = &handle.subtable_state {
+                exports(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        exports(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        exports(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(
+            !first.is_empty(),
+            "{bytes:02x?}: no constructor exported a handle"
+        );
+        assert_eq!(first, second);
+        for (a, b) in first.iter().zip(&second) {
+            assert!(
+                std::sync::Arc::ptr_eq(a, b),
+                "{bytes:02x?}: export spec rebuilt"
+            );
+        }
+    }
+}
+
 #[test]
 fn generated_runtime_decodes_mov_imm64_without_compatibility_lift() {
     require_packaged_ghidra_sla!();
@@ -432,8 +529,37 @@ fn generated_runtime_aarch64_conditional_compare_has_no_control_flow_xref() {
     let decoded = decode_instruction(&compiled, &bytes, 0x1000).expect("decode ccmp");
 
     assert_eq!(decoded.mnemonic, "ccmp");
-    assert!(decoded.references.is_empty());
+    // `ccmp`'s guard is `if (!condition) goto inst_next;`: it never leaves
+    // the instruction, so the instruction has no flow, and its scalar
+    // operands are plain immediates, as `cmp w5, #0x6`'s are.
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::None);
     assert_eq!(decoded.direct_target, None);
+    assert!(
+        decoded.references.iter().all(|reference| !matches!(
+            reference.kind,
+            DecodedReferenceKind::BranchTarget | DecodedReferenceKind::CallTarget
+        )),
+        "{decoded:?}"
+    );
+    let cmp = decode_instruction(&compiled, &[0xbf, 0x18, 0x00, 0x71], 0x1000).expect("cmp");
+    assert_eq!(cmp.mnemonic, "cmp");
+    let kinds = |insn: &DecodedInstruction| {
+        insn.references
+            .iter()
+            .map(|reference| (reference.target, reference.kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(&cmp),
+        vec![(0x6, DecodedReferenceKind::ImmediateAddress)]
+    );
+    assert_eq!(
+        kinds(&decoded),
+        vec![
+            (0x6, DecodedReferenceKind::ImmediateAddress),
+            (0x4, DecodedReferenceKind::ImmediateAddress),
+        ]
+    );
 }
 
 #[test]
@@ -1046,6 +1172,110 @@ fn generated_runtime_preserves_arm_conditional_execution_wrapper_pcode() {
             .is_some_and(|target| !target.is_constant && target.offset == 0x100048),
         "expected subcc guard to skip to inst_next; op={cbranch:?}"
     );
+}
+
+/// A predicated instruction's guard is `if (!cc) goto inst_next;` -- a branch
+/// to its own fall-through. It does not make the instruction a jump: a
+/// predicated load from a literal pool references data, not a branch target
+/// inside the pool. A predicated jump still falls through when its condition
+/// fails, so switch dispatch keeps its fall-through edge.
+#[test]
+fn arm_predication_guard_is_not_control_flow() {
+    require_packaged_ghidra_sla!();
+    let arm_spec = spec_root_for_arch("ARM").join("ARM7_le.slaspec");
+    let compiled = compile_frontend_for_entry_spec(&arm_spec).expect("compile ARM7_le");
+    let address = 0x10000;
+    let decode = |word: u32| {
+        decode_instruction(&compiled, &word.to_le_bytes(), address)
+            .unwrap_or_else(|err| panic!("decode {word:#010x}: {err:#}"))
+    };
+
+    // The literal sits at pc + 8 + 0x60, predicated or not.
+    for (word, text) in [(0x059f_1060, "ldreq"), (0xe59f_1060, "ldr")] {
+        let decoded = decode(word);
+        assert_eq!(decoded.mnemonic, text, "{decoded:?}");
+        assert_eq!(decoded.flow_kind, DecodedFlowKind::None, "{decoded:?}");
+        assert_eq!(decoded.direct_target, None, "{decoded:?}");
+        assert_eq!(
+            decoded
+                .references
+                .iter()
+                .map(|reference| (reference.target, reference.kind))
+                .collect::<Vec<_>>(),
+            vec![(address + 8 + 0x60, DecodedReferenceKind::RipRelativeAddress)],
+            "{text}: {decoded:?}"
+        );
+    }
+
+    // addeq r0, r0, r1: predicated arithmetic.
+    let decoded = decode(0x0080_0001);
+    assert_eq!(decoded.mnemonic, "addeq");
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::None, "{decoded:?}");
+
+    // beq .+8: the predicated branch keeps its target.
+    let decoded = decode(0x0a00_0000);
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::ConditionalJump);
+    assert_eq!(decoded.direct_target, Some(address + 8), "{decoded:?}");
+
+    // Switch dispatch writes pc under `ls`; when `ls` fails it falls through
+    // to the default case.
+    for (word, text) in [(0x979f_f100, "ldrls"), (0x908f_f100, "addls")] {
+        let decoded = decode(word);
+        assert_eq!(decoded.mnemonic, text, "{decoded:?}");
+        assert_eq!(
+            decoded.flow_kind,
+            DecodedFlowKind::ConditionalJump,
+            "{text}: {decoded:?}"
+        );
+    }
+    // Unpredicated, the same dispatch is a plain jump.
+    let decoded = decode(0xe08f_f100); // add pc, pc, r0, lsl #2
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::Jump, "{decoded:?}");
+}
+
+/// The Thumb form of the same guard comes from an IT block: `ItCond` is
+/// `if (!cc) goto inst_next;` on each instruction the IT covers.
+#[test]
+fn thumb_it_block_guard_is_not_control_flow() {
+    require_packaged_ghidra_sla!();
+    let frontend =
+        crate::runtime::RuntimeSleighFrontend::new_for_language("ARM8m_le").expect("ARM8m_le");
+    let address = 0x10000;
+    let bytes = [
+        0x04, 0xbf, // itt eq
+        0x18, 0x49, // ldreq r1, [pc, #0x60]
+        0x08, 0x44, // addeq r0, r1
+        0x18, 0x49, // ldr r1, [pc, #0x60] (outside the IT block)
+    ];
+    let decoded = frontend
+        .decode_window_no_pcode(&bytes, address, 4)
+        .expect("decode Thumb IT block");
+    assert_eq!(decoded.len(), 4, "{decoded:?}");
+    let (it, ldreq, addeq, ldr) = (&decoded[0], &decoded[1], &decoded[2], &decoded[3]);
+    assert_eq!(it.flow_kind, DecodedFlowKind::None, "{it:?}");
+    assert!(ldreq.mnemonic.starts_with("ldr"), "{ldreq:?}");
+    assert!(
+        ldreq.mnemonic.ends_with("eq") && addeq.mnemonic.ends_with("eq"),
+        "both instructions must be inside the IT block: {ldreq:?} {addeq:?}"
+    );
+    assert!(!ldr.mnemonic.ends_with("eq"), "{ldr:?}");
+
+    for insn in [ldreq, addeq, ldr] {
+        assert_eq!(insn.flow_kind, DecodedFlowKind::None, "{insn:?}");
+        assert_eq!(insn.direct_target, None, "{insn:?}");
+    }
+    for insn in [ldreq, ldr] {
+        // Align(pc, 4) + 0x60, pc = address of the instruction + 4.
+        let literal = ((insn.address + 4) & !3) + 0x60;
+        assert_eq!(
+            insn.references
+                .iter()
+                .map(|reference| (reference.target, reference.kind))
+                .collect::<Vec<_>>(),
+            vec![(literal, DecodedReferenceKind::RipRelativeAddress)],
+            "{insn:?}"
+        );
+    }
 }
 
 #[test]
@@ -2127,4 +2357,94 @@ fn fid_hashes_match_ghidra_exactly_for_aarch64_stp_ldp_prologue_epilogue() {
     assert_eq!(hashes.full_hash, 0x4a06046bdb27e6a8);
     assert_eq!(hashes.specific_count, 4);
     assert_eq!(hashes.specific_hash, 0x40e0a873f2f711d3);
+}
+
+/// A bound handle names its space by sharing the name the frontend already
+/// holds, so decoding the same bytes twice yields the same name allocations.
+/// Copying the name per handle was a heap allocation on every decoded
+/// operand, a few percent of a decode sweep.
+#[test]
+fn bound_handles_share_space_names_across_decodes() {
+    fn names(state: &spine::RuntimeConstructState, out: &mut Vec<std::sync::Arc<str>>) {
+        for handle in state.handles.iter().chain(&state.exported_handle) {
+            for space in [
+                &handle.fixed.space,
+                &handle.fixed.offset_space,
+                &handle.fixed.temp_space,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                out.push(std::sync::Arc::clone(&space.name));
+            }
+            if let Some(sub) = &handle.subtable_state {
+                names(sub, out);
+            }
+        }
+    }
+    let compiled = compile_x86_64_frontend().expect("compile frontend");
+    // mov rax, [rbx + rcx*4 + 0x10]; add eax, 7; call rel32
+    for bytes in [
+        &[0x48, 0x8b, 0x44, 0x8b, 0x10][..],
+        &[0x83, 0xc0, 0x07],
+        &[0xe8, 0, 0, 0, 0],
+    ] {
+        let (mut first, mut second) = (Vec::new(), Vec::new());
+        names(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut first,
+        );
+        names(
+            &decode_instruction_raw_state(&compiled, bytes, 0x1000).unwrap(),
+            &mut second,
+        );
+        assert!(!first.is_empty(), "{bytes:02x?}: no handle carried a space");
+        assert_eq!(first.len(), second.len());
+        for (a, b) in first.iter().zip(&second) {
+            assert!(
+                std::sync::Arc::ptr_eq(a, b),
+                "{bytes:02x?}: space {a} was copied, not shared"
+            );
+        }
+    }
+}
+
+/// A constructor of a lazily held table that does not decode stops the
+/// decode with the typed `CorruptRuntimeArtifact` error: it is not skipped,
+/// so another constructor cannot be selected in its place, and nothing
+/// panics or aborts.
+#[test]
+fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() {
+    use crate::compiler::{ExecutableConstructors, LazyConstructorEntry};
+    let mut compiled = compile_x86_64_frontend().expect("compile x86-64 frontend");
+    let instruction = compiled.subtables.get_mut("instruction").unwrap();
+    // 0xff bytes read as an absurd length prefix: the bounded decode must
+    // report it rather than try to allocate it.
+    let garbage: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![0xffu8; 64]);
+    let entries = (0..instruction.constructors.len())
+        .map(|index| LazyConstructorEntry {
+            start: 0,
+            len: 64,
+            constructor_id: instruction.constructors.constructor_id(index).unwrap(),
+            consumes_sequential_operand_bytes: None,
+        })
+        .collect();
+    instruction.constructors = ExecutableConstructors::lazy(garbage, entries);
+
+    let error = decode_instruction(&compiled, &[0x90], 0x1000).expect_err("nop must not decode");
+    let typed = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::runtime::RuntimeSleighError>())
+        .unwrap_or_else(|| panic!("untyped error: {error:#}"));
+    assert!(
+        matches!(
+            typed,
+            crate::runtime::RuntimeSleighError::CorruptRuntimeArtifact { table, .. } if table == "instruction"
+        ),
+        "{typed}"
+    );
+    // Recorded process-wide, so a caller that treats decode errors as "not
+    // code" cannot make the command succeed with code missing.
+    let recorded = crate::runtime::runtime_artifact_failure().expect("failure recorded");
+    assert!(recorded.contains("instruction"), "{recorded}");
 }
