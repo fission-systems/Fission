@@ -170,7 +170,7 @@ programs at O0/O1/O2/O3/Os on aarch64, armv7, i686 and x86-64.
 - [x] Crate-level gate: `cargo nextest run -p fission-midend-normalize` and
   `-p fission-pcode` (results in PR body).
 - [x] Focused rows: the 103-program sample above, before/after
-  (register-named body lines 19.2% -> 3.1%; call sites by instruction address
+  (register-named body lines 19.2% -> 6.7%; call sites by instruction address
   62,314 -> 62,312, both explained in the PR body).
 - [x] Semantic check: `fission_cli verify` on the CI verify-gate manifest and
   on the 645 changed functions (seed 7, all tiers), before/after.
