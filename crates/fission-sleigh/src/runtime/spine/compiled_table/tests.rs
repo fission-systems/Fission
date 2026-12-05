@@ -529,8 +529,37 @@ fn generated_runtime_aarch64_conditional_compare_has_no_control_flow_xref() {
     let decoded = decode_instruction(&compiled, &bytes, 0x1000).expect("decode ccmp");
 
     assert_eq!(decoded.mnemonic, "ccmp");
-    assert!(decoded.references.is_empty());
+    // `ccmp`'s guard is `if (!condition) goto inst_next;`: it never leaves
+    // the instruction, so the instruction has no flow, and its scalar
+    // operands are plain immediates, as `cmp w5, #0x6`'s are.
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::None);
     assert_eq!(decoded.direct_target, None);
+    assert!(
+        decoded.references.iter().all(|reference| !matches!(
+            reference.kind,
+            DecodedReferenceKind::BranchTarget | DecodedReferenceKind::CallTarget
+        )),
+        "{decoded:?}"
+    );
+    let cmp = decode_instruction(&compiled, &[0xbf, 0x18, 0x00, 0x71], 0x1000).expect("cmp");
+    assert_eq!(cmp.mnemonic, "cmp");
+    let kinds = |insn: &DecodedInstruction| {
+        insn.references
+            .iter()
+            .map(|reference| (reference.target, reference.kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        kinds(&cmp),
+        vec![(0x6, DecodedReferenceKind::ImmediateAddress)]
+    );
+    assert_eq!(
+        kinds(&decoded),
+        vec![
+            (0x6, DecodedReferenceKind::ImmediateAddress),
+            (0x4, DecodedReferenceKind::ImmediateAddress),
+        ]
+    );
 }
 
 #[test]
@@ -1143,6 +1172,110 @@ fn generated_runtime_preserves_arm_conditional_execution_wrapper_pcode() {
             .is_some_and(|target| !target.is_constant && target.offset == 0x100048),
         "expected subcc guard to skip to inst_next; op={cbranch:?}"
     );
+}
+
+/// A predicated instruction's guard is `if (!cc) goto inst_next;` -- a branch
+/// to its own fall-through. It does not make the instruction a jump: a
+/// predicated load from a literal pool references data, not a branch target
+/// inside the pool. A predicated jump still falls through when its condition
+/// fails, so switch dispatch keeps its fall-through edge.
+#[test]
+fn arm_predication_guard_is_not_control_flow() {
+    require_packaged_ghidra_sla!();
+    let arm_spec = spec_root_for_arch("ARM").join("ARM7_le.slaspec");
+    let compiled = compile_frontend_for_entry_spec(&arm_spec).expect("compile ARM7_le");
+    let address = 0x10000;
+    let decode = |word: u32| {
+        decode_instruction(&compiled, &word.to_le_bytes(), address)
+            .unwrap_or_else(|err| panic!("decode {word:#010x}: {err:#}"))
+    };
+
+    // The literal sits at pc + 8 + 0x60, predicated or not.
+    for (word, text) in [(0x059f_1060, "ldreq"), (0xe59f_1060, "ldr")] {
+        let decoded = decode(word);
+        assert_eq!(decoded.mnemonic, text, "{decoded:?}");
+        assert_eq!(decoded.flow_kind, DecodedFlowKind::None, "{decoded:?}");
+        assert_eq!(decoded.direct_target, None, "{decoded:?}");
+        assert_eq!(
+            decoded
+                .references
+                .iter()
+                .map(|reference| (reference.target, reference.kind))
+                .collect::<Vec<_>>(),
+            vec![(address + 8 + 0x60, DecodedReferenceKind::RipRelativeAddress)],
+            "{text}: {decoded:?}"
+        );
+    }
+
+    // addeq r0, r0, r1: predicated arithmetic.
+    let decoded = decode(0x0080_0001);
+    assert_eq!(decoded.mnemonic, "addeq");
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::None, "{decoded:?}");
+
+    // beq .+8: the predicated branch keeps its target.
+    let decoded = decode(0x0a00_0000);
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::ConditionalJump);
+    assert_eq!(decoded.direct_target, Some(address + 8), "{decoded:?}");
+
+    // Switch dispatch writes pc under `ls`; when `ls` fails it falls through
+    // to the default case.
+    for (word, text) in [(0x979f_f100, "ldrls"), (0x908f_f100, "addls")] {
+        let decoded = decode(word);
+        assert_eq!(decoded.mnemonic, text, "{decoded:?}");
+        assert_eq!(
+            decoded.flow_kind,
+            DecodedFlowKind::ConditionalJump,
+            "{text}: {decoded:?}"
+        );
+    }
+    // Unpredicated, the same dispatch is a plain jump.
+    let decoded = decode(0xe08f_f100); // add pc, pc, r0, lsl #2
+    assert_eq!(decoded.flow_kind, DecodedFlowKind::Jump, "{decoded:?}");
+}
+
+/// The Thumb form of the same guard comes from an IT block: `ItCond` is
+/// `if (!cc) goto inst_next;` on each instruction the IT covers.
+#[test]
+fn thumb_it_block_guard_is_not_control_flow() {
+    require_packaged_ghidra_sla!();
+    let frontend =
+        crate::runtime::RuntimeSleighFrontend::new_for_language("ARM8m_le").expect("ARM8m_le");
+    let address = 0x10000;
+    let bytes = [
+        0x04, 0xbf, // itt eq
+        0x18, 0x49, // ldreq r1, [pc, #0x60]
+        0x08, 0x44, // addeq r0, r1
+        0x18, 0x49, // ldr r1, [pc, #0x60] (outside the IT block)
+    ];
+    let decoded = frontend
+        .decode_window_no_pcode(&bytes, address, 4)
+        .expect("decode Thumb IT block");
+    assert_eq!(decoded.len(), 4, "{decoded:?}");
+    let (it, ldreq, addeq, ldr) = (&decoded[0], &decoded[1], &decoded[2], &decoded[3]);
+    assert_eq!(it.flow_kind, DecodedFlowKind::None, "{it:?}");
+    assert!(ldreq.mnemonic.starts_with("ldr"), "{ldreq:?}");
+    assert!(
+        ldreq.mnemonic.ends_with("eq") && addeq.mnemonic.ends_with("eq"),
+        "both instructions must be inside the IT block: {ldreq:?} {addeq:?}"
+    );
+    assert!(!ldr.mnemonic.ends_with("eq"), "{ldr:?}");
+
+    for insn in [ldreq, addeq, ldr] {
+        assert_eq!(insn.flow_kind, DecodedFlowKind::None, "{insn:?}");
+        assert_eq!(insn.direct_target, None, "{insn:?}");
+    }
+    for insn in [ldreq, ldr] {
+        // Align(pc, 4) + 0x60, pc = address of the instruction + 4.
+        let literal = ((insn.address + 4) & !3) + 0x60;
+        assert_eq!(
+            insn.references
+                .iter()
+                .map(|reference| (reference.target, reference.kind))
+                .collect::<Vec<_>>(),
+            vec![(literal, DecodedReferenceKind::RipRelativeAddress)],
+            "{insn:?}"
+        );
+    }
 }
 
 #[test]
@@ -2287,7 +2420,7 @@ fn an_undecodable_lazy_constructor_is_a_typed_error_not_a_missing_constructor() 
     let instruction = compiled.subtables.get_mut("instruction").unwrap();
     // 0xff bytes read as an absurd length prefix: the bounded decode must
     // report it rather than try to allocate it.
-    let garbage = std::sync::Arc::new(vec![0xffu8; 64]);
+    let garbage: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![0xffu8; 64]);
     let entries = (0..instruction.constructors.len())
         .map(|index| LazyConstructorEntry {
             start: 0,

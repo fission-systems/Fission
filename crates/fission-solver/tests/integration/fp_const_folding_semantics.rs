@@ -248,3 +248,157 @@ fn unsupported_and_mixed_widths_are_rejected_without_inferring_binary64() {
         SymExpr::FLt(_, _)
     ));
 }
+
+/// Bit patterns at every IEEE class boundary: signed zeros, the smallest and
+/// largest subnormal, one, the largest finite, infinities, quiet and
+/// signalling NaNs with payloads.
+const F32_PATTERNS: [u32; 12] = [
+    0x0000_0000,
+    0x8000_0000,
+    0x0000_0001,
+    0x807f_ffff,
+    0x3f80_0000,
+    0xbf80_0000,
+    0x7f7f_ffff,
+    0x7f80_0000,
+    0xff80_0000,
+    0x7fc0_0000,
+    0x7f80_0001,
+    0xffbf_ffff,
+];
+const F64_PATTERNS: [u64; 10] = [
+    0,
+    0x8000_0000_0000_0000,
+    0x0000_0000_0000_0001,
+    0x3ff0_0000_0000_0000,
+    0xc000_0000_0000_0000,
+    0x7fef_ffff_ffff_ffff,
+    0x7ff0_0000_0000_0000,
+    0xfff0_0000_0000_0000,
+    0x7ff8_0000_0000_0000,
+    0x7ff0_0000_0000_0001,
+];
+
+/// `FIsNan`, `FNeg` and `FAbs` have circuits; the folds above are checked
+/// against Rust, so check the circuits against the same definitions, on a
+/// variable pinned to each pattern so nothing folds.
+#[test]
+fn symbolic_float_bit_operations_match_ieee_definitions() {
+    let patterns = F32_PATTERNS
+        .iter()
+        .map(|&p| (u64::from(p), 32u32, f32::from_bits(p).is_nan()))
+        .chain(
+            F64_PATTERNS
+                .iter()
+                .map(|&p| (p, 64, f64::from_bits(p).is_nan())),
+        );
+    for (bits, width, is_nan) in patterns {
+        let sign = 1u64 << (width - 1);
+        let x = SymExpr::new_float_var("x", width);
+        let mut solver = Solver::new();
+        solver.assert(SymExpr::Eq(
+            Box::new(x.clone()),
+            Box::new(SymExpr::Const {
+                val: bits,
+                size: width,
+            }),
+        ));
+        let nan = SymExpr::FIsNan(Box::new(x.clone()));
+        assert_eq!(solver.eval(&nan, 2), [u64::from(is_nan)], "isnan {bits:#x}");
+        let neg = SymExpr::FNeg(Box::new(x.clone()));
+        assert_eq!(solver.eval(&neg, 2), [bits ^ sign], "neg {bits:#x}");
+        let abs = SymExpr::FAbs(Box::new(x));
+        assert_eq!(solver.eval(&abs, 2), [bits & !sign], "abs {bits:#x}");
+    }
+}
+
+/// Every folding constructor against Rust's own `f32`/`f64` on every pair of
+/// boundary patterns. A predicate always folds; arithmetic folds unless the
+/// result is a NaN, whose payload the default profile does not pin.
+#[test]
+fn float_folds_agree_with_native_arithmetic_on_boundary_patterns() {
+    type Bin = fn(SymExpr, SymExpr) -> SymExpr;
+    let arith32: [(&str, Bin, fn(f32, f32) -> f32); 4] = [
+        ("fadd", SymExpr::new_fadd, |x, y| x + y),
+        ("fsub", SymExpr::new_fsub, |x, y| x - y),
+        ("fmul", SymExpr::new_fmul, |x, y| x * y),
+        ("fdiv", SymExpr::new_fdiv, |x, y| x / y),
+    ];
+    let arith64: [fn(f64, f64) -> f64; 4] =
+        [|x, y| x + y, |x, y| x - y, |x, y| x * y, |x, y| x / y];
+    let pred32: [(&str, Bin, fn(f32, f32) -> bool); 4] = [
+        ("feq", SymExpr::new_feq, |x, y| x == y),
+        ("fneq", SymExpr::new_fneq, |x, y| x != y),
+        ("flt", SymExpr::new_flt, |x, y| x < y),
+        ("fle", SymExpr::new_fle, |x, y| x <= y),
+    ];
+    let pred64: [fn(f64, f64) -> bool; 4] =
+        [|x, y| x == y, |x, y| x != y, |x, y| x < y, |x, y| x <= y];
+    let raw = |e: &SymExpr| matches!(e, SymExpr::Const { .. });
+
+    for &a in &F32_PATTERNS {
+        for &b in &F32_PATTERNS {
+            let (x, y) = (f32::from_bits(a), f32::from_bits(b));
+            for (name, build, op) in &arith32 {
+                let got = build(c32(a), c32(b));
+                let want = op(x, y);
+                if want.is_nan() {
+                    assert!(!raw(&got), "{name}({a:#x}, {b:#x}) folded a NaN: {got:?}");
+                } else {
+                    assert_eq!(got, c32(want.to_bits()), "{name}({a:#x}, {b:#x})");
+                }
+            }
+            for (name, build, pred) in &pred32 {
+                let want = SymExpr::Const {
+                    val: u64::from(pred(x, y)),
+                    size: 1,
+                };
+                assert_eq!(build(c32(a), c32(b)), want, "{name}({a:#x}, {b:#x})");
+            }
+        }
+        let sqrt = SymExpr::new_fsqrt(c32(a));
+        let want = f32::from_bits(a).sqrt();
+        if want.is_nan() {
+            assert!(!raw(&sqrt), "fsqrt({a:#x}) folded a NaN");
+        } else {
+            assert_eq!(sqrt, c32(want.to_bits()), "fsqrt({a:#x})");
+        }
+    }
+    for &a in &F64_PATTERNS {
+        for &b in &F64_PATTERNS {
+            let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+            for ((name, build, _), op) in arith32.iter().zip(arith64) {
+                let got = build(c64(a), c64(b));
+                let want = op(x, y);
+                if want.is_nan() {
+                    assert!(!raw(&got), "{name}({a:#x}, {b:#x}) folded a NaN");
+                } else {
+                    assert_eq!(got, c64(want.to_bits()), "{name}({a:#x}, {b:#x})");
+                }
+            }
+            for ((name, build, _), pred) in pred32.iter().zip(pred64) {
+                let want = SymExpr::Const {
+                    val: u64::from(pred(x, y)),
+                    size: 1,
+                };
+                assert_eq!(build(c64(a), c64(b)), want, "{name}({a:#x}, {b:#x})");
+            }
+        }
+        let sqrt = SymExpr::new_fsqrt(c64(a));
+        let want = f64::from_bits(a).sqrt();
+        if want.is_nan() {
+            assert!(!raw(&sqrt), "fsqrt({a:#x}) folded a NaN");
+        } else {
+            assert_eq!(sqrt, c64(want.to_bits()), "fsqrt({a:#x})");
+        }
+    }
+    // Operands of two formats are not folded.
+    assert!(!raw(&SymExpr::new_fadd(
+        c32(0x3f80_0000),
+        c64(0x3ff0_0000_0000_0000)
+    )));
+    assert!(!raw(&SymExpr::new_flt(
+        c32(0x3f80_0000),
+        c64(0x3ff0_0000_0000_0000)
+    )));
+}

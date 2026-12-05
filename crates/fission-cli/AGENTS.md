@@ -26,7 +26,7 @@ Canonical subcommands (the source of truth is `CANONICAL_SUBCOMMANDS` in
 | Scripting | `script {check, run}` | `fission-script` |
 | Environment and contract | `resources status`, `languages`, `schema`, `skill` | `fission-core`, `fission-sleigh` |
 
-Global flags: `--resource-root`, `--signature-path`, `--language`, `--base`,
+Global flags: `--resource-root`, `--signature-path`, `--library-path`, `--language`, `--base`,
 `--entry`, `--arch`, `--db`, `--no-db`, `--contract`, `--fail-on-partial`.
 A global flag a command cannot honor must warn (`ignored_option_warnings`,
 `raw_load_warnings`), never be dropped silently; so must a per-command flag the
@@ -41,7 +41,7 @@ expose, and why, is in [CLI_SURFACE_AUDIT.md](../../docs/CLI_SURFACE_AUDIT.md).
 
 Legacy flat invocations are still supported as deprecated compatibility shims. They must normalize into the same internal execution path instead of creating a second behavior path.
 
-**Resource bundle:** the global **`--resource-root`** flag is intentional. It must only prime `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parse (see `args/mod.rs`), not duplicate path logic in CLI. Prefer `docs/CLI.md` § *Runtime resource bundle* for operator-facing documentation.
+**Resource bundle:** the global **`--resource-root`** flag is intentional. It must only prime `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parse (see `args/mod.rs`), not duplicate path logic in CLI. Prefer `docs/CLI.md` § *Runtime resources* for operator-facing documentation.
 
 ## Ownership boundaries
 

@@ -1,0 +1,24 @@
+typedef uint kind;
+
+int shipping_cost(kind k, int weight)
+{
+    int iVar11;
+
+    if (k <= 3) {
+        iVar11 = weight;
+        switch (k) {
+            case 1:
+                return 10 + (iVar11 << 1);
+            case 2:
+                return 5;
+            case 3:
+                return iVar11 + 7;
+            default:
+                return iVar11 << 2;
+        }
+    } else {
+        return -1;
+    }
+}
+
+

@@ -112,6 +112,25 @@ fn glibc_i386_stat_calls_write_their_declared_layouts() {
     }
 }
 
+/// A call frame's return address is a guest pointer. One wider than an
+/// i386 guest's four bytes is refused rather than written truncated, which
+/// would send the callee back to an address the caller is not waiting at.
+#[test]
+fn an_i386_call_frame_refuses_a_return_address_wider_than_a_pointer() {
+    let mut emu = guest("linux_x86_32_abi.elf");
+    let sp = emu.read_register_u64("ESP").unwrap() - 0x40;
+    emu.write_register_u64("ESP", sp).unwrap();
+    let error = emu
+        .set_call_frame(&[1, 2], 0x7FF0_F155_0000)
+        .expect_err("a 47-bit return address on a 32-bit guest");
+    assert!(error.to_string().contains("does not fit"), "{error}");
+
+    emu.set_call_frame(&[1, 2], 0xF155_0000).unwrap();
+    assert_eq!(read_u32(&mut emu, sp), 0xF155_0000);
+    assert_eq!(read_u32(&mut emu, sp + 4), 1);
+    assert_eq!(read_u32(&mut emu, sp + 8), 2);
+}
+
 /// An i386 guest's `writev` reads 8-byte `struct iovec`s and its `fstat64`
 /// fills a 96-byte `struct stat64`.
 ///

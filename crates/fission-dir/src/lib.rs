@@ -36,6 +36,7 @@ pub mod decompile;
 pub mod diff;
 pub mod emu_driver;
 pub mod eval;
+pub mod formal;
 pub mod ground_truth;
 pub mod initial_state;
 pub mod lower_sym;

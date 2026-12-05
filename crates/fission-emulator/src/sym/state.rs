@@ -29,6 +29,9 @@ pub struct ConcolicPathState {
     pub vfs: crate::os::vfs::SimVFS,
     pub stdin_buffer: Option<Vec<u8>>,
     pub heap_cursor: u64,
+    /// [`Emulator::scratch_bytes`]'s page and cursor. The page is guest
+    /// memory, restored with `machine_state`; the cursor has to match it.
+    pub(crate) scratch: Option<(u64, u64)>,
     pub image_info: Option<crate::os::linux::image_info::ImageInfo>,
     pub pe_image_info: Option<crate::os::windows::image_info::PeImageInfo>,
     pub fs_base: u64,
@@ -93,6 +96,7 @@ impl ConcolicPathState {
             vfs: emu.vfs.clone(),
             stdin_buffer: emu.stdin_buffer.clone(),
             heap_cursor: emu.heap_cursor,
+            scratch: emu.scratch,
             image_info: emu.image_info.clone(),
             pe_image_info: emu.pe_image_info.clone(),
             fs_base: emu.fs_base,
@@ -186,6 +190,7 @@ impl ConcolicPathState {
         emu.pc_override = self.pc_override;
         emu.stdin_buffer = self.stdin_buffer.clone();
         emu.heap_cursor = self.heap_cursor;
+        emu.scratch = self.scratch;
         emu.image_info = self.image_info.clone();
         emu.pe_image_info = self.pe_image_info.clone();
         emu.fs_base = self.fs_base;
