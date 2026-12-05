@@ -40,6 +40,9 @@ x86_64 XCHG RAX,R8 #1059 f3 41 90 executed as PAUSE on some hosts @host
 # VEX was skipped wholesale before them, so the VEX rows below are first
 # comparisons, not regressions.
 x86_64 MULPD XMM9 #1877 f3 66 prefixes decoded as the 66 form; the CPU runs MULSS @directed
+# 0x67 REPE SCASB with ECX=0: an Intel host still writes RCX = zext(ECX) = 0; an
+# AMD EPYC host leaves RCX alone, so only Intel reproduces it.
+x86_64 SCASB.REPE RCX #1803 0x67 form: RCX[63:32] not cleared @host @directed
 x86_64 VADDSD XMM2 #1807 VEX scalar result drops SRC1[127:64] @directed
 x86_64 VADDSS XMM15 #1807 VEX scalar result drops SRC1[127:32] @directed
 x86_64 VMULSD XMM6 #1807 VEX scalar result drops SRC1[127:64] @directed
