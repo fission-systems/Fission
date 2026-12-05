@@ -456,7 +456,9 @@ The text form is intended for inspection; Agents should use `--json`.
 
 The default native backend uses `ptrace` on Linux and Mach process-control APIs
 on macOS. macOS launch and attach depend on task-port access and debugger policy.
-Windows native operations require the `windows_native_debugger` build feature. Check
+Windows uses the Win32 debug API for x86-64 processes and for 32-bit x86 processes
+under WOW64. It is the `windows_native_debugger` build feature, on by default in
+release builds; a build without default features leaves it out. Check
 `debug capabilities` on the installed build for operation-level availability.
 
 Linux launch starts
