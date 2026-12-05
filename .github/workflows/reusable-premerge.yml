@@ -51,9 +51,15 @@ jobs:
         # Not the default PowerShell: it goes on past a failing native
         # command, and the step took the last command's status, so a failing
         # fission-dynamic run was hidden by a passing CLI run after it.
+        #
+        # `windows_live` builds its targets for x86-64 and for x86 (run under
+        # WOW64): the 1.0 promise covers both, and a missing i686 target
+        # fails the test rather than skipping half of it.
         shell: bash
         run: |
-          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_)'
+          set -euo pipefail
+          rustup target add i686-pc-windows-msvc
+          cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(windows_live)'
           cargo nextest run --locked --no-tests=fail -p fission-cli --features windows_native_debugger --test debug_session_cli -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'
