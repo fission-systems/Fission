@@ -1,6 +1,6 @@
 [package]
 name = "fission-wasm"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission as a WebAssembly module: the CLI's JSON contract and an emulator debug session, bytes in, JSON out"
