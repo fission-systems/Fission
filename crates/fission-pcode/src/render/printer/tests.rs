@@ -1361,3 +1361,45 @@ fn every_statement_and_test_line_maps_to_its_own_instruction() {
         assert!(mapping.call_site.is_none() && mapping.defined_variables.is_empty());
     }
 }
+
+/// A label the last statement of a block -- the target of a `goto` that skips
+/// the rest of it -- needs a statement after it in C11: `done: }` does not
+/// parse, and a parser that recovers by dropping the function drops it all.
+#[test]
+fn a_label_last_in_a_block_is_followed_by_an_empty_statement() {
+    use super::*;
+    let int = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let mut function = HirFunction::default();
+    let skip = HirStmt::If {
+        cond: HirExpr::Var("x".into()),
+        then_body: vec![
+            HirStmt::Goto("inner".into()),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("y".into()),
+                rhs: HirExpr::Const(1, int.clone()),
+            },
+            HirStmt::Label("inner".into()),
+        ],
+        else_body: Vec::new(),
+        origin: Default::default(),
+    };
+    function.body = vec![
+        skip,
+        HirStmt::Label("kept".into()),
+        HirStmt::Return(None, Default::default()),
+        HirStmt::Label("outer".into()),
+    ];
+    for profile in [PrintProfile::Hir, PrintProfile::Nir] {
+        let code = print_hir_function_with_profile(&function, None, profile);
+        assert!(code.contains("inner: ;\n"), "{code}");
+        assert!(code.contains("outer: ;\n"), "{code}");
+        assert!(
+            code.contains("kept:\n"),
+            "a label with a statement after it is unchanged:\n{code}"
+        );
+    }
+}

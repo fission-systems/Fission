@@ -73,6 +73,7 @@ pub(super) fn print_stmt_with_indent(
             for stmt in stmts {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
@@ -152,6 +153,7 @@ pub(super) fn print_stmt_with_indent(
             for stmt in then_body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push('}');
             if else_body.is_empty() {
@@ -161,6 +163,7 @@ pub(super) fn print_stmt_with_indent(
                 for stmt in else_body {
                     print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
                 }
+                super::terminate_trailing_label(out);
                 out.push_str(&pad);
                 out.push_str("}\n");
             }
@@ -171,6 +174,7 @@ pub(super) fn print_stmt_with_indent(
             for stmt in body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
@@ -180,6 +184,7 @@ pub(super) fn print_stmt_with_indent(
             for stmt in body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str(&format!("}} while ({});\n", print_expr_prec(cond, 0, 0)));
         }
@@ -209,6 +214,7 @@ pub(super) fn print_stmt_with_indent(
             for stmt in body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }

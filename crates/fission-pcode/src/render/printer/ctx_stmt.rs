@@ -135,6 +135,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in stmts {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
@@ -242,6 +243,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in then_body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push('}');
             if else_body.is_empty() {
@@ -251,6 +253,7 @@ pub(super) fn print_stmt_with_indent_ctx(
                 for s in else_body {
                     print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
                 }
+                super::terminate_trailing_label(out);
                 out.push_str(&pad);
                 out.push_str("}\n");
             }
@@ -264,6 +267,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
@@ -273,6 +277,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             if let Some(trace) = ctx.line_trace {
                 trace.origins(stmt.origin().address().as_slice(), out);
             }
@@ -308,6 +313,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
