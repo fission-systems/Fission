@@ -34,10 +34,12 @@ pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>) -> bool {
                 HirStmt::Assign {
                     lhs: HirLValue::Var(x1),
                     rhs: seed,
+                    origin: seed_origin,
                 },
                 HirStmt::Assign {
                     lhs: HirLValue::Var(x2),
                     rhs: transform,
+                    origin,
                 },
             ) if x1 == x2
                 && (expr_is_presentation_pure(seed) || expr_is_movable_read(seed))
@@ -48,6 +50,7 @@ pub(super) fn fold_seed_transform(stmts: &mut Vec<HirStmt>) -> bool {
                 let mut folded = transform.clone();
                 substitute_var(&mut folded, x1, seed);
                 Some(HirStmt::Assign {
+                    origin: origin.or(*seed_origin),
                     lhs: HirLValue::Var(x1.clone()),
                     rhs: folded,
                 })
@@ -74,6 +77,7 @@ fn next_redefinition_of_seed(stmts: &[HirStmt], i: usize) -> Option<usize> {
     let HirStmt::Assign {
         lhs: HirLValue::Var(name),
         rhs: seed,
+        ..
     } = &stmts[i]
     else {
         return None;
@@ -144,6 +148,7 @@ pub(super) fn fold_self_update_after_seed(stmts: &mut Vec<HirStmt>) -> bool {
                 HirStmt::Assign {
                     lhs: HirLValue::Var(x1),
                     rhs: seed,
+                    origin: seed_origin,
                 },
                 HirStmt::Assign {
                     lhs: HirLValue::Var(x2),
@@ -154,6 +159,7 @@ pub(super) fn fold_self_update_after_seed(stmts: &mut Vec<HirStmt>) -> bool {
                             rhs: bin_rhs,
                             ty,
                         },
+                    origin,
                 },
             ) if x1 == x2
                 // The seed is folded into the very next statement, so no
@@ -166,6 +172,7 @@ pub(super) fn fold_self_update_after_seed(stmts: &mut Vec<HirStmt>) -> bool {
                 && !expr_mentions_var(bin_rhs, x1) =>
             {
                 Some(HirStmt::Assign {
+                    origin: origin.or(*seed_origin),
                     lhs: HirLValue::Var(x1.clone()),
                     rhs: HirExpr::Binary {
                         op: *op,

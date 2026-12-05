@@ -1,32 +1,24 @@
 #!/usr/bin/env bash
-# Package a built fission_cli into the release archive layout, or package the
-# platform-independent resource bundle.
+# Package a built fission_cli into the release archive.
 #
 #   package.sh binary <target> <path/to/fission_cli[.exe]> <out_dir>
-#   package.sh resources <out_dir>
 #
-# Every archive uses the install-prefix layout the binary already resolves
-# without configuration (`exe_parent/../share/fission`, see
-# crates/fission-core/src/core/resource_roots.rs):
+# fission_cli carries every resource its default pipeline reads (SLEIGH spec
+# source, Ghidra data, patterns, typeinfo, ordinals, DIE; ADR 0022), so the
+# archive is the binary and its paperwork:
 #
 #   fission-<target>/
 #     bin/fission_cli[.exe]
-#     share/fission/{sleigh-specs,signatures,ghidra-data,fission-resources.json}
-#     LICENSE NOTICE README.md
+#     bin/fission-install-resources[.ps1]   optional: installs the FID databases
+#     resources.lock                         pins the FID archive the installer fetches
+#     LICENSE NOTICE README.md THIRD_PARTY.md
 #
-# `fission-resources.json` names the release the resources were cut from (the
-# Fission version, FISSION_BUILD_TAG, FISSION_BUILD_SHA: the same variables the
-# release build embeds in the binary) and digests each directory. `fission_cli
-# resources status` compares it with the binary (#1208).
+# `fission_cli resources notices` prints the licences and notices of the
+# third-party data compiled into the binary; NOTICE says so.
 #
-# The earlier flat layout (fission_cli next to utils/) matched no candidate,
-# so an unpacked release could not find its own Sleigh specs unless it was run
-# from inside a source checkout. Homebrew, install.sh and `cargo install` all
-# install into a prefix, so one layout serves every channel.
-#
-# The resource bundle (`fission-resources.tar.gz`) holds the share/fission
-# contents at its top level; it is what a `cargo install` user unpacks into
-# `~/.cargo/share/fission`.
+# There is no share/fission and no separate resource bundle any more: a
+# bin/fission_cli copied anywhere runs on its own
+# (scripts/release/smoke_single_binary.sh proves it in CI).
 #
 # Run from the repository root. Writes <name>.<ext> and <name>.<ext>.sha256.
 
@@ -34,8 +26,6 @@ set -euo pipefail
 
 # macOS tar would otherwise add AppleDouble `._*` entries for extended attributes.
 export COPYFILE_DISABLE=1
-
-RESOURCE_DIRS=(sleigh-specs signatures ghidra-data)
 
 die() {
   echo "package.sh: $*" >&2
@@ -51,37 +41,6 @@ sha256_line() {
   fi
 }
 
-check_resources() {
-  [ -d utils ] || die "run from the repository root (no utils/ here)"
-  for d in "${RESOURCE_DIRS[@]}"; do
-    [ -d "utils/$d" ] || die "utils/$d is missing; the archive would not decompile anything"
-  done
-  local slaspecs
-  slaspecs=$(find utils/sleigh-specs -name '*.slaspec' | wc -l | tr -d ' ')
-  [ "$slaspecs" -gt 10 ] || die "utils/sleigh-specs has only $slaspecs .slaspec files"
-}
-
-python_cmd() {
-  # The first Python 3 that runs: Windows has a non-working `python3` stub.
-  local py
-  for py in python3 python; do
-    if "$py" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
-      echo "$py"
-      return
-    fi
-  done
-  die "Python 3.9+ is needed to write the resource manifest"
-}
-
-copy_resources() {
-  local dest=$1
-  mkdir -p "$dest"
-  for d in "${RESOURCE_DIRS[@]}"; do
-    cp -R "utils/$d" "$dest/$d"
-  done
-  "$(python_cmd)" scripts/release/resource_manifest.py "$dest"
-}
-
 write_checksum() {
   local dir=$1 file=$2
   (cd "$dir" && sha256_line "$file" > "$file.sha256")
@@ -91,7 +50,7 @@ write_checksum() {
 package_binary() {
   local target=$1 binary=$2 out=$3
   [ -f "$binary" ] || die "binary not found: $binary"
-  check_resources
+  [ -f resources.lock ] || die "run from the repository root (no resources.lock here)"
   mkdir -p "$out"
   out=$(cd "$out" && pwd)
 
@@ -102,8 +61,15 @@ package_binary() {
   mkdir -p "$root/bin"
   cp "$binary" "$root/bin/"
   chmod +x "$root/bin/$(basename "$binary")"
-  copy_resources "$root/share/fission"
-  cp LICENSE NOTICE README.md "$root/"
+  cp LICENSE NOTICE README.md THIRD_PARTY.md "$root/"
+  # FID is not compiled in (ADR 0022): the optional installer fetches the
+  # archive resources.lock pins. It finds the lock at ../resources.lock.
+  cp resources.lock "$root/resources.lock"
+  case "$target" in
+    *windows*) cp scripts/install-resources.ps1 "$root/bin/fission-install-resources.ps1" ;;
+    *) cp scripts/install-resources.sh "$root/bin/fission-install-resources"
+       chmod +x "$root/bin/fission-install-resources" ;;
+  esac
 
   local archive
   case "$target" in
@@ -125,29 +91,15 @@ package_binary() {
   write_checksum "$out" "$archive"
 }
 
-package_resources() {
-  local out=$1
-  check_resources
-  mkdir -p "$out"
-  out=$(cd "$out" && pwd)
-  local stage
-  stage=$(mktemp -d)
-  copy_resources "$stage"
-  tar -C "$stage" -czf "$out/fission-resources.tar.gz" "${RESOURCE_DIRS[@]}" fission-resources.json
-  rm -rf "$stage"
-  write_checksum "$out" fission-resources.tar.gz
-}
-
 case "${1:-}" in
   binary)
     [ $# -eq 4 ] || die "usage: package.sh binary <target> <binary> <out_dir>"
     package_binary "$2" "$3" "$4"
     ;;
   resources)
-    [ $# -eq 2 ] || die "usage: package.sh resources <out_dir>"
-    package_resources "$2"
+    die "there is no resource bundle any more: fission_cli carries its resources (ADR 0022)"
     ;;
   *)
-    die "usage: package.sh binary <target> <binary> <out_dir> | package.sh resources <out_dir>"
+    die "usage: package.sh binary <target> <binary> <out_dir>"
     ;;
 esac

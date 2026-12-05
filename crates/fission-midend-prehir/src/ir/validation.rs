@@ -350,10 +350,10 @@ fn collect_prehir_labels<'a>(
                 );
             }
             PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::VaStart { .. }
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -378,7 +378,7 @@ fn validate_prehir_stmt_list(
     for (idx, stmt) in stmts.iter().enumerate() {
         path.push(idx as u32);
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
                     kind: "Assign",
@@ -404,7 +404,7 @@ fn validate_prehir_stmt_list(
                     violations,
                 );
             }
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Expr(expr, _) => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
                     kind: "Expr",
@@ -469,6 +469,7 @@ fn validate_prehir_stmt_list(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
@@ -544,6 +545,7 @@ fn validate_prehir_stmt_list(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
@@ -586,7 +588,7 @@ fn validate_prehir_stmt_list(
                     violations,
                 );
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
                     kind: "Loop",
@@ -620,6 +622,7 @@ fn validate_prehir_stmt_list(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
@@ -726,7 +729,7 @@ fn validate_prehir_stmt_list(
                     }
                 }
             }
-            PreHirStmt::Return(expr) => {
+            PreHirStmt::Return(expr, _) => {
                 if let Some(expr) = expr {
                     let site = ValidationSite::StmtPath {
                         path: path.clone(),
@@ -1229,10 +1232,14 @@ mod tests {
             return_type: i32_ty(),
             body: vec![
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("a0".to_string()),
                     body: vec![PreHirStmt::Break].into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::AddressOfLocal("x".to_string()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::AddressOfLocal("x".to_string())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1265,9 +1272,10 @@ mod tests {
             params: vec![binding("param_10")],
             locals: vec![binding("param_10")],
             return_type: i32_ty(),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "param_10".to_string(),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("param_10".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         }
     }

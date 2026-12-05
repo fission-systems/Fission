@@ -83,6 +83,7 @@ pub use variables::{
     recovered_variables,
 };
 
+pub(crate) use lang::for_each_expr_in_function;
 pub use layered::PrintedGlobal;
 pub(crate) use layered::file_scope_storage_names;
 #[cfg(test)]

@@ -1,0 +1,14 @@
+{
+  "accepts": [
+    "06018503ef4981a5"
+  ],
+  "rejects": [
+    "06018502ef4981a5",
+    "06018503ee4981a5",
+    "06018503ef4981",
+    "06018503EF4981A5",
+    ""
+  ],
+  "success_text": "packet valid",
+  "note": "id%7==3, id>0x100, flags&0x8f==0x85, kind==3, value = id*0x9e37 ^ flags<<16 ^ 0xa5a5a5a5 with bit 31 set"
+}

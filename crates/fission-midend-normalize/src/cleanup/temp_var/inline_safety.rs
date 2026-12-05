@@ -93,6 +93,7 @@ pub(super) fn if_arm_use_sees_changed_inputs(
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return false;
@@ -160,14 +161,15 @@ impl InputWriteOrder<'_> {
         match stmt {
             // A statement reads its operands before its own write lands.
             PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::VaStart { .. } => Some(self.writes(stmt)),
             PreHirStmt::Block(body) => self.stmts(body, false),
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let written = self.expr_writes(cond);
                 let then_written = self.stmts(then_body, written)?;
@@ -191,10 +193,12 @@ impl InputWriteOrder<'_> {
 /// Whether `stmt`, or anything nested in it, stores to memory or makes a call.
 fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             !matches!(lhs, PreHirLValue::Var(_)) || expr_has_side_effects(rhs)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => expr_has_side_effects(expr),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            expr_has_side_effects(expr)
+        }
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. } => body.iter().any(stmt_may_write_memory),
@@ -209,6 +213,7 @@ fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_has_side_effects(cond)
                 || then_body.iter().any(stmt_may_write_memory)
@@ -218,6 +223,7 @@ fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_has_side_effects(expr)
                 || cases
@@ -228,7 +234,7 @@ fn stmt_may_write_memory(stmt: &PreHirStmt) -> bool {
         PreHirStmt::VaStart { .. } => true,
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }
@@ -250,13 +256,13 @@ fn stmt_redefines_expr_dependency(stmt: &PreHirStmt, defining_stmt: &PreHirStmt)
 
 fn stmt_blocks_linear_inline_scan(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             !matches!(lhs, PreHirLValue::Var(_)) || expr_has_side_effects(rhs)
         }
-        PreHirStmt::Expr(expr) => expr_has_side_effects(expr),
+        PreHirStmt::Expr(expr, _) => expr_has_side_effects(expr),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::Block(_)
         | PreHirStmt::Switch { .. }
@@ -271,12 +277,14 @@ fn stmt_blocks_linear_inline_scan(stmt: &PreHirStmt) -> bool {
 
 fn stmt_blocks_stable_inline_scan(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             !matches!(lhs, PreHirLValue::Var(_)) || expr_has_side_effects(rhs)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => expr_has_side_effects(expr),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            expr_has_side_effects(expr)
+        }
         PreHirStmt::Label(_) => false,
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::VaStart { .. }
         | PreHirStmt::Block(_)
         | PreHirStmt::Switch { .. }
@@ -295,10 +303,11 @@ fn stmt_allows_forward_scan(stmt: &PreHirStmt) -> bool {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs,
+            ..
         } => !expr_has_side_effects(rhs),
-        PreHirStmt::Return(Some(expr)) => !expr_has_side_effects(expr),
+        PreHirStmt::Return(Some(expr), _) => !expr_has_side_effects(expr),
         PreHirStmt::If { cond, .. } => !expr_has_side_effects(cond),
-        PreHirStmt::Expr(expr) => !expr_has_side_effects(expr),
+        PreHirStmt::Expr(expr, _) => !expr_has_side_effects(expr),
         _ => false,
     }
 }
@@ -307,8 +316,8 @@ fn stmt_allows_inline_target(stmt: &PreHirStmt) -> bool {
     matches!(
         stmt,
         PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::If { .. }
     )
 }

@@ -1,9 +1,13 @@
 use super::*;
 
-pub(super) fn compiled_space(name: &str, index: u64) -> CompiledSpaceRef {
+/// The constant space as a bound constant handle names it. Every immediate
+/// operand binds one, so the name is shared rather than allocated per operand.
+fn const_space() -> CompiledSpaceRef {
+    static NAME: std::sync::LazyLock<std::sync::Arc<str>> =
+        std::sync::LazyLock::new(|| "const".into());
     CompiledSpaceRef {
-        name: name.to_string(),
-        index,
+        name: std::sync::Arc::clone(&NAME),
+        index: 0,
         word_size: 0,
         addr_size: 0,
     }
@@ -11,7 +15,7 @@ pub(super) fn compiled_space(name: &str, index: u64) -> CompiledSpaceRef {
 
 pub(super) fn fixed_handle_for_const_value(value: u64, size: u32) -> RuntimeFixedHandle {
     RuntimeFixedHandle {
-        space: Some(compiled_space("const", 0)),
+        space: Some(const_space()),
         size,
         offset_space: None,
         offset_offset: value,

@@ -51,7 +51,7 @@ fn rle_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             rewrite_loads_in_expr(rhs, alias_ctx, cache, &mut changed);
             if expr_has_call(rhs) {
                 cache.clear();
@@ -133,19 +133,20 @@ fn rle_stmt(
                 cache.clear();
             }
         }
-        PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => {
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => {
             rewrite_loads_in_expr(e, alias_ctx, cache, &mut changed);
             if expr_has_call(e) {
                 cache.clear();
             }
         }
-        PreHirStmt::Return(None) => {
+        PreHirStmt::Return(None, _) => {
             cache.clear();
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rewrite_loads_in_expr(cond, alias_ctx, cache, &mut changed);
             if expr_has_call(cond) {
@@ -169,7 +170,7 @@ fn rle_stmt(
             }
             cache.clear();
         }
-        PreHirStmt::While { cond: _, body } => {
+        PreHirStmt::While { cond: _, body, .. } => {
             // The condition is evaluated again after every iteration of the
             // body, so a value cached before the loop is not the value it
             // reads the second time round. It is left as it is.
@@ -200,6 +201,7 @@ fn rle_stmt(
             cond: _,
             update,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 if rle_stmt(s, alias_ctx, cache) {
@@ -229,6 +231,7 @@ fn rle_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             rewrite_loads_in_expr(expr, alias_ctx, cache, &mut changed);
             for case in cases.iter_mut() {
@@ -406,6 +409,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("slot".into())),
@@ -414,11 +418,13 @@ mod tests {
                 },
                 // v is reassigned with a different value
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v".into()),
                     rhs: PreHirExpr::Const(99, u32_ty()),
                 },
                 // Subsequent load of slot must NOT be replaced with v
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("w".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("slot".into())),
@@ -472,6 +478,7 @@ mod tests {
 
     fn store_slot(value: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::AddressOfLocal("local_10".into())),
                 ty: u32_ty(),
@@ -482,6 +489,7 @@ mod tests {
 
     fn cache_v() -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("v".into()),
             rhs: load_slot(),
         }
@@ -507,6 +515,7 @@ mod tests {
         let mut func = loop_fixture(vec![
             cache_v(),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: lt_ten(load_slot()),
                 body: std::rc::Rc::new(vec![store_slot(PreHirExpr::Const(5, u32_ty()))]),
             },
@@ -522,9 +531,11 @@ mod tests {
     #[test]
     fn a_for_update_sees_the_stores_of_the_body() {
         let mut func = loop_fixture(vec![PreHirStmt::For {
+            origin: Default::default(),
             init: Some(Box::new(cache_v())),
             cond: Some(lt_ten(PreHirExpr::Var("v".into()))),
             update: Some(Box::new(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("v".into()),
                 rhs: load_slot(),
             })),
@@ -551,10 +562,12 @@ mod tests {
         let mut func = loop_fixture(vec![
             cache_v(),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: lt_ten(PreHirExpr::Var("v".into())),
                 body: std::rc::Rc::new(vec![store_slot(PreHirExpr::Const(5, u32_ty()))]),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("v".into()),
                 rhs: load_slot(),
             },
@@ -573,6 +586,7 @@ mod tests {
         let mut func = loop_fixture(vec![
             cache_v(),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("w".into()),
                 rhs: load_slot(),
             },
@@ -603,16 +617,18 @@ mod tests {
         };
         let mut func = loop_fixture(vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_10".into()),
                 rhs: next(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("w".into()),
                 rhs: next(),
             },
         ]);
         apply_redundant_load_elimination(&mut func);
-        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+        let PreHirStmt::Assign { rhs, origin, .. } = &func.body[1] else {
             panic!()
         };
         assert!(matches!(rhs, PreHirExpr::Load { .. }), "{rhs:?}");
@@ -627,10 +643,12 @@ mod tests {
         };
         let mut func = loop_fixture(vec![
             PreHirStmt::Assign {
+                origin: *origin,
                 lhs: PreHirLValue::Var("w1".into()),
                 rhs: slot_next(),
             },
             PreHirStmt::Assign {
+                origin: *origin,
                 lhs: PreHirLValue::Var("w".into()),
                 rhs: slot_next(),
             },
@@ -649,6 +667,7 @@ mod tests {
             offset: 4,
         };
         let load_plus_4 = |dst: &str| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.into()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(local_20_plus_4()),
@@ -661,6 +680,7 @@ mod tests {
             let mut func = loop_fixture(vec![
                 load_plus_4("w1"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::AddressOfLocal("local_20".into())),
                         field_name: format!("field_{offset}"),
@@ -695,6 +715,7 @@ mod tests {
             let mut func = loop_fixture(vec![
                 load_plus_4("w1"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Index {
                         base: Box::new(PreHirExpr::AddressOfLocal("local_20".into())),
                         index: Box::new(index.clone()),
@@ -776,14 +797,17 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v1".into()),
                     rhs: load_hi(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_c".into()),
                     rhs: PreHirExpr::Const(99, u32_ty()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v2".into()),
                     rhs: load_hi(),
                 },
@@ -824,6 +848,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v1".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_c", 0)),
@@ -831,10 +856,12 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_10".into()),
                     rhs: PreHirExpr::Const(0x1122_3344_5566_7788, u64_ty()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v2".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_c", 0)),
@@ -873,6 +900,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v1".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_10", 0)),
@@ -880,10 +908,12 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_c".into()),
                     rhs: PreHirExpr::Const(55, u32_ty()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v2".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_10", 0)),
@@ -922,6 +952,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v1".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_10", 0)),
@@ -929,10 +960,12 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_unk".into()),
                     rhs: PreHirExpr::Const(1, NirType::Unknown),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v2".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_10", 0)),
@@ -971,6 +1004,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v1".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_10", 0)),
@@ -978,10 +1012,12 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_c".into()),
                     rhs: PreHirExpr::Const(99, u32_ty()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v2".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(addr_local_plus("local_10", 0)),
@@ -1025,10 +1061,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_10".into()),
                     rhs: load_20(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(addr_local_plus("local_10", 0)),
                         ty: u32_ty(),
@@ -1036,6 +1074,7 @@ mod tests {
                     rhs: PreHirExpr::Const(99, u32_ty()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("w".into()),
                     rhs: load_20(),
                 },

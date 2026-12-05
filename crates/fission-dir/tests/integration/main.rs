@@ -15,13 +15,16 @@ mod ground_truth_initial_state;
 mod ground_truth_memory;
 mod ground_truth_undefined;
 mod metamorphic_relations;
+mod mutation_kill_rate;
 mod oracle_calibration;
+mod oracle_cross_check;
 mod phase0_decompile;
 mod phase1_diff;
 mod phase2_corpus_ground_truth;
 mod phase2_ground_truth;
 mod phase3_symbolic;
 mod subword_zext_identity;
+mod symbolic_memory;
 mod symbolic_path_coverage;
 
 #[test]

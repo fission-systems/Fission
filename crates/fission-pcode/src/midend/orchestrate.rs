@@ -321,6 +321,7 @@ fn render_mlil_preview_with_binary_and_context_output(
         debug_log("build_hir_error");
         err
     })?;
+    MlilPreviewError::work_budget_checkpoint()?;
     let pointer_size = effective_pointer_size(options);
     if let Some(context) = type_context {
         let _ = apply_pre_hir_debug_array_hints_with_pointer_size(
@@ -393,6 +394,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             )
             .into_iter()
             .collect(),
+            string_literal_alternates: builder.string_literal_alternates(),
         },
         builder.lsda_landing_pad_labels(),
     );
@@ -407,6 +409,9 @@ fn render_mlil_preview_with_binary_and_context_output(
         &normalize_context,
         reborrow_decomp_facts(&mut decomp_facts),
     );
+    // Normalization stops between passes once a budget runs out; a
+    // half-normalized body is never printed.
+    MlilPreviewError::work_budget_checkpoint()?;
     if let Some(report) =
         fission_midend_prehir::action_pipeline::take_last_pipeline_validation_error()
     {
@@ -677,6 +682,17 @@ fn render_mlil_preview_with_binary_and_context_output(
     record_ghidra_clean_room_pipeline_complete(&mut build_stats);
     build_stats.render_duration_ms = print_start.elapsed().as_millis() as usize;
     build_stats.rendered_code_len = rendered.len();
+    fission_core::work_budget::charge(
+        fission_core::work_budget::WorkStage::Render,
+        rendered.len() as u64,
+    );
+    if let Some(meter) = fission_core::work_budget::current_work_meter() {
+        let usage = meter.usage();
+        build_stats.resource_nir_build_work_peak = usage.nir_build;
+        build_stats.resource_normalize_work_peak = usage.normalize;
+        build_stats.resource_render_work_peak = usage.render;
+    }
+    MlilPreviewError::work_budget_checkpoint()?;
     if debug.diag {
         eprintln!(
             "[DIAG] print done: fn=0x{address:x} elapsed={:.3}s",
@@ -695,9 +711,28 @@ fn render_mlil_preview_with_binary_and_context_output(
         hir_function: Some(hir_function),
         printed_globals: {
             let mut globals = crate::render::printed_globals(&printed_hir, options);
-            globals.extend(crate::render::printed_string_literals(
-                &builder.string_literal_addresses,
-            ));
+            // A literal normalize re-spelled for its callee's character width
+            // names the bytes its first spelling was read from.
+            let mut literals = builder.string_literal_addresses.clone();
+            let mut printed_names = std::collections::HashSet::new();
+            crate::render::for_each_expr_in_function(&printed_hir, &mut |expr| {
+                if let crate::midend::ir::HirExpr::AddressOfGlobal(name) = expr {
+                    printed_names.insert(name.clone());
+                }
+            });
+            for (read, alternate) in &normalize_context
+                .global_symbols
+                .as_ref()
+                .map(|symbols| symbols.string_literal_alternates.clone())
+                .unwrap_or_default()
+            {
+                if printed_names.contains(alternate)
+                    && let Some(address) = builder.string_literal_addresses.get(read)
+                {
+                    literals.insert(alternate.clone(), *address);
+                }
+            }
+            globals.extend(crate::render::printed_string_literals(&literals));
             globals
         },
         stack_slot_cfa_offsets: builder.stack_slot_cfa_offsets(),

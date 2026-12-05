@@ -358,7 +358,7 @@ fn visit_expr(expr: &mut PreHirExpr) -> bool {
 fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= visit_expr(rhs);
             match lhs {
                 PreHirLValue::Deref { ptr, .. } => {
@@ -374,7 +374,7 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
                 _ => {}
             }
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             changed |= visit_expr(expr);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -385,7 +385,7 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
                 changed |= visit_stmt(s);
             }
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             changed |= visit_expr(cond);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 changed |= visit_stmt(s);
@@ -396,6 +396,7 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= visit_stmt(i.as_mut());
@@ -414,6 +415,7 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= visit_expr(cond);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -427,6 +429,7 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= visit_expr(expr);
             for case in cases {
@@ -438,7 +441,7 @@ fn visit_stmt(stmt: &mut PreHirStmt) -> bool {
                 changed |= visit_stmt(s);
             }
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             changed |= visit_expr(expr);
         }
         _ => {}

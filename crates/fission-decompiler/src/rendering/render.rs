@@ -482,6 +482,15 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
 pub(crate) fn render_nir_request(
     request: &NirWorkerRequest,
 ) -> Result<(String, Option<NirBuildStats>, Option<NirHintStats>), String> {
+    // In process this charges the caller's meter; in the `fission_nir_worker`
+    // subprocess there is none, so the request's own limits bound the child.
+    let _work_guard = fission_core::work_budget::current_work_meter()
+        .is_none()
+        .then(|| {
+            fission_core::work_budget::enter_work_scope(fission_core::work_budget::WorkMeter::new(
+                request.options.resource_limits.stage_limits(),
+            ))
+        });
     let parse_start = Instant::now();
     if std::env::var_os("FISSION_PREVIEW_DEBUG").is_some() {
         let _ = std::fs::write(

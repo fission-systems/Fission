@@ -1,0 +1,24 @@
+{
+  "cmd": [
+    "sandbox",
+    "{{BIN}}",
+    "--json",
+    "--",
+    "aaa:6899"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "op": "contains",
+      "path": "guest_output.stdout_text",
+      "value": "session granted"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "multi_fn.Os.x86_64",
+  "timeout_s": 120
+}

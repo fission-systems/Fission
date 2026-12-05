@@ -6,7 +6,6 @@
 
 use fission_core::resources::ResourceProvider;
 use serde::Deserialize;
-use std::fs;
 
 use super::signature::{FunctionSignature, PatternByte, SignatureParseError};
 
@@ -84,16 +83,15 @@ pub fn crt_pattern_to_vec(pattern: &str, mask: &str) -> Vec<PatternByte> {
 /// Load MSVC/CRT pattern signatures from the resolved patterns corpus.
 pub fn load_msvc_signatures(signatures: &mut Vec<FunctionSignature>) {
     let pattern_file = ["msvc", "_x64", "_crt", ".json"].concat();
-    let Some(path) = ResourceProvider::global()
-        .paths()
-        .get_pattern_file(&pattern_file)
-    else {
+    // The bundle's copy, else the one compiled into the binary.
+    let Some(source) = ResourceProvider::global().pattern_file(&pattern_file) else {
         return;
     };
-    let crt_json = fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", path.display()));
+    let crt_json = source
+        .read_to_string()
+        .unwrap_or_else(|e| panic!("Failed to read {}: {e}", source.describe()));
     let crt_items: Vec<JsonCrtSignature> = serde_json::from_str(&crt_json)
-        .unwrap_or_else(|e| panic!("Failed to parse {}: {e}", path.display()));
+        .unwrap_or_else(|e| panic!("Failed to parse {}: {e}", source.describe()));
     for item in crt_items {
         let pattern = match try_crt_pattern_to_vec(&item.pattern, &item.mask) {
             Ok(p) => p,

@@ -201,6 +201,9 @@ impl<'a> StructuringHost for PreviewBuilder<'a> {
     ) -> Result<LoweredTerminator, MlilPreviewError> {
         PreviewBuilder::lower_block_terminator(self, block_idx)
     }
+    fn block_terminator_origin(&self, block_idx: usize) -> StmtOrigin {
+        PreviewBuilder::block_terminator_origin(self, block_idx)
+    }
     fn cached_block_terminator(&self, block_idx: usize) -> Option<LoweredTerminator> {
         // `lower_block_terminator` answers from this memo before doing any
         // work, so a hit here is exactly what it would return, with no effect.

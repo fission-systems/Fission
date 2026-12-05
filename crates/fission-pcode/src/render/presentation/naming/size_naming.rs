@@ -67,10 +67,10 @@ pub(super) fn candidates(func: &HirFunction) -> Vec<Candidate> {
 fn walk_stmt(stmt: &HirStmt, out: &mut HashMap<String, &'static str>) {
     match stmt {
         HirStmt::Assign { rhs, .. } => check_expr(rhs, out),
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
             check_expr(e, out)
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
@@ -80,13 +80,13 @@ fn walk_stmt(stmt: &HirStmt, out: &mut HashMap<String, &'static str>) {
                 walk_stmt(s, out);
             }
         }
-        HirStmt::While { cond, body } => {
+        HirStmt::While { cond, body, .. } => {
             check_expr(cond, out);
             for s in body {
                 walk_stmt(s, out);
             }
         }
-        HirStmt::DoWhile { body, cond } => {
+        HirStmt::DoWhile { body, cond, .. } => {
             for s in body {
                 walk_stmt(s, out);
             }
@@ -96,6 +96,7 @@ fn walk_stmt(stmt: &HirStmt, out: &mut HashMap<String, &'static str>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             check_expr(cond, out);
             for s in then_body {
@@ -110,6 +111,7 @@ fn walk_stmt(stmt: &HirStmt, out: &mut HashMap<String, &'static str>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 walk_stmt(i, out);
@@ -128,6 +130,7 @@ fn walk_stmt(stmt: &HirStmt, out: &mut HashMap<String, &'static str>) {
             expr,
             cases,
             default,
+            ..
         } => {
             check_expr(expr, out);
             for case in cases {

@@ -24,8 +24,9 @@ pub enum PreHirStmt {
     Assign {
         lhs: PreHirLValue,
         rhs: PreHirExpr,
+        origin: fission_midend_core::ir::StmtOrigin,
     },
-    Expr(PreHirExpr),
+    Expr(PreHirExpr, fission_midend_core::ir::StmtOrigin),
     VaStart {
         va_list: PreHirExpr,
         last_named_param: String,
@@ -35,31 +36,111 @@ pub enum PreHirStmt {
         expr: PreHirExpr,
         cases: Vec<PreHirSwitchCase>,
         default: Rc<Vec<PreHirStmt>>,
+        origin: fission_midend_core::ir::StmtOrigin,
     },
     If {
         cond: PreHirExpr,
         then_body: Rc<Vec<PreHirStmt>>,
         else_body: Rc<Vec<PreHirStmt>>,
+        origin: fission_midend_core::ir::StmtOrigin,
     },
     While {
         cond: PreHirExpr,
         body: Rc<Vec<PreHirStmt>>,
+        origin: fission_midend_core::ir::StmtOrigin,
     },
     DoWhile {
         body: Rc<Vec<PreHirStmt>>,
         cond: PreHirExpr,
+        origin: fission_midend_core::ir::StmtOrigin,
     },
     For {
         init: Option<Box<PreHirStmt>>,
         cond: Option<PreHirExpr>,
         update: Option<Box<PreHirStmt>>,
         body: Rc<Vec<PreHirStmt>>,
+        origin: fission_midend_core::ir::StmtOrigin,
     },
     Label(String),
     Goto(String),
-    Return(Option<PreHirExpr>),
+    Return(Option<PreHirExpr>, fission_midend_core::ir::StmtOrigin),
     Break,
     Continue,
+}
+
+/// Give every statement in `stmts` that names no instruction `origin`,
+/// nested bodies included: what one lowering step produced, guarded arms and
+/// all, came from the instruction it lowered. Statements that already carry
+/// an origin, and the bodies under them, keep theirs.
+pub fn fill_stmt_origins(stmts: &mut [PreHirStmt], origin: fission_midend_core::ir::StmtOrigin) {
+    if origin.is_none() {
+        return;
+    }
+    for stmt in stmts {
+        let had_origin = !stmt.origin().is_none();
+        stmt.fill_origin(origin);
+        if had_origin {
+            continue;
+        }
+        match stmt {
+            PreHirStmt::Block(body)
+            | PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. }
+            | PreHirStmt::For { body, .. } => {
+                fill_stmt_origins(std::rc::Rc::make_mut(body).as_mut_slice(), origin)
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                fill_stmt_origins(std::rc::Rc::make_mut(then_body).as_mut_slice(), origin);
+                fill_stmt_origins(std::rc::Rc::make_mut(else_body).as_mut_slice(), origin);
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    fill_stmt_origins(std::rc::Rc::make_mut(&mut case.body).as_mut_slice(), origin);
+                }
+                fill_stmt_origins(std::rc::Rc::make_mut(default).as_mut_slice(), origin);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl PreHirStmt {
+    /// The instruction this statement was lowered from, when it carries one.
+    /// Only statements that stand for an instruction have a slot: an
+    /// assignment, a conditional or loop test, a `switch`, a `return`.
+    pub fn origin(&self) -> fission_midend_core::ir::StmtOrigin {
+        match self {
+            Self::Assign { origin, .. }
+            | Self::If { origin, .. }
+            | Self::While { origin, .. }
+            | Self::DoWhile { origin, .. }
+            | Self::For { origin, .. }
+            | Self::Switch { origin, .. }
+            | Self::Expr(_, origin)
+            | Self::Return(_, origin) => *origin,
+            _ => fission_midend_core::ir::StmtOrigin::NONE,
+        }
+    }
+
+    /// Give this statement `origin` unless it already names an instruction.
+    /// Nested statements are left alone: they carry their own.
+    pub fn fill_origin(&mut self, fill: fission_midend_core::ir::StmtOrigin) {
+        match self {
+            Self::Assign { origin, .. }
+            | Self::If { origin, .. }
+            | Self::While { origin, .. }
+            | Self::DoWhile { origin, .. }
+            | Self::For { origin, .. }
+            | Self::Switch { origin, .. }
+            | Self::Expr(_, origin)
+            | Self::Return(_, origin) => *origin = origin.or(fill),
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

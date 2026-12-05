@@ -21,16 +21,20 @@ fn copy_lifetime_legacy_constraints_preserve_multi_definition_scalar_flag() {
         ],
         vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Const(0, word),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("flag".into()),
                 rhs: PreHirExpr::Var("carrier".into()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("condition".into()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("flag".into()),
                     rhs: PreHirExpr::Const(1, scalar.clone()),
                 }]
@@ -38,6 +42,7 @@ fn copy_lifetime_legacy_constraints_preserve_multi_definition_scalar_flag() {
                 else_body: vec![].into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -64,6 +69,7 @@ fn copy_lifetime_legacy_constraints_delegate_stable_pointer_alias() {
             make_binding("alias"),
         ],
         vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("alias".into()),
             rhs: PreHirExpr::Var("source".into()),
         }],
@@ -87,6 +93,7 @@ fn operation_copy_pointer_definition_survives_null_check_and_carrier_reuse() {
         ],
         vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -96,10 +103,12 @@ fn operation_copy_pointer_definition_survives_null_check_and_carrier_reuse() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("saved".into()),
                 rhs: PreHirExpr::Var("carrier".into()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("saved".into())),
@@ -109,6 +118,7 @@ fn operation_copy_pointer_definition_survives_null_check_and_carrier_reuse() {
                 else_body: vec![].into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Const(1, word.clone()),
             },
@@ -124,6 +134,7 @@ fn operation_copy_pointer_definition_survives_null_check_and_carrier_reuse() {
     // Another destination value invalidates the pointer-only definition
     // proof even when the first assignment is an adjacent typed COPY.
     func.body.push(PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("saved".into()),
         rhs: PreHirExpr::Const(1, word.clone()),
     });
@@ -145,6 +156,7 @@ fn copy_lifetime_does_not_reverse_pointer_into_redefined_unknown_source() {
         ],
         vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -154,10 +166,12 @@ fn copy_lifetime_does_not_reverse_pointer_into_redefined_unknown_source() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("saved".into()),
                 rhs: PreHirExpr::Var("carrier".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("carrier".into()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -183,10 +197,12 @@ fn propagates_pointer_use_back_through_copy_edge() {
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("p".to_owned()),
             rhs: PreHirExpr::Var("param_1".to_owned()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                 ty: uint_ty.clone(),
@@ -227,6 +243,7 @@ fn propagates_pointer_use_back_through_scaled_pointer_assignment() {
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("p".to_owned()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -241,6 +258,7 @@ fn propagates_pointer_use_back_through_scaled_pointer_assignment() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("p".to_owned())),
                 ty: uint_ty.clone(),

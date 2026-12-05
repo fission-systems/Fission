@@ -22,6 +22,7 @@ fn cast(bits: u32, signed: bool, expr: PreHirExpr) -> PreHirExpr {
 /// `*(uchar *)dst = value;`
 fn byte_store_of(value: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(var("dst")),
             ty: int_ty(8, false),
@@ -32,6 +33,7 @@ fn byte_store_of(value: PreHirExpr) -> PreHirStmt {
 
 fn set(name: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(name.to_owned()),
         rhs,
     }
@@ -127,13 +129,14 @@ fn formal_read_at_full_width_anywhere_keeps_its_width() {
         vec![
             set("local_24", cast(8, false, var("param_2"))),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(var("param_2")),
                     rhs: Box::new(PreHirExpr::Const(300, int_ty(32, false))),
                     ty: NirType::Bool,
                 },
-                then_body: std::rc::Rc::new(vec![PreHirStmt::Return(None)]),
+                then_body: std::rc::Rc::new(vec![PreHirStmt::Return(None, Default::default())]),
                 else_body: std::rc::Rc::new(vec![]),
             },
         ],
@@ -155,6 +158,7 @@ fn binary(op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr) -> PreHirExpr {
 /// `*(short *)dst = value;`
 fn short_store_of(value: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(var("dst")),
             ty: int_ty(16, true),
@@ -197,6 +201,7 @@ fn formal_narrowed_to_int_through_addition_keeps_its_width() {
     func.body = vec![
         set("local_24", cast(32, true, var("param_2"))),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(var("dst")),
                 ty: int_ty(32, true),
@@ -336,6 +341,7 @@ fn formal_read_as_both_signed_and_unsigned_bytes_keeps_its_width() {
         vec![
             set("local_24", cast(8, false, var("param_2"))),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLt,
                     lhs: Box::new(cast(32, true, cast(8, true, var("param_2")))),
@@ -367,6 +373,7 @@ fn home_slot_read_as_sign_extended_and_unsigned_keeps_the_formal_width() {
         vec![
             set("local_3", cast(8, false, var("param_2"))),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLt,
                     lhs: Box::new(cast(32, true, var("local_3"))),

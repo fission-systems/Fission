@@ -5,6 +5,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 use rayon::prelude::*;
 
 use super::candidate_validation::validate_subroutine_candidate;
+use super::coverage_decode::DecodeCache;
 use super::instruction_boundaries::{InstructionCoverage, is_plausible_function_boundary};
 
 /// Find jump destinations that cross a known function boundary and validate them as starts.
@@ -15,6 +16,7 @@ pub(super) fn scan_tail_call_targets(
     known_functions: &HashSet<u64>,
     coverage: &InstructionCoverage,
     global_references: &HashSet<u64>,
+    decodes: &DecodeCache,
 ) -> Vec<u64> {
     let mut known_sorted: Vec<u64> = known_functions.iter().copied().collect();
     known_sorted.sort_unstable();
@@ -71,7 +73,7 @@ pub(super) fn scan_tail_call_targets(
         .into_par_iter()
         .filter(|&target| {
             !coverage.covers(target)
-                && is_plausible_function_boundary(binary, Some(frontend), target)
+                && is_plausible_function_boundary(binary, Some((frontend, decodes)), target)
         })
         .filter_map(|target| {
             let mut local_cache = HashMap::new();
@@ -85,7 +87,7 @@ pub(super) fn scan_tail_call_targets(
                 known_functions,
                 &mut local_cache,
                 Some(global_references),
-                None,
+                decodes,
             );
             valid.then_some(target)
         })

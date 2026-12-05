@@ -157,8 +157,8 @@ pub(super) fn rewrite_call_targets_stmts(
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { rhs, .. }
-            | PreHirStmt::Expr(rhs)
-            | PreHirStmt::Return(Some(rhs)) => {
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::Return(Some(rhs), _) => {
                 changed |= rewrite_call_targets_expr(rhs, rewrites);
             }
             PreHirStmt::VaStart { va_list, .. } => {
@@ -177,6 +177,7 @@ pub(super) fn rewrite_call_targets_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 changed |= rewrite_call_targets_expr(expr, rewrites);
                 for case in cases {
@@ -194,6 +195,7 @@ pub(super) fn rewrite_call_targets_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed |= rewrite_call_targets_expr(cond, rewrites);
                 changed |= rewrite_call_targets_stmts(
@@ -207,7 +209,7 @@ pub(super) fn rewrite_call_targets_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }

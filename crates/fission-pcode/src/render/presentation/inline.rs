@@ -17,6 +17,7 @@ pub(super) fn collapse_trivial_assign_returns(
         let HirStmt::Assign {
             lhs: HirLValue::Var(name),
             rhs,
+            ..
         } = &stmts[i]
         else {
             i += 1;
@@ -32,9 +33,9 @@ pub(super) fn collapse_trivial_assign_returns(
         // with a different value in `name`).
         let j = i + 1;
         if j < stmts.len() {
-            if let HirStmt::Return(Some(HirExpr::Var(ret))) = &stmts[j] {
+            if let HirStmt::Return(Some(HirExpr::Var(ret)), _) = &stmts[j] {
                 if ret == &name {
-                    stmts[j] = HirStmt::Return(Some(rhs));
+                    stmts[j] = HirStmt::Return(Some(rhs), stmts[j].origin());
                     stmts.remove(i);
                     changed = true;
                     continue;
@@ -111,6 +112,7 @@ pub(super) fn inline_single_use_in_stmts(
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
                 rhs,
+                ..
             } if !formal.contains(name.as_str())
                 && !globals.contains(name.as_str())
                 && def_counts.get(name.as_str()).copied().unwrap_or(0) == 1
@@ -297,17 +299,18 @@ pub(super) fn find_single_use_target(stmts: &[HirStmt], start: usize, name: &str
             }
             // Assign / return / expr, or predicate-only use in if/while.
             let ok = match stmt {
-                HirStmt::Assign { .. } | HirStmt::Return(_) | HirStmt::Expr(_) => uses == 1,
+                HirStmt::Assign { .. } | HirStmt::Return(_, _) | HirStmt::Expr(_, _) => uses == 1,
                 HirStmt::If {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     count_uses_in_expr(cond, name) == uses
                         && count_uses_in_stmts(then_body, name) == 0
                         && count_uses_in_stmts(else_body, name) == 0
                 }
-                HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+                HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
                     count_uses_in_expr(cond, name) == uses && count_uses_in_stmts(body, name) == 0
                 }
                 _ => false,
@@ -344,6 +347,7 @@ pub(super) fn pure_var_assign(stmt: &HirStmt) -> Option<(&str, &HirExpr)> {
         HirStmt::Assign {
             lhs: HirLValue::Var(name),
             rhs,
+            ..
         } if expr_is_presentation_pure(rhs) => Some((name.as_str(), rhs)),
         _ => None,
     }

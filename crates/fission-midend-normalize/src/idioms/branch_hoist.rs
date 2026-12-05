@@ -161,10 +161,12 @@ fn same_hoistable_pair(a: &PreHirStmt, b: &PreHirStmt) -> bool {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(na),
             rhs: ra,
+            ..
         },
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(nb),
             rhs: rb,
+            ..
         },
     ) = (a, b)
     else {
@@ -198,6 +200,7 @@ mod tests {
         let mut func = PreHirFunction {
             name: "hoist_clobber_test".into(),
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Var("x".into())),
@@ -206,18 +209,20 @@ mod tests {
                 },
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("x".into()),
                         rhs: PreHirExpr::Const(0, u32_ty()),
                     },
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
                 else_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("x".into()),
                         rhs: PreHirExpr::Const(0, u32_ty()),
                     },
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
             }],
@@ -236,6 +241,7 @@ mod tests {
         let mut func = PreHirFunction {
             name: "hoist_unrelated_test".into(),
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Var("x".into())),
@@ -244,18 +250,20 @@ mod tests {
                 },
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".into()),
                         rhs: PreHirExpr::Const(42, u32_ty()),
                     },
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
                 else_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("y".into()),
                         rhs: PreHirExpr::Const(42, u32_ty()),
                     },
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
             }],

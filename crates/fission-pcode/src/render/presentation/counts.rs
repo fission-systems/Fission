@@ -54,25 +54,26 @@ pub(super) fn count_uses_in_stmts(stmts: &[HirStmt], name: &str) -> usize {
 
 pub(super) fn count_uses_in_stmt(stmt: &HirStmt, name: &str) -> usize {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             count_uses_in_lvalue(lhs, name) + count_uses_in_expr(rhs, name)
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
             count_uses_in_expr(e, name)
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
         | HirStmt::Continue => 0,
         HirStmt::Block(body) => count_uses_in_stmts(body, name),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
             count_uses_in_expr(cond, name) + count_uses_in_stmts(body, name)
         }
         HirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_uses_in_expr(cond, name)
                 + count_uses_in_stmts(then_body, name)
@@ -83,6 +84,7 @@ pub(super) fn count_uses_in_stmt(stmt: &HirStmt, name: &str) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_ref().map_or(0, |s| count_uses_in_stmt(s, name))
                 + cond.as_ref().map_or(0, |e| count_uses_in_expr(e, name))
@@ -93,6 +95,7 @@ pub(super) fn count_uses_in_stmt(stmt: &HirStmt, name: &str) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             count_uses_in_expr(expr, name)
                 + cases
@@ -153,20 +156,20 @@ pub(super) fn count_all_uses_in_stmts(stmts: &[HirStmt], out: &mut HashMap<Strin
 
 pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, usize>) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             count_all_uses_in_lvalue(lhs, out);
             count_all_uses_in_expr(rhs, out);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
             count_all_uses_in_expr(e, out);
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
         | HirStmt::Continue => {}
         HirStmt::Block(body) => count_all_uses_in_stmts(body, out),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
             count_all_uses_in_expr(cond, out);
             count_all_uses_in_stmts(body, out);
         }
@@ -174,6 +177,7 @@ pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, u
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_all_uses_in_expr(cond, out);
             count_all_uses_in_stmts(then_body, out);
@@ -184,6 +188,7 @@ pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, u
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 count_all_uses_in_stmt(i, out);
@@ -200,6 +205,7 @@ pub(super) fn count_all_uses_in_stmt(stmt: &HirStmt, out: &mut HashMap<String, u
             expr,
             cases,
             default,
+            ..
         } => {
             count_all_uses_in_expr(expr, out);
             for case in cases {

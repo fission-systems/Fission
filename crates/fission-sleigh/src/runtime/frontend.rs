@@ -79,12 +79,14 @@ pub(super) fn entry_matches_language_name(entry: &EntrySpec, language_name: &str
 impl RuntimeSleighFrontend {
     pub(super) fn from_entry(entry: EntrySpec, language: String) -> Result<Self> {
         let status = registry::status_for_entry(&entry);
+        let engine = registry::executable_engine_key_for_entry(&entry);
         let artifacts = Self::runtime_artifacts_for_entry(&entry, status)?;
 
         Ok(Self {
             language,
             entry,
             status,
+            engine,
             compiled: artifacts.compiled,
         })
     }
@@ -105,9 +107,9 @@ impl RuntimeSleighFrontend {
         status: RuntimeFrontendStatus,
     ) -> Result<RuntimeFrontendArtifacts> {
         let compiled = if status == RuntimeFrontendStatus::ExecutableCandidate {
-            Some(std::sync::Arc::new(compile_frontend_for_entry_spec(
-                &entry.path,
-            )?))
+            Some(std::sync::Arc::new(
+                super::frontend_artifact::load_or_build(&entry.path)?,
+            ))
         } else {
             None
         };

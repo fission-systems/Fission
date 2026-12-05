@@ -282,6 +282,7 @@ mod tests {
             "partial_failure",
             "function_not_found",
             "function_ambiguous",
+            "address_unmapped",
             "quality_budget_exceeded",
             "unclassified",
         ];

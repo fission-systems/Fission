@@ -21,8 +21,9 @@ pub fn collapse_trivial_assign_returns(
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(name),
                     rhs,
+                    ..
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var(ret_name))),
+                PreHirStmt::Return(Some(PreHirExpr::Var(ret_name)), _),
             ) if name == ret_name => {
                 // Collapse candidates:
                 // - ABI return regs with pure RHS (`rax = param+5; return rax`)
@@ -49,7 +50,8 @@ pub fn collapse_trivial_assign_returns(
             _ => None,
         };
         if let Some(expr) = replacement {
-            stmts[idx + 1] = PreHirStmt::Return(Some(expr));
+            let origin = stmts[idx + 1].origin().or(stmts[idx].origin());
+            stmts[idx + 1] = PreHirStmt::Return(Some(expr), origin);
             to_remove[idx] = true;
             changed = true;
         }

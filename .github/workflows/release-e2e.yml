@@ -31,7 +31,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  FISSION_SLEIGH_SPEC_DIR: ${{ github.workspace }}/utils/sleigh-specs
 
 jobs:
   release-e2e:
@@ -70,10 +69,9 @@ jobs:
           shared-key: release-e2e
 
       - name: Install MinGW-w64 (PE fixture)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
-          command -v x86_64-w64-mingw32-gcc
+        # Backstop for the action's own bounds (4 x 120 s + refreshes).
+        timeout-minutes: 12
+        uses: ./.github/actions/install-mingw
 
       - name: Build PE smoke fixture
         run: |

@@ -6,18 +6,13 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use std::io::Write;
 
-/// A compiled `.sla` from the committed `utils/sleigh-specs/compiled/` tree.
-/// Missing is a broken checkout, so it fails rather than skipping.
+/// A language's compiled `.sla`, as production resolves it (compiled from the
+/// spec source and checked against `compiled.sha256`). Failing to resolve is
+/// a broken checkout, so it fails rather than skipping.
 fn packaged_sla_path(processor: &str, name: &str) -> PathBuf {
-    let path = crate::compiler::sleigh_compiled_root()
-        .join(processor)
-        .join(name);
-    assert!(
-        path.is_file(),
-        "{} is committed under utils/ and must be present",
-        path.display()
-    );
-    path
+    let entry = name.strip_suffix(".sla").unwrap_or(name);
+    crate::compiler::sla_for_language(processor, entry)
+        .unwrap_or_else(|e| panic!("{processor}/{name}: {e:#}"))
 }
 
 #[test]
@@ -175,7 +170,7 @@ fn sla_unimpl_constructors_decode_as_empty_runtime_ready_templates() {
         ("AARCH64instructions.sinc", 3989),
         ("AARCH64instructions.sinc", 3993),
         ("AARCH64instructions.sinc", 3997),
-        ("AARCH64sve.sinc", 5513),
+        ("AARCH64sve.sinc", 5525),
     ];
     for (source_file, line) in unimplemented {
         let constructor = instruction
@@ -418,7 +413,7 @@ fn sla_display_symbol_narrow_integer_fields_fail_closed() {
     spaces.insert(
         1,
         CompiledSpaceRef {
-            name: "register".to_string(),
+            name: "register".into(),
             index: 1,
             word_size: 1,
             addr_size: 8,
@@ -955,9 +950,7 @@ fn debug_aarch64_rm_gpr64_operand_symbol_shape() {
 fn x86_64_sla_userops_include_syscall() {
     use crate::compiler::sla::load_construct_templates_from_sla;
     use std::path::PathBuf;
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../utils/sleigh-specs/compiled/x86/x86-64.sla");
-    assert!(path.is_file(), "missing committed {}", path.display());
+    let path = packaged_sla_path("x86", "x86-64.sla");
     let lib = load_construct_templates_from_sla(&path).expect("load x86-64.sla");
     assert!(
         !lib.userops.is_empty(),
@@ -1000,7 +993,7 @@ fn sla_carries_the_context_fields_the_runtime_resolves_by_name() {
     const WANTED: [&str; 4] = ["TMode", "T", "ISA_MODE", "LowBitCodeMode"];
 
     let specs = crate::compiler::discover_all_entry_specs()
-        .expect("entry specs from the committed utils/sleigh-specs");
+        .expect("entry specs from the committed spec tree");
 
     let mut checked = 0usize;
     for entry in specs.iter().filter(|e| e.entry_id.starts_with("ARM")) {
@@ -1047,7 +1040,7 @@ fn sla_context_field_names_are_never_empty() {
     use crate::compiler::packaged_sla_for_entry_spec;
 
     let specs = crate::compiler::discover_all_entry_specs()
-        .expect("entry specs from the committed utils/sleigh-specs");
+        .expect("entry specs from the committed spec tree");
     let mut with_fields = 0usize;
     for entry in specs.iter() {
         let Ok(Some(sla_path)) = packaged_sla_for_entry_spec(&entry.path) else {
@@ -1083,7 +1076,7 @@ fn sla_context_bit_ranges_match_the_compiled_frontend() {
     use crate::compiler::{compile_frontend_for_entry_spec, packaged_sla_for_entry_spec};
 
     let specs = crate::compiler::discover_all_entry_specs()
-        .expect("entry specs from the committed utils/sleigh-specs");
+        .expect("entry specs from the committed spec tree");
 
     let mut compared = 0usize;
     let mut fields_checked = 0usize;

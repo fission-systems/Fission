@@ -57,7 +57,7 @@ an even sample instead.
 toolchain bundles (`leanchecker-paranoid`, lean4lean, nanoda, con-leche,
 con-ron). The profiles are `lean`, `independent` (Lean + nanoda) and
 `paranoid` (all six); a verdict is established only when every required
-kernel accepts. See ADR 0022 and
+kernel accepts. See ADR 0023 and
 `docs/proposals/2026-12-03-lean-independent-replay.md`.
 
 ```bash

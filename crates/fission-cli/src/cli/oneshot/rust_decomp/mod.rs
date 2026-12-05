@@ -29,7 +29,7 @@ pub(crate) enum RenderOutcomeKind {
     /// The render ran to an analysis outcome (success, assembly fallback or
     /// a reported analysis error).
     Analysis,
-    /// The render ran and the analysis panicked or exceeded its time budget.
+    /// The render ran and the analysis panicked or exhausted a work budget.
     AnalysisAborted,
     /// The batch runner failed around the render.
     Infrastructure(record::InfrastructureFailureKind),
@@ -177,45 +177,55 @@ fn recovered_layout(
 }
 
 fn apply_output_filters(code: &str, config: RenderConfig) -> String {
-    let mut filtered = code.to_string();
-    if config.effective_no_warnings {
-        filtered = strip::strip_warnings(&filtered);
-    }
-    if config.ghidra_compat {
-        filtered = strip::strip_inferred_structs(&filtered);
-    }
-    filtered
+    filter_output_lines(code, config).0
 }
 
+/// The filtered output and, for each of its lines, the 1-based line of
+/// `code` it is. The filters only drop whole lines, so a kept line's place in
+/// the original is known exactly; mappings follow it by position, never by
+/// comparing text.
+fn filter_output_lines(code: &str, config: RenderConfig) -> (String, Vec<usize>) {
+    let mut filtered = code.to_string();
+    let mut origin_lines: Vec<usize> = (1..=code.lines().count()).collect();
+    if config.effective_no_warnings {
+        let lines: Vec<&str> = filtered.lines().collect();
+        let kept = strip::kept_warning_free_lines(&lines);
+        let text = kept
+            .iter()
+            .map(|&index| lines[index])
+            .collect::<Vec<_>>()
+            .join("\n");
+        origin_lines = kept.iter().map(|&index| origin_lines[index]).collect();
+        filtered = text;
+    }
+    if config.ghidra_compat {
+        let lines: Vec<&str> = filtered.lines().collect();
+        let kept = strip::kept_non_struct_lines(&lines);
+        let mut text = String::new();
+        for &index in &kept {
+            text.push_str(lines[index]);
+            text.push('\n');
+        }
+        origin_lines = kept.iter().map(|&index| origin_lines[index]).collect();
+        filtered = text;
+    }
+    (filtered, origin_lines)
+}
+
+/// `mappings` (numbered against the unfiltered output) renumbered against
+/// the filtered one; a mapping whose line was dropped goes with it.
 fn remap_retained_lines(
-    original: &str,
-    filtered: &str,
+    origin_lines: &[usize],
     mappings: &[fission_decompiler::RecoveredLineMapping],
 ) -> Vec<fission_decompiler::RecoveredLineMapping> {
-    let source = original.lines().collect::<Vec<_>>();
-    let mut cursor = 0;
-    let mut occurrences = std::collections::BTreeMap::new();
-    for line in &source {
-        *occurrences.entry(*line).or_insert(0usize) += 1;
-    }
-    let mut retained = std::collections::BTreeMap::new();
-    for (new_index, line) in filtered.lines().enumerate() {
-        while cursor < source.len() && source[cursor] != line {
-            cursor += 1;
-        }
-        if cursor == source.len() {
-            return Vec::new();
-        }
-        retained.insert(cursor + 1, new_index + 1);
-        cursor += 1;
-    }
+    let retained: std::collections::BTreeMap<usize, usize> = origin_lines
+        .iter()
+        .enumerate()
+        .map(|(new_index, &original)| (original, new_index + 1))
+        .collect();
     mappings
         .iter()
         .filter_map(|mapping| {
-            let original_line = *source.get(mapping.line_number.checked_sub(1)?)?;
-            if occurrences.get(original_line) != Some(&1) {
-                return None;
-            }
             let line_number = *retained.get(&mapping.line_number)?;
             Some(fission_decompiler::RecoveredLineMapping {
                 line_number,
@@ -228,23 +238,44 @@ fn remap_retained_lines(
 #[cfg(test)]
 mod line_mapping_tests {
     use super::*;
-    #[test]
-    fn filters_remap_retained_lines_and_reject_text_rewrites() {
-        let map = fission_decompiler::RecoveredLineMapping {
-            line_number: 3,
-            addresses: vec![0x1000],
-            defined_variables: vec!["value".into()],
+
+    fn mapping(line_number: usize) -> fission_decompiler::RecoveredLineMapping {
+        fission_decompiler::RecoveredLineMapping {
+            line_number,
+            addresses: vec![0x1000 + line_number as u64],
+            defined_variables: Vec::new(),
             call_site: None,
-        };
+        }
+    }
+
+    #[test]
+    fn filters_renumber_kept_lines_by_position() {
         let original = "WARNING: detail\n{\nvalue = 3;\n}";
-        let filtered = strip::strip_warnings(original);
+        let kept = strip::kept_warning_free_lines(&original.lines().collect::<Vec<_>>());
+        let origin_lines: Vec<usize> = kept.iter().map(|index| index + 1).collect();
+        let remapped = remap_retained_lines(&origin_lines, &[mapping(1), mapping(3)]);
+        // The dropped warning line takes its mapping with it; `value = 3;`
+        // moves from line 3 to line 2 with its address.
+        assert_eq!(remapped.len(), 1);
+        assert_eq!(remapped[0].line_number, 2);
+        assert_eq!(remapped[0].addresses, vec![0x1003]);
+    }
+
+    #[test]
+    fn repeated_line_text_keeps_every_mapping() {
+        // Two identical statements are two instructions. Matching lines by
+        // text could not tell them apart and dropped both.
+        let original = "WARNING: detail\n{\nreturn x;\nreturn x;\n}";
+        let kept = strip::kept_warning_free_lines(&original.lines().collect::<Vec<_>>());
+        let origin_lines: Vec<usize> = kept.iter().map(|index| index + 1).collect();
+        let remapped = remap_retained_lines(&origin_lines, &[mapping(3), mapping(4)]);
         assert_eq!(
-            remap_retained_lines(original, &filtered, &[map.clone()])[0].line_number,
-            2
+            remapped
+                .iter()
+                .map(|m| (m.line_number, m.addresses[0]))
+                .collect::<Vec<_>>(),
+            vec![(2, 0x1003), (3, 0x1004)]
         );
-        assert!(remap_retained_lines(original, "{\nvalue = 4;\n}", &[map.clone()]).is_empty());
-        let repeated = "{\nvalue = 3;\nvalue = 3;\n}";
-        assert!(remap_retained_lines(repeated, "{\nvalue = 3;\n}", &[map]).is_empty());
     }
 }
 
@@ -284,7 +315,7 @@ fn record_into_function_render_result(
         | CliRustOutcome::HardError { .. } => RenderOutcomeKind::Analysis,
         CliRustOutcome::WorkerInternalError { kind, .. } => match kind {
             record::AbortedRenderKind::AnalysisPanicked
-            | record::AbortedRenderKind::AnalysisTimedOut => RenderOutcomeKind::AnalysisAborted,
+            | record::AbortedRenderKind::BudgetExhausted(_) => RenderOutcomeKind::AnalysisAborted,
             record::AbortedRenderKind::Infrastructure(kind) => {
                 RenderOutcomeKind::Infrastructure(*kind)
             }
@@ -319,10 +350,14 @@ pub(crate) fn make_aborted_render_result(
     config: RenderConfig,
 ) -> FunctionRenderResult {
     let fallback = match kind {
+        // Typed: the listing is always attached, whatever the message says.
+        record::AbortedRenderKind::BudgetExhausted(_) => {
+            fallback::assembly_listing(binary, binary.inner().data.as_slice(), func, &message)
+        }
         record::AbortedRenderKind::AnalysisPanicked
-        | record::AbortedRenderKind::AnalysisTimedOut
         | record::AbortedRenderKind::Infrastructure(
-            record::InfrastructureFailureKind::WorkerInternalError,
+            record::InfrastructureFailureKind::WorkerInternalError
+            | record::InfrastructureFailureKind::TimedOut,
         ) => {
             fallback::make_assembly_fallback(binary, binary.inner().data.as_slice(), func, &message)
         }
@@ -395,13 +430,13 @@ pub(crate) fn render_one_function_inner(
     // `FunctionInfo::name` may legitimately be empty (stripped binary, no
     // symbol) -- unlike the empty name, an empty rendered signature
     // (`uint (void) { ... }`) isn't valid C and can't be addressed by
-    // identifier downstream. Synthesize the same `sub_{addr:x}` fallback
-    // every other render path already applies, so every render path
-    // agrees on one name for an unnamed function.
+    // identifier downstream. Use the name `list` and `disasm` show for it
+    // (`FunctionInfo::display_name`), so every surface agrees on one name
+    // for an unnamed function.
     let named_func;
     let func: &FunctionInfo = if func.name.trim().is_empty() {
         named_func = FunctionInfo {
-            name: format!("sub_{:x}", func.address),
+            name: func.display_name().into_owned(),
             ..func.clone()
         };
         &named_func
@@ -409,15 +444,33 @@ pub(crate) fn render_one_function_inner(
         func
     };
 
-    match render_with_rust_sleigh(
-        binary,
-        facts,
-        func,
-        config.timeout_ms,
-        config.resource_limits,
-        config.prehir,
-        config.output_language,
-    ) {
+    // One meter per function: every stage, retry and recovery attempt of
+    // this render charges it, and it is read back below to classify the row.
+    let meter = fission_core::work_budget::WorkMeter::new(config.resource_limits.stage_limits());
+    let rendered = fission_core::work_budget::with_work_scope(meter.clone(), || {
+        render_with_rust_sleigh(
+            binary,
+            facts,
+            func,
+            config.timeout_ms,
+            config.resource_limits,
+            config.prehir,
+            config.output_language,
+        )
+    });
+    // A budget that ran out decides the row before the watchdog does: it is
+    // a property of the input, the same on any machine, while the watchdog
+    // depends on how loaded this one is.
+    if let Some(exhausted) = meter.exhausted() {
+        return make_aborted_render_result(
+            binary,
+            func,
+            record::AbortedRenderKind::BudgetExhausted(exhausted),
+            exhausted.to_string(),
+            config,
+        );
+    }
+    match rendered {
         Ok(rendered) => {
             if let Err(reason) = fission_core::cancellation::check_current_cancellation() {
                 return match reason {
@@ -433,7 +486,9 @@ pub(crate) fn render_one_function_inner(
                         make_aborted_render_result(
                             binary,
                             func,
-                            record::AbortedRenderKind::AnalysisTimedOut,
+                            record::AbortedRenderKind::Infrastructure(
+                                record::InfrastructureFailureKind::TimedOut,
+                            ),
                             message,
                             config,
                         )
@@ -450,9 +505,8 @@ pub(crate) fn render_one_function_inner(
                 };
             }
             let decomp_sec = start.elapsed().as_secs_f64();
-            let code = apply_output_filters(&rendered.code, config);
-            let line_mappings =
-                remap_retained_lines(&rendered.code, &code, &rendered.line_mappings);
+            let (code, origin_lines) = filter_output_lines(&rendered.code, config);
+            let line_mappings = remap_retained_lines(&origin_lines, &rendered.line_mappings);
             // No fallback for DIR -- absent means "not requested" or "not
             // captured" (e.g. decompile fell back before structuring ran),
             // not "same as the output".
@@ -506,7 +560,9 @@ pub(crate) fn render_one_function_inner(
                     return make_aborted_render_result(
                         binary,
                         func,
-                        record::AbortedRenderKind::AnalysisTimedOut,
+                        record::AbortedRenderKind::Infrastructure(
+                            record::InfrastructureFailureKind::TimedOut,
+                        ),
                         error_text,
                         config,
                     );
@@ -518,7 +574,9 @@ pub(crate) fn render_one_function_inner(
                         return make_aborted_render_result(
                             binary,
                             func,
-                            record::AbortedRenderKind::AnalysisTimedOut,
+                            record::AbortedRenderKind::Infrastructure(
+                                record::InfrastructureFailureKind::TimedOut,
+                            ),
                             error_text,
                             config,
                         );
@@ -575,6 +633,74 @@ pub(crate) fn render_one_function_inner(
     }
 }
 
+fn render_config(cli: &OneShotArgs) -> RenderConfig {
+    RenderConfig {
+        benchmark: cli.benchmark,
+        ghidra_compat: cli.ghidra_compat,
+        effective_no_warnings: cli.no_warnings || cli.ghidra_compat,
+        debug_decomp: cli.debug_decomp,
+        debug_decomp_bundle: cli.debug_decomp_bundle.is_some(),
+        requested_address: cli.address,
+        timeout_ms: workers::resolve_render_timeout_ms(cli.timeout_ms),
+        resource_limits: workers::resolve_resource_limits(&cli.work_limits),
+        prehir: cli.prehir,
+        output_language: cli.output_language,
+    }
+}
+
+/// The functions `decomp` renders for `cli`, read against the binary it
+/// renders them from (scan-inferred functions left out). An `--addr` that
+/// names no known function renders a synthetic `sub_<addr>` from there.
+fn functions_to_render(
+    cli: &OneShotArgs,
+    binary: &LoadedBinary,
+) -> io::Result<(LoadedBinary, Vec<FunctionInfo>, BatchSelectionAccounting)> {
+    let selected_functions = collect_target_functions(cli, binary)?;
+    let selection_accounting = selected_functions.accounting;
+    let mut functions = selected_functions.functions;
+    // Selection above reads the whole inventory; decompilation reads only the
+    // functions something other than a scan vouches for.
+    let binary = binary.without_scan_inferred_functions();
+    if functions.is_empty() {
+        if let Some(addr) = cli.address {
+            functions = vec![FunctionInfo {
+                name: FunctionInfo::generic_name(addr),
+                address: addr,
+                size: 0,
+                is_export: false,
+                is_import: false,
+                ..Default::default()
+            }];
+        }
+    }
+    Ok((binary, functions, selection_accounting))
+}
+
+/// The `decomp --addr <address> --json` payload, rendered on the calling
+/// thread. The CLI renders on a large-stack worker thread under a wall-clock
+/// watchdog; an embedder without threads (wasm32-wasip1) has neither, so the
+/// deterministic work limits are the only bound here. The rows are the ones
+/// the CLI prints for the same binary and address.
+pub(crate) fn decomp_address_value(
+    binary: &LoadedBinary,
+    address: u64,
+) -> io::Result<serde_json::Value> {
+    let cli = OneShotArgs {
+        address: Some(address),
+        json: true,
+        ..OneShotArgs::default()
+    };
+    let (binary, functions, _) = functions_to_render(&cli, binary)?;
+    let config = render_config(&cli);
+    let facts = shared_fact_store(&binary, functions.len() > 1, false);
+    Ok(serde_json::Value::Array(
+        functions
+            .iter()
+            .map(|func| render_one_function_inner(&binary, &facts, func, config).json_entry)
+            .collect(),
+    ))
+}
+
 pub(crate) fn run_decompilation_rust_sleigh(
     cli: &OneShotArgs,
     binary: &LoadedBinary,
@@ -585,25 +711,8 @@ pub(crate) fn run_decompilation_rust_sleigh(
     }
 
     let init_start = std::time::Instant::now();
-    let selected_functions = collect_target_functions(cli, binary)?;
-    let selection_accounting = selected_functions.accounting;
-    let functions = selected_functions.functions;
-    // Selection above reads the whole inventory; decompilation reads only the
-    // functions something other than a scan vouches for.
-    let binary = &binary.without_scan_inferred_functions();
-    if functions.is_empty() && cli.address.is_some() {
-        let addr = cli.address.unwrap_or_default();
-        let synthetic = vec![FunctionInfo {
-            name: format!("sub_{:x}", addr),
-            address: addr,
-            size: 0,
-            is_export: false,
-            is_import: false,
-            ..Default::default()
-        }];
-        return run_with_functions(cli, binary, &synthetic, selection_accounting, init_start);
-    }
-    run_with_functions(cli, binary, &functions, selection_accounting, init_start)
+    let (binary, functions, selection_accounting) = functions_to_render(cli, binary)?;
+    run_with_functions(cli, &binary, &functions, selection_accounting, init_start)
 }
 
 fn run_with_functions(
@@ -643,18 +752,7 @@ fn run_with_functions(
             ),
         ));
     }
-    let config = RenderConfig {
-        benchmark: cli.benchmark,
-        ghidra_compat: cli.ghidra_compat,
-        effective_no_warnings: cli.no_warnings || cli.ghidra_compat,
-        debug_decomp: cli.debug_decomp,
-        debug_decomp_bundle: cli.debug_decomp_bundle.is_some(),
-        requested_address: cli.address,
-        timeout_ms: workers::resolve_render_timeout_ms(cli.timeout_ms),
-        resource_limits: workers::resolve_resource_limits(&cli.work_limits),
-        prehir: cli.prehir,
-        output_language: cli.output_language,
-    };
+    let config = render_config(cli);
     let stack_size_bytes = workers::resolve_decomp_stack_size_bytes();
     let available_parallelism = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -718,6 +816,7 @@ fn run_with_functions(
             infrastructure_failed = acct.infrastructure_failed,
             not_started = acct.not_started,
             cancelled = acct.cancelled,
+            timed_out = acct.timed_out,
             synthesized_rows = acct.synthesized_rows,
             join_errors = acct.join_errors,
             spawn_errors = acct.spawn_errors,

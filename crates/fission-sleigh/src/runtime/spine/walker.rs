@@ -7,16 +7,18 @@ pub struct RuntimeParserWalker {
 }
 
 impl RuntimeParserWalker {
-    pub fn new(root_offset: usize, root_length: usize) -> Self {
-        Self {
-            construct_nodes: vec![RuntimeConstructNode {
-                operand_index: None,
-                parent_index: None,
-                absolute_offset: root_offset,
-                relative_length: root_length,
-                handle_index: None,
-            }],
-        }
+    /// A walker for a constructor with `operands` operands, each of which
+    /// records one node after the root's.
+    pub fn new(root_offset: usize, root_length: usize, operands: usize) -> Self {
+        let mut construct_nodes = Vec::with_capacity(1 + operands);
+        construct_nodes.push(RuntimeConstructNode {
+            operand_index: None,
+            parent_index: None,
+            absolute_offset: root_offset,
+            relative_length: root_length,
+            handle_index: None,
+        });
+        Self { construct_nodes }
     }
 
     pub fn record_operand_node(
@@ -88,7 +90,7 @@ mod tests {
 
     #[test]
     fn instruction_bits_reads_available_instruction_bits() {
-        let walker = RuntimeParserWalker::new(0, 1);
+        let walker = RuntimeParserWalker::new(0, 1, 0);
 
         assert_eq!(
             walker.instruction_bits(&[0b1010_1100], 2, 4).expect("bits"),
@@ -98,7 +100,7 @@ mod tests {
 
     #[test]
     fn instruction_bits_fails_closed_on_short_instruction_bytes() {
-        let walker = RuntimeParserWalker::new(0, 1);
+        let walker = RuntimeParserWalker::new(0, 1, 0);
 
         let err = walker
             .instruction_bits(&[0xff], 8, 1)
@@ -112,7 +114,7 @@ mod tests {
 
     #[test]
     fn instruction_bits_fails_closed_on_oversized_result_width() {
-        let walker = RuntimeParserWalker::new(0, 9);
+        let walker = RuntimeParserWalker::new(0, 9, 0);
 
         let err = walker
             .instruction_bits(&[0xff; 9], 0, 65)

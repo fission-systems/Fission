@@ -2,7 +2,7 @@
 
 **RFC:** #1349 (follow-up to #1348; builds on the M0 checker in `crates/fission-dir/src/formal.rs`)
 **Code:** `crates/fission-dir/src/formal/replay.rs` and its tests
-**Decision record:** [ADR 0022](../adr/0022-independent-proof-replay-shares-its-statement.md) (Accepted)
+**Decision record:** [ADR 0023](../adr/0023-independent-proof-replay-shares-its-statement.md) (Accepted)
 **Status:** research prototype. Nothing in the product calls it, and builds
 without Lean are unaffected. Decompiler output cannot change.
 
@@ -209,7 +209,7 @@ and tests without Lean are unaffected: the Lean tests are `#[ignore]`.
 
 ## 6. Shared trust (acceptance 5)
 
-[ADR 0022](../adr/0022-independent-proof-replay-shares-its-statement.md)
+[ADR 0023](../adr/0023-independent-proof-replay-shares-its-statement.md)
 lists the components every kernel shares:
 
 - the lift and the exporter;

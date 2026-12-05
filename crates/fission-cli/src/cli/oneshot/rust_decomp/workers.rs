@@ -471,7 +471,7 @@ where
             return make_aborted_render_result(
                 binary.as_ref(),
                 func,
-                AbortedRenderKind::AnalysisTimedOut,
+                AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut),
                 render_timeout_message(ms),
                 config,
             );
@@ -528,7 +528,7 @@ where
                         make_aborted_render_result(
                             binary.as_ref(),
                             func,
-                            AbortedRenderKind::AnalysisTimedOut,
+                            AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut),
                             render_timeout_message(reported_ms),
                             config,
                         )
@@ -582,7 +582,7 @@ where
                         make_aborted_render_result(
                             binary.as_ref(),
                             func,
-                            AbortedRenderKind::AnalysisTimedOut,
+                            AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut),
                             render_timeout_message(0),
                             config,
                         )
@@ -665,19 +665,23 @@ pub(crate) enum TaskTerminalKind {
     InfrastructureFailed,
     NotStarted,
     Cancelled,
+    /// The wall-clock watchdog stopped the render (infrastructure).
+    TimedOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub(crate) struct BatchLedgerSummary {
     pub accepted: usize,
     /// Tasks whose render ran to an analysis outcome, including analysis
-    /// failures (reported errors, panics, timeouts).
+    /// failures (reported errors, panics, exhausted work budgets).
     pub analysis_completed: usize,
-    /// Of `analysis_completed`: renders that panicked or timed out.
+    /// Of `analysis_completed`: renders that panicked or exhausted a budget.
     pub analysis_aborted: usize,
     pub infrastructure_failed: usize,
     pub not_started: usize,
     pub cancelled: usize,
+    /// Renders the wall-clock watchdog stopped: not analysis outcomes.
+    pub timed_out: usize,
     pub synthesized_rows: usize,
     /// A second completion for a task that already has its terminal row.
     pub duplicate_completions: usize,
@@ -703,7 +707,11 @@ pub(crate) struct BatchLedgerSummary {
 
 impl BatchLedgerSummary {
     pub(crate) fn terminal_total(&self) -> usize {
-        self.analysis_completed + self.infrastructure_failed + self.not_started + self.cancelled
+        self.analysis_completed
+            + self.infrastructure_failed
+            + self.not_started
+            + self.cancelled
+            + self.timed_out
     }
 
     pub(crate) fn reconciles(&self) -> bool {
@@ -712,6 +720,7 @@ impl BatchLedgerSummary {
 
     pub(crate) fn has_infrastructure_anomalies(&self) -> bool {
         self.infrastructure_failed > 0
+            || self.timed_out > 0
             || self.not_started > 0
             || self.cancelled > 0
             || self.synthesized_rows > 0
@@ -980,6 +989,9 @@ impl BatchTaskLedger {
             RenderOutcomeKind::Infrastructure(InfrastructureFailureKind::Cancelled) => {
                 TaskTerminalKind::Cancelled
             }
+            RenderOutcomeKind::Infrastructure(InfrastructureFailureKind::TimedOut) => {
+                TaskTerminalKind::TimedOut
+            }
         }
     }
 
@@ -1165,6 +1177,7 @@ impl BatchTaskLedger {
                 TaskTerminalKind::InfrastructureFailed => accounting.infrastructure_failed += 1,
                 TaskTerminalKind::NotStarted => accounting.not_started += 1,
                 TaskTerminalKind::Cancelled => accounting.cancelled += 1,
+                TaskTerminalKind::TimedOut => accounting.timed_out += 1,
             }
             rows.push(Some(result));
         }
@@ -1382,7 +1395,7 @@ fn render_on_persistent_child(
                         make_aborted_render_result(
                             &ctx.binary,
                             func,
-                            AbortedRenderKind::AnalysisTimedOut,
+                            AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut),
                             render_timeout_message(timeout_ms),
                             ctx.config,
                         )
@@ -1418,7 +1431,7 @@ fn render_on_persistent_child(
                 make_aborted_render_result(
                     &ctx.binary,
                     func,
-                    AbortedRenderKind::AnalysisTimedOut,
+                    AbortedRenderKind::Infrastructure(InfrastructureFailureKind::TimedOut),
                     render_timeout_message(timeout_ms),
                     ctx.config,
                 )
@@ -1856,7 +1869,9 @@ where
                             Err(CancellationReason::TimedOut) => make_aborted_render_result(
                                 binary.as_ref(),
                                 func,
-                                AbortedRenderKind::AnalysisTimedOut,
+                                AbortedRenderKind::Infrastructure(
+                                    InfrastructureFailureKind::TimedOut,
+                                ),
                                 render_timeout_message(timeout_ms.unwrap_or(0)),
                                 config,
                             ),
@@ -2557,10 +2572,11 @@ mod tests {
             );
         }
 
-        /// A render that outlives its time budget is the function's analysis
-        /// outcome as well.
+        /// A render the wall-clock watchdog stops is an infrastructure
+        /// timeout, never the function's analysis outcome: how far a render
+        /// gets in wall time depends on the machine, not the input.
         #[test]
-        fn render_timeout_is_an_analysis_failure() {
+        fn render_timeout_is_an_infrastructure_timeout() {
             let func = make_func("fn_slow", 0x1000, 8);
             let (binary, _facts) = make_test_binary(vec![func.clone()]);
             let slow_func = func.clone();
@@ -2579,9 +2595,16 @@ mod tests {
                 },
             );
             drop(release_tx);
-            assert_eq!(result.outcome_kind, RenderOutcomeKind::AnalysisAborted);
-            assert_eq!(result.json_entry["failure_domain"], "analysis");
-            assert_eq!(result.json_entry["analysis_status"], "timed_out");
+            assert_eq!(
+                result.outcome_kind,
+                RenderOutcomeKind::Infrastructure(
+                    super::super::InfrastructureFailureKind::TimedOut
+                )
+            );
+            assert_eq!(result.json_entry["failure_domain"], "job_infrastructure");
+            assert_eq!(result.json_entry["job_status"], "timed_out");
+            assert_eq!(result.json_entry["timed_out"], true);
+            assert!(result.json_entry.get("analysis_status").is_none());
         }
 
         #[test]
@@ -3230,9 +3253,10 @@ mod tests {
                 report.accounting.reclaimed_workers
             );
             for row in &report.results[..3] {
-                assert_eq!(row.json_entry["failure_domain"], "analysis");
-                assert_eq!(row.json_entry["analysis_status"], "timed_out");
+                assert_eq!(row.json_entry["failure_domain"], "job_infrastructure");
+                assert_eq!(row.json_entry["timed_out"], true);
             }
+            assert_eq!(report.accounting.timed_out, 3);
             assert_eq!(report.results[3].plain_output, "fast_ok");
             assert_eq!(report.results[3].json_entry["fell_back"], false);
 
@@ -3344,10 +3368,7 @@ mod tests {
                 fission_core::CancellationToken::new(),
                 Arc::clone(&coop_render),
             );
-            assert_eq!(
-                seq_timed.results[0].json_entry["analysis_status"],
-                "timed_out"
-            );
+            assert_eq!(seq_timed.results[0].json_entry["timed_out"], true);
             assert_eq!(seq_timed.accounting.still_running_workers, 0);
 
             // 2. Sequential fallback (worker_count == 0) honors wall timeout cleanly.
@@ -3363,10 +3384,7 @@ mod tests {
                 Arc::clone(&coop_render),
             );
             assert!(zero_worker_timed.accounting.sequential_fallback);
-            assert_eq!(
-                zero_worker_timed.results[0].json_entry["analysis_status"],
-                "timed_out"
-            );
+            assert_eq!(zero_worker_timed.results[0].json_entry["timed_out"], true);
 
             // 3. Coordinator fallback after OS spawn failure still honors cooperative timeout.
             let spawn_fail_timed = super::super::run_worker_fanout_fanin_with_hooks_and_policy(
@@ -3390,10 +3408,7 @@ mod tests {
             );
             assert!(spawn_fail_timed.accounting.sequential_fallback);
             assert_eq!(spawn_fail_timed.accounting.spawn_errors, 1);
-            assert_eq!(
-                spawn_fail_timed.results[0].json_entry["analysis_status"],
-                "timed_out"
-            );
+            assert_eq!(spawn_fail_timed.results[0].json_entry["timed_out"], true);
 
             // 4. `--timeout-ms=0` disables wall deadline so a slow job finishes, while explicit cancel still aborts it.
             let mut zero_cfg = test_config();

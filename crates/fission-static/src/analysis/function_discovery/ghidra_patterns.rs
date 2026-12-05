@@ -8,6 +8,7 @@ use fission_sleigh::runtime::RuntimeSleighFrontend;
 use super::candidate_validation::{
     validate_contiguous_instructions_in_context, validate_subroutine_candidate_in_context,
 };
+use super::coverage_decode::DecodeCache;
 use super::discovery_diag_enabled;
 use super::instruction_boundaries::{InstructionCoverage, is_plausible_function_boundary};
 use super::ranges::is_in_executable_ranges;
@@ -95,6 +96,7 @@ pub(super) fn scan_ghidra_patterns(
     known_functions: &HashSet<u64>,
     coverage: &InstructionCoverage,
     global_references: Option<&HashSet<u64>>,
+    decodes: &DecodeCache,
 ) -> Vec<FunctionStartCandidate> {
     let Some(arch_tag) = resolve_pattern_arch_tag(binary) else {
         return Vec::new();
@@ -201,10 +203,18 @@ pub(super) fn scan_ghidra_patterns(
                                         global_references,
                                     )
                                 } else {
-                                    is_plausible_function_boundary(binary, Some(frontend), addr)
+                                    is_plausible_function_boundary(
+                                        binary,
+                                        Some((frontend, decodes)),
+                                        addr,
+                                    )
                                 }
                             } else {
-                                is_plausible_function_boundary(binary, Some(frontend), addr)
+                                is_plausible_function_boundary(
+                                    binary,
+                                    Some((frontend, decodes)),
+                                    addr,
+                                )
                             };
 
                             if boundary_ok {
@@ -249,10 +259,18 @@ pub(super) fn scan_ghidra_patterns(
                                         global_references,
                                     )
                                 } else {
-                                    is_plausible_function_boundary(binary, Some(frontend), addr)
+                                    is_plausible_function_boundary(
+                                        binary,
+                                        Some((frontend, decodes)),
+                                        addr,
+                                    )
                                 }
                             } else {
-                                is_plausible_function_boundary(binary, Some(frontend), addr)
+                                is_plausible_function_boundary(
+                                    binary,
+                                    Some((frontend, decodes)),
+                                    addr,
+                                )
                             };
 
                             if boundary_ok {
@@ -320,6 +338,7 @@ pub(super) fn scan_ghidra_patterns(
                     min_inst,
                     executable_ranges,
                     decode_context.clone(),
+                    decodes,
                 )
             {
                 return None;
@@ -336,7 +355,7 @@ pub(super) fn scan_ghidra_patterns(
                 &mut local_cache,
                 global_references,
                 decode_context,
-                None,
+                decodes,
             )
             .0
             {

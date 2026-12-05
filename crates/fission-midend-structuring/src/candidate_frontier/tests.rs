@@ -126,7 +126,12 @@ impl Region {
     /// The statements of node `v`: markers the interpreter records.
     fn text_of(&self, node: usize) -> Vec<PreHirStmt> {
         (0..self.text[node])
-            .map(|_| PreHirStmt::Expr(PreHirExpr::Var(format!("r{}_b{node}", self.id))))
+            .map(|_| {
+                PreHirStmt::Expr(
+                    PreHirExpr::Var(format!("r{}_b{node}", self.id)),
+                    Default::default(),
+                )
+            })
             .collect()
     }
 
@@ -179,6 +184,7 @@ impl Region {
                 [only] => out.extend(jump(Some(only))),
                 [taken, fall] => {
                     out.push(PreHirStmt::If {
+                        origin: Default::default(),
                         cond: self.guard(node),
                         then_body: Rc::new(vec![PreHirStmt::Goto(self.label(taken))]),
                         else_body: Rc::new(vec![]),
@@ -204,6 +210,7 @@ impl Region {
                 out.extend(self.text_of(node));
             } else {
                 out.push(PreHirStmt::If {
+                    origin: Default::default(),
                     cond: condition.clone(),
                     then_body: Rc::new(self.text_of(node)),
                     else_body: Rc::new(vec![]),
@@ -252,6 +259,7 @@ impl Region {
                     }
                     [only] => out.extend(go(region, only, false, shared, leaf_jumps, budget)?),
                     [taken, fall] => out.push(PreHirStmt::If {
+                        origin: Default::default(),
                         cond: region.guard(node),
                         then_body: Rc::new(go(region, taken, false, shared, leaf_jumps, budget)?),
                         else_body: Rc::new(go(region, fall, false, shared, leaf_jumps, budget)?),
@@ -348,12 +356,13 @@ fn run(body: &[PreHirStmt], guards: &dyn Fn(&str) -> bool) -> Vec<String> {
     ) -> Option<String> {
         for stmt in body {
             match stmt {
-                PreHirStmt::Expr(PreHirExpr::Var(marker)) => trace.push(marker.clone()),
+                PreHirStmt::Expr(PreHirExpr::Var(marker), _) => trace.push(marker.clone()),
                 PreHirStmt::Goto(label) => return Some(label.clone()),
                 PreHirStmt::If {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     let arm = if truth(cond, guards) {
                         then_body

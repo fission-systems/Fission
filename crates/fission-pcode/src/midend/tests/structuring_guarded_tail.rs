@@ -13,7 +13,7 @@ fn extract_promoted_guarded_tail_merge_name(body: &[PreHirStmt]) -> Option<Strin
         _ => None,
     })?;
     let ret_name = match body.last() {
-        Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)))) => name,
+        Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) => name,
         _ => return None,
     };
     match (outer_if.0.last(), outer_if.1.last()) {
@@ -21,10 +21,12 @@ fn extract_promoted_guarded_tail_merge_name(body: &[PreHirStmt]) -> Option<Strin
             Some(PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(then_name),
                 rhs: PreHirExpr::Var(then_rhs),
+                ..
             }),
             Some(PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(else_name),
                 rhs: PreHirExpr::Var(else_rhs),
+                ..
             }),
         ) if then_rhs == "probe"
             && else_rhs == "seed"
@@ -41,18 +43,24 @@ fn extract_promoted_guarded_tail_merge_name(body: &[PreHirStmt]) -> Option<Strin
 fn structuring_promotes_single_entry_guarded_tail_region() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("flag".to_string()),
-            then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("side".to_string()))].into(),
+            then_body: vec![PreHirStmt::Expr(
+                PreHirExpr::Var("side".to_string()),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
@@ -63,24 +71,29 @@ fn structuring_promotes_single_entry_guarded_tail_region() {
         body,
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("reg".to_string())),
                     ty: NirType::Bool,
                 },
                 then_body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("flag".to_string()),
-                        then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("side".to_string()))]
-                            .into(),
+                        then_body: vec![PreHirStmt::Expr(
+                            PreHirExpr::Var("side".to_string()),
+                            Default::default()
+                        )]
+                        .into(),
                         else_body: Vec::new().into(),
                     },
                 ]
                 .into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ],
         "stats={:#?}\nbody={:#?}",
         stats,
@@ -92,11 +105,12 @@ fn structuring_promotes_single_entry_guarded_tail_region() {
 fn structuring_promotes_terminal_single_entry_guarded_tail_region() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
     ];
 
@@ -106,12 +120,17 @@ fn structuring_promotes_terminal_single_entry_guarded_tail_region() {
     assert_eq!(
         body,
         vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr: Box::new(PreHirExpr::Var("reg".to_string())),
                 ty: NirType::Bool,
             },
-            then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()))].into(),
+            then_body: vec![PreHirStmt::Expr(
+                PreHirExpr::Var("middle".to_string()),
+                Default::default()
+            )]
+            .into(),
             else_body: Vec::new().into(),
         },]
     );
@@ -121,17 +140,18 @@ fn structuring_promotes_terminal_single_entry_guarded_tail_region() {
 fn structuring_promotes_guarded_tail_when_only_deleted_alias_chain_references_join_label() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
         PreHirStmt::Goto("block_join_1".to_string()),
         PreHirStmt::Label("block_join_1".to_string()),
         PreHirStmt::Goto("block_join_2".to_string()),
         PreHirStmt::Label("block_join_2".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
@@ -142,15 +162,20 @@ fn structuring_promotes_guarded_tail_when_only_deleted_alias_chain_references_jo
         body,
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("reg".to_string())),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()))].into(),
+                then_body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Var("middle".to_string()),
+                    Default::default()
+                )]
+                .into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ]
     );
 }
@@ -159,23 +184,30 @@ fn structuring_promotes_guarded_tail_when_only_deleted_alias_chain_references_jo
 fn structuring_guarded_tail_rejects_local_forward_label_branch_under_hard_cutover() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("tmp".to_string()),
             then_body: vec![PreHirStmt::Goto("block_taken".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("fallthrough".to_string())),
+        PreHirStmt::Expr(
+            PreHirExpr::Var("fallthrough".to_string()),
+            Default::default(),
+        ),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Label("block_taken".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr: Box::new(PreHirExpr::Var("tmp".to_string())),
@@ -184,9 +216,9 @@ fn structuring_guarded_tail_rejects_local_forward_label_branch_under_hard_cutove
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("taken".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("taken".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let original = body.clone();
@@ -206,25 +238,33 @@ fn structuring_guarded_tail_rejects_local_forward_label_branch_under_hard_cutove
 fn structuring_guarded_tail_execute_rewrites_descendant_reads_with_dominating_else_source() {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("seed".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("tmp".to_string()),
-            then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("side".to_string()))].into(),
+            then_body: vec![PreHirStmt::Expr(
+                PreHirExpr::Var("side".to_string()),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string())), Default::default()),
     ];
 
     let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
@@ -235,13 +275,13 @@ fn structuring_guarded_tail_execute_rewrites_descendant_reads_with_dominating_el
         body.first(),
         Some(PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
-            rhs: PreHirExpr::Var(seed),
-        }) if name == "tmp" && seed == "seed"
+            rhs: PreHirExpr::Var(seed), .. }) if name == "tmp" && seed == "seed"
     ));
     let Some(PreHirStmt::If {
         cond,
         then_body,
         else_body,
+        ..
     }) = body.get(1)
     else {
         panic!("expected promoted if body, got {body:#?}");
@@ -278,12 +318,14 @@ fn structuring_guarded_tail_execute_rewrites_descendant_reads_with_dominating_el
             Some(PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(then_name),
                 rhs: PreHirExpr::Var(then_rhs),
+                ..
             }),
             Some(PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(else_name),
                 rhs: PreHirExpr::Var(else_rhs),
+                ..
             }),
-            Some(PreHirStmt::Return(Some(PreHirExpr::Var(ret_name)))),
+            Some(PreHirStmt::Return(Some(PreHirExpr::Var(ret_name)), _)),
         ) if then_rhs == "probe"
             && else_rhs == "seed"
             && then_name == else_name
@@ -300,15 +342,18 @@ fn structuring_guarded_tail_execute_rewrites_descendant_reads_with_dominating_el
 fn guarded_middle_that_sets_tmp(tail: Vec<PreHirStmt>) -> Vec<PreHirStmt> {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("seed".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
@@ -333,18 +378,24 @@ fn a_read_behind_the_tail_s_own_definition_keeps_its_name() {
         PreHirStmt::Block(
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("tmp".to_string()),
                     rhs: PreHirExpr::Var("fresh".to_string()),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("tmp".to_string()),
-                    then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("side".to_string()))].into(),
+                    then_body: vec![PreHirStmt::Expr(
+                        PreHirExpr::Var("side".to_string()),
+                        Default::default(),
+                    )]
+                    .into(),
                     else_body: Vec::new().into(),
                 },
             ]
             .into(),
         ),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
     let mut body = guarded_middle_that_sets_tmp(tail);
 
@@ -360,7 +411,7 @@ fn a_read_behind_the_tail_s_own_definition_keeps_its_name() {
         matches!(
             tail.as_slice(),
             [
-                PreHirStmt::Assign { lhs: PreHirLValue::Var(def), rhs: PreHirExpr::Var(value) },
+                PreHirStmt::Assign { lhs: PreHirLValue::Var(def), rhs: PreHirExpr::Var(value), .. },
                 PreHirStmt::If { cond: PreHirExpr::Var(read), .. },
             ] if def == "tmp" && value == "fresh" && read == "tmp"
         ),
@@ -374,6 +425,7 @@ fn a_read_behind_the_tail_s_own_definition_keeps_its_name() {
 fn a_read_in_front_of_the_tail_s_definition_takes_the_merged_value() {
     let tail = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
@@ -381,7 +433,10 @@ fn a_read_in_front_of_the_tail_s_definition_takes_the_merged_value() {
                 ty: NirType::Bool,
             },
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("other".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("other".to_string())),
+            Default::default(),
+        ),
     ];
     let mut body = guarded_middle_that_sets_tmp(tail);
 
@@ -409,40 +464,54 @@ fn a_read_in_front_of_the_tail_s_definition_takes_the_merged_value() {
 #[test]
 fn structuring_guarded_tail_execute_rewrite_survives_dead_prefix_padding() {
     let mut body = vec![
-        PreHirStmt::Expr(PreHirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 8,
-                signed: false,
-            },
-        )),
-        PreHirStmt::Expr(PreHirExpr::Const(
-            1,
-            NirType::Int {
-                bits: 8,
-                signed: false,
-            },
-        )),
+        PreHirStmt::Expr(
+            PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 8,
+                    signed: false,
+                },
+            ),
+            Default::default(),
+        ),
+        PreHirStmt::Expr(
+            PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 8,
+                    signed: false,
+                },
+            ),
+            Default::default(),
+        ),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("seed".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("tmp".to_string()),
-            then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("side".to_string()))].into(),
+            then_body: vec![PreHirStmt::Expr(
+                PreHirExpr::Var("side".to_string()),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string())), Default::default()),
     ];
 
     let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
@@ -454,23 +523,29 @@ fn structuring_guarded_tail_execute_rewrite_survives_dead_prefix_padding() {
     );
     assert!(matches!(
         body.first(),
-        Some(PreHirStmt::Expr(PreHirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 8,
-                signed: false,
-            }
-        )))
+        Some(PreHirStmt::Expr(
+            PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 8,
+                    signed: false,
+                }
+            ),
+            _
+        ))
     ));
     assert!(matches!(
         body.get(1),
-        Some(PreHirStmt::Expr(PreHirExpr::Const(
-            1,
-            NirType::Int {
-                bits: 8,
-                signed: false,
-            }
-        )))
+        Some(PreHirStmt::Expr(
+            PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 8,
+                    signed: false,
+                }
+            ),
+            _
+        ))
     ));
     let merge_name = extract_promoted_guarded_tail_merge_name(&body).expect("{body:#?}");
     assert_ne!(merge_name, "tmp");
@@ -480,27 +555,35 @@ fn structuring_guarded_tail_execute_rewrite_survives_dead_prefix_padding() {
 fn structuring_guarded_tail_execute_rewrite_survives_forwarding_tail_label_chain() {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("seed".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("tmp".to_string()),
-            then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("side".to_string()))].into(),
+            then_body: vec![PreHirStmt::Expr(
+                PreHirExpr::Var("side".to_string()),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_tail".to_string()),
         PreHirStmt::Goto("block_ret".to_string()),
         PreHirStmt::Label("block_ret".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string())), Default::default()),
     ];
 
     let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
@@ -518,34 +601,46 @@ fn structuring_guarded_tail_execute_rewrite_survives_forwarding_tail_label_chain
 fn structuring_guarded_tail_execute_rewrite_survives_padded_middle_depth() {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("seed".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Block(
             vec![
-                PreHirStmt::Expr(PreHirExpr::Var("middle_a".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("middle_a".to_string()), Default::default()),
                 PreHirStmt::Block(
-                    vec![PreHirStmt::Expr(PreHirExpr::Var("middle_b".to_string()))].into(),
+                    vec![PreHirStmt::Expr(
+                        PreHirExpr::Var("middle_b".to_string()),
+                        Default::default(),
+                    )]
+                    .into(),
                 ),
             ]
             .into(),
         ),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("tmp".to_string()),
-            then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("side".to_string()))].into(),
+            then_body: vec![PreHirStmt::Expr(
+                PreHirExpr::Var("side".to_string()),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string())), Default::default()),
     ];
 
     let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
@@ -563,16 +658,18 @@ fn structuring_guarded_tail_execute_rewrite_survives_padded_middle_depth() {
 fn structuring_guarded_tail_rejects_export_without_dominating_else_source() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string())), Default::default()),
     ];
 
     let original = body.clone();
@@ -587,15 +684,16 @@ fn structuring_guarded_tail_rejects_export_without_dominating_else_source() {
 fn structuring_candidate_discovery_counts_internal_label_gate_rejection() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_inner".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("inner".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("inner".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -612,18 +710,20 @@ fn structuring_candidate_discovery_counts_internal_label_gate_rejection() {
 fn structuring_candidate_discovery_allows_rewritable_middle_join_ref_after_gate_alignment() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("inner".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -643,18 +743,20 @@ fn structuring_candidate_discovery_allows_rewritable_middle_join_ref_after_gate_
 fn structuring_guarded_tail_promotes_rewritable_middle_join_ref_after_gate_alignment() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("inner".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = promote_single_entry_guarded_tail_regions_for_test(&mut body);
@@ -670,14 +772,15 @@ fn structuring_guarded_tail_promotes_rewritable_middle_join_ref_after_gate_align
 fn structuring_candidate_discovery_relaxes_trailing_middle_goto_to_join_label() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -690,6 +793,7 @@ fn structuring_candidate_discovery_join_glue_middle_elides_all_goto_refs() {
     // Middle is only ignorable labels and `Goto(join)` hops — not just a trailing suffix.
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
@@ -698,7 +802,7 @@ fn structuring_candidate_discovery_join_glue_middle_elides_all_goto_refs() {
         PreHirStmt::Label("glue".to_string()),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -713,19 +817,22 @@ fn structuring_candidate_discovery_join_glue_middle_elides_all_goto_refs() {
 fn structuring_candidate_discovery_counts_owner_conflict_gate_rejection() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("other_a".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("other_b".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
@@ -745,13 +852,14 @@ fn structuring_candidate_discovery_rejects_same_owner_forward_refs_under_hard_cu
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -769,13 +877,14 @@ fn structuring_guarded_tail_rejects_forward_external_refs_that_need_join_label()
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let original = body.clone();
@@ -791,28 +900,33 @@ fn structuring_guarded_tail_rejects_forward_external_refs_that_need_join_label()
 fn structuring_guarded_tail_rejects_replacement_reads_after_follow_redefinition() {
     let mut body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("seed".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("probe".to_string()),
         },
         PreHirStmt::Label("block_tail".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: PreHirExpr::Var("tmp".to_string()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("late".to_string()),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_string())), Default::default()),
     ];
 
     let original = body.clone();
@@ -831,13 +945,14 @@ fn structuring_candidate_discovery_allows_single_forward_external_ref_when_elida
     let body = vec![
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -857,13 +972,14 @@ fn structuring_candidate_discovery_allows_single_forward_external_ref_when_elida
 fn structuring_candidate_discovery_keeps_post_label_external_ref_rejected() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::Goto("block_tail".to_string()),
     ];
 
@@ -877,13 +993,14 @@ fn structuring_candidate_discovery_keeps_post_label_external_ref_rejected() {
 fn structuring_guarded_tail_promotion_keeps_post_label_external_ref_rejected() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::Goto("block_tail".to_string()),
     ];
     let original = body.clone();
@@ -903,11 +1020,12 @@ fn structuring_guarded_tail_promotion_keeps_post_label_external_ref_rejected() {
 fn structuring_terminal_guarded_tail_promotion_keeps_direct_shape_subtypes_zero() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
     ];
 
@@ -929,14 +1047,15 @@ fn structuring_terminal_guarded_tail_promotion_keeps_direct_shape_subtypes_zero(
 fn structuring_candidate_discovery_allows_leading_label_before_payload() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_leading".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -952,12 +1071,13 @@ fn structuring_candidate_discovery_allows_leading_label_before_payload() {
 fn structuring_candidate_discovery_counts_missing_target_as_noncanonical_shape() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -973,14 +1093,15 @@ fn structuring_candidate_discovery_counts_missing_target_as_noncanonical_shape()
 fn structuring_candidate_discovery_skips_backward_target_without_nonterminal_failure() {
     let body = vec![
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("seed".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("seed".to_string()), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -994,15 +1115,16 @@ fn structuring_candidate_discovery_skips_backward_target_without_nonterminal_fai
 fn structuring_candidate_discovery_terminalizes_nonterminal_join_label_forwarder() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1018,18 +1140,19 @@ fn structuring_candidate_discovery_terminalizes_nonterminal_join_label_forwarder
 fn structuring_candidate_discovery_terminalizes_multihop_nonterminal_join_forwarder() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
         PreHirStmt::Goto("block_join_1".to_string()),
         PreHirStmt::Label("block_join_1".to_string()),
         PreHirStmt::Goto("block_join_2".to_string()),
         PreHirStmt::Label("block_join_2".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1042,18 +1165,19 @@ fn structuring_candidate_discovery_terminalizes_multihop_nonterminal_join_forwar
 fn structuring_candidate_discovery_canonicalizes_safe_interleaved_alias_stub() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_alias".to_string()),
         PreHirStmt::Label("block_alias".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1067,19 +1191,20 @@ fn structuring_candidate_discovery_canonicalizes_interleaved_join_stub_with_mult
 {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_alias".to_string()),
         PreHirStmt::Label("block_alias".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1092,16 +1217,20 @@ fn structuring_candidate_discovery_canonicalizes_interleaved_join_stub_with_mult
 fn structuring_candidate_discovery_counts_nested_tail_escape() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("after_escape".to_string())),
+        PreHirStmt::Expr(
+            PreHirExpr::Var("after_escape".to_string()),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1118,14 +1247,21 @@ fn structuring_candidate_discovery_counts_nested_tail_escape() {
 fn structuring_candidate_discovery_allows_tail_terminal_return_after_payload() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_mid".to_string()))),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_mid".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1139,14 +1275,18 @@ fn structuring_candidate_discovery_allows_tail_terminal_return_after_payload() {
 fn structuring_candidate_discovery_allows_tail_terminal_goto_after_payload() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_exit".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1159,23 +1299,31 @@ fn structuring_candidate_discovery_allows_tail_terminal_goto_after_payload() {
 fn structuring_candidate_discovery_allows_terminal_tail_chain_with_pure_gap() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_exit_1".to_string()),
         PreHirStmt::Label("block_exit_1".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string()), Default::default()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("v".to_string()),
         },
         PreHirStmt::Goto("block_exit_2".to_string()),
         PreHirStmt::Label("block_exit_2".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_mid".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_mid".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1194,15 +1342,17 @@ fn structuring_candidate_discovery_allows_terminal_tail_chain_with_pure_gap() {
 fn structuring_candidate_discovery_allows_terminal_tail_chain_with_pure_return_hop() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_exit".to_string()),
         PreHirStmt::Label("block_exit".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("gap_expr".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("gap_expr".to_string()), Default::default()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
@@ -1210,9 +1360,15 @@ fn structuring_candidate_discovery_allows_terminal_tail_chain_with_pure_return_h
                 ty: NirType::Bool,
             },
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_mid".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_mid".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1231,21 +1387,31 @@ fn structuring_candidate_discovery_allows_terminal_tail_chain_with_pure_return_h
 fn structuring_candidate_discovery_keeps_ambiguous_terminal_tail_target_rejected() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_exit".to_string()),
         PreHirStmt::Label("block_exit".to_string()),
         PreHirStmt::Goto("block_ret_1".to_string()),
         PreHirStmt::Goto("block_ret_2".to_string()),
         PreHirStmt::Label("block_ret_1".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret1".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret1".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_ret_2".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret2".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret2".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1265,14 +1431,16 @@ fn structuring_candidate_discovery_keeps_ambiguous_terminal_tail_target_rejected
 fn structuring_candidate_discovery_keeps_side_effectful_terminal_tail_rejected() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_exit".to_string()),
         PreHirStmt::Label("block_exit".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
@@ -1284,9 +1452,15 @@ fn structuring_candidate_discovery_keeps_side_effectful_terminal_tail_rejected()
         },
         PreHirStmt::Goto("block_ret".to_string()),
         PreHirStmt::Label("block_ret".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_mid".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_mid".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1306,17 +1480,24 @@ fn structuring_candidate_discovery_keeps_side_effectful_terminal_tail_rejected()
 fn structuring_candidate_discovery_keeps_terminal_tail_reentry_rejected() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_exit".to_string()),
         PreHirStmt::Goto("block_exit".to_string()),
         PreHirStmt::Label("block_exit".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_mid".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_mid".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1336,22 +1517,30 @@ fn structuring_candidate_discovery_keeps_terminal_tail_reentry_rejected() {
 fn structuring_candidate_discovery_keeps_terminal_tail_loop_crossing_rejected() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_exit".to_string()),
         PreHirStmt::Label("block_exit".to_string()),
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Var("loop_c".to_string()),
             body: vec![PreHirStmt::Break].into(),
         },
         PreHirStmt::Goto("block_ret".to_string()),
         PreHirStmt::Label("block_ret".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_mid".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_mid".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1371,16 +1560,23 @@ fn structuring_candidate_discovery_keeps_terminal_tail_loop_crossing_rejected() 
 fn structuring_candidate_discovery_rejects_goto_to_return_only_tail_label_under_hard_cutover() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_ret".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_tail".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_tail".to_string())),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_ret".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret_mid".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret_mid".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1402,16 +1598,17 @@ fn structuring_candidate_discovery_rejects_goto_to_return_only_tail_label_under_
 fn structuring_candidate_discovery_counts_interleaved_referenced_label_use() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1435,27 +1632,32 @@ fn structuring_candidate_discovery_counts_interleaved_referenced_label_use() {
 fn structuring_candidate_discovery_counts_interleaved_join_use_with_nontrivial_segment() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Block(
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("inner".to_string()),
                     then_body: vec![PreHirStmt::Goto("block_alias".to_string())].into(),
                     else_body: Vec::new().into(),
                 },
                 PreHirStmt::Label("block_alias".to_string()),
-                PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
                 PreHirStmt::Label("block_join".to_string()),
-                PreHirStmt::Expr(PreHirExpr::Var("after_join".to_string())),
+                PreHirStmt::Expr(
+                    PreHirExpr::Var("after_join".to_string()),
+                    Default::default(),
+                ),
             ]
             .into(),
         ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1476,30 +1678,36 @@ fn structuring_candidate_discovery_keeps_interleaved_join_use_with_side_effectfu
 {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Block(
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("inner".to_string()),
                     then_body: vec![PreHirStmt::Goto("block_alias".to_string())].into(),
                     else_body: Vec::new().into(),
                 },
                 PreHirStmt::Label("block_alias".to_string()),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("tmp".to_string()),
                     rhs: PreHirExpr::Var("payload".to_string()),
                 },
                 PreHirStmt::Label("block_join".to_string()),
-                PreHirStmt::Expr(PreHirExpr::Var("after_join".to_string())),
+                PreHirStmt::Expr(
+                    PreHirExpr::Var("after_join".to_string()),
+                    Default::default(),
+                ),
             ]
             .into(),
         ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1518,21 +1726,23 @@ fn structuring_candidate_discovery_keeps_interleaved_join_use_with_side_effectfu
 fn structuring_candidate_discovery_counts_nested_after_label_alias_not_fallthrough() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("late".to_string()),
             then_body: vec![PreHirStmt::Goto("block_mid".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1552,16 +1762,17 @@ fn structuring_candidate_discovery_counts_nested_after_label_alias_not_fallthrou
 fn structuring_candidate_discovery_canonicalizes_local_fallthrough_alias_label() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1577,19 +1788,20 @@ fn structuring_candidate_discovery_canonicalizes_local_fallthrough_alias_label()
 fn structuring_candidate_discovery_canonicalizes_alias_forward_chain() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid_1".to_string()),
         PreHirStmt::Label("block_mid_1".to_string()),
         PreHirStmt::Block(vec![].into()),
         PreHirStmt::Goto("block_mid_2".to_string()),
         PreHirStmt::Label("block_mid_2".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1605,28 +1817,32 @@ fn structuring_candidate_discovery_canonicalizes_alias_forward_chain() {
 fn structuring_candidate_discovery_canonicalizes_pure_multi_goto_alias_chain() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Var("skip_l".to_string())),
-            rhs: Box::new(PreHirExpr::Var("skip_r".to_string())),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+        PreHirStmt::Expr(
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("skip_l".to_string())),
+                rhs: Box::new(PreHirExpr::Var("skip_r".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }),
+            Default::default(),
+        ),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1644,19 +1860,20 @@ fn structuring_candidate_discovery_canonicalizes_pure_multi_goto_alias_chain() {
 fn structuring_candidate_discovery_canonicalizes_local_nonfallthrough_alias() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("skipped".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("skipped".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1670,19 +1887,20 @@ fn structuring_candidate_discovery_canonicalizes_local_nonfallthrough_alias() {
 fn structuring_candidate_discovery_canonicalizes_safe_top_level_after_label_alias() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1699,22 +1917,23 @@ fn structuring_candidate_discovery_canonicalizes_safe_top_level_after_label_alia
 fn structuring_candidate_discovery_keeps_forward_alias_chain_with_external_top_level_post_ref() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_alias".to_string()),
         PreHirStmt::Label("block_alias".to_string()),
         PreHirStmt::Goto("block_join_1".to_string()),
         PreHirStmt::Goto("block_alias".to_string()),
         PreHirStmt::Label("block_join_1".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string()), Default::default()),
         PreHirStmt::Goto("block_join_2".to_string()),
         PreHirStmt::Label("block_join_2".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::Goto("block_alias".to_string()),
     ];
 
@@ -1739,11 +1958,12 @@ fn structuring_candidate_discovery_keeps_forward_alias_chain_with_external_neste
  {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_alias".to_string()),
         PreHirStmt::Label("block_alias".to_string()),
         PreHirStmt::Goto("block_join_1".to_string()),
@@ -1751,10 +1971,11 @@ fn structuring_candidate_discovery_keeps_forward_alias_chain_with_external_neste
         PreHirStmt::Label("block_join_1".to_string()),
         PreHirStmt::Goto("block_join_2".to_string()),
         PreHirStmt::Label("block_join_2".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("late".to_string()),
             then_body: vec![PreHirStmt::Goto("block_alias".to_string())].into(),
             else_body: Vec::new().into(),
@@ -1774,28 +1995,32 @@ fn structuring_candidate_discovery_keeps_forward_alias_chain_with_external_neste
 fn structuring_candidate_discovery_canonicalizes_pure_value_top_level_after_label_alias() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Var("skip_l".to_string())),
-            rhs: Box::new(PreHirExpr::Var("skip_r".to_string())),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+        PreHirStmt::Expr(
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("skip_l".to_string())),
+                rhs: Box::new(PreHirExpr::Var("skip_r".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }),
+            Default::default(),
+        ),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1811,14 +2036,16 @@ fn structuring_candidate_discovery_canonicalizes_pure_value_top_level_after_labe
 fn structuring_candidate_discovery_canonicalizes_pure_assign_top_level_after_label_alias() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
@@ -1829,9 +2056,9 @@ fn structuring_candidate_discovery_canonicalizes_pure_assign_top_level_after_lab
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1847,14 +2074,16 @@ fn structuring_candidate_discovery_canonicalizes_pure_assign_top_level_after_lab
 fn structuring_candidate_discovery_keeps_side_effectful_top_level_after_label_alias_rejected() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
@@ -1867,9 +2096,9 @@ fn structuring_candidate_discovery_keeps_side_effectful_top_level_after_label_al
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1885,12 +2114,14 @@ fn structuring_candidate_discovery_keeps_side_effectful_top_level_after_label_al
 fn structuring_candidate_discovery_counts_join_external_ref_inside_nested_if() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("other".to_string()),
             then_body: vec![PreHirStmt::Goto("block_mid".to_string())].into(),
             else_body: Vec::new().into(),
@@ -1898,11 +2129,12 @@ fn structuring_candidate_discovery_counts_join_external_ref_inside_nested_if() {
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("more".to_string()),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -1930,23 +2162,26 @@ fn structuring_candidate_discovery_counts_join_external_ref_inside_nested_if() {
 fn structuring_candidate_discovery_counts_true_nonlocal_alias_ref() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("more".to_string()),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
     body.insert(
         0,
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("outer".to_string()),
             then_body: vec![PreHirStmt::Goto("block_mid".to_string())].into(),
             else_body: Vec::new().into(),
@@ -1978,15 +2213,16 @@ fn structuring_candidate_discovery_counts_external_before_alias_nonlocal_ref() {
     let body = vec![
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2005,16 +2241,21 @@ fn structuring_candidate_discovery_counts_external_before_alias_nonlocal_ref() {
 fn structuring_candidate_discovery_counts_post_segment_alias_nonlocal_ref() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_inner".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("inner_work".to_string())),
+        PreHirStmt::Expr(
+            PreHirExpr::Var("inner_work".to_string()),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("late".to_string()),
             then_body: vec![PreHirStmt::Goto("block_inner".to_string())].into(),
             else_body: Vec::new().into(),
@@ -2038,15 +2279,16 @@ fn structuring_candidate_discovery_rewrites_safe_external_alias_ref() {
     let body = vec![
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2061,12 +2303,14 @@ fn structuring_candidate_discovery_rewrites_safe_external_alias_ref() {
 fn structuring_candidate_discovery_internalizes_same_guard_family_nested_before_alias_ref() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![PreHirStmt::Goto("block_mid".to_string())].into(),
             else_body: Vec::new().into(),
@@ -2074,6 +2318,7 @@ fn structuring_candidate_discovery_internalizes_same_guard_family_nested_before_
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -2084,7 +2329,7 @@ fn structuring_candidate_discovery_internalizes_same_guard_family_nested_before_
         },
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2104,19 +2349,21 @@ fn structuring_candidate_discovery_internalizes_same_guard_family_nested_before_
 fn structuring_candidate_discovery_counts_nested_before_alias_ref_gate_rejection_after_alignment() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Goto("block_tail".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
     body.insert(
         0,
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("outer".to_string()),
             then_body: vec![PreHirStmt::Goto("block_mid".to_string())].into(),
             else_body: Vec::new().into(),
@@ -2136,20 +2383,21 @@ fn structuring_candidate_discovery_counts_nested_before_alias_ref_gate_rejection
 fn structuring_candidate_discovery_counts_alias_multiple_internal_predecessors() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("skip_1".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("skip_1".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("skip_2".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("skip_2".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2168,17 +2416,21 @@ fn structuring_candidate_discovery_counts_alias_multiple_internal_predecessors()
 fn structuring_candidate_discovery_counts_alias_body_not_trivial() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("skip".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("skip".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("local_work".to_string())),
+        PreHirStmt::Expr(
+            PreHirExpr::Var("local_work".to_string()),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2196,25 +2448,32 @@ fn structuring_candidate_discovery_counts_alias_body_not_trivial() {
 fn structuring_candidate_discovery_accepts_alias_body_with_pure_value_exprs() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Var("skip_l".to_string())),
-            rhs: Box::new(PreHirExpr::Var("skip_r".to_string())),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+        PreHirStmt::Expr(
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("skip_l".to_string())),
+                rhs: Box::new(PreHirExpr::Var("skip_r".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("local_work".to_string())),
+        PreHirStmt::Expr(
+            PreHirExpr::Var("local_work".to_string()),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2232,27 +2491,30 @@ fn structuring_candidate_discovery_accepts_alias_body_with_pure_value_exprs() {
 fn structuring_candidate_discovery_counts_alias_nonlocal_ref() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("other".to_string()),
             then_body: vec![PreHirStmt::Goto("block_mid".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Goto("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("skip".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("skip".to_string()), Default::default()),
         PreHirStmt::Label("block_mid".to_string()),
         PreHirStmt::Goto("block_join".to_string()),
         PreHirStmt::Label("block_join".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp".to_string()),
             rhs: PreHirExpr::Var("more".to_string()),
         },
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2275,19 +2537,23 @@ fn structuring_candidate_discovery_counts_alias_nonlocal_ref() {
 fn structuring_candidate_discovery_counts_alias_payload_crossing_join() {
     let body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Goto("block_mid".to_string()),
         PreHirStmt::Label("block_mid".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("more".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("more".to_string()), Default::default()),
         PreHirStmt::Goto("block_next".to_string()),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::Label("block_next".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret2".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("ret2".to_string())),
+            Default::default(),
+        ),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2308,15 +2574,16 @@ fn structuring_candidate_discovery_counts_ambiguous_follow_witness_rejection() {
     let body = vec![
         PreHirStmt::Block(vec![PreHirStmt::Goto("block_after".to_string())].into()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
         PreHirStmt::Label("block_tail".to_string()),
         PreHirStmt::Block(Vec::new().into()),
         PreHirStmt::Label("block_after".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);
@@ -2339,14 +2606,18 @@ fn structuring_candidate_discovery_counts_ambiguous_follow_witness_rejection() {
 #[test]
 fn structuring_candidate_discovery_rejects_alias_whose_gotos_jump_over_calls() {
     let call = |name: &str| {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: name.to_string(),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: name.to_string(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )
     };
     let if_goto = |cond: &str, label: &str| PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Var(cond.to_string()),
         then_body: vec![PreHirStmt::Goto(label.to_string())].into(),
         else_body: Vec::new().into(),
@@ -2365,7 +2636,7 @@ fn structuring_candidate_discovery_rejects_alias_whose_gotos_jump_over_calls() {
         PreHirStmt::Label("block_shared".to_string()),
         call("shared"),
         PreHirStmt::Label("block_tail".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
     ];
 
     let stats = discover_guarded_tail_candidates_for_test(&body);

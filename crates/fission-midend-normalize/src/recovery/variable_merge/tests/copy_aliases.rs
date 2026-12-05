@@ -25,10 +25,12 @@ fn a_copy_of_a_global_is_not_merged_onto_the_global() {
         locals: vec![binding("tmp_14af44"), binding("uVar1")],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar1".to_string()),
                 rhs: PreHirExpr::Var("tmp_14af44".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar1".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -37,12 +39,15 @@ fn a_copy_of_a_global_is_not_merged_onto_the_global() {
                     ty: u32_ty.clone(),
                 },
             },
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Eq,
-                lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
-                rhs: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
-                ty: NirType::Bool,
-            })),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Eq,
+                    lhs: Box::new(PreHirExpr::Var("uVar1".to_string())),
+                    rhs: Box::new(PreHirExpr::Const(1, u32_ty.clone())),
+                    ty: NirType::Bool,
+                }),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -107,10 +112,12 @@ fn copy_merge_preserves_load_address_cursor_temp() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xVar18".to_string()),
                 rhs: PreHirExpr::Var("local_10".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xVar18".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -120,6 +127,7 @@ fn copy_merge_preserves_load_address_cursor_temp() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xVar22".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("xVar18".to_string())),
@@ -127,6 +135,7 @@ fn copy_merge_preserves_load_address_cursor_temp() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xVar18".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: NirType::Int {
@@ -194,14 +203,17 @@ fn copy_merge_preserves_distinct_stack_state_from_shared_register_seed() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_4".to_string()),
                 rhs: PreHirExpr::Var("rax".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_8".to_string()),
                 rhs: PreHirExpr::Var("rax".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_4".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -211,6 +223,7 @@ fn copy_merge_preserves_distinct_stack_state_from_shared_register_seed() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_8".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -266,10 +279,12 @@ fn copy_merge_preserves_distinct_temps_that_cooccur_after_seed_copy() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar21".to_string()),
                 rhs: PreHirExpr::Var("uVar20".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar20".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -279,6 +294,7 @@ fn copy_merge_preserves_distinct_temps_that_cooccur_after_seed_copy() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar20".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Sub,
@@ -334,10 +350,12 @@ fn variable_merge_preserves_source_after_copy_is_mutated() {
         return_type: int_ty.clone(),
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar5".to_string()),
                 rhs: PreHirExpr::Var("r12".to_string()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar5".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -347,6 +365,7 @@ fn variable_merge_preserves_source_after_copy_is_mutated() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("rdi".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Sub,
@@ -356,6 +375,7 @@ fn variable_merge_preserves_source_after_copy_is_mutated() {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("iVar36".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -364,7 +384,10 @@ fn variable_merge_preserves_source_after_copy_is_mutated() {
                     ty: int_ty.clone(),
                 },
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("iVar36".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("iVar36".to_string())),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -382,8 +405,7 @@ fn variable_merge_preserves_source_after_copy_is_mutated() {
                     op: PreHirBinaryOp::And,
                     lhs: inner_lhs,
                     ..
-                },
-            } if lhs == "uVar5"
+                }, .. } if lhs == "uVar5"
                 && matches!(inner_lhs.as_ref(), PreHirExpr::Var(name) if name == "uVar5")
         ),
         "the copied value must keep its own masked definition: {func:?}"
@@ -416,13 +438,16 @@ fn dominant_copy_join_merge_rejects_heterogeneous_types() {
     var_types.insert("uVar2".to_string(), int_ty.clone());
 
     let stmts = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Var("cond".to_string()),
         then_body: vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar1".to_string()),
             rhs: PreHirExpr::Var("src".to_string()),
         }]
         .into(),
         else_body: vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar2".to_string()),
             rhs: PreHirExpr::Var("src".to_string()),
         }]

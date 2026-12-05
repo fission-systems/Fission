@@ -36,15 +36,18 @@ fn hir_print_keeps_the_widening_cast_that_sets_a_wide_multiply() {
         origin: Some(NirBindingOrigin::ParamIndex(0)),
         initializer: None,
     });
-    function.body = vec![HirStmt::Return(Some(HirExpr::Cast {
-        ty: int(64, true),
-        expr: Box::new(HirExpr::Binary {
-            op: HirBinaryOp::Shr,
-            lhs: Box::new(product),
-            rhs: Box::new(HirExpr::Const(64, int(32, false))),
-            ty: int(128, false),
+    function.body = vec![HirStmt::Return(
+        Some(HirExpr::Cast {
+            ty: int(64, true),
+            expr: Box::new(HirExpr::Binary {
+                op: HirBinaryOp::Shr,
+                lhs: Box::new(product),
+                rhs: Box::new(HirExpr::Const(64, int(32, false))),
+                ty: int(128, false),
+            }),
         }),
-    }))];
+        Default::default(),
+    )];
 
     let printed = print_hir_function_with_profile(&function, None, PrintProfile::Hir);
 
@@ -105,10 +108,11 @@ fn definition_lines_preserve_text_and_do_not_map_rhs_uses() {
     });
     function.body = vec![
         HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("value".into()),
             rhs: HirExpr::Const(3, ty),
         },
-        HirStmt::Return(Some(HirExpr::Var("value".into()))),
+        HirStmt::Return(Some(HirExpr::Var("value".into())), Default::default()),
     ];
     let definitions = HashMap::from([("value".to_string(), 0x1000)]);
     let (code, mappings) =
@@ -160,6 +164,7 @@ fn initialized_definition_is_mapped_but_later_redefinition_abstains() {
             .contains("value = 3;")
     );
     function.body.push(HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Var("value".into()),
         rhs: HirExpr::Const(4, ty),
     });
@@ -266,12 +271,15 @@ fn import_thunk_declares_unknown_arity_in_both_dialects() {
         name: "import_thunk".to_string(),
         return_type: u64_ty(),
         has_unknown_arity_prototype: true,
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "__fission_branchind".to_string(),
-            args: vec![HirExpr::Var("callee".to_string())],
-            ty: NirType::Unknown,
-        })],
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "__fission_branchind".to_string(),
+                args: vec![HirExpr::Var("callee".to_string())],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -291,7 +299,10 @@ fn zero_fixed_variadic_definition_uses_unknown_arity_declaration() {
         name: "opaque_variadic".to_string(),
         return_type: u64_ty(),
         variadic_fixed_arity: Some(0),
-        body: vec![HirStmt::Return(Some(HirExpr::Const(0, u64_ty())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(0, u64_ty())),
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -319,7 +330,7 @@ fn opaque_indirect_call_uses_c11_nonprototype_function_pointer() {
     assert_eq!(print_expr_prec(&expr, 0, 0), expected);
 
     let hir = HirFunction {
-        body: vec![HirStmt::Expr(expr.clone())],
+        body: vec![HirStmt::Expr(expr.clone(), Default::default())],
         ..HirFunction::default()
     };
     let ctx = PrintCtx::build(&hir);
@@ -331,12 +342,15 @@ fn standalone_c_function_definition_and_self_call_map_raw_symbols_once() {
     let symbol = sanitize_c_identifier("helper.part.0");
     let hir = HirFunction {
         name: "helper.part.0".to_string(),
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "helper.part.0".to_string(),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        })],
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "helper.part.0".to_string(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -355,12 +369,15 @@ fn pipeline_printer_preserves_symbols_mapped_when_hir_was_built() {
     let symbol = sanitize_c_identifier("helper.part.0");
     let hir = HirFunction {
         name: symbol.clone(),
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: symbol.clone(),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        })],
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: symbol.clone(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -400,6 +417,7 @@ fn array_surface_declaration_and_overlapping_store_are_c_valid() {
         }],
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::AddressOfLocal("data".to_string())),
                     ty: NirType::Int {
@@ -416,6 +434,7 @@ fn array_surface_declaration_and_overlapping_store_are_c_valid() {
                 ),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Index {
                     base: Box::new(HirExpr::Var("data".to_string())),
                     index: Box::new(HirExpr::Const(
@@ -463,6 +482,7 @@ fn x87_extended_float_uses_a_valid_c_surface_type() {
             initializer: None,
         }],
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("st0".to_string()),
             rhs: HirExpr::Cast {
                 ty: extended.clone(),
@@ -495,9 +515,10 @@ fn wide_128_bit_integer_uses_a_compilable_gnu_c_type() {
             initializer: None,
         }],
         return_type: wide,
-        body: vec![HirStmt::Return(Some(HirExpr::Var(
-            "wide_value".to_string(),
-        )))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("wide_value".to_string())),
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -534,6 +555,7 @@ fn pointer_scalar_compound_assignment_renders_c_safe_cast_assignment() {
         }],
         return_type: NirType::Unknown,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("local_d".to_string()),
             rhs: HirExpr::Binary {
                 op: HirBinaryOp::Mul,
@@ -594,7 +616,7 @@ fn rotate_style_word_width_shift_is_guarded_at_zero_count() {
             },
         ],
         return_type: u32_ty,
-        body: vec![HirStmt::Return(Some(expression))],
+        body: vec![HirStmt::Return(Some(expression), Default::default())],
         ..HirFunction::default()
     });
     assert!(
@@ -617,6 +639,7 @@ fn pointer_assignment_from_scalar_rhs_renders_explicit_cast() {
         }],
         return_type: NirType::Unknown,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("local_10".to_string()),
             rhs: HirExpr::Cast {
                 ty: NirType::Int {
@@ -673,6 +696,7 @@ fn surface_pointer_keeps_observed_wide_load_and_store_width() {
         ],
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("wide".to_string()),
                 rhs: HirExpr::Load {
                     ptr: Box::new(HirExpr::Var("p".to_string())),
@@ -680,6 +704,7 @@ fn surface_pointer_keeps_observed_wide_load_and_store_width() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::Var("p".to_string())),
                     ty: u64_ty(),
@@ -687,6 +712,7 @@ fn surface_pointer_keeps_observed_wide_load_and_store_width() {
                 rhs: HirExpr::Const(7, u64_ty()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("q".to_string()),
                 rhs: HirExpr::Cast {
                     ty: NirType::Ptr(Box::new(u64_ty())),
@@ -738,6 +764,7 @@ fn byte_pointer_subscripts_preserve_wide_access_width() {
         return_type: u32_ty.clone(),
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("loaded".to_string()),
                 rhs: HirExpr::Index {
                     base: Box::new(HirExpr::Var("pImageBase".to_string())),
@@ -746,6 +773,7 @@ fn byte_pointer_subscripts_preserve_wide_access_width() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Index {
                     base: Box::new(HirExpr::Var("pImageBase".to_string())),
                     index: Box::new(HirExpr::Const(15, u64_ty())),
@@ -759,7 +787,7 @@ fn byte_pointer_subscripts_preserve_wide_access_width() {
                     },
                 ),
             },
-            HirStmt::Return(Some(HirExpr::Var("loaded".to_string()))),
+            HirStmt::Return(Some(HirExpr::Var("loaded".to_string())), Default::default()),
         ],
         ..HirFunction::default()
     };
@@ -800,6 +828,7 @@ fn integer_assignment_from_pointer_arithmetic_renders_explicit_cast() {
         }],
         return_type: NirType::Unknown,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("iVar10".to_string()),
             rhs: HirExpr::Binary {
                 op: HirBinaryOp::Sub,
@@ -835,7 +864,10 @@ fn integer_return_from_pointer_expr_renders_explicit_cast() {
             bits: 32,
             signed: true,
         },
-        body: vec![HirStmt::Return(Some(HirExpr::Var("local_d".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("local_d".to_string())),
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -858,7 +890,10 @@ fn unresolved_pointer_constant_renders_as_hex_not_decimal() {
         name: "return_unresolved_string_pointer".to_string(),
         int_param_offsets: Vec::new(),
         return_type: u8_ptr(),
-        body: vec![HirStmt::Return(Some(HirExpr::Const(0x140001040, u8_ptr())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(0x140001040, u8_ptr())),
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -881,7 +916,10 @@ fn unresolved_pointer_constant_renders_as_hex_in_context_free_path() {
         name: "return_pointer_constant_no_ctx".to_string(),
         int_param_offsets: Vec::new(),
         return_type: u8_ptr(),
-        body: vec![HirStmt::Return(Some(HirExpr::Const(0x140001040, u8_ptr())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(0x140001040, u8_ptr())),
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
 
@@ -909,6 +947,7 @@ fn pointer_operand_in_integer_bitop_renders_explicit_cast() {
         }],
         return_type: NirType::Unknown,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("local_1c".to_string()),
             rhs: HirExpr::Binary {
                 op: HirBinaryOp::Xor,
@@ -947,6 +986,7 @@ fn pointer_casted_integer_bitop_renders_pointer_operands_as_scalars() {
         }],
         return_type: NirType::Unknown,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("local_10".to_string()),
             rhs: HirExpr::Cast {
                 ty: u8_ptr(),
@@ -988,6 +1028,7 @@ fn pointer_operand_in_unary_integer_op_renders_explicit_scalar_cast() {
         }],
         return_type: NirType::Unknown,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var("local_10".to_string()),
             rhs: HirExpr::Cast {
                 ty: u8_ptr(),
@@ -1075,6 +1116,7 @@ fn bitop_with_pointer_var_does_not_corrupt_member_or_prefixed_identifiers() {
         ],
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("flags".to_string()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::And,
@@ -1089,6 +1131,7 @@ fn bitop_with_pointer_var_does_not_corrupt_member_or_prefixed_identifiers() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("flags".to_string()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::And,
@@ -1098,6 +1141,7 @@ fn bitop_with_pointer_var_does_not_corrupt_member_or_prefixed_identifiers() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("p".to_string()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::And,
@@ -1126,4 +1170,118 @@ fn bitop_with_pointer_var_does_not_corrupt_member_or_prefixed_identifiers() {
         rendered.contains("(unsigned long long)p & flags"),
         "compound pointer bitop must cast p at AST print time:\n{rendered}"
     );
+}
+
+#[test]
+fn every_statement_and_test_line_maps_to_its_own_instruction() {
+    use fission_midend_core::ir::StmtOrigin;
+    let ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let var = |name: &str| HirExpr::Var(name.into());
+    let assign = |name: &str, value: i64, at: u64| HirStmt::Assign {
+        origin: StmtOrigin::at(at),
+        lhs: HirLValue::Var(name.into()),
+        rhs: HirExpr::Const(value, ty.clone()),
+    };
+    let lt = |name: &str, bound: i64| HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(var(name)),
+        rhs: Box::new(HirExpr::Const(bound, ty.clone())),
+        ty: NirType::Bool,
+    };
+    let mut function = HirFunction {
+        name: "no_calls".into(),
+        return_type: ty.clone(),
+        ..Default::default()
+    };
+    for name in ["a", "i", "j"] {
+        function.locals.push(NirBinding {
+            name: name.into(),
+            ty: ty.clone(),
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::Temp),
+            initializer: None,
+        });
+    }
+    function.body = vec![
+        assign("a", 1, 0x1000),
+        HirStmt::If {
+            origin: StmtOrigin::at(0x1004),
+            cond: lt("a", 3),
+            then_body: vec![assign("a", 2, 0x1008)],
+            else_body: vec![assign("a", 4, 0x100c)],
+        },
+        HirStmt::While {
+            origin: StmtOrigin::at(0x1010),
+            cond: lt("a", 9),
+            body: vec![assign("a", 5, 0x1014)],
+        },
+        HirStmt::DoWhile {
+            origin: StmtOrigin::at(0x101c),
+            body: vec![assign("j", 6, 0x1018)],
+            cond: lt("j", 2),
+        },
+        HirStmt::For {
+            origin: StmtOrigin::at(0x1024),
+            init: Some(Box::new(assign("i", 0, 0x1020))),
+            cond: Some(lt("i", 8)),
+            update: Some(Box::new(assign("i", 7, 0x1028))),
+            body: vec![assign("j", 8, 0x102c)],
+        },
+        HirStmt::Switch {
+            origin: StmtOrigin::at(0x1030),
+            expr: var("a"),
+            cases: vec![fission_midend_core::ir::HirSwitchCase {
+                values: vec![1],
+                body: vec![assign("a", 9, 0x1034)],
+            }],
+            default: vec![],
+        },
+        HirStmt::Return(Some(var("a")), StmtOrigin::at(0x1038)),
+    ];
+    let (code, mappings) =
+        print_hir_function_with_provenance(&function, None, PrintProfile::Hir, &HashMap::new());
+    assert_eq!(
+        code,
+        print_hir_function_with_profile(&function, None, PrintProfile::Hir),
+        "provenance must not change the text"
+    );
+    let lines: Vec<&str> = code.lines().collect();
+    let on_line = |needle: &str| -> Vec<u64> {
+        let index = lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("`{needle}` not printed:\n{code}"));
+        mappings
+            .iter()
+            .filter(|mapping| mapping.line_number == index + 1)
+            .flat_map(|mapping| mapping.addresses.clone())
+            .collect()
+    };
+    assert_eq!(on_line("a = 1;"), vec![0x1000], "{code}");
+    assert_eq!(on_line("if ("), vec![0x1004], "{code}");
+    assert_eq!(on_line("a = 2;"), vec![0x1008], "{code}");
+    assert_eq!(on_line("a = 4;"), vec![0x100c], "{code}");
+    assert_eq!(on_line("while (a"), vec![0x1010], "{code}");
+    assert_eq!(on_line("a = 5;"), vec![0x1014], "{code}");
+    assert_eq!(on_line("j = 6;"), vec![0x1018], "{code}");
+    // The test of a `do` loop prints after its body.
+    assert_eq!(on_line("} while ("), vec![0x101c], "{code}");
+    // A `for` header holds its init, test and update.
+    let mut header = on_line("for (");
+    header.sort_unstable();
+    assert_eq!(header, vec![0x1020, 0x1024, 0x1028], "{code}");
+    assert_eq!(on_line("j = 8;"), vec![0x102c], "{code}");
+    assert_eq!(on_line("switch ("), vec![0x1030], "{code}");
+    assert_eq!(on_line("a = 9;"), vec![0x1034], "{code}");
+    assert_eq!(on_line("return a;"), vec![0x1038], "{code}");
+    // No line is claimed twice for one address.
+    for mapping in &mappings {
+        let mut addresses = mapping.addresses.clone();
+        addresses.dedup();
+        assert_eq!(addresses, mapping.addresses);
+        assert!(mapping.call_site.is_none() && mapping.defined_variables.is_empty());
+    }
 }

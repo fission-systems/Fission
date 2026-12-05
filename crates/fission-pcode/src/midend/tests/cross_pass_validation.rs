@@ -26,11 +26,12 @@ fn eval_simple_hir(func: &HirFunction, args: &[i64]) -> Result<i64, &'static str
             HirStmt::Assign {
                 lhs: fission_midend_core::ir::HirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 let v = eval_expr(rhs, &env)?;
                 env.insert(name.clone(), v);
             }
-            HirStmt::Return(Some(expr)) => return eval_expr(expr, &env),
+            HirStmt::Return(Some(expr), _) => return eval_expr(expr, &env),
             _ => return Err("unsupported stmt in test evaluator"),
         }
     }
@@ -76,23 +77,29 @@ fn structural_validation_passes_semantic_bug_and_disclaims_equivalence_proof() {
             },
         ],
         return_type: i32_ty(),
-        body: vec![HirStmt::Return(Some(HirExpr::Binary {
-            op: HirBinaryOp::Add,
-            lhs: Box::new(HirExpr::Var("a".to_string())),
-            rhs: Box::new(HirExpr::Var("b".to_string())),
-            ty: i32_ty(),
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs: Box::new(HirExpr::Var("a".to_string())),
+                rhs: Box::new(HirExpr::Var("b".to_string())),
+                ty: i32_ty(),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
     // Structurally valid: Add -> Sub corrupts semantics while remaining 100% structurally well-formed.
     let mut miscompiled = add_fn.clone();
-    miscompiled.body = vec![HirStmt::Return(Some(HirExpr::Binary {
-        op: HirBinaryOp::Sub,
-        lhs: Box::new(HirExpr::Var("a".to_string())),
-        rhs: Box::new(HirExpr::Var("b".to_string())),
-        ty: i32_ty(),
-    }))];
+    miscompiled.body = vec![HirStmt::Return(
+        Some(HirExpr::Binary {
+            op: HirBinaryOp::Sub,
+            lhs: Box::new(HirExpr::Var("a".to_string())),
+            rhs: Box::new(HirExpr::Var("b".to_string())),
+            ty: i32_ty(),
+        }),
+        Default::default(),
+    )];
 
     let report_orig =
         validate_hir_function(&add_fn, IrInvariantSet::HIR_STAGE, "semantic_control", 0);

@@ -65,7 +65,7 @@ fn call_never_returns(target: &str) -> bool {
 /// Whether `stmt` is a call to a function that never returns.
 fn is_diverging_call_with(stmt: &PreHirStmt, proven: &dyn Fn(&str) -> bool) -> bool {
     let expr = match stmt {
-        PreHirStmt::Expr(expr) => expr,
+        PreHirStmt::Expr(expr, _) => expr,
         PreHirStmt::Assign { rhs, .. } => rhs,
         _ => return false,
     };
@@ -86,9 +86,10 @@ pub(super) fn is_diverging_call(stmt: &PreHirStmt) -> bool {
 /// statement list, which is exactly where their target is not.
 fn diverges(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
-            true
-        }
+        PreHirStmt::Return(_, _)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => true,
         _ if is_diverging_call(stmt) => true,
         PreHirStmt::Block(body) => body.iter().any(diverges),
         PreHirStmt::If {
@@ -200,16 +201,20 @@ fn recurse(
             cond,
             then_body,
             else_body,
+            origin,
         } => PreHirStmt::If {
+            origin,
             cond,
             then_body: body_of(&then_body, referenced, changed),
             else_body: body_of(&else_body, referenced, changed),
         },
-        PreHirStmt::While { cond, body } => PreHirStmt::While {
+        PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
+            origin,
             cond,
             body: body_of(&body, referenced, changed),
         },
-        PreHirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
+        PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
+            origin,
             body: body_of(&body, referenced, changed),
             cond,
         },
@@ -218,7 +223,9 @@ fn recurse(
             cond,
             update,
             body,
+            origin,
         } => PreHirStmt::For {
+            origin,
             init,
             cond,
             update,
@@ -228,7 +235,9 @@ fn recurse(
             expr,
             cases,
             default,
+            origin,
         } => PreHirStmt::Switch {
+            origin,
             expr,
             cases: cases
                 .into_iter()
@@ -288,6 +297,8 @@ pub fn unwrap_else_after_diverging_then_with(
             cond,
             then_body,
             else_body,
+            origin,
+            ..
         } = stmt
         else {
             out.push(stmt);
@@ -296,6 +307,7 @@ pub fn unwrap_else_after_diverging_then_with(
         // An empty arm is a negated guard, not this shape.
         if then_body.is_empty() || else_body.is_empty() {
             out.push(PreHirStmt::If {
+                origin,
                 cond,
                 then_body,
                 else_body,
@@ -317,6 +329,7 @@ pub fn unwrap_else_after_diverging_then_with(
             (negate_expr(cond), else_body, then_body)
         } else {
             out.push(PreHirStmt::If {
+                origin,
                 cond,
                 then_body,
                 else_body,
@@ -324,6 +337,7 @@ pub fn unwrap_else_after_diverging_then_with(
             continue;
         };
         out.push(PreHirStmt::If {
+            origin,
             cond: guard_cond,
             then_body: guard_body,
             else_body: std::rc::Rc::new(Vec::new()),
@@ -355,16 +369,20 @@ fn unwrap_recurse(
             cond,
             then_body,
             else_body,
+            origin,
         } => PreHirStmt::If {
+            origin,
             cond,
             then_body: body_of(&then_body, proven_no_return, changed),
             else_body: body_of(&else_body, proven_no_return, changed),
         },
-        PreHirStmt::While { cond, body } => PreHirStmt::While {
+        PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
+            origin,
             cond,
             body: body_of(&body, proven_no_return, changed),
         },
-        PreHirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
+        PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
+            origin,
             body: body_of(&body, proven_no_return, changed),
             cond,
         },
@@ -373,7 +391,9 @@ fn unwrap_recurse(
             cond,
             update,
             body,
+            origin,
         } => PreHirStmt::For {
+            origin,
             init,
             cond,
             update,
@@ -383,11 +403,14 @@ fn unwrap_recurse(
             expr,
             mut cases,
             default,
+            origin,
+            ..
         } => {
             for case in &mut cases {
                 case.body = body_of(&case.body, proven_no_return, changed);
             }
             PreHirStmt::Switch {
+                origin,
                 expr,
                 cases,
                 default: body_of(&default, proven_no_return, changed),
@@ -403,22 +426,29 @@ mod tests {
     use std::rc::Rc;
 
     fn ret(v: i64) -> PreHirStmt {
-        PreHirStmt::Return(Some(fission_midend_prehir::PreHirExpr::Const(
-            v,
-            fission_midend_core::ir::NirType::Int {
-                bits: 32,
-                signed: true,
-            },
-        )))
+        PreHirStmt::Return(
+            Some(fission_midend_prehir::PreHirExpr::Const(
+                v,
+                fission_midend_core::ir::NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+            )),
+            Default::default(),
+        )
     }
     fn assign() -> PreHirStmt {
-        PreHirStmt::Expr(fission_midend_prehir::PreHirExpr::Var("x".into()))
+        PreHirStmt::Expr(
+            fission_midend_prehir::PreHirExpr::Var("x".into()),
+            Default::default(),
+        )
     }
     fn cond() -> fission_midend_prehir::PreHirExpr {
         fission_midend_prehir::PreHirExpr::Var("c".into())
     }
     fn if_both(then_s: Vec<PreHirStmt>, else_s: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: cond(),
             then_body: Rc::new(then_s),
             else_body: Rc::new(else_s),
@@ -458,6 +488,7 @@ mod tests {
     fn a_loop_does_not_prove_divergence() {
         let (out, _) = run(vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: cond(),
                 body: Rc::new(vec![assign()]),
             },
@@ -506,12 +537,15 @@ mod tests {
     }
 
     fn call(target: &str) -> PreHirStmt {
-        PreHirStmt::Expr(fission_midend_prehir::PreHirExpr::Call {
-            origin: None,
-            target: target.to_string(),
-            args: Vec::new(),
-            ty: fission_midend_core::ir::NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            fission_midend_prehir::PreHirExpr::Call {
+                origin: None,
+                target: target.to_string(),
+                args: Vec::new(),
+                ty: fission_midend_core::ir::NirType::Unknown,
+            },
+            Default::default(),
+        )
     }
 
     /// `exit` ends the path as surely as `return` does, so the `return` a
@@ -583,6 +617,7 @@ mod tests {
     fn unwraps_inside_a_loop_body() {
         let inner = if_both(vec![call("abort")], vec![assign()]);
         let (out, changed) = unwrap_else_after_diverging_then(vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: cond(),
             body: Rc::new(vec![inner]),
         }]);

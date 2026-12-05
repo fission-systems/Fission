@@ -76,6 +76,7 @@ fn render_selection_from_json(
                 return Ok(NirRoutingResolver::nir_skipped(&err));
             }
             if fission_core::cancellation::is_current_cancelled()
+                || fission_core::work_budget::is_exhausted()
                 || matches!(
                     crate::taxonomy::classify_nir_failure_refined(&err),
                     "nir_timeout" | "nir_cancelled"
@@ -181,6 +182,7 @@ fn render_selection_from_pcode(
                 return Ok((NirRoutingResolver::nir_skipped(&err), None));
             }
             if fission_core::cancellation::is_current_cancelled()
+                || fission_core::work_budget::is_exhausted()
                 || matches!(
                     crate::taxonomy::classify_nir_failure_refined(&err),
                     "nir_timeout" | "nir_cancelled"
