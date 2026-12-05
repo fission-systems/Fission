@@ -233,6 +233,16 @@ pub(crate) fn address_names(
                 *constants.entry(address).or_default() += 1;
             }
         }
+        // A sum of constants spells the address it adds up to; its terms
+        // still count as spellings of their own values.
+        HirExpr::Binary {
+            op: super::HirBinaryOp::Add,
+            ..
+        } => {
+            if let Some(address) = constant_address(expr) {
+                *constants.entry(address).or_default() += 1;
+            }
+        }
         _ => {}
     };
     for binding in &hir.locals {
@@ -333,6 +343,21 @@ pub(crate) fn address_names(
                 .get(&named)
                 .map_or(stop, |&size| named.saturating_add(size.max(1)));
             declared_ranges.push((start, stop, name.as_str()));
+        } else if options
+            .global_sizes
+            .get(&named)
+            .is_none_or(|&size| size == 0)
+        {
+            // A symbol without a size that this function does not name is
+            // still declared by the functions that do, pointer-wide when
+            // nothing types it; a `--project` unit holds both declarations,
+            // so those bytes are its object here too.
+            let stop = named.saturating_add(pointer_size);
+            claimed.extend(
+                candidates
+                    .range(named.saturating_add(1)..stop)
+                    .map(|(&address, _)| address),
+            );
         }
     }
     for (&base, &size) in &options.global_sizes {
@@ -615,20 +640,27 @@ fn for_each_stmt_expr(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
 }
 
 /// The address a pointer expression spells when it is a constant, through
-/// any casts that keep its value.
+/// any casts that keep its value and through a sum of constants (an AArch64
+/// `adrp` page plus its low offset, `*(uint *)(0x220000 + 0x438)`), when the
+/// sum fits its type without wrapping.
 pub(crate) fn constant_address(ptr: &HirExpr) -> Option<u64> {
+    let fits = |address: u64, ty: &NirType| match ty {
+        NirType::Int { bits, .. } if *bits < 64 => (address >> bits == 0).then_some(address),
+        NirType::Int { .. } | NirType::Ptr(_) => Some(address),
+        _ => None,
+    };
     match ptr {
         HirExpr::Const(value, _) => u64::try_from(*value).ok(),
-        HirExpr::Cast { ty, expr } => {
-            let address = constant_address(expr)?;
-            match ty {
-                NirType::Int { bits, .. } if *bits < 64 => {
-                    (address >> bits == 0).then_some(address)
-                }
-                NirType::Int { .. } | NirType::Ptr(_) => Some(address),
-                _ => None,
-            }
-        }
+        HirExpr::Cast { ty, expr } => fits(constant_address(expr)?, ty),
+        HirExpr::Binary {
+            op: super::HirBinaryOp::Add,
+            lhs,
+            rhs,
+            ty,
+        } => fits(
+            constant_address(lhs)?.checked_add(constant_address(rhs)?)?,
+            ty,
+        ),
         _ => None,
     }
 }
@@ -1289,7 +1321,7 @@ mod tests {
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Var("flags".into()),
             },
-            HirStmt::Return(Some(load(0x40_3002, u16_ty)), Default::default()),
+            HirStmt::Return(Some(load(0x40_3002, u16_ty.clone())), Default::default()),
         ]);
         symbol.locals = vec![NirBinding {
             name: "x".into(),
@@ -1306,6 +1338,28 @@ mod tests {
             names(&symbol, &with_symbol)
         );
 
+        // The same symbol where this function never names it: another
+        // function of a `--project` unit declares it pointer-wide, and the
+        // two declarations would share bytes.
+        let unreferenced = function(vec![HirStmt::Return(
+            Some(load(0x40_3002, u16_ty.clone())),
+            Default::default(),
+        )]);
+        assert!(
+            names(&unreferenced, &with_symbol).is_empty(),
+            "{:?}",
+            names(&unreferenced, &with_symbol)
+        );
+        // Past its pointer width the symbol claims nothing.
+        let past = function(vec![HirStmt::Return(
+            Some(load(0x40_3008, u16_ty.clone())),
+            Default::default(),
+        )]);
+        assert_eq!(
+            names(&past, &with_symbol),
+            [(0x40_3008, "DAT_403008".to_string())]
+        );
+
         // A loader symbol spelled like the name, at another address: the
         // declaration would be two objects under one name.
         let mut clash = options.clone();
@@ -1314,6 +1368,42 @@ mod tests {
             names(&alone, &clash).is_empty(),
             "{:?}",
             names(&alone, &clash)
+        );
+    }
+
+    #[test]
+    fn a_sum_of_constants_is_the_address_it_adds_up_to() {
+        // `xVar7 = *(uint *)0x402438; ... *(uint *)(0x402000 + 0x438)`: one
+        // object, spelled once whole and once as an `adrp` page plus offset.
+        let options = stripped_options();
+        let hir = function(vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("x".into()),
+                rhs: load(0x40_2438, u32_ty()),
+            },
+            HirStmt::Return(
+                Some(load_through(add(i64_const(0x40_2000), i64_const(0x438)))),
+                Default::default(),
+            ),
+        ]);
+        assert_eq!(
+            names(&hir, &options),
+            [(0x40_2438, "DAT_402438".to_string())]
+        );
+        let printed = super::super::layered::render_hir_function_with_global_decls(&hir, &options);
+        assert_eq!(printed.matches("DAT_402438").count(), 3, "{printed}");
+        assert!(!printed.contains("0x438"), "{printed}");
+
+        // A sum that wraps its type is not an address.
+        assert_eq!(
+            constant_address(&HirExpr::Binary {
+                op: super::super::HirBinaryOp::Add,
+                lhs: Box::new(i64_const(0xffff_fff0)),
+                rhs: Box::new(i64_const(0x20)),
+                ty: u32_ty(),
+            }),
+            None
         );
     }
 
