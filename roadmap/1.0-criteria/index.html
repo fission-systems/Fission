@@ -1801,10 +1801,11 @@ quality is not part of the promise (see "What 1.0.0 would promise" below).</p>
   <code>--engine</code> (October list, unverified today), then remove each or date it.</li>
 <li>[ ] <strong>B4. Deprecation policy</strong> written into <code>docs/VERSIONING.md</code>: how long a
   deprecated flag or field lives after 1.0, and how it is announced.</li>
-<li>[ ] <strong>B5. Windows live debugging ready to promise (A4).</strong> In review: #1896
-  (live tests, four defects fixed, CI) and #1897 (<code>windows_native_debugger</code> a
-  default feature of <code>fission-cli</code>; the Windows release archive is checked for
-  it). Tick when both are merged. Measured table under "Debugger". No open
+<li>[x] <strong>B5. Windows live debugging ready to promise (A4).</strong> Done: #1896
+  (live tests, four defects fixed, CI; merged as <code>2e199e0de</code>) and #1897
+  (<code>windows_native_debugger</code> a default feature of <code>fission-cli</code>; the Windows
+  release archive is checked for it; merged as <code>d63ed63da</code>, after v0.8.0, so
+  the first release that ships it by default is the next one). Measured table under "Debugger". No open
   <code>area:dynamic</code> issue is a PE x64/x86 live-debugger defect; #1812 item 4
   (WOW64) reproduced and is fixed in #1896.</li>
 <li>[ ] <strong>B6. Plugin API (A5).</strong>
