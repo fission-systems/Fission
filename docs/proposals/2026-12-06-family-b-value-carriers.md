@@ -88,16 +88,19 @@ raw p-code dumps give the same reaching-definition proof:
 | `0x1147` | 206–209 | Multiply RBX by one, add RBP to that index, then store through the resulting address. The builder's materialization trace first substitutes `stack_frame + 80` for RBP at op 207. |
 | `0x1147 → 0x1147` | Backedge | The loop has no overlapping RBP write. Its two predecessors are itself and `0x110f`. Both paths therefore carry the same RBP definition. |
 
-The frame resolvers in the builder have a competing rule.
-`resolve_fixed_frame_stack_address_at` accepts the ABI frame-register
-name and returns the nominal RBP frame bias before consulting the
-reaching definition. A fixed frame coordinate is valid only while
-the reaching definition establishes that base. The intended change
-must consume the frame-coordinate facts and an exact reaching
-definition, including callee-save and loop-edge evidence. Isolate the
-particular caller of the frame shortcut at op 207 before editing.
-A conventional frame pointer and a conflicting reaching definition
-at a join are required controls.
+The builder lowers the operands of op 207 separately in
+`lower_binary_op`. With stack-frame backing present,
+`lower_varnode_inner` tries `fixed_frame_address_for_varnode` before
+normal register value recovery. The frame resolver accepts the ABI
+frame-register name and returns the nominal RBP frame bias before
+consulting the reaching definition. This accounts for the wrong base
+in the dynamic addition, even though the index stays correct. The
+register's frame identity and resolved byte coordinate must instead
+follow the current definition, using callee-save and loop-edge
+evidence where present. A conventional frame pointer and a conflicting
+reaching definition at a join are required controls. Confirm this
+call path dynamically before changing the resolver shared by fixed
+loads, stores and call arguments.
 
 ## 3. Generality / Invariant Proof
 
