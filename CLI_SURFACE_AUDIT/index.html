@@ -1845,7 +1845,7 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
 <td>Windows forensics, process dump, anti-debug</td>
 <td><code>fission-dynamic</code></td>
 <td>internal (<code>windows_native_debugger</code>, tests)</td>
-<td>keep internal: Windows-only feature, not ported</td>
+<td>keep internal: the live debugger ships, these helpers are not wired to a command</td>
 </tr>
 <tr>
 <td><code>app</code> module, <code>runtime_status</code></td>
@@ -2153,7 +2153,8 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
   time with "Debugger support is not compiled into this build";
   <code>script run --emulator</code> has no <code>machine</code>. <code>sandbox</code>, <code>verify</code>, <code>call</code>,
   <code>quotient</code> and <code>evidence</code> do not depend on a feature.</li>
-<li><code>softfloat</code> and <code>windows_native_debugger</code> are never enabled by the CLI.</li>
+<li><code>softfloat</code> is never enabled by the CLI. <code>windows_native_debugger</code> is a CLI
+  default since the 1.0 Windows debugger work (it compiles nothing off Windows).</li>
 </ul>
 <h2 id="docs-drift">Docs drift<a class="headerlink" href="#docs-drift" title="Permanent link">&para;</a></h2>
 <p>Fixed with this audit: <code>docs/CLI.md</code>'s summary table lacked <code>evidence</code> and

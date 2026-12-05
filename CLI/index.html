@@ -2815,7 +2815,9 @@ operation as supported, conditional, or unsupported with structured reasons.
 The text form is intended for inspection; Agents should use <code>--json</code>.</p>
 <p>The default native backend uses <code>ptrace</code> on Linux and Mach process-control APIs
 on macOS. macOS launch and attach depend on task-port access and debugger policy.
-Windows native operations require the <code>windows_native_debugger</code> build feature. Check
+Windows uses the Win32 debug API for x86-64 processes and for 32-bit x86 processes
+under WOW64. It is the <code>windows_native_debugger</code> build feature, on by default in
+release builds; a build without default features leaves it out. Check
 <code>debug capabilities</code> on the installed build for operation-level availability.</p>
 <p>Linux launch starts
 the child with <code>PTRACE_TRACEME</code> and returns at the exec stop, before the target

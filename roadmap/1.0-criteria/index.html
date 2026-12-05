@@ -1779,9 +1779,8 @@ quality is not part of the promise (see "What 1.0.0 would promise" below).</p>
 <li>[x] <strong>A3. Support matrix: accepted as recommended</strong> (see "Recommended matrix
   for 1.0" below). Promised: ELF x86-64, x86-32, ARM32/Thumb; PE x64, x86. The
   rest is best effort.</li>
-<li>[x] <strong>A4. Windows live debugging: in the promise.</strong> It still builds only
-  behind <code>--features windows_native_debugger</code> (verified,
-  <code>crates/fission-cli/Cargo.toml</code>), so B5 has to land first.</li>
+<li>[x] <strong>A4. Windows live debugging: in the promise.</strong> It is a default
+  feature of <code>fission-cli</code> (B5), measured below under "Debugger".</li>
 <li>[x] <strong>A5. Plugin API: kept.</strong> The plugin system is needed. Its design lives
   in <a href="https://github.com/fission-systems/fission-plugin-api">fission-systems/fission-plugin-api</a>.
   Open item B6.</li>
@@ -1802,10 +1801,12 @@ quality is not part of the promise (see "What 1.0.0 would promise" below).</p>
   <code>--engine</code> (October list, unverified today), then remove each or date it.</li>
 <li>[ ] <strong>B4. Deprecation policy</strong> written into <code>docs/VERSIONING.md</code>: how long a
   deprecated flag or field lives after 1.0, and how it is announced.</li>
-<li>[ ] <strong>B5. Windows live debugging ready to promise (A4).</strong> Ship it in the
-  release build rather than behind a feature, run its live tests on a Windows CI
-  runner, and re-check the open <code>area:dynamic</code> issues inside the promised
-  matrix (PE x64, x86).</li>
+<li>[ ] <strong>B5. Windows live debugging ready to promise (A4).</strong> In review: #1896
+  (live tests, four defects fixed, CI) and #1897 (<code>windows_native_debugger</code> a
+  default feature of <code>fission-cli</code>; the Windows release archive is checked for
+  it). Tick when both are merged. Measured table under "Debugger". No open
+  <code>area:dynamic</code> issue is a PE x64/x86 live-debugger defect; #1812 item 4
+  (WOW64) reproduced and is fixed in #1896.</li>
 <li>[ ] <strong>B6. Plugin API (A5).</strong>
   <a href="https://github.com/fission-systems/fission-plugin-api">fission-plugin-api</a>
   is a separate SDK and compatibility runtime for IDA, Ghidra, Binary Ninja,
@@ -1895,7 +1896,7 @@ parity across every architecture and file format.</p>
 <td>exists (verified)</td>
 </tr>
 <tr>
-<td><code>debug</code> (emulator, Linux ptrace, macOS native, Windows native behind a feature)</td>
+<td><code>debug</code> (emulator, Linux ptrace, macOS native, Windows native)</td>
 <td>see "Debugger" below</td>
 </tr>
 <tr>
@@ -1963,10 +1964,98 @@ parity across every architecture and file format.</p>
   <strong>Not covered:</strong> multi-threaded targets, hardware breakpoints and watchpoints,
   x86-64 hosts, and signing of the shipped macOS archive. The live tests run by
   hand (<code>scripts/macos/run-live-debugger-tests.sh</code>), not in CI.</li>
-<li>Windows native: behind <code>--features windows_native_debugger</code>; 29 open <code>area:dynamic</code>
-  issues describe WOW64/32-bit defects (unverified individually). Either fix them
-  or keep Windows live debugging out of the 1.0 promise.</li>
+<li>Windows native: the Win32 debug API, a <strong>default</strong> feature of <code>fission-cli</code>
+  since B5 (<code>windows_native_debugger</code>; it compiles nothing on other hosts).
+  One 64-bit debugger drives x86-64 processes and 32-bit x86 processes under
+  WOW64. <strong>Measured 2026-12-05</strong> with <code>crates/fission-dynamic/tests/windows_live.rs</code>
+  on GitHub-hosted <code>windows-2025</code> runners, through <code>remote.yml</code> (the Windows
+  dev box was not reachable). The target is a small Rust program the test
+  builds for both architectures; its exit code shows what the program saw
+  after each change the debugger made. <code>--stress-count 20</code> on #1896's head
+  bddac202b, <a href="https://github.com/fission-systems/Fission/actions/runs/47506528291">run 47506528291</a>:</li>
 </ul>
+<table>
+<thead>
+<tr>
+<th>operation</th>
+<th>how it is checked</th>
+<th>x64</th>
+<th>x86 (WOW64)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>launch, exit code</td>
+<td>run to exit, code 85; one unrequested stop (the loader's); not attached after exit</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>software breakpoint</td>
+<td>set from the image's export table, hit by both calls, PC on the breakpoint</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>single step</td>
+<td>from the breakpoint, 1-15 bytes on, breakpoint re-armed</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>registers</td>
+<td>argument read (RCX / <code>[ESP+4]</code>), scratch write read back, PC write redirects the call</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>memory</td>
+<td>read 41, write 100, program sees it (exit 203)</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>modules</td>
+<td>every module named; image, ntdll, kernel32 (SysWOW64 on x86)</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>attach, detach</td>
+<td>attach a running process, write, detach; it exits with the value</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+<tr>
+<td>attach to exit</td>
+<td>attach, write, stay attached to the exit</td>
+<td>20/20</td>
+<td>20/20</td>
+</tr>
+</tbody>
+</table>
+<p>The 16 <code>windows_native_backend_*</code> tests ran in the same 20 iterations: 640
+  test runs, 0 failures. The whole <code>fission-dynamic</code> suite with the feature on
+  the same head: 215/215, one run
+  (<a href="https://github.com/fission-systems/Fission/actions/runs/47506530804">47506530804</a>).
+  On main (44bb4f810) 8 of the 16 live tests failed
+  (<a href="https://github.com/fission-systems/Fission/actions/runs/47494449446">47494449446</a>):
+  the image was unnamed, the debugger stayed "attached" after exit, and WOW64's
+  32-bit loader breakpoint was reported as a user breakpoint (#1812, item 4).
+  A WOW64 64-bit DLL without a name then failed <code>x86::modules_are_listed</code> in
+  20 of 20 iterations
+  (<a href="https://github.com/fission-systems/Fission/actions/runs/47503251266">47503251266</a>).
+  The CLI's <code>debug</code> and capability tests on #1897's head e50ebf880, default
+  features: 24/24, one run
+  (<a href="https://github.com/fission-systems/Fission/actions/runs/47506533003">47506533003</a>).
+  CI: the pre-merge <code>platform-debugger</code> job runs <code>windows_live</code> and the backend
+  tests on <code>windows-latest</code> for every change to the debugger; <code>ci-heavy</code> runs
+  the whole crate nightly on <code>windows-latest</code>. <code>cd.yml</code> fails a release whose
+  Windows binary reports no <code>windows_native</code> backend.
+  <strong>Not covered:</strong> hardware breakpoints and watchpoints, multi-threaded
+  targets beyond the two-thread backend tests, a 32-bit <code>fission_cli</code> (only
+  x86-64 Windows is shipped), ARM64 Windows, and a release-profile run of the
+  live tests (CI runs the test profile).</p>
 <h2 id="support-matrix-measured-2026-11-13">Support matrix, measured (2026-11-13)<a class="headerlink" href="#support-matrix-measured-2026-11-13" title="Permanent link">&para;</a></h2>
 <p>Unmeasured cells should not be promised, so every cell was measured. One small
 C program (<code>scripts/quality/support_matrix_prog.c</code>: a loop, a switch, a byte
@@ -2168,8 +2257,8 @@ the top. The October text is kept as the reasoning.</p>
 <li><strong>Which matrix cells are promised?</strong> Recommended: the table above.</li>
 <li>Resident session, on-disk cache, or neither, for call cost?</li>
 <li>Plugin API: remove, hide, or keep out of the promise?</li>
-<li>Does Windows live debugging ship in 1.0? (The two failing Windows debugger
-   tests are fixed as of #840; the WOW64 issue list is closed.)</li>
+<li>Does Windows live debugging ship in 1.0? Decided yes (A4); B5 measured it
+   (see "Debugger").</li>
 </ol>
 
 
