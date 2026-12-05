@@ -2332,7 +2332,8 @@ fn arm32_branchind_tail_call_recovers_function_pointer_call() {
         }],
     };
 
-    let code = render_mlil_preview(&func, "apply_op", 0x10005c, &options).expect("preview render");
+    let code =
+        render_mechanical_preview(&func, "apply_op", 0x10005c, &options).expect("preview render");
     assert!(
         code.contains("return ((uint (*)(uint, uint))param_1)(param_2, param_3);")
             || (code.contains("return")
@@ -3122,7 +3123,8 @@ fn aarch64_branchind_tail_call_recovers_function_pointer_call() {
         }],
     };
 
-    let code = render_mlil_preview(&func, "apply_op", 0x100068, &options).expect("preview render");
+    let code =
+        render_mechanical_preview(&func, "apply_op", 0x100068, &options).expect("preview render");
     assert!(
         code.contains("return ((unsigned long long (*)(uint, uint))param_1)(param_2, param_3);")
             || (code.contains("return")
@@ -4272,8 +4274,8 @@ fn mips32_guarded_trap_callother_does_not_surface_as_pcodeop() {
         ],
     };
 
-    let code =
-        render_mlil_preview(&func, "guarded_trap", 0x100054, &options).expect("preview render");
+    let code = render_mechanical_preview(&func, "guarded_trap", 0x100054, &options)
+        .expect("preview render");
     assert!(!code.contains("__fission_branchind"), "{code}");
     assert!(!code.contains("__pcodeop_1"), "{code}");
     assert!(code.contains("return param_1;"), "{code}");
@@ -5285,7 +5287,7 @@ fn a_loop_carried_argument_keeps_its_loop_variable() {
 
 #[test]
 fn a_call_with_an_unrecovered_argument_still_maps_to_its_instruction() {
-    // `release(__fission_unrecovered_arg(), 7)`: the marker is a value, not a
+    // `release(UNRECOVERED_ARG(), 7)`: the marker is a value, not a
     // call, so the line is still produced by the one CALL instruction and
     // maps to it. Counted as a second call, the marker left the line without
     // a call site.
@@ -5302,7 +5304,12 @@ fn a_call_with_an_unrecovered_argument_still_maps_to_its_instruction() {
     let lines: Vec<&str> = output.code.lines().collect();
     let release_line = lines
         .iter()
-        .position(|line| line.contains("release(__fission_unrecovered_arg(), 7)"))
+        .position(|line| {
+            line.contains(&format!(
+                "release({}(), 7)",
+                fission_midend_core::labels::UNRECOVERED_ARGUMENT_SURFACE
+            ))
+        })
         .unwrap_or_else(|| panic!("no call to release with the marker:\n{}", output.code))
         + 1;
     assert!(

@@ -139,6 +139,11 @@ pub(super) fn print_callable_target(
     return_ty: &NirType,
     ctx: Option<&PrintCtx<'_>>,
 ) -> String {
+    if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT
+        && ctx.is_some_and(|ctx| matches!(ctx.profile, PrintProfile::Hir))
+    {
+        return fission_midend_core::labels::UNRECOVERED_ARGUMENT_SURFACE.to_string();
+    }
     let Some(target_expr) = target
         .strip_prefix("((code *)")
         .and_then(|rest| rest.strip_suffix(')'))
@@ -194,4 +199,14 @@ pub(super) fn callable_arg_type_name(arg: &HirExpr, ctx: Option<&PrintCtx<'_>>) 
         | HirExpr::PtrOffset { .. }
         | HirExpr::AggregateCopy { .. } => "uint".to_string(),
     }
+}
+
+/// Whether a call to `target` prints as a call through the pointer in its
+/// first argument. An opaque indirect call always does. An unresolved
+/// indirect jump does in the output profile; the mechanical profile keeps its
+/// internal name visible.
+pub(super) fn is_printed_as_pointer_call(target: &str, profile: PrintProfile) -> bool {
+    use fission_midend_core::labels::{OPAQUE_INDIRECT_CALL, is_indirect_jump};
+    target == OPAQUE_INDIRECT_CALL
+        || (matches!(profile, PrintProfile::Hir) && is_indirect_jump(target))
 }

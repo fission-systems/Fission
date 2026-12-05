@@ -526,7 +526,7 @@ fn multiblock_preview_skips_orphan_unreachable_unsupported_block() {
         ],
     };
 
-    let code = render_mlil_preview(&func, "orphan_branchind", 0x6000, &preview_options())
+    let code = render_mechanical_preview(&func, "orphan_branchind", 0x6000, &preview_options())
         .expect("preview render");
     assert!(!code.contains("__fission_branchind("), "{code}");
     assert!(!code.contains("block_6050"), "{code}");
@@ -808,7 +808,8 @@ fn test_direct_switch_dispatcher_with_join() {
 
     // Fission decompiler's FactStore or layout builder will build the direct switch metadata.
     // Let's see: we can mock/assert that it compiles and can be previewed.
-    let code = render_mlil_preview(&func, "direct_switch", 0x6000, &opts).expect("preview render");
+    let code =
+        render_mechanical_preview(&func, "direct_switch", 0x6000, &opts).expect("preview render");
     assert!(code.contains("switch ("));
     assert!(code.contains("case 1:"));
     assert!(code.contains("case 2:"));

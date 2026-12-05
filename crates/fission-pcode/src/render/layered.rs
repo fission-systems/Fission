@@ -973,6 +973,7 @@ pub(crate) fn render_hir_function_with_provenance(
     // result to compile as a project rather than as one loose function.
     let undefined_types = collect_undefined_surface_types(&printable, options);
     let mut called_externs = collect_called_externs(&printable);
+    declare_internal_sentinels_as_printed(&mut called_externs, profile);
     let calls_stdio = called_externs
         .keys()
         .any(|name| is_stdio_declared_symbol(name) || called_api_uses_file_surface(name));
@@ -1300,6 +1301,28 @@ impl CalledExtern<'_> {
             first.push("...".into());
         }
         Some(first)
+    }
+}
+
+/// Declarations follow what the printer prints for an internal sentinel
+/// call target. An opaque indirect call prints as a call through its pointer
+/// in every profile, so nothing is declared for it. In the output profile an
+/// unresolved indirect jump prints the same way, and the unrecovered-argument
+/// marker prints under its surface name, which is the one declared.
+fn declare_internal_sentinels_as_printed(
+    calls: &mut BTreeMap<String, CalledExtern<'_>>,
+    profile: PrintProfile,
+) {
+    use fission_midend_core::labels::{
+        OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, UNRECOVERED_ARGUMENT_SURFACE, is_indirect_jump,
+    };
+    calls.remove(OPAQUE_INDIRECT_CALL);
+    if !matches!(profile, PrintProfile::Hir) {
+        return;
+    }
+    calls.retain(|name, _| !is_indirect_jump(name));
+    if let Some(call) = calls.remove(UNRECOVERED_ARGUMENT) {
+        calls.insert(UNRECOVERED_ARGUMENT_SURFACE.to_string(), call);
     }
 }
 
@@ -4996,6 +5019,108 @@ mod global_decl_tests {
         );
         assert!(c_64.contains("union {"), "{c_64}");
         assert_eq!(layout_64.layout, CTypeLayout { size: 8, align: 8 });
+    }
+
+    /// The output names no internal sentinel: a transfer through a pointer
+    /// prints as a call through it and declares nothing, a bare indirect
+    /// jump says it jumps, and the unrecovered-argument marker prints as
+    /// `UNRECOVERED_ARG`. The result is still valid C11.
+    #[test]
+    fn internal_sentinels_print_as_c_and_are_never_declared() {
+        use fission_midend_core::labels::{
+            INDIRECT_JUMP, OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let call = |target: &str, args: Vec<HirExpr>| HirExpr::Call {
+            origin: None,
+            target: target.to_string(),
+            args,
+            ty: NirType::Unknown,
+        };
+        let pointer = |name: &str| HirExpr::Var(name.to_string());
+        let hir = HirFunction {
+            name: "caller".to_string(),
+            params: vec![
+                NirBinding {
+                    name: "fp".to_string(),
+                    ty: u64_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(0)),
+                    initializer: None,
+                },
+                NirBinding {
+                    name: "target".to_string(),
+                    ty: u64_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(1)),
+                    initializer: None,
+                },
+            ],
+            return_type: u64_ty.clone(),
+            body: vec![
+                HirStmt::Expr(
+                    // No arguments: a call through a prototype-less pointer
+                    // with arguments is a separate -Wdeprecated-non-prototype
+                    // question, not this test's.
+                    call(OPAQUE_INDIRECT_CALL, vec![pointer("fp")]),
+                    Default::default(),
+                ),
+                HirStmt::Expr(
+                    call(
+                        "take",
+                        vec![HirExpr::Call {
+                            origin: None,
+                            target: UNRECOVERED_ARGUMENT.to_string(),
+                            args: Vec::new(),
+                            ty: u64_ty.clone(),
+                        }],
+                    ),
+                    Default::default(),
+                ),
+                HirStmt::If {
+                    cond: pointer("fp"),
+                    then_body: vec![HirStmt::Expr(
+                        call(INDIRECT_JUMP, vec![pointer("target")]),
+                        Default::default(),
+                    )],
+                    else_body: Vec::new(),
+                    origin: Default::default(),
+                },
+                HirStmt::Return(
+                    Some(call(INDIRECT_JUMP, vec![pointer("target")])),
+                    Default::default(),
+                ),
+            ],
+            ..HirFunction::default()
+        };
+
+        let rendered = render_hir_function_with_profile(
+            &hir,
+            &MlilPreviewOptions::default(),
+            PrintProfile::Hir,
+        );
+
+        assert!(!rendered.contains("__fission_"), "{rendered}");
+        assert!(
+            rendered.contains("((unsigned long long (*)())(fp))();"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("((unsigned long long (*)())(target))(); /* indirect jump */"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("return ((unsigned long long (*)())(target))();"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("take(UNRECOVERED_ARG())"), "{rendered}");
+        assert!(rendered.contains("UNRECOVERED_ARG(void);"), "{rendered}");
+        if let Some(result) = c11_diagnostics("sentinels", &format!("{C_PRELUDE}{rendered}")) {
+            result.unwrap_or_else(|err| panic!("{err}\n{rendered}"));
+        }
     }
 
     /// Compile `source` as C11 with the compiler the oracle test above uses.
