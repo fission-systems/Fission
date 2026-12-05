@@ -4,7 +4,9 @@
 - **Date:** 2026-12-04
 - **Surface:** `fission_cli mcp` (new subcommand), `packaging/claude-plugin/`,
   `.claude-plugin/marketplace.json`.
-- **Owner crate:** `crates/fission-cli` (`src/cli/mcp.rs`). No other crate changes.
+- **Owner crates:** `crates/fission-mcp` (protocol, call queue, child-process
+  supervisor; library only) and `crates/fission-cli` (`src/cli/mcp.rs`: the tool
+  table, the argv each call becomes, and the wiring). The split is section 3.
 
 ## 1. Problem
 
@@ -45,21 +47,47 @@ Fission exists if a person tells it.
 Out of scope: publishing to any registry or marketplace. The PR description
 lists where to submit; the owner submits.
 
-## 3. Decision: a subcommand, not a separate crate or repository
+## 3. Decision: a subcommand, not a separate binary or repository
 
 | Option | Install | Version skew | New dependencies |
 |---|---|---|---|
 | **`fission_cli mcp` (chosen)** | Already installed with the CLI (brew, install.sh, deb/rpm, nix, cargo) | None: the server and the commands it runs are the same binary | None |
-| Separate crate/binary in this repo | A seventh binary in every release archive and package | Possible (two binaries on PATH from different releases) | None |
+| Separate binary in this repo | A seventh binary in every release archive and package | Possible (two binaries on PATH from different releases) | None |
 | Separate repo (Python/TypeScript SDK) | A second install step and a second runtime | Likely | The SDK and its tree |
 
-The subcommand wins on every column. It adds about 530 lines of code (plus
-about 290 lines of unit tests) to `fission-cli` and no dependency: `serde_json` is already a dependency of the crate. The
+The subcommand wins on every column. The
 "build in-house, minimize deps" rule (AGENTS.md core rule 5) rules out an MCP SDK
 crate. The MCP subset a tools-only server needs is small: `initialize`,
 `notifications/initialized`, `ping`, `tools/list`, `tools/call`, and JSON-RPC
 errors for anything else. An SDK would add a dependency tree, usually an async
 runtime, to replace about 150 lines.
+
+**Amended: a library crate, linked into the one binary.** The table above
+rejects a second *binary*, because two binaries can come from two releases. A
+library crate linked into `fission_cli` cannot: there is still one executable,
+and the server and the CLI it runs are the same file. So the code is split by
+owner, and the product is unchanged:
+
+- `crates/fission-mcp` (library, about 440 lines plus about 320 lines of tests;
+  depends on `serde_json`, `anyhow` and, on Unix, `libc`, all already in the
+  workspace; no Fission crate): JSON-RPC framing and errors, protocol-version
+  negotiation, `dispatch` for the five methods, the call queue
+  (`MAX_CONCURRENT_CALLS` workers), the child-process supervisor
+  (`output_with_timeout`, `kill_tree`, the default timeout) and the result
+  envelope. A caller supplies a `ToolRunner`: the tool table, the argv for one
+  call, and the per-item fields a tool's result drops. The crate knows no
+  Fission flag.
+- `crates/fission-cli/src/cli/mcp.rs` (about 340 lines plus about 230 lines of
+  tests): the five tool definitions and `tool_argv` (which must match the CLI's
+  flags, and is tested against the real clap tree), `INSTRUCTIONS`,
+  `DECOMP_TELEMETRY_FIELDS`, `forwarded_global_args`, and `run_mcp`, which hands
+  `current_exe()` to the crate's server.
+
+Two gains. The protocol and supervisor tests run with
+`cargo nextest run -p fission-mcp` without building the decompiler. And the
+owner boundary leaves room for a later in-process backend that keeps a loaded
+binary across calls (each call now reloads the binary): another `ToolRunner`-
+style backend in the same crate, with no change to the protocol code.
 
 ## 4. Decision: run a child process for each call, not in-process
 
@@ -82,7 +110,8 @@ contract supervisor already re-runs it.
   crash into `internal_panic` (exit 70).
 - **Cost.** One process start and binary load per call: 0.01-0.14 s on the ELFs
   measured in `skills/fission/SKILL.md`. A client that sends calls in parallel
-  gets them run in parallel (one thread per call).
+  gets them run in parallel, up to four children at a time
+  (`MAX_CONCURRENT_CALLS`); the rest queue while `ping` is still answered.
 
 Global flags given to the server (`fission_cli --resource-root DIR --no-db mcp`)
 are forwarded to every child. `--contract` and `--fail-on-partial` are not
@@ -109,8 +138,12 @@ step has to bump it.
 
 ## 6. Tests
 
-- Unit (`src/cli/mcp.rs`): protocol-version negotiation; notifications get no
-  reply; unknown methods get `-32601`; each tool's accepted keys equal its
+- Unit, protocol (`crates/fission-mcp`): protocol-version negotiation;
+  notifications get no reply; unknown methods get `-32601`; invalid UTF-8 gets
+  `-32700` and the next line is read; a timed-out child and a grandchild holding
+  the pipes are killed; a whole `serve` loop over `sh -c` children answers every
+  request.
+- Unit, tools (`crates/fission-cli/src/cli/mcp.rs`): each tool's accepted keys equal its
   `inputSchema` properties; every argv a tool builds parses in the real clap
   command tree (so a renamed flag fails here); argument errors for missing,
   conflicting, unknown and wrongly typed arguments.

@@ -565,6 +565,7 @@ dependencies = [
  "fission-evidence",
  "fission-fuzz",
  "fission-loader",
+ "fission-mcp",
  "fission-project",
  "fission-quotient",
  "fission-script",
@@ -741,6 +742,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tracing",
+]
+
+[[package]]
+name = "fission-mcp"
+version = "0.7.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde_json",
 ]
 
 [[package]]

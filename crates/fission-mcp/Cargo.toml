@@ -1,0 +1,21 @@
+[package]
+name = "fission-mcp"
+version = "0.7.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Model Context Protocol server core (JSON-RPC on stdio, child-process tool calls) for fission_cli mcp"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "../../README.md"
+keywords = ["mcp", "json-rpc", "agents"]
+categories = ["development-tools"]
+
+# No Fission analysis crate, on purpose: the protocol and the supervisor are
+# tested here without building the decompiler. Which tools exist and which
+# command line each call becomes is the caller's (`fission-cli`'s mcp module).
+[dependencies]
+anyhow = "1.0"
+serde_json = "1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

@@ -25,6 +25,7 @@ members = [
     "crates/fission-ttd",
     "crates/fission-plugin",
     "crates/fission-cli",
+    "crates/fission-mcp",
     "crates/fission-sleigh",
     "crates/fission-sleigh/specs",
     "crates/fission-slacomp",

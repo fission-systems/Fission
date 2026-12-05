@@ -8,37 +8,19 @@
 //! is no second rendering path to keep in step with the CLI. Design:
 //! `docs/proposals/2026-12-04-agent-plugin-and-mcp.md`.
 //!
-//! The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout. Only the
-//! subset a tools-only server needs is implemented (`initialize`, `ping`,
-//! `tools/list`, `tools/call`; notifications are accepted and ignored), with
-//! `serde_json`, which the crate already depends on: no MCP SDK, no async
-//! runtime.
+//! The protocol, the call queue and the child-process supervisor live in the
+//! `fission-mcp` crate, which has no analysis dependencies. This module owns
+//! what is Fission's: the tool table, the command line each call becomes
+//! (which must match the CLI's flags), the instructions, and the wiring of
+//! this executable into the server.
 
 use anyhow::{Context, Result};
+use fission_mcp::{
+    ArgvError, ChildCommand, DEFAULT_CALL_TIMEOUT_SECS, Server, ServerInfo, ToolRunner,
+};
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
-use std::io::{self, BufRead, Read, Write};
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
-use std::time::{Duration, Instant};
-
-/// Upper bound on tool workers even on machines with many cores.
-const MAX_CONCURRENT_CALLS: usize = 4;
-
-/// Wall-clock limit for a tool child, overridden by FISSION_MCP_CALL_TIMEOUT_SECS.
-const DEFAULT_CALL_TIMEOUT_SECS: u64 = 120;
-const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
-
-fn call_concurrency(available: usize) -> usize {
-    available.clamp(1, MAX_CONCURRENT_CALLS)
-}
-
-/// Protocol revisions this server speaks, newest first. A client asking for
-/// one of them gets it; any other request is answered with the newest, as the
-/// specification says, and the client decides whether to go on.
-const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+use std::time::Duration;
 
 /// Shown to the agent at connection time. The full guide is `fission_cli skill`.
 const INSTRUCTIONS: &str = "Fission decompiles ELF, PE and Mach-O binaries (x86 and x86-64 are the primary targets). \
@@ -147,16 +129,6 @@ fn tool_definitions() -> Vec<Value> {
             "annotations": read_only,
         }),
     ]
-}
-
-/// Why a tool call could not be turned into a command line.
-#[derive(Debug, PartialEq, Eq)]
-enum ArgvError {
-    /// No such tool: a protocol error (JSON-RPC `-32602`).
-    UnknownTool(String),
-    /// The tool exists but the arguments are wrong: reported to the agent as a
-    /// tool error, so it can correct the call.
-    InvalidArguments(String),
 }
 
 struct ToolArguments<'a> {
@@ -313,486 +285,93 @@ fn forwarded_global_args(args: impl IntoIterator<Item = OsString>) -> Vec<OsStri
     forwarded
 }
 
-/// What to do with one incoming message.
-#[derive(Debug, PartialEq)]
-enum Action {
-    Reply(Value),
-    /// A notification or a response: nothing is sent back.
-    Silent,
-    /// A valid `tools/call`, run off the reading thread.
-    Call(ToolCall),
-}
+/// Fission's five tools, for the `fission-mcp` server.
+struct FissionTools;
 
-#[derive(Debug, PartialEq)]
-struct ToolCall {
-    id: Value,
-    tool: String,
-    arguments: Map<String, Value>,
-}
+impl ToolRunner for FissionTools {
+    fn tools(&self) -> Vec<Value> {
+        tool_definitions()
+    }
 
-fn success(id: Value, result: Value) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "result": result })
-}
+    fn argv(&self, tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, ArgvError> {
+        tool_argv(tool, arguments)
+    }
 
-fn failure(id: Value, code: i64, message: impl Into<String>) -> Value {
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
-}
-
-fn parse_error(error: impl std::fmt::Display) -> Action {
-    Action::Reply(failure(
-        Value::Null,
-        -32700,
-        format!("parse error: {error}"),
-    ))
-}
-
-fn tool_error(text: impl Into<String>) -> Value {
-    json!({ "content": [{ "type": "text", "text": text.into() }], "isError": true })
-}
-
-fn negotiate(requested: Option<&str>) -> &'static str {
-    requested
-        .and_then(|asked| PROTOCOL_VERSIONS.iter().copied().find(|v| *v == asked))
-        .unwrap_or(PROTOCOL_VERSIONS[0])
-}
-
-fn dispatch(line: &str) -> Action {
-    let message: Value = match serde_json::from_str(line) {
-        Ok(message) => message,
-        Err(error) => return parse_error(error),
-    };
-    let Some(object) = message.as_object() else {
-        return Action::Reply(failure(
-            Value::Null,
-            -32600,
-            "expected one JSON-RPC request object (batches are not supported)",
-        ));
-    };
-    let id = object.get("id").cloned();
-    let Some(method) = object.get("method").and_then(Value::as_str) else {
-        // A response to a request this server never sends, or not JSON-RPC.
-        let is_response = object.contains_key("result") || object.contains_key("error");
-        return match id {
-            Some(_) if is_response => Action::Silent,
-            id => Action::Reply(failure(
-                id.unwrap_or(Value::Null),
-                -32600,
-                "invalid request: no method",
-            )),
-        };
-    };
-    // Notifications (`notifications/initialized`, `notifications/cancelled`,
-    // ...) carry no id and get no reply.
-    let Some(id) = id else {
-        return Action::Silent;
-    };
-    let params = object.get("params").cloned().unwrap_or(Value::Null);
-    match method {
-        "initialize" => {
-            let version = negotiate(params["protocolVersion"].as_str());
-            Action::Reply(success(
-                id,
-                json!({
-                    "protocolVersion": version,
-                    "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": {
-                        "name": "fission",
-                        "title": "Fission decompiler",
-                        "version": env!("CARGO_PKG_VERSION"),
-                    },
-                    "instructions": INSTRUCTIONS,
-                }),
-            ))
+    /// Only `decompile` is touched, and only to drop the telemetry fields;
+    /// every other result is the CLI's stdout.
+    fn dropped_item_fields(&self, tool: &str) -> &'static [&'static str] {
+        if tool == "decompile" {
+            DECOMP_TELEMETRY_FIELDS
+        } else {
+            &[]
         }
-        "ping" => Action::Reply(success(id, json!({}))),
-        "tools/list" => Action::Reply(success(id, json!({ "tools": tool_definitions() }))),
-        "tools/call" => {
-            let Some(tool) = params["name"].as_str() else {
-                return Action::Reply(failure(id, -32602, "tools/call needs a tool `name`"));
-            };
-            let arguments = match params.get("arguments") {
-                None | Some(Value::Null) => Map::new(),
-                Some(Value::Object(arguments)) => arguments.clone(),
-                Some(_) => {
-                    return Action::Reply(failure(id, -32602, "`arguments` must be an object"));
-                }
-            };
-            if !tool_definitions().iter().any(|t| t["name"] == tool) {
-                return Action::Reply(failure(id, -32602, format!("unknown tool: {tool}")));
-            }
-            Action::Call(ToolCall {
-                id,
-                tool: tool.to_string(),
-                arguments,
-            })
-        }
-        other => Action::Reply(failure(id, -32601, format!("method not found: {other}"))),
     }
 }
 
-fn read_message(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<Action>> {
-    line.clear();
-    if input.read_until(b'\n', line)? == 0 {
-        return Ok(None);
+fn server_info() -> ServerInfo {
+    ServerInfo {
+        name: "fission",
+        title: "Fission decompiler",
+        version: env!("CARGO_PKG_VERSION"),
+        instructions: INSTRUCTIONS,
     }
-    let action = match std::str::from_utf8(line) {
-        Ok(line) if line.trim().is_empty() => Action::Silent,
-        Ok(line) => dispatch(line),
-        Err(error) => parse_error(error),
-    };
-    Ok(Some(action))
-}
-
-/// The text an agent gets back for one envelope. Only `decompile` is touched,
-/// and only to drop the telemetry fields; everything else is the CLI's stdout.
-fn tool_result(tool: &str, stdout: &str, stderr: &str) -> Value {
-    let text = stdout.trim();
-    let Ok(mut envelope) = serde_json::from_str::<Value>(text) else {
-        let stderr = stderr.trim();
-        let tail: String = stderr
-            .chars()
-            .rev()
-            .take(2000)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        return tool_error(format!(
-            "fission_cli did not print a JSON envelope.\nstdout: {text}\nstderr (end): {tail}"
-        ));
-    };
-    let ok = envelope["ok"] == Value::Bool(true);
-    let text = if tool == "decompile" {
-        if let Some(items) = envelope.get_mut("data").and_then(Value::as_array_mut) {
-            for item in items.iter_mut().filter_map(Value::as_object_mut) {
-                for field in DECOMP_TELEMETRY_FIELDS {
-                    item.remove(*field);
-                }
-            }
-        }
-        serde_json::to_string(&envelope).expect("a parsed value serializes")
-    } else {
-        text.to_string()
-    };
-    json!({ "content": [{ "type": "text", "text": text }], "isError": !ok })
-}
-
-struct Server {
-    exe: PathBuf,
-    forwarded: Vec<OsString>,
-    call_timeout: Duration,
-}
-
-impl Server {
-    fn call(&self, call: ToolCall) -> Value {
-        let ToolCall {
-            id,
-            tool,
-            arguments,
-        } = call;
-        let argv = match tool_argv(&tool, &arguments) {
-            Ok(argv) => argv,
-            Err(ArgvError::UnknownTool(tool)) => {
-                return failure(id, -32602, format!("unknown tool: {tool}"));
-            }
-            Err(ArgvError::InvalidArguments(message)) => return success(id, tool_error(message)),
-        };
-        let mut command = Command::new(&self.exe);
-        command
-            .args(&self.forwarded)
-            .args(["--contract", "v1"])
-            .args(&argv);
-        let result = match output_with_timeout(&mut command, self.call_timeout) {
-            Ok(Some(output)) => tool_result(
-                &tool,
-                &String::from_utf8_lossy(&output.stdout),
-                &String::from_utf8_lossy(&output.stderr),
-            ),
-            Ok(None) => tool_error(format!(
-                "fission_cli timed out after {} seconds",
-                self.call_timeout.as_secs()
-            )),
-            Err(error) => tool_error(format!("cannot run {}: {error}", self.exe.display())),
-        };
-        success(id, result)
-    }
-}
-
-fn read_output(mut pipe: impl Read) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-fn output_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
-    let started = Instant::now();
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    // Its own process group, so a timeout can stop whatever the child started
-    // too: a grandchild left running keeps the output pipes open.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
-    let mut child = command.spawn()?;
-    // Both pipes are drained while the child runs: either could fill up and
-    // block it. The readers are not joined on a timeout, so a pipe some
-    // process still holds cannot hold the call.
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let stdout = thread::spawn(move || read_output(stdout));
-    let stderr = thread::spawn(move || read_output(stderr));
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(Some(status)),
-            Ok(None) => {}
-            Err(error) => break Err(error),
-        }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            break Ok(None);
-        }
-        thread::sleep(remaining.min(CHILD_POLL_INTERVAL));
-    };
-    if !matches!(status, Ok(Some(_))) {
-        kill_tree(&mut child);
-        // Reap the direct child; it may also have exited on its own between
-        // try_wait and the kill.
-        child.wait()?;
-    }
-    let Some(status) = status? else {
-        return Ok(None);
-    };
-    Ok(Some(Output {
-        status,
-        stdout: stdout.join().expect("stdout reader panicked")?,
-        stderr: stderr.join().expect("stderr reader panicked")?,
-    }))
-}
-
-/// Stop the child and, on Unix, every process in its group.
-fn kill_tree(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    if let Ok(group) = libc::pid_t::try_from(child.id()) {
-        // SAFETY: killpg only sends a signal; the group is the one the child
-        // was spawned into (process_group(0) above), so it holds no unrelated
-        // process.
-        unsafe {
-            libc::killpg(group, libc::SIGKILL);
-        }
-    }
-    let _ = child.kill();
-}
-
-fn write_message(out: &io::Stdout, message: &Value) -> Result<()> {
-    let mut line = serde_json::to_string(message)?;
-    line.push('\n');
-    let mut stdout = out.lock();
-    stdout.write_all(line.as_bytes())?;
-    stdout.flush()?;
-    Ok(())
 }
 
 pub fn run_mcp() -> Result<()> {
+    let mut leading_args = forwarded_global_args(std::env::args_os().skip(1));
+    leading_args.extend(["--contract", "v1"].map(OsString::from));
     let server = Server {
-        exe: std::env::current_exe().context("cannot locate the fission_cli executable")?,
-        forwarded: forwarded_global_args(std::env::args_os().skip(1)),
-        call_timeout: Duration::from_secs(
-            std::env::var("FISSION_MCP_CALL_TIMEOUT_SECS")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .filter(|seconds| *seconds > 0)
-                .unwrap_or(DEFAULT_CALL_TIMEOUT_SECS),
-        ),
+        info: server_info(),
+        runner: FissionTools,
+        child: ChildCommand {
+            program: std::env::current_exe().context("cannot locate the fission_cli executable")?,
+            display_name: "fission_cli".to_string(),
+            leading_args,
+            timeout: Duration::from_secs(
+                std::env::var("FISSION_MCP_CALL_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|seconds| *seconds > 0)
+                    .unwrap_or(DEFAULT_CALL_TIMEOUT_SECS),
+            ),
+        },
     };
-    let out = io::stdout();
-    let workers = call_concurrency(thread::available_parallelism().map_or(1, |count| count.get()));
-    thread::scope(|scope| {
-        // Only workers start children. Pending calls queue so stdin can still
-        // serve ping and other immediate replies even when every worker is busy.
-        let (send, receive) = mpsc::channel();
-        let receive = Arc::new(Mutex::new(receive));
-        for _ in 0..workers {
-            let receive = Arc::clone(&receive);
-            let server = &server;
-            let out = &out;
-            thread::Builder::new().spawn_scoped(scope, move || {
-                loop {
-                    let call = receive.lock().expect("call queue poisoned").recv();
-                    let Ok(call) = call else { break };
-                    let reply = server.call(call);
-                    if let Err(error) = write_message(out, &reply) {
-                        eprintln!("fission mcp: cannot write a reply: {error:#}");
-                    }
-                }
-            })?;
-        }
-        drop(receive);
-        let mut input = io::stdin().lock();
-        let mut line = Vec::new();
-        while let Some(action) =
-            read_message(&mut input, &mut line).context("reading an MCP message from stdin")?
-        {
-            match action {
-                Action::Reply(reply) => write_message(&out, &reply)?,
-                Action::Silent => {}
-                Action::Call(call) => send
-                    .send(call)
-                    .map_err(|_| anyhow::anyhow!("MCP call workers exited"))?,
-            }
-        }
-        // Dropping send closes the queue. The scope waits for all queued calls.
-        Ok(())
-    })
+    server.serve(std::io::stdin().lock(), std::io::stdout())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fission_mcp::{Action, Protocol, tool_result};
 
     fn arguments(value: Value) -> Map<String, Value> {
         value.as_object().expect("object").clone()
     }
 
     fn reply(line: &str) -> Value {
-        match dispatch(line) {
+        let protocol = Protocol {
+            info: server_info(),
+            tools: FissionTools.tools(),
+        };
+        match protocol.dispatch(line) {
             Action::Reply(reply) => reply,
             other => panic!("expected a reply to {line}, got {other:?}"),
         }
     }
 
     #[test]
-    fn initialize_echoes_a_supported_version_and_offers_the_newest_otherwise() {
-        for version in PROTOCOL_VERSIONS {
-            let line = format!(
-                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"{version}","capabilities":{{}},"clientInfo":{{"name":"t","version":"0"}}}}}}"#
-            );
-            assert_eq!(reply(&line)["result"]["protocolVersion"], *version);
-        }
-        let reply = reply(
-            r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#,
-        );
-        assert_eq!(reply["id"], "a");
-        assert_eq!(reply["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
+    fn initialize_names_the_server_and_points_at_the_skill() {
+        let reply = reply(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
         assert_eq!(reply["result"]["serverInfo"]["name"], "fission");
-        assert!(reply["result"]["capabilities"]["tools"].is_object());
+        assert_eq!(
+            reply["result"]["serverInfo"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
         assert!(
             reply["result"]["instructions"]
                 .as_str()
                 .unwrap()
                 .contains("fission_cli skill")
-        );
-    }
-
-    #[test]
-    fn notifications_and_responses_get_no_reply() {
-        assert_eq!(
-            dispatch(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#),
-            Action::Silent
-        );
-        assert_eq!(
-            dispatch(
-                r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}"#
-            ),
-            Action::Silent
-        );
-        assert_eq!(
-            dispatch(r#"{"jsonrpc":"2.0","id":9,"result":{}}"#),
-            Action::Silent
-        );
-    }
-
-    #[test]
-    fn protocol_errors_use_the_json_rpc_codes() {
-        assert_eq!(reply("{not json")["error"]["code"], -32700);
-        assert_eq!(reply("[]")["error"]["code"], -32600);
-        assert_eq!(
-            reply(r#"{"jsonrpc":"2.0","id":1}"#)["error"]["code"],
-            -32600
-        );
-        let unknown = reply(r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#);
-        assert_eq!(unknown["id"], 2);
-        assert_eq!(unknown["error"]["code"], -32601);
-        let tool = reply(
-            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rm","arguments":{}}}"#,
-        );
-        assert_eq!(tool["error"]["code"], -32602);
-        assert_eq!(
-            reply(r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#)["result"],
-            json!({})
-        );
-    }
-
-    #[test]
-    fn an_invalid_utf8_line_gets_a_parse_error_and_the_next_line_is_read() {
-        let invalid = b"{\"id\":91,\"method\":\"ping\",\"unused\":\"\xff\"}\n";
-        let ping = br#"{"jsonrpc":"2.0","id":92,"method":"ping"}"#;
-        let mut input = invalid.as_slice().chain(ping.as_slice());
-        let mut line = Vec::new();
-        let Some(Action::Reply(error)) = read_message(&mut input, &mut line).unwrap() else {
-            panic!("expected a parse error reply");
-        };
-        assert_eq!(error["jsonrpc"], "2.0");
-        assert_eq!(error.get("id"), Some(&Value::Null));
-        assert_eq!(error["error"]["code"], -32700);
-        assert_eq!(
-            read_message(&mut input, &mut line).unwrap(),
-            Some(Action::Reply(success(json!(92), json!({}))))
-        );
-        assert_eq!(read_message(&mut input, &mut line).unwrap(), None);
-    }
-
-    #[test]
-    fn call_concurrency_has_a_floor_and_a_small_cap() {
-        assert_eq!(call_concurrency(0), 1);
-        assert_eq!(call_concurrency(1), 1);
-        assert_eq!(call_concurrency(2), 2);
-        assert_eq!(call_concurrency(128), 4);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_sleeping_child_times_out() {
-        let mut command = Command::new("sleep");
-        command.arg("5");
-        let started = Instant::now();
-        let output = output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
-        assert!(output.is_none(), "expected a timeout, got {output:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "the timeout did not stop the child promptly"
-        );
-    }
-
-    /// A grandchild that keeps the output pipes open must not hold the call
-    /// past its timeout: killing the direct child does not close them.
-    #[cfg(unix)]
-    #[test]
-    fn a_grandchild_holding_the_pipes_does_not_outlive_the_timeout() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 5 & sleep 5"]);
-        let started = Instant::now();
-        let output = output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
-        assert!(output.is_none(), "expected a timeout, got {output:?}");
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "the call waited {:?} for a grandchild's pipes",
-            started.elapsed()
-        );
-    }
-
-    #[test]
-    fn a_valid_tool_call_is_run_off_the_reading_thread() {
-        let action = dispatch(
-            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"decompile","arguments":{"binary":"a.out","name":"main"}}}"#,
-        );
-        assert_eq!(
-            action,
-            Action::Call(ToolCall {
-                id: json!(7),
-                tool: "decompile".to_string(),
-                arguments: arguments(json!({"binary": "a.out", "name": "main"})),
-            })
         );
     }
 
@@ -911,7 +490,6 @@ mod tests {
             ["decomp", "a", "--name=--output=/tmp/x", "--json"]
         );
     }
-
     #[test]
     fn wrong_arguments_are_tool_errors_the_agent_can_fix() {
         let invalid = |tool: &str, value: Value| match tool_argv(tool, &arguments(value)) {
@@ -948,7 +526,6 @@ mod tests {
             Err(ArgvError::UnknownTool("shell".to_string()))
         );
     }
-
     #[test]
     fn global_flags_are_forwarded_and_the_contract_flags_are_not() {
         let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
@@ -971,7 +548,12 @@ mod tests {
     #[test]
     fn decompile_results_drop_only_the_telemetry_fields() {
         let stdout = r#"{"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n","preview_build_stats":{"a":1},"preview_hint_stats":{"b":2}}],"ok":true}"#;
-        let result = tool_result("decompile", stdout, "");
+        let result = tool_result(
+            "fission_cli",
+            FissionTools.dropped_item_fields("decompile"),
+            stdout,
+            "",
+        );
         assert_eq!(result["isError"], false);
         let text: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -980,26 +562,8 @@ mod tests {
             json!({"command":"decomp","contract":"fission-cli/1","data":[{"address":"0x1","code":"int f(void)\n"}],"ok":true})
         );
         // Other tools pass the envelope through byte for byte.
-        let list = r#"{"ok":true,"data":[{"preview_build_stats":1}]}"#;
-        assert_eq!(
-            tool_result("list_functions", &format!("{list}\n"), "")["content"][0]["text"],
-            list
-        );
-    }
-
-    #[test]
-    fn a_failed_envelope_or_no_envelope_is_a_tool_error() {
-        let failed = r#"{"ok":false,"error":{"code":"input_not_found"}}"#;
-        let result = tool_result("info", failed, "");
-        assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], failed);
-        let none = tool_result("info", "", "thread 'main' panicked");
-        assert_eq!(none["isError"], true);
-        assert!(
-            none["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("panicked")
-        );
+        for tool in ["info", "list_functions", "xrefs", "verify"] {
+            assert!(FissionTools.dropped_item_fields(tool).is_empty(), "{tool}");
+        }
     }
 }
