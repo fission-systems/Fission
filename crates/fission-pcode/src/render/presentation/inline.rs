@@ -251,7 +251,8 @@ fn stmts_may_write_memory(stmts: &[HirStmt], globals: &HashSet<String>) -> bool 
 /// Unlike [`stmt_clobbers_memory`], which treats every compound statement as
 /// a barrier, this looks inside one, so a loop body made only of local
 /// arithmetic and reads (the common counted loop) does not block the fold. An
-/// assignment to a global is a store, not a local copy.
+/// assignment to a global is a store, not a local copy, and a label or goto
+/// counts as a write (control can arrive from code this walk does not see).
 fn stmt_may_write_memory(stmt: &HirStmt, globals: &HashSet<String>) -> bool {
     match stmt {
         HirStmt::Assign {
@@ -284,6 +285,10 @@ fn stmt_may_write_memory(stmt: &HirStmt, globals: &HashSet<String>) -> bool {
         HirStmt::While { .. } | HirStmt::DoWhile { .. } | HirStmt::For { .. } => {
             loop_retest_may_write_memory(stmt, globals)
         }
+        // A label in a loop body is an entry: `goto L` from anywhere (after a
+        // call, say) reaches the next test without passing the snapshot.
+        // Nothing local proves where a goto lands, so both count.
+        HirStmt::Label(_) | HirStmt::Goto(_) => true,
         _ => stmt_clobbers_memory(stmt),
     }
 }
