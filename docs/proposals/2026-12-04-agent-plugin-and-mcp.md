@@ -51,32 +51,18 @@ lists where to submit; the owner submits.
 
 | Option | Install | Version skew | New dependencies |
 |---|---|---|---|
-| **`fission_cli mcp` (chosen)** | Already installed with the CLI (brew, install.sh, deb/rpm, nix, cargo) | None: the server and the commands it runs are the same binary | None |
+| **`fission_cli mcp` (chosen)** | Already installed with the CLI (brew, install.sh, deb/rpm, nix, cargo) | None: the server and the commands it runs are the same binary | Rust MCP SDK and async runtime |
 | Separate binary in this repo | A seventh binary in every release archive and package | Possible (two binaries on PATH from different releases) | None |
 | Separate repo (Python/TypeScript SDK) | A second install step and a second runtime | Likely | The SDK and its tree |
 
-The subcommand wins on every column. The
-"build in-house, minimize deps" rule (AGENTS.md core rule 5) rules out an MCP SDK
-crate. The MCP subset a tools-only server needs is small: `initialize`,
-`notifications/initialized`, `ping`, `tools/list`, `tools/call`, and JSON-RPC
-errors for anything else. An SDK would add a dependency tree, usually an async
-runtime, to replace about 150 lines.
+The original stdio implementation used hand-written JSON-RPC. The rmcp
+migration retains the subcommand and the crate boundary while delegating
+framing, version negotiation, and request lifecycle to the SDK.
 
-**Amended: a library crate, linked into the one binary.** The table above
-rejects a second *binary*, because two binaries can come from two releases. A
-library crate linked into `fission_cli` cannot: there is still one executable,
-and the server and the CLI it runs are the same file. So the code is split by
-owner, and the product is unchanged:
-
-- `crates/fission-mcp` (library, about 440 lines plus about 320 lines of tests;
-  depends on `serde_json`, `anyhow` and, on Unix, `libc`, all already in the
-  workspace; no Fission crate): JSON-RPC framing and errors, protocol-version
-  negotiation, `dispatch` for the five methods, the call queue
-  (`MAX_CONCURRENT_CALLS` workers), the child-process supervisor
-  (`output_with_timeout`, `kill_tree`, the default timeout) and the result
-  envelope. A caller supplies a `ToolRunner`: the tool table, the argv for one
-  call, and the per-item fields a tool's result drops. The crate knows no
-  Fission flag.
+- `crates/fission-mcp` owns the rmcp adapter, bounded admission, child-process
+  supervision and result envelopes. A caller supplies a `ToolRunner` with the
+  tool table, argv construction, and per-item fields to redact from results.
+  The crate depends on no Fission analysis crates.
 - `crates/fission-cli/src/cli/mcp.rs` (about 340 lines plus about 230 lines of
   tests): the five tool definitions and `tool_argv` (which must match the CLI's
   flags, and is tested against the real clap tree), `INSTRUCTIONS`,
@@ -138,11 +124,10 @@ step has to bump it.
 
 ## 6. Tests
 
-- Unit, protocol (`crates/fission-mcp`): protocol-version negotiation;
-  notifications get no reply; unknown methods get `-32601`; invalid UTF-8 gets
-  `-32700` and the next line is read; a timed-out child and a grandchild holding
-  the pipes are killed; a whole `serve` loop over `sh -c` children answers every
-  request.
+- Supervisor (`crates/fission-mcp`): timeout and cancellation, bounded output,
+  and descendants that inherit output pipes after the direct child exits.
+  An in-memory rmcp session exercises saturation, protocol cancellation,
+  and reuse of the released worker slot.
 - Unit, tools (`crates/fission-cli/src/cli/mcp.rs`): each tool's accepted keys equal its
   `inputSchema` properties; every argv a tool builds parses in the real clap
   command tree (so a renamed flag fails here); argument errors for missing,
@@ -160,14 +145,39 @@ step has to bump it.
 
 - **Resources and prompts.** Tools cover the use; `instructions` points at the
   guide. They can be added without changing the tools.
-- **Cancellation and progress.** A cancelled call's child runs to completion
-  (bounded by `--timeout-ms` for `decompile`). The result is then sent and the
-  client discards it.
+- **Progress reporting.** The stdio adapter handles cancellation as
+  described below. Tool progress notifications remain future work.
 - **Batch JSON-RPC requests.** MCP 2025-06-18 removed them. An array is answered
   with `-32600`.
 - **Streamable HTTP transport.** stdio is what local clients use. A network
   listener would be a new attack surface for a tool that reads untrusted
   binaries.
+
+### rmcp stdio migration
+
+The CLI now runs the stdio session through rmcp. The dependency exception
+covers rmcp and its Tokio runtime for the MCP crate. The five tool definitions
+and their CLI contract envelopes still come from the existing CLI adapter.
+
+The stdio transport caps incoming messages at 1 MiB. Up to 12 tool requests
+are admitted, with at most four child processes running at once and a lower
+limit on hosts with fewer available cores. Waiting for a worker is capped at
+10 seconds. Each child stream is capped at 8 MiB and exceeding it stops the call. The call deadline includes waiting for output pipes to close. MCP
+cancellation stops the child, and on Unix both cancellation and timeout
+signal its process group. On Windows the current supervisor stops the direct
+child. Unexpected child output is kept out of tool error responses.
+
+This entry point is for a trusted local stdio client. A child runs with the
+local user's filesystem and network permissions. Process separation helps
+contain a crash and supplies a cancellation boundary. Streamable HTTP would
+need independent client authentication, a file-access policy, and OS-level
+worker confinement before it could serve an untrusted client.
+
+Reference implementations reviewed are [Yarr](https://github.com/dinglebear-ai/yarr#transports)
+for separating local stdio from authenticated HTTP, and
+[rmcp-server-kit](https://github.com/andrico21/rmcp-server-kit) for request caps,
+deadlines, and policy at the transport boundary. The Fission stdio adapter
+applies admission and deadlines independently of the analysis logic.
 
 ## 8. Smoke test on the README sample
 
