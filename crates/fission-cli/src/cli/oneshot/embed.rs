@@ -810,13 +810,11 @@ mod tests {
             .verify(SUM_BYTES, &flags)
             .expect("verify after rename");
         let cache = program.verify_cache.borrow();
-        let verified = cache
-            .as_ref()
-            .expect("verify cache")
-            .binary
-            .function_at_exact(SUM_BYTES)
-            .expect("verification entry");
-        assert_eq!(verified.name, "changed_sum");
+        let verified = &cache.as_ref().expect("verify cache").binary;
+        assert_eq!(
+            verified.global_symbols.get(&SUM_BYTES).map(String::as_str),
+            Some("changed_sum")
+        );
     }
 
     /// A refused edit is the command's refusal and leaves the project alone.
