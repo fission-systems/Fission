@@ -479,3 +479,49 @@ fn mixed_width_ite_chains_have_linear_sort_cost() {
     assert_eq!(expr.get_bit_width(), 10);
     assert_eq!(validate_expr(&expr).map(|s| s.expect_bv()), Ok(10));
 }
+
+/// A variable id used at two widths is recorded even when the arithmetic
+/// around it would otherwise be normalised as a modular affine form. The
+/// affine pilot only takes terms whose leaves have one sort; a leaf that
+/// aliases another sort has to go through ordinary lowering, which is where
+/// the conflict is noted. Within one expression and across two calls.
+#[test]
+fn a_conflicting_variable_under_affine_arithmetic_is_still_recorded() {
+    let conflict = |aig: &AigManager| {
+        aig.unsupported()
+            .iter()
+            .any(|msg| msg.contains("aliases conflicting sorts"))
+    };
+    let affine = |v: SymExpr, w: u32| {
+        SymExpr::Add(
+            Box::new(SymExpr::Mul(
+                Box::new(v.clone()),
+                Box::new(SymExpr::new_const(3, w)),
+            )),
+            Box::new(v),
+        )
+    };
+
+    // Within one expression: the 16-bit use follows an 8-bit one.
+    let mut aig = AigManager::new();
+    assert!(aig.modular_affine_enabled());
+    let _ = aig.lower_expr(&SymExpr::Add(
+        Box::new(bv_var(500_010, "a", 8)),
+        Box::new(affine(bv_var(500_010, "a", 16), 16)),
+    ));
+    assert!(conflict(&aig), "{:?}", aig.unsupported());
+
+    // Across calls: the manager already lowered the id at 8 bits.
+    let mut aig = AigManager::new();
+    let _ = aig.lower_expr(&bv_var(500_011, "b", 8));
+    assert!(aig.unsupported().is_empty());
+    let _ = aig.lower_expr(&affine(bv_var(500_011, "b", 16), 16));
+    assert!(conflict(&aig), "{:?}", aig.unsupported());
+
+    // The control: the same arithmetic over a variable used at one width
+    // records nothing.
+    let mut aig = AigManager::new();
+    let _ = aig.lower_expr(&bv_var(500_012, "c", 16));
+    let _ = aig.lower_expr(&affine(bv_var(500_012, "c", 16), 16));
+    assert!(aig.unsupported().is_empty(), "{:?}", aig.unsupported());
+}

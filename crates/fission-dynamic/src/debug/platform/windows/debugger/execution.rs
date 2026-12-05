@@ -40,7 +40,7 @@ impl WindowsDebugger {
     }
 
     /// Clear the trap flag during rollback.
-    fn clear_trap_flag(&mut self, thread_id: u32) -> FissionResult<()> {
+    pub(super) fn clear_trap_flag(&mut self, thread_id: u32) -> FissionResult<()> {
         self.set_trap_flag_state(thread_id, false)
     }
 
@@ -71,27 +71,152 @@ impl WindowsDebugger {
         let Some(thread_id) = self.event_thread_id() else {
             return Ok(false);
         };
+        // An exception passed back to the target does not resume the thread
+        // where it stands: it goes to the target's exception handlers. One
+        // raised by the instruction under a breakpoint leaves the thread on
+        // the breakpoint, but a step off it here would never end, and would
+        // leave the breakpoint lifted. If a handler resumes the instruction,
+        // the breakpoint is hit again and stepped off then.
+        if self.pending_continue_status == Some(super::DBG_EXCEPTION_NOT_HANDLED) {
+            return Ok(false);
+        }
         let Some((address, original_byte)) = self.armed_breakpoint_under(thread_id) else {
             return Ok(false);
         };
+        let step = super::StepOffBreakpoint {
+            thread_id,
+            address,
+            report,
+        };
+        // Two threads can hit breakpoints at once: the second hit is
+        // reported while the first thread's step off is running. Stepping
+        // this one now would overwrite that step, whose single-step
+        // exception was then reported as a step nobody asked for. Hold
+        // this thread instead; it steps off in turn (see `end_step_off`).
+        if self.step_off.is_some() {
+            self.hold_thread(thread_id);
+            self.queued_step_offs.push_back(step);
+            if let Err(error) = self.continue_pending_debug_event() {
+                self.queued_step_offs.pop_back();
+                return Err(error);
+            }
+            self.state.status = DebugStatus::Running;
+            return Ok(true);
+        }
         self.write_memory(address, &[original_byte])?;
         if let Err(error) = self.set_trap_flag(thread_id) {
             let _ = self.write_memory(address, &[0xCC]);
             return Err(error);
         }
-        self.step_off = Some(super::StepOffBreakpoint {
-            thread_id,
-            address,
-            report,
-        });
+        // While the breakpoint is lifted, any thread that reaches it runs
+        // straight through, and that hit is lost: keep the other threads
+        // still until the step is over. `ContinueDebugEvent` resumes them
+        // all otherwise, and they run for as long as the stepping thread
+        // takes to raise its single-step exception.
+        self.hold_other_threads(thread_id);
+        self.step_off = Some(step);
         if let Err(error) = self.continue_pending_debug_event() {
             self.step_off = None;
+            self.release_threads_held_for_step_off();
             let _ = self.clear_trap_flag(thread_id);
             let _ = self.write_memory(address, &[0xCC]);
             return Err(error);
         }
         self.state.status = DebugStatus::Running;
         Ok(true)
+    }
+
+    /// Suspend every known thread but `thread_id` for a step off a
+    /// breakpoint. A thread that cannot be suspended (it is exiting) is
+    /// skipped: it cannot reach the breakpoint either.
+    fn hold_other_threads(&mut self, thread_id: u32) {
+        let others: Vec<u32> = self
+            .state
+            .threads
+            .keys()
+            .copied()
+            .filter(|&tid| tid != thread_id)
+            .collect();
+        for tid in others {
+            self.hold_thread(tid);
+        }
+    }
+
+    /// Suspend one thread for the step off a breakpoint, once.
+    pub(super) fn hold_thread(&mut self, thread_id: u32) {
+        if self.held_for_step_off.contains(&thread_id) {
+            return;
+        }
+        let Ok(handle) = (unsafe { OpenThread(THREAD_ALL_ACCESS, false, thread_id) }) else {
+            return;
+        };
+        let handle = super::super::OwnedHandle(handle);
+        if unsafe { SuspendThread(handle.0) } != u32::MAX {
+            self.held_for_step_off.push(thread_id);
+        }
+    }
+
+    /// Resume one thread held for the step off a breakpoint.
+    fn release_thread(&mut self, thread_id: u32) {
+        let Some(index) = self
+            .held_for_step_off
+            .iter()
+            .position(|&held| held == thread_id)
+        else {
+            return;
+        };
+        self.held_for_step_off.swap_remove(index);
+        if let Ok(handle) = unsafe { OpenThread(THREAD_ALL_ACCESS, false, thread_id) } {
+            let handle = super::super::OwnedHandle(handle);
+            unsafe { ResumeThread(handle.0) };
+        }
+    }
+
+    /// Resume the threads a step off a breakpoint suspended. Each was
+    /// suspended once, so it is resumed once: a thread the user suspended
+    /// stays suspended.
+    pub(super) fn release_threads_held_for_step_off(&mut self) {
+        for tid in std::mem::take(&mut self.held_for_step_off) {
+            if let Ok(handle) = unsafe { OpenThread(THREAD_ALL_ACCESS, false, tid) } {
+                let handle = super::super::OwnedHandle(handle);
+                unsafe { ResumeThread(handle.0) };
+            }
+        }
+    }
+
+    /// Start the step off a breakpoint that `next` queued for, now that
+    /// `ended`'s step is over: `ended` is held in its turn, `next` runs one
+    /// instruction with its breakpoint lifted, and everyone else stays held.
+    pub(super) fn start_queued_step_off(&mut self, ended: u32, next: super::StepOffBreakpoint) {
+        self.hold_thread(ended);
+        if let Some(original) = self
+            .state
+            .breakpoints
+            .get(&next.address)
+            .filter(|bp| bp.enabled && bp.kind == crate::debug::types::BreakpointKind::Software)
+            .map(|bp| bp.original_byte)
+        {
+            let _ = self.write_memory(next.address, &[original]);
+        }
+        if let Err(error) = self.set_trap_flag(next.thread_id) {
+            // Without the trap the step would never end and every held
+            // thread would stay held: give up the queue instead. Its threads
+            // stand on breakpoints that are back in place, and report each
+            // hit once more.
+            self.state.last_event = Some(format!(
+                "Could not step thread {} off the breakpoint at 0x{:x}: {error}",
+                next.thread_id, next.address
+            ));
+            for step in std::iter::once(next).chain(std::mem::take(&mut self.queued_step_offs)) {
+                if self.software_breakpoint_set_at(step.address) {
+                    let _ = self.write_memory(step.address, &[0xCC]);
+                }
+            }
+            self.release_threads_held_for_step_off();
+            return;
+        }
+        self.step_off = Some(next);
+        self.release_thread(next.thread_id);
     }
 
     pub(super) fn continue_execution(&mut self) -> FissionResult<()> {

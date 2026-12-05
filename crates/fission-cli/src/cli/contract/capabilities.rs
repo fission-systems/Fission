@@ -199,6 +199,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "mcp",
+        category: "contract",
+        effects: &["read", "execute"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "languages",
         category: "resources",
         effects: &["read"],
@@ -261,7 +267,10 @@ fn find_semantics(name: &str) -> Option<&'static CommandSemantics> {
 fn feature_enabled(name: &str) -> bool {
     match name {
         "debugger" => cfg!(feature = "debugger"),
-        "windows_native_debugger" => cfg!(feature = "windows_native_debugger"),
+        // A default feature, so it is enabled in every default build, but it
+        // compiles the Win32 debugger only on Windows: report whether this
+        // binary has it, not whether Cargo turned the flag on.
+        "windows_native_debugger" => cfg!(all(feature = "windows_native_debugger", windows)),
         "allocator-mimalloc" => cfg!(feature = "allocator-mimalloc"),
         "allocator-jemallocator" => cfg!(feature = "allocator-jemallocator"),
         "sentry" => cfg!(feature = "sentry"),
@@ -350,7 +359,7 @@ fn feature_gates_json() -> Value {
         },
         "debugger_session_support": {
             "emulated": feature_enabled("debugger"),
-            "native_windows": feature_enabled("windows_native_debugger") && cfg!(windows),
+            "native_windows": feature_enabled("windows_native_debugger"),
             "note": "live backend operation support matrix is exposed by `fission_cli debug --emulator capabilities --json`"
         }
     })
@@ -537,7 +546,7 @@ fn describe_command(cmd: &Command, name: &str) -> Value {
         supports_json = true;
     }
 
-    let in_contract = !matches!(name, "schema" | "skill");
+    let in_contract = !matches!(name, "schema" | "skill" | "mcp");
     let feature_gate = semantics.and_then(|s| s.feature_gate);
     // Clap's own help marks a command experimental; read it from there so the
     // catalog cannot call it supported.
@@ -837,6 +846,8 @@ mod tests {
         use crate::cli::args::runtime_ignored_flags_for_test;
 
         let globals = [
+            "--library-path",
+            "libs",
             "--language",
             "x86:LE:64:default",
             "--arch",

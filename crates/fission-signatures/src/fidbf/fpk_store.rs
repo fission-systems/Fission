@@ -1,16 +1,18 @@
 //! `.fpk` representation of a parsed FID database.
 //!
-//! `utils/signatures/fid/` ships 254M of Ghidra containers -- B-tree interior
-//! nodes, page padding and a record index keyed by database id. None of that
-//! survives loading: `collect_records` walks the tree, discards every interior
-//! key, and `FidbfDatabase` then builds its own index keyed by `full_hash`,
+//! The original FID corpus occupied 254M in Ghidra containers, with B-tree
+//! interior nodes, page padding and a record index keyed by database id.
+//! `collect_records` walks the tree and discards every interior key on load.
+//! `FidbfDatabase` then builds its own index keyed by `full_hash`,
 //! which is what lookups actually use. The on-disk structure exists so Ghidra
 //! can read and WRITE a database incrementally; Fission only ever reads one
 //! whole.
 //!
 //! So the same content is written here as three sorted record tables, each an
 //! `.fpk`. Measured over four representative databases, functions pack 4.9x and
-//! relations 2.5x, taking `fid/` from 254M to roughly 60M.
+//! relations 2.5x, taking the corpus from 254M to roughly 60M.
+//! `scripts/install-resources.sh` installs the FID packs from
+//! `fission-systems/fission-data`.
 //!
 //! Every field of every table is preserved. Dropping the relation table would
 //! be a larger saving and would also quietly discard what `force_relation`
