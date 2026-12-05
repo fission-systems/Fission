@@ -249,6 +249,13 @@ With `fission_cli` on PATH, the Claude Code plugin in this repository adds the
 /plugin install fission@fission
 ```
 
+In Claude Desktop (or any client that installs MCP bundles), download
+`fission-mcp.mcpb` from the [latest release](https://github.com/fission-systems/Fission/releases/latest) and open it. The bundle
+carries `fission_cli` for macOS, Linux x86_64 and Windows x86_64, so nothing
+else needs installing. The server is also in the official
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)
+as `io.github.fission-systems/fission`.
+
 The MCP server is `fission_cli mcp`. It has five tools: `info`,
 `list_functions`, `decompile`, `xrefs` and `verify`. Each one runs the command
 it is named for under `--contract v1` and returns that envelope, so an agent
