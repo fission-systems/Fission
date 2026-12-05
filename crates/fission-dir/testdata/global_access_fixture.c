@@ -8,13 +8,20 @@
  *     -o global_access_fixture.elf global_access_fixture.c
  *   llvm-strip --strip-all global_access_fixture.elf
  *
+ * and into `global_access_fixture_aarch64.elf` (byte-identical) by the same
+ * two commands with `--target=aarch64-linux-gnu` and that output name.
+ *
  * Stripped, so nothing names the globals: every access is a load or store
  * through a constant address, which the C prints as `DAT_<hex>` (one object
- * of one type) or through a hex address (a table base). The shapes are the
- * ones presentation must not reorder, drop, merge or make conditional: a
- * read before a call that writes the same global, a load through a pointer
- * before a store to a global, a read nothing uses, and a global compared
- * against several constants.
+ * of one type) or through a hex address (a table base). Two shapes reach
+ * the presentation guards on reads of globals through this binary: a read
+ * before a call that writes the same global, and a load through a pointer
+ * before a store to a global. The other two are in the source but do not
+ * reach them, so unit tests cover them (`render/presentation/tests.rs`):
+ * `touch`'s unused read is gone before presentation (AArch64 loads into the
+ * zero register, which lifting drops; x86-64 loads into the return
+ * register, so the decompiled function returns it), and clang turns `classify_state`'s chain into one load and a
+ * table lookup, so presentation's switch recovery never sees it.
  */
 #define NOINLINE __attribute__((noinline))
 
