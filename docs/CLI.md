@@ -2128,11 +2128,17 @@ fission_cli schema --error-codes   # stable error codes, kinds, exit codes
 | 70 | internal | The command crashed or panicked. |
 
 `data` is the command's existing JSON output, unchanged (arrays stay arrays).
-`fission_cli schema info`, `fission_cli schema list`,
-`fission_cli schema decomp`, `fission_cli schema quotient`, and
-`fission_cli schema hex` include the corresponding v1 `data` schemas.
-`fission_cli schema --list` lists these commands under `typed_data_commands`.
-The generic envelope and commands without a published payload schema mark
-`data` as `x-data-schema: untyped`. The
+Every contract command has a published v1 `data` schema:
+`fission_cli schema <command>` embeds it as the envelope's `data`, and
+`fission_cli schema --list` lists the commands under `typed_data_commands`
+(`schema --capabilities --topic schemas` reports `untyped_data_commands`,
+which is empty). Only the generic envelope, `fission_cli schema` with no
+command, marks `data` as `x-data-schema: untyped`. Where a payload carries
+internal telemetry (`nir_build_stats`, `preview_hint_stats`, the Rust-SLEIGH
+pipeline record) or caller-defined values (a script finding's `data`), the
+schema pins only that it is an object or any JSON value. `fuzz` has a schema
+but returns `data` only from a build with `--features fuzz`.
+`inventory program-metadata` always prints JSON and accepts `--json` so that
+it can run under the contract. The
 [committed schemas](https://github.com/fission-systems/Fission/tree/main/docs/schemas)
 allow additional fields and preserve the existing payload version and format.
