@@ -288,6 +288,8 @@ fn generate_te_header_types(
         fields: te_fields,
         size: 40,
         metadata_address: image_base,
+        vtables: Vec::new(),
+        bases: Vec::new(),
     });
     symbols.insert(image_base, "TE_HEADER".to_string());
 
@@ -365,6 +367,8 @@ fn generate_te_header_types(
             fields: sec_fields,
             size: 40,
             metadata_address: sec_va,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         });
     }
     symbols.insert(section_headers_va, "SECTION_HEADERS".to_string());

@@ -33,6 +33,8 @@ impl RustVTableInfo {
                 .collect(),
             size: self.size as u32,
             metadata_address: self.address,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         }
     }
 }

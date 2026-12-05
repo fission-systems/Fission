@@ -490,6 +490,8 @@ impl FactStore {
                             .collect(),
                         size: user_struct.size,
                         metadata_address: 0,
+                        vtables: Vec::new(),
+                        bases: Vec::new(),
                     };
                     Arc::make_mut(&mut store.loader_type_facts).push(info);
                 }
@@ -1382,6 +1384,12 @@ fn merge_type_fact_layers(
             if existing.size == 0 && ty.size != 0 {
                 existing.size = ty.size;
             }
+            if existing.vtables.is_empty() {
+                existing.vtables = ty.vtables.clone();
+            }
+            if existing.bases.is_empty() {
+                existing.bases = ty.bases.clone();
+            }
             let is_union = existing.kind.eq_ignore_ascii_case("union")
                 || ty.kind.eq_ignore_ascii_case("union");
             merge_type_fields(&mut existing.fields, ty.fields, is_union);
@@ -1668,6 +1676,8 @@ mod tests {
                 .collect(),
             size: 0,
             metadata_address,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         }
     }
 

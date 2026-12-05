@@ -74,6 +74,8 @@ impl DwarfTypeInfo {
                 .collect(),
             size: self.size,
             metadata_address: 0,
+            vtables: Vec::new(),
+            bases: Vec::new(),
         }
     }
 }
