@@ -462,8 +462,11 @@ impl ConditionalConstantAnalysis {
     /// `func` supplies the address-space numbering (as for [`Self::analyze`]);
     /// `ops` are usually a tail of one of its blocks. Everything not seeded is
     /// unknown, so a `None` means the answer depends on something the seed does
-    /// not fix -- never "zero". Control ops are skipped: the caller asks about
-    /// one straight-line run.
+    /// not fix -- never "zero". The run must be straight-line: a branch inside
+    /// it (an instruction-local `CBranch` skipping a conditional instruction's
+    /// writes, a Thumb `IT` block) would make some writes conditional, and
+    /// applying them unconditionally answers for a path that may not run, so
+    /// any control op makes the answer `None`.
     ///
     /// This is how a caller asks a branch condition "what are you for this
     /// input?" without pattern-matching the flag arithmetic each ISA lifts a
@@ -485,6 +488,17 @@ impl ConditionalConstantAnalysis {
                 return None;
             }
             write_bytes(&mut env, vn, *value & mask(vn.size), order);
+        }
+        if ops.iter().any(|op| {
+            matches!(
+                op.opcode,
+                PcodeOpcode::Branch
+                    | PcodeOpcode::CBranch
+                    | PcodeOpcode::BranchInd
+                    | PcodeOpcode::Return
+            )
+        }) {
+            return None;
         }
         for op in ops {
             self.transfer(&mut env, op, &tracked);

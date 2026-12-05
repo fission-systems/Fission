@@ -1270,3 +1270,31 @@ fn value_after_ops_leaves_unseeded_inputs_unknown() {
     let analysis = ConditionalConstantAnalysis::default();
     assert_eq!(analysis.value_after_ops(&f, &ops, &[(a, 3)], &out), None);
 }
+
+/// `it hi; movhi r, #1`: a branch inside the run skips a write on some paths.
+/// Applying the write anyway would answer for a path that may not run.
+#[test]
+fn value_after_ops_refuses_a_run_with_a_branch_inside() {
+    let (r, skip, out) = (reg(0x80, 4), uni(0x10, 1), uni(0x20, 4));
+    let ops = vec![
+        set(
+            skip.clone(),
+            PcodeOpcode::IntLess,
+            vec![c(15, 4), r.clone()],
+        ),
+        cbranch(1, skip),
+        copy(out.clone(), c(1, 4)),
+    ];
+    let f = func(vec![ops.clone(), vec![ret()]]);
+    let analysis = ConditionalConstantAnalysis::default();
+    assert_eq!(
+        analysis.value_after_ops(&f, &ops, &[(r.clone(), 3)], &out),
+        None
+    );
+    let straight = vec![ops[0].clone(), ops[2].clone()];
+    assert_eq!(
+        analysis.value_after_ops(&f, &straight, &[(r, 3)], &out),
+        Some(1),
+        "the control: without the branch the write is unconditional"
+    );
+}

@@ -769,6 +769,9 @@ fn run_indirect_branch_fixpoint(
     // until its own dispatch is wired -- so each is checked again below on
     // the complete CFG, and dropped if the answer does not hold there.
     let mut cfg_dependent: std::collections::BTreeSet<u64> = Default::default();
+    // Decode entries this loop added, so a dropped dispatch can take back the
+    // ones only it claimed.
+    let mut added_entries: std::collections::BTreeSet<u64> = Default::default();
     let mut result = match initial_override_lifted {
         Some(lifted) => Ok(lifted),
         None => lifter
@@ -837,6 +840,7 @@ fn run_indirect_branch_fixpoint(
             if fresh.is_empty() {
                 break;
             }
+            added_entries.extend(fresh.iter().copied());
             memory_context.additional_decode_entries.extend(fresh);
             let next = lifter
                 .lift_raw_pcode_function_with_context_and_memory_context(
@@ -853,8 +857,9 @@ fn run_indirect_branch_fixpoint(
             result = next;
         }
     }
+    let mut dropped = std::collections::BTreeSet::new();
     if !cfg_dependent.is_empty() {
-        confirm_cfg_dependent_dispatches(
+        dropped = fission_sleigh::runtime::confirm_cfg_dependent_dispatches(
             result.as_ref().ok().map(|lifted| &lifted.function),
             &mut discovered_edges,
             &cfg_dependent,
@@ -864,68 +869,57 @@ fn run_indirect_branch_fixpoint(
             little_endian,
         );
     }
-    if !discovered_edges.is_empty() {
+    if !dropped.is_empty() {
+        if std::env::var_os("FISSION_JT_TRACE").is_some() {
+            for source in &dropped {
+                eprintln!(
+                    "[JT] entry=0x{decode_entry_address:x} dropped unconfirmed dispatch 0x{source:x}"
+                );
+            }
+        }
+        // A dropped table's targets are decode entries the CFG builder wires
+        // every `BranchInd` to. Take back the ones no confirmed dispatch
+        // claims and decode again, so the function is what it would have been
+        // had the table never been read.
+        let claimed: std::collections::BTreeSet<u64> =
+            discovered_edges.values().flatten().copied().collect();
+        let before = memory_context.additional_decode_entries.len();
+        memory_context
+            .additional_decode_entries
+            .retain(|target| claimed.contains(target) || !added_entries.contains(target));
+        if memory_context.additional_decode_entries.len() != before {
+            let next = lifter
+                .lift_raw_pcode_function_with_context_and_memory_context(
+                    bytes,
+                    decode_entry_address,
+                    lift_contract,
+                    memory_context,
+                    context_override,
+                )
+                .map_err(|err| format!("{err:#}"));
+            if let Ok(better) = &next {
+                last_good = Some(better.clone());
+            }
+            result = next;
+        }
+    }
+    if !discovered_edges.is_empty() || !dropped.is_empty() {
         if let Ok(lifted) = &mut result {
             fission_sleigh::runtime::attach_inferred_indirect_edges(
                 &mut lifted.function,
                 &discovered_edges,
             );
+            fission_sleigh::runtime::detach_indirect_edges(&mut lifted.function, &dropped);
         }
         if let Some(good) = &mut last_good {
             fission_sleigh::runtime::attach_inferred_indirect_edges(
                 &mut good.function,
                 &discovered_edges,
             );
+            fission_sleigh::runtime::detach_indirect_edges(&mut good.function, &dropped);
         }
     }
     (result, last_good, discovered_edges)
-}
-
-/// Re-read every dispatch in `cfg_dependent` on the final decode with all
-/// discovered edges wired, and drop the ones whose table no longer reads the
-/// same. With no final decode there is no complete CFG to check against, so
-/// they are all dropped.
-fn confirm_cfg_dependent_dispatches(
-    final_function: Option<&PcodeFunction>,
-    discovered_edges: &mut std::collections::BTreeMap<u64, Vec<u64>>,
-    cfg_dependent: &std::collections::BTreeSet<u64>,
-    decode_entry_address: u64,
-    bytes: &[u8],
-    memory_context: &DecodeMemoryContext,
-    little_endian: bool,
-) {
-    let confirmed = final_function.map(|function| {
-        let mut complete = function.clone();
-        fission_sleigh::runtime::attach_inferred_indirect_edges(&mut complete, discovered_edges);
-        fission_sleigh::runtime::resolve_indirect_branch_dispatches(
-            &complete,
-            decode_entry_address,
-            bytes,
-            memory_context,
-            little_endian,
-        )
-    });
-    for source in cfg_dependent {
-        let as_set = |targets: &[u64]| {
-            targets
-                .iter()
-                .copied()
-                .collect::<std::collections::BTreeSet<_>>()
-        };
-        let holds = confirmed
-            .as_ref()
-            .and_then(|confirmed| confirmed.get(source))
-            .zip(discovered_edges.get(source))
-            .is_some_and(|(again, found)| as_set(&again.targets) == as_set(found));
-        if !holds {
-            if std::env::var_os("FISSION_JT_TRACE").is_some() {
-                eprintln!(
-                    "[JT] entry=0x{decode_entry_address:x} dropped unconfirmed dispatch 0x{source:x}"
-                );
-            }
-            discovered_edges.remove(source);
-        }
-    }
 }
 
 #[cfg(test)]

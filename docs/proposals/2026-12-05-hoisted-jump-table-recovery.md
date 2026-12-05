@@ -83,8 +83,21 @@ block_2 @ 0x401160      ; AArch64, the dispatch (guard: cmp w1,#0xfa; b.ls)
    "negative" indices and proves nothing.
 4. Facts from outside the dispatch block hold for the CFG they were computed
    on. Each such dispatch is re-resolved on the final CFG, with every
-   recovered edge attached, and dropped if the answer changes.
+   recovered edge attached, and dropped if the answer changes. A dropped
+   dispatch loses its edges: the decode entries only it claimed are taken
+   back, and its BranchInd keeps no successor.
+5. No outside fact holds while some indirect branch has no successors: that
+   branch is a path the CFG does not show.
+6. Once a table entry is loaded, the only thing added to it is the constant
+   its displacements are from. Anything else -- an unknown register, a value
+   from an op the reader does not model -- makes the target unknown.
+7. The guard is evaluated over a straight run of p-code only; a branch inside
+   the run makes the answer unknown.
 ```
+
+Limitation: invariant 3 is checked by sampling (0..=4096 and 11 large or
+sign-boundary values), not proved. A guard admitting `i < n || i == K` with
+`K` above 4096 and outside the samples would pass.
 
 ISA-agnostic check (ADR 0009):
 
@@ -114,8 +127,16 @@ Comparable coverage:
 - Owner-to-owner dependency: `fission-sleigh` already depended on
   `fission-pcode-ir`; no new crate dependency.
 - Known cases that must not change: a dispatch the block-local reader already
-  resolves is resolved exactly as before (that path runs first, and its
-  evaluation gets no byte order, so partial reads stay unknown there).
+  resolves is resolved as before (that path runs first, and its evaluation
+  gets no byte order, so partial reads stay unknown there), except where
+  something other than a constant is added to the loaded entry (invariant 6),
+  which `main` read as if nothing were added.
+- The builder's own narrow-table reader was removed in review: no fixture or
+  corpus row reached it (no bound is found for these selectors), and the
+  case map comes from the existing emulator fallback.
+- The printer now ends a block whose last statement is a label with `name: ;`:
+  `name: }` is C23-only, and when a C parser could not recover from it the
+  function was lost to FreshBench's scorer (9 rows of the first sweep).
 - Not covered: a base in a callee-saved register that a call in the loop
   passes through. SCCP drops every register at a call, so these stay
   unresolved (4 of the 7 M1 x86 rows, 124 aarch64 functions; section 8).

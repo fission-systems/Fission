@@ -811,6 +811,32 @@ struct Dispatch {
     /// What the loaded entry was multiplied by before the base was added back
     /// (`add x, base, w, lsl #2` scales a byte entry by four).
     entry_scale: Option<u64>,
+    /// Produced by something the reader does not model: an `and`, a partial
+    /// read it cannot place, a load from an unknown address. As an index it
+    /// is still an index -- scaled, it starts a fresh stride -- but as an
+    /// *addend* it is an unknown amount, never zero. Without this flag a
+    /// default value meant both "nothing was added" and "something was",
+    /// and `target = entry + base + (x & 0xf0)` read as `entry + base`.
+    opaque: bool,
+}
+
+impl Dispatch {
+    /// A value nothing is known about.
+    fn opaque() -> Self {
+        Dispatch {
+            opaque: true,
+            ..Dispatch::default()
+        }
+    }
+
+    /// A constant and nothing else: no index, no loaded entry.
+    fn is_plain_constant(&self) -> bool {
+        self.added_const.is_some()
+            && self.table.is_none()
+            && self.index_source.is_none()
+            && self.index_scale.is_none()
+            && !self.opaque
+    }
 }
 
 /// `(space, offset, size)` of a varnode, small enough to keep `Dispatch` `Copy`.
@@ -916,7 +942,7 @@ fn dispatch_at_branch_with(
                     ..value
                 }
             }
-            _ => Dispatch::default(),
+            _ => Dispatch::opaque(),
         }
     };
     // An unknown with nothing known about it: an index, before any scaling.
@@ -956,30 +982,44 @@ fn dispatch_at_branch_with(
                 let lhs = read(&env, &written, &op.inputs[0]);
                 let rhs = read(&env, &written, &op.inputs[1]);
                 // The side that carries the loaded entry carries its facts.
-                let entry = if lhs.table.is_some() { lhs } else { rhs };
-                Dispatch {
-                    added_const: match (lhs.added_const, rhs.added_const) {
-                        (Some(a), Some(b)) => Some(a.wrapping_add(b)),
-                        (Some(a), None) => Some(a),
-                        (None, Some(b)) => Some(b),
-                        (None, None) => None,
-                    },
-                    table: lhs.table.or(rhs.table),
-                    // `[base + index]` with no multiply is a stride of one.
-                    index_scale: lhs.index_scale.or(rhs.index_scale).or_else(|| {
-                        (bare_unknown(&lhs) && lhs.index_source.is_some()
-                            || bare_unknown(&rhs) && rhs.index_source.is_some())
-                        .then_some(1)
-                    }),
-                    table_scale: lhs.table_scale.or(rhs.table_scale),
-                    index_source: match (lhs.index_source, rhs.index_source) {
-                        (Some(a), None) | (None, Some(a)) => Some(a),
-                        (Some(a), Some(b)) if a == b => Some(a),
-                        _ => None,
-                    },
-                    entry_width: entry.entry_width,
-                    entry_signed: entry.entry_signed,
-                    entry_scale: entry.entry_scale,
+                let (entry, other) = if lhs.table.is_some() {
+                    (lhs, rhs)
+                } else {
+                    (rhs, lhs)
+                };
+                // Once an entry is loaded, the only thing a dispatch adds to
+                // it is the constant its displacements are from. Anything
+                // else -- an unknown register, a masked value, a second load
+                // -- is an amount the table does not say, and the target is
+                // unknown.
+                if lhs.opaque || rhs.opaque || entry.table.is_some() && !other.is_plain_constant() {
+                    Dispatch::opaque()
+                } else {
+                    Dispatch {
+                        added_const: match (lhs.added_const, rhs.added_const) {
+                            (Some(a), Some(b)) => Some(a.wrapping_add(b)),
+                            (Some(a), None) => Some(a),
+                            (None, Some(b)) => Some(b),
+                            (None, None) => None,
+                        },
+                        table: lhs.table.or(rhs.table),
+                        // `[base + index]` with no multiply is a stride of one.
+                        index_scale: lhs.index_scale.or(rhs.index_scale).or_else(|| {
+                            (bare_unknown(&lhs) && lhs.index_source.is_some()
+                                || bare_unknown(&rhs) && rhs.index_source.is_some())
+                            .then_some(1)
+                        }),
+                        table_scale: lhs.table_scale.or(rhs.table_scale),
+                        index_source: match (lhs.index_source, rhs.index_source) {
+                            (Some(a), None) | (None, Some(a)) => Some(a),
+                            (Some(a), Some(b)) if a == b => Some(a),
+                            _ => None,
+                        },
+                        entry_width: entry.entry_width,
+                        entry_signed: entry.entry_signed,
+                        entry_scale: entry.entry_scale,
+                        opaque: false,
+                    }
                 }
             }
             // Scaling appears even when it scales by one: an `[base + index*1]`
@@ -1037,21 +1077,25 @@ fn dispatch_at_branch_with(
                         index_source: rhs.index_source,
                         ..Dispatch::default()
                     },
-                    _ => Dispatch::default(),
+                    _ => Dispatch::opaque(),
                 }
             }
             // `Load`'s first input is the space id, the second the address.
             PcodeOpcode::Load if op.inputs.len() == 2 => {
                 let addr = read(&env, &written, &op.inputs[1]);
-                Dispatch {
-                    table: addr.added_const,
-                    table_scale: addr.index_scale,
-                    index_source: addr.index_source,
-                    entry_width: Some(output.size),
-                    ..Dispatch::default()
+                if addr.opaque {
+                    Dispatch::opaque()
+                } else {
+                    Dispatch {
+                        table: addr.added_const,
+                        table_scale: addr.index_scale,
+                        index_source: addr.index_source,
+                        entry_width: Some(output.size),
+                        ..Dispatch::default()
+                    }
                 }
             }
-            _ => Dispatch::default(),
+            _ => Dispatch::opaque(),
         };
         written.push(varnode_key(output));
         env.insert(varnode_key(output), value);
@@ -1221,6 +1265,9 @@ impl TableWindow<'_> {
     /// function.
     fn read_address_or_displacement_table(&self, value: Dispatch) -> Option<Vec<u64>> {
         const MAX_JUMP_TABLE_CASES: u64 = 4096;
+        if value.opaque {
+            return None;
+        }
         // The table's own address, from the load the dispatch reads it with.
         let table_base = value.table?;
         // A scaled entry is the narrow-table shape; this reader adds entries
@@ -1279,6 +1326,9 @@ impl TableWindow<'_> {
     /// count the index's range check proves. Every entry must land in the
     /// function; one that does not means this is not the table it looks like.
     fn read_narrow_scaled_table(&self, value: Dispatch, cases: u64) -> Option<Vec<u64>> {
+        if value.opaque {
+            return None;
+        }
         let table_base = value.table?;
         let width = value
             .entry_width
@@ -1579,6 +1629,100 @@ pub fn attach_inferred_indirect_edges(
         }
         if !own.is_empty() {
             block.successors = own;
+        }
+    }
+}
+
+/// Re-read every dispatch in `cfg_dependent` on `final_function` with all of
+/// `discovered_edges` wired, and remove from `discovered_edges` each whose
+/// table no longer reads the same. With no final decode there is no complete
+/// CFG to check against, so they are all removed. Returns the removed sources.
+///
+/// Removing a dispatch from the map only stops *these* edges being attached.
+/// Its targets are still decode entries, and the CFG builder wires every
+/// `BranchInd` to the union of those, so the caller must also drop the
+/// targets nothing else claims and [`detach_indirect_edges`] the dispatch.
+pub fn confirm_cfg_dependent_dispatches(
+    final_function: Option<&PcodeFunction>,
+    discovered_edges: &mut BTreeMap<u64, Vec<u64>>,
+    cfg_dependent: &std::collections::BTreeSet<u64>,
+    entry_address: u64,
+    bytes: &[u8],
+    memory_context: &DecodeMemoryContext,
+    little_endian: bool,
+) -> std::collections::BTreeSet<u64> {
+    let confirmed = final_function.map(|function| {
+        let mut complete = function.clone();
+        attach_inferred_indirect_edges(&mut complete, discovered_edges);
+        // A constant at a block's entry is the value on every path the CFG
+        // shows. An indirect branch whose targets are still unknown is a path
+        // it does not show -- its real targets may write the base and loop
+        // back -- so with one in the function no outside fact holds.
+        if !indirect_successors_known(&complete) {
+            return BTreeMap::new();
+        }
+        resolve_indirect_branch_dispatches(
+            &complete,
+            entry_address,
+            bytes,
+            memory_context,
+            little_endian,
+        )
+    });
+    let as_set = |targets: &[u64]| {
+        targets
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let mut dropped = std::collections::BTreeSet::new();
+    for source in cfg_dependent {
+        let holds = confirmed
+            .as_ref()
+            .and_then(|confirmed| confirmed.get(source))
+            .zip(discovered_edges.get(source))
+            .is_some_and(|(again, found)| as_set(&again.targets) == as_set(found));
+        if !holds {
+            discovered_edges.remove(source);
+            dropped.insert(*source);
+        }
+    }
+    dropped
+}
+
+/// Whether every `BranchInd` in `function` has its successors: no edge into a
+/// decoded block is missing. A direct branch whose target is not a block
+/// leaves the function, and nothing comes back into it that way.
+pub fn indirect_successors_known(function: &PcodeFunction) -> bool {
+    function.blocks.iter().all(|block| {
+        block
+            .ops
+            .iter()
+            .rev()
+            .find(|op| op.opcode == PcodeOpcode::BranchInd)
+            .is_none_or(|_| !block.successors.is_empty())
+    })
+}
+
+/// Leave the dispatches at `sources` with no successors: their targets are
+/// not known, so they must not inherit the function-wide union of indirect
+/// targets the CFG builder gives every `BranchInd`.
+pub fn detach_indirect_edges(
+    function: &mut PcodeFunction,
+    sources: &std::collections::BTreeSet<u64>,
+) {
+    if sources.is_empty() {
+        return;
+    }
+    for block in &mut function.blocks {
+        let dispatches = block
+            .ops
+            .iter()
+            .rev()
+            .find(|op| op.opcode == PcodeOpcode::BranchInd)
+            .is_some_and(|op| sources.contains(&op.address));
+        if dispatches {
+            block.successors.clear();
         }
     }
 }

@@ -388,6 +388,22 @@ impl<'a> PreviewBuilder<'a> {
         if block.ops[term_idx].opcode != PcodeOpcode::BranchInd {
             return None;
         }
+        // An entry constant is the value on every path the CFG shows. An
+        // indirect branch with no successors is a path it does not show: its
+        // real targets may rewrite the base and come back. The decoder drops
+        // a table read with entry constants in such a function for the same
+        // reason (`confirm_cfg_dependent_dispatches`).
+        let every_indirect_branch_wired = self.pcode.blocks.iter().all(|block| {
+            block
+                .ops
+                .iter()
+                .rev()
+                .find(|op| op.opcode == PcodeOpcode::BranchInd)
+                .is_none_or(|_| !block.successors.is_empty())
+        });
+        if !every_indirect_branch_wired {
+            return None;
+        }
         // The block's inputs: storage some op reads before any op writes it.
         let mut written: Vec<&Varnode> = Vec::new();
         let mut inputs: Vec<Varnode> = Vec::new();
@@ -895,16 +911,14 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
-        let little_endian = binary.is_little_endian();
-        if let Some(narrow) = selector.narrow_entry {
-            return self.infer_narrow_relative_table_targets(
-                idx,
-                &selector,
-                narrow,
-                proven_case_count,
-                little_endian,
-            );
+        // A table of narrow scaled offsets is not read here: the reader below
+        // decodes 4- or 8-byte entries, and would read a byte table four
+        // entries at a time. The emulator fallback runs the dispatch itself
+        // for each index, which reads any entry width the code does.
+        if selector.narrow_entry.is_some() {
+            return None;
         }
+        let little_endian = binary.is_little_endian();
         let pointer_size = u64::from(self.options.pointer_size.max(1));
         let entry_width = selector.entry_size.min(pointer_size).max(4) as usize;
         let decode_modes = branchind_decode_modes(
@@ -994,57 +1008,6 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         best
-    }
-
-    /// The targets of a table of narrow scaled offsets, read for exactly the
-    /// cases the range check proves. Nothing past the bound is read: a byte
-    /// table has no pointer-sized entries to stop at, so the heuristic
-    /// extension the wide reader uses would read the next table's bytes as
-    /// cases. Every entry must land on a block of this function, or the table
-    /// was misread and none of it is used.
-    fn infer_narrow_relative_table_targets(
-        &self,
-        idx: usize,
-        selector: &super::super::switch_table::RecoveredSwitchSelector,
-        narrow: super::super::switch_table::NarrowRelativeEntry,
-        proven_case_count: u64,
-        little_endian: bool,
-    ) -> Option<InferredJumpTableTargets> {
-        let binary = self.binary?;
-        let base = selector.target_base?;
-        let mut recovered_cases = Vec::new();
-        let mut unique_targets = Vec::new();
-        for ordinal in 0..proven_case_count {
-            let entry_addr = selector
-                .table_base
-                .checked_add(ordinal.checked_mul(narrow.width)?)?;
-            let raw = binary.get_bytes(entry_addr, narrow.width as usize)?;
-            let target_addr = narrow.target(&raw, little_endian, base)?;
-            let target_idx =
-                canonical_block_index_for_address(self.pcode, &self.address_to_index, target_addr)?;
-            let target = self.block_target_key(target_idx);
-            recovered_cases.push((selector.min_val + ordinal as i64, target));
-            if !unique_targets.contains(&target) {
-                unique_targets.push(target);
-            }
-        }
-        if unique_targets.len() < 2 {
-            return None;
-        }
-        if preview_builder_diag_enabled() {
-            eprintln!(
-                "[DIAG] branchind_switch_targets block=0x{:x} mode=narrow_relative targets={:?} cases={:?}",
-                self.block_start_address(idx),
-                unique_targets,
-                recovered_cases
-            );
-        }
-        Some(InferredJumpTableTargets {
-            unique_targets,
-            selector_cardinality: proven_case_count as usize,
-            recovered_cases,
-            decode_mode: "narrow_relative",
-        })
     }
 
     pub(super) fn emulate_branchind_targets_with_emulator(

@@ -53,31 +53,6 @@ pub(super) struct NarrowRelativeEntry {
     pub scale: u64,
 }
 
-impl NarrowRelativeEntry {
-    /// The target for raw entry bytes, or `None` when they do not form one.
-    pub(super) fn target(&self, bytes: &[u8], little_endian: bool, base: u64) -> Option<u64> {
-        let value: i128 = match (bytes.len() as u64 == self.width, bytes) {
-            (true, [b]) if self.signed => i128::from(*b as i8),
-            (true, [b]) => i128::from(*b),
-            (true, [a, b]) => {
-                let raw = if little_endian {
-                    u16::from_le_bytes([*a, *b])
-                } else {
-                    u16::from_be_bytes([*a, *b])
-                };
-                if self.signed {
-                    i128::from(raw as i16)
-                } else {
-                    i128::from(raw)
-                }
-            }
-            _ => return None,
-        };
-        let target = i128::from(base).checked_add(value.checked_mul(i128::from(self.scale))?)?;
-        u64::try_from(target).ok()
-    }
-}
-
 /// Try to recover `(discriminant_expr, min_val)` from a jump-table load.
 ///
 /// - `switch_expr` — the HIR expression lowered from the `BranchInd` input.
@@ -835,16 +810,6 @@ mod tests {
                 signed: true,
                 scale: 4
             }
-        );
-        // 0xfffe is -2: two entries back from the base, not 0xfffe forward.
-        assert_eq!(narrow.target(&[0xfe, 0xff], true, 0x1000), Some(0x1000 - 8));
-        assert_eq!(
-            NarrowRelativeEntry {
-                signed: false,
-                ..narrow
-            }
-            .target(&[0xfe, 0xff], true, 0x1000),
-            Some(0x1000 + 0xfffe * 4)
         );
     }
 

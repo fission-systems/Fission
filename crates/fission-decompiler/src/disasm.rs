@@ -165,13 +165,23 @@ fn lift_function(
         let Ok(lifted) = result.as_ref() else {
             break;
         };
-        let discovered = fission_sleigh::runtime::resolve_indirect_branch_targets(
-            &lifted.function,
-            decode_addr,
-            bytes,
-            &memory_context,
-            little_endian,
-        );
+        // Only tables the dispatch block names on its own. A table read with
+        // facts from the rest of the CFG holds only for the CFG it was read
+        // on, and the decompiler re-checks it on the final one
+        // (`confirm_cfg_dependent_dispatches`); this listing has no such
+        // check, so it does not wire those edges.
+        let discovered: std::collections::BTreeMap<u64, Vec<u64>> =
+            fission_sleigh::runtime::resolve_indirect_branch_dispatches(
+                &lifted.function,
+                decode_addr,
+                bytes,
+                &memory_context,
+                little_endian,
+            )
+            .into_iter()
+            .filter(|(_, dispatch)| !dispatch.depends_on_cfg)
+            .map(|(source, dispatch)| (source, dispatch.targets))
+            .collect();
         let fresh: Vec<u64> = discovered
             .values()
             .flatten()

@@ -483,3 +483,182 @@ fn a_loaded_index_scaled_into_a_table_address_keeps_its_stride() {
     assert_eq!(value.table, Some(TABLE));
     assert_eq!(value.table_scale, Some(8), "the index stride: {value:?}");
 }
+
+/// `x0 += x5 & 0xf0` just before the branch. The reader does not model `and`,
+/// and an amount it cannot name is not zero: reading the table anyway would
+/// hand the decoder four targets the code never jumps to.
+#[test]
+fn an_addend_the_reader_cannot_model_is_not_zero() {
+    let mut function = guarded_byte_table(PcodeOpcode::IntLess);
+    let masked = vn(UNIQ, 0x600, 8);
+    let dispatch = &mut function.blocks[1].ops;
+    let branch = dispatch.pop().expect("the dispatch ends in BranchInd");
+    dispatch.push(op(
+        branch.address,
+        PcodeOpcode::IntAnd,
+        Some(masked.clone()),
+        vec![vn(REG, 0x4028, 8), konst(0xf0, 8)],
+    ));
+    dispatch.push(op(
+        branch.address,
+        PcodeOpcode::IntAdd,
+        Some(x0()),
+        vec![x0(), masked],
+    ));
+    dispatch.push(branch);
+    let found = resolve(&function, &BYTE_TABLE);
+    assert!(found.is_empty(), "the target is unknown: {found:?}");
+}
+
+/// `movsxd rax,[TABLE + rdx*4]; add rax, TABLE; add rax, rcx; jmp rax`, all
+/// in one block: the block-local reader, too, must not drop the unknown `rcx`.
+fn local_displacement_dispatch(extra_addend: bool) -> PcodeFunction {
+    let scaled = vn(UNIQ, 0x100, 8);
+    let addr = vn(UNIQ, 0x200, 8);
+    let entry = vn(UNIQ, 0x300, 4);
+    let mut ops = vec![
+        op(
+            ENTRY,
+            PcodeOpcode::IntMult,
+            Some(scaled.clone()),
+            vec![rdx(), konst(4, 8)],
+        ),
+        op(
+            ENTRY,
+            PcodeOpcode::IntAdd,
+            Some(addr.clone()),
+            vec![konst(TABLE, 8), scaled],
+        ),
+        op(
+            ENTRY,
+            PcodeOpcode::Load,
+            Some(entry.clone()),
+            vec![konst(3, 8), addr],
+        ),
+        op(ENTRY, PcodeOpcode::IntSExt, Some(rax()), vec![entry]),
+        op(
+            ENTRY + 4,
+            PcodeOpcode::IntAdd,
+            Some(rax()),
+            vec![rax(), konst(TABLE, 8)],
+        ),
+    ];
+    if extra_addend {
+        ops.push(op(
+            ENTRY + 8,
+            PcodeOpcode::IntAdd,
+            Some(rax()),
+            vec![rax(), vn(REG, 0x8, 8)],
+        ));
+    }
+    ops.push(op(ENTRY + 0xc, PcodeOpcode::BranchInd, None, vec![rax()]));
+    PcodeFunction {
+        blocks: vec![block(0, ENTRY, ops)],
+    }
+}
+
+#[test]
+fn an_unknown_register_added_to_a_loaded_entry_leaves_the_target_unknown() {
+    let control = resolve(&local_displacement_dispatch(false), &displacement_table());
+    assert_eq!(
+        control.get(&(ENTRY + 0xc)).map(|d| d.targets.clone()),
+        Some(vec![ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50]),
+        "without the extra addend the table reads"
+    );
+    let found = resolve(&local_displacement_dispatch(true), &displacement_table());
+    assert!(found.is_empty(), "rcx is unknown: {found:?}");
+}
+
+/// Confirm `found` on `function` (wired with every found edge) and then give
+/// the dispatch the union wiring the CFG builder gives every `BranchInd`,
+/// minus what [`detach_indirect_edges`] takes away.
+fn confirm_and_rewire(
+    function: &mut PcodeFunction,
+    found: &BTreeMap<u64, ResolvedDispatch>,
+) -> (BTreeMap<u64, Vec<u64>>, std::collections::BTreeSet<u64>) {
+    let mut edges: BTreeMap<u64, Vec<u64>> = found
+        .iter()
+        .map(|(source, dispatch)| (*source, dispatch.targets.clone()))
+        .collect();
+    let dependent = found
+        .iter()
+        .filter(|(_, dispatch)| dispatch.depends_on_cfg)
+        .map(|(source, _)| *source)
+        .collect();
+    let dropped = confirm_cfg_dependent_dispatches(
+        Some(function),
+        &mut edges,
+        &dependent,
+        ENTRY,
+        &[0u8; FUNCTION_LEN],
+        &memory(&displacement_table()),
+        true,
+    );
+    function.blocks[2].successors = vec![3];
+    attach_inferred_indirect_edges(function, &edges);
+    detach_indirect_edges(function, &dropped);
+    (edges, dropped)
+}
+
+/// During the decode loop the dispatch has no edges yet, so the case body
+/// that rewrites the base is unreachable and the base looks constant. Wired,
+/// the case body loops back with another base: the table is refuted, and the
+/// dispatch must end up with no successors at all -- not the union of decode
+/// entries the CFG builder hands every `BranchInd`.
+#[test]
+fn a_dispatch_the_complete_cfg_refutes_loses_its_edges() {
+    let mut function = hoisted_displacement_table(true);
+    function.blocks[2].successors.clear();
+    let found = resolve(&function, &displacement_table());
+    assert!(
+        found.get(&(ENTRY + 0x1f)).is_some_and(|d| d.depends_on_cfg),
+        "on the partial CFG r13 still looks like the table: {found:?}"
+    );
+    let (edges, dropped) = confirm_and_rewire(&mut function, &found);
+    assert_eq!(dropped, [ENTRY + 0x1f].into_iter().collect());
+    assert!(edges.is_empty(), "{edges:?}");
+    assert!(
+        function.blocks[2].successors.is_empty(),
+        "a refuted dispatch keeps no successor: {:?}",
+        function.blocks[2].successors
+    );
+}
+
+/// The control: when the case body leaves the base alone the complete CFG
+/// agrees, and the dispatch keeps its case.
+#[test]
+fn a_dispatch_the_complete_cfg_confirms_keeps_its_edges() {
+    let mut function = hoisted_displacement_table(false);
+    function.blocks[2].successors.clear();
+    let found = resolve(&function, &displacement_table());
+    let (edges, dropped) = confirm_and_rewire(&mut function, &found);
+    assert!(dropped.is_empty());
+    assert_eq!(
+        edges.get(&(ENTRY + 0x1f)),
+        Some(&vec![ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50])
+    );
+    assert_eq!(function.blocks[2].successors, vec![3]);
+}
+
+/// A second dispatch whose targets are unknown is a path the CFG does not
+/// show: its real targets could rewrite the base and jump back to the loop.
+/// With one in the function the hoisted table is not confirmed.
+#[test]
+fn an_unknown_indirect_branch_elsewhere_refutes_entry_constants() {
+    let mut function = hoisted_displacement_table(false);
+    function.blocks[2].successors.clear();
+    function.blocks.push(block(
+        5,
+        ENTRY + 0x90,
+        vec![op(ENTRY + 0x90, PcodeOpcode::BranchInd, None, vec![rdx()])],
+    ));
+    let found = resolve(&function, &displacement_table());
+    assert!(
+        found.get(&(ENTRY + 0x1f)).is_some_and(|d| d.depends_on_cfg),
+        "{found:?}"
+    );
+    assert!(!indirect_successors_known(&function));
+    let (edges, dropped) = confirm_and_rewire(&mut function, &found);
+    assert_eq!(dropped, [ENTRY + 0x1f].into_iter().collect());
+    assert!(edges.is_empty(), "{edges:?}");
+}
