@@ -1,34 +1,118 @@
 # Fission Studio
 
-A static page that runs the [fission-wasm](../../crates/fission-wasm/) module
-in the browser. Drop a small binary on it to see:
+A static browser workbench over the [fission-wasm](../../crates/fission-wasm/)
+module (ADR 0024). Drop an x86 or x86-64 ELF or PE file, or open one of the two
+samples, and work on it in the tab:
 
-- its function list (`list`)
-- the decompiled C for the function you pick (`decomp --addr`)
-- `fission_cli verify`'s verdict on that output (`verify --addr`), with the
-  number of runs checked
+- **Functions**: the function list (`list`), filtered by name or address.
+- **Decompiled C and disassembly side by side** (`decomp --addr`, `disasm`).
+  Clicking a line of C marks its instructions (the decomp payload's
+  `line_mappings`); clicking an instruction picks its address for a patch or
+  a breakpoint.
+- **Verify**: `fission_cli verify`'s verdict on that function (`verify --addr`),
+  with the runs checked out of the runs planned, the evidence of any
+  disagreement, and the command that reproduces it.
+- **Emulator**: Fission's p-code emulator started at the function (`emu.*`):
+  step, step back, step over, run to return, continue, breakpoints, registers
+  (editable) and memory. Keys: F11, Shift+F11, F10, F5.
+- **Project**: names, signatures, notes and breakpoints (`db.*`), with undo and
+  redo. Decisions reach `list` and `decomp` the way `fission_cli` applies a
+  `.fission.json` sidecar.
+- **Patches**: bytes or NOPs at an address (`patch`), with `fission_cli patch`'s
+  checks; revert one or all, download the patched file, and copy the
+  equivalent `fission_cli patch` commands. After every patch the page
+  decompiles, disassembles and verifies the function again.
 
 Every answer is the JSON payload that `fission_cli … --json` prints for the
-same request. The file stays in the tab, and only Fission's own p-code
-emulator runs it, inside the module. The page's Content-Security-Policy
-(`default-src 'self'`, `connect-src 'self'`) stops it from sending anything
-to another origin. A meta tag cannot cover the worker (GitHub Pages sets no
-headers); the worker fetches only the module, from the same origin. The page
-is a demo of the library. It is not a product GUI: Fission is a command-line
-tool.
+same request, made by the same code. The command line and its JSON contract
+stay Fission's primary interface. Studio is a browser client of that contract,
+not a native GUI (the removed desktop app); see ADR 0024.
+
+The file stays in the tab, and only Fission's own p-code emulator runs it,
+inside the module. The page's Content-Security-Policy (`default-src 'self'`,
+`connect-src 'self'`) stops it from sending anything to another origin. A meta
+tag cannot cover the worker (GitHub Pages sets no headers); the worker fetches
+only the module, from the same origin. The patched file is downloaded through a
+`blob:` URL made in the page; nothing reads or writes a host file except the
+one the person picks and the one they download.
 
 | File | Role |
 |---|---|
-| `index.html` | The page and its styles |
-| `app.js` | Drop/pick a file, then `load`, `list`, `decomp`, `verify`, and the emulator pane (`emu.*`) |
-| `functions.js` | Which `list` entries the page offers: everything but imports, external entries, data and import stubs; most functions (all of a Go binary's) have no `kind` (`node --test web/studio/functions.test.mjs`) |
-| `verdict.js` | The headline over every verify tier: a disagreement in any tier outranks sampled agreement (`node --test web/studio/verdict.test.mjs`) |
-| `worker.js` | Owns the module, off the page's thread |
+| `index.html` | The page, its styles (light and dark) and the CSP |
+| `app.js` | The workbench: open a file, the panes, the project and patch panels, storage |
+| `worker.js` | Owns the module, off the page's thread; streams the download for the progress bar |
 | `wasi.js` | A minimal WASI preview1 host: clock, random bytes, stderr, no files |
+| `functions.js` | Which `list` entries the page offers: everything but imports, external entries, data and import stubs |
+| `verdict.js` | The headline over every verify tier, as message keys: a disagreement in any tier outranks sampled agreement |
+| `highlight.js` | C syntax colouring for the decompiled code (tokens only; no `innerHTML`) |
+| `bundle.js` | The Studio bundle (below): build, read, check; the `fission_cli patch` command lines |
+| `i18n.js` | Every interface string in English, Korean, Japanese and Simplified Chinese |
+| `*.test.mjs` | `node --test web/studio/*.test.mjs` (no packages) |
 
-There are no npm packages, no bundler and no CDN. The site is these six files
-plus `fission_wasm.wasm` and `sample.elf`, a copy of
-`crates/fission-dir/testdata/ground_truth_fixture.elf`.
+There are no npm packages, no bundler, no CDN and no web fonts: the page names
+IBM Plex Sans and Mono first and falls back to the system faces (and the
+system CJK faces). The published site is these files plus `fission_wasm.wasm`,
+`sample.elf` (`crates/fission-dir/testdata/ground_truth_fixture.elf`) and
+`sample-go.elf` (`crates/fission-loader/testdata/go_hello_linux_amd64.elf`).
+
+## Languages
+
+English, 한국어, 日本語 and 简体中文, with the terms of the README in each
+language. The page picks `?lang=` first, then the choice saved in this
+browser, then `navigator.languages`, then English (Traditional Chinese
+preferences are not given the Simplified table). The switcher in the header
+saves the choice and sets `<html lang>`.
+
+Only interface text is translated. Decompiled C, disassembly, JSON, verdict
+categories (`equivalent`, `diverged`, ...), op names and command lines appear
+as the module prints them. `i18n.test.mjs` checks that every language has
+exactly English's keys and placeholders, and that every key the page names is
+defined.
+
+## The Studio bundle
+
+The analysis project is `fission_cli db`'s `.fission.json`, unchanged. Its
+schema holds no patches, so the page saves a bundle that carries both, for one
+binary:
+
+```json
+{
+  "format": "fission-studio-project",
+  "version": 1,
+  "binary": { "name": "app.exe", "sha256": "<64 hex>", "size": 12345 },
+  "patches": [ { "address": "0x401000", "bytes": "31 c0 c3" } ],
+  "project": { "...": "the .fission.json object" }
+}
+```
+
+- `binary.sha256` is the SHA-256 of the file as opened, before any patch. A
+  bundle is restored only onto that file.
+- `patches` are in the order they were made, each the bytes it wrote (a NOP
+  patch is recorded as the NOP bytes). Restoring makes them again with the
+  `patch` op, so with `fission_cli patch`'s checks.
+- `project` is `null` when nothing is recorded. It stays bound (its
+  `binary_hash`) to the binary as loaded before any patch, as `fission_cli db`
+  would bind it next to the original file; patches never move addresses, so
+  the module applies it to the patched program as well
+  (`crates/fission-wasm/README.md`, "Analysis project ops").
+
+The project panel exports either the `.fission.json` alone (for
+`fission_cli db` next to the original binary) or the whole bundle, and imports
+either.
+
+## Storage
+
+Everything stays in this browser's `localStorage`:
+
+| Key | Holds |
+|---|---|
+| `fission-studio:bundle:<sha256>` | The bundle for the file with that SHA-256, saved after every change, with the time it was saved |
+| `fission-studio:lang` | The chosen language |
+| `fission-studio:theme` | `auto`, `light` or `dark` |
+
+Opening a file with a saved bundle offers to restore it; nothing is restored
+without that click. If storage is unavailable or full, the page keeps working
+and says the work is not saved.
 
 ## Run it locally
 
@@ -38,15 +122,21 @@ rustup target add wasm32-wasip1
 export CFLAGS_wasm32_wasip1=--sysroot=/path/to/wasi-sysroot
 cargo build --profile quick-release -p fission-wasm --target wasm32-wasip1
 mkdir -p /tmp/studio-site
-cp web/studio/*.html web/studio/*.js /tmp/studio-site/
+cp web/studio/index.html web/studio/*.js /tmp/studio-site/
 cp target/wasm32-wasip1/quick-release/fission_wasm.wasm /tmp/studio-site/
 cp crates/fission-dir/testdata/ground_truth_fixture.elf /tmp/studio-site/sample.elf
+cp crates/fission-loader/testdata/go_hello_linux_amd64.elf /tmp/studio-site/sample-go.elf
 python3 -m http.server 8765 --bind 127.0.0.1 --directory /tmp/studio-site
+node --test web/studio/*.test.mjs
 ```
 
-Then open <http://127.0.0.1:8765/>. On macOS, Homebrew's clang has the wasm
-backend; set `CC_wasm32_wasip1` and `AR_wasm32_wasip1` to its `clang` and
-`llvm-ar` if Apple's clang is first on the path.
+Then open <http://127.0.0.1:8765/> (add `?lang=ko`, `ja` or `zh-CN` to pick a
+language). On macOS, Homebrew's clang has the wasm backend; set
+`CC_wasm32_wasip1` and `AR_wasm32_wasip1` to its `clang` and `llvm-ar` if
+Apple's clang is first on the path. Without a WASI sysroot, `zig cc` also
+works: a two-line wrapper that runs `zig cc -target wasm32-wasi "$@"` (dropping
+cargo's `--target=` flag) as `CC_wasm32_wasip1`, and `zig ar` as
+`AR_wasm32_wasip1`.
 
 ## Deploying studio.fission-systems.dev
 
