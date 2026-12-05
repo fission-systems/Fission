@@ -3952,7 +3952,7 @@ CopReg: sp_el0 is Op0=3 & Op1_uimm3=0 & CRn=4 & CRm=1 & Op2_uimm3=0 & sp_el0 { e
 CopReg: spsel is Op0=3 & Op1_uimm3=0 & CRn=4 & CRm=2 & Op2_uimm3=0 & spsel { export spsel; }
 CopReg: daif is Op0=3 & Op1_uimm3=3 & CRn=4 & CRm=2 & Op2_uimm3=1 & daif { export daif; }
 CopReg: currentel is Op0=3 & Op1_uimm3=0 & CRn=4 & CRm=2 & Op2_uimm3=2 & currentel { export currentel; }
-CopReg: nzcv is Op0=3 & Op1_uimm3=3 & CRn=4 & CRm=2 & Op2_uimm3=0 & nzcv { export nzcv; }
+# nzcv uses dedicated :mrs/:msr constructors at the end of this file (Arm ARM C5.2 NZCV, #1794)
 CopReg: fpcr is Op0=3 & Op1_uimm3=3 & CRn=4 & CRm=4 & Op2_uimm3=0 & fpcr { export fpcr; }
 CopReg: fpsr is Op0=3 & Op1_uimm3=3 & CRn=4 & CRm=4 & Op2_uimm3=1 & fpsr { export fpsr; }
 CopReg: dspsr_el0 is Op0=3 & Op1_uimm3=3 & CRn=4 & CRm=5 & Op2_uimm3=0 & dspsr_el0 { export dspsr_el0; }
@@ -8578,4 +8578,25 @@ is sf=1 & b_30=0 & S=0 & b_2428=0x1a & b_2123=0x6 & b_1015=0x1b & Rd_GPR64 & Rn_
 	local tmp2 = Rm_GPR64;
 	local test = tmp <= tmp2;
 	Rd_GPR64 = (zext(test)*tmp) + (zext(!test)*(tmp2));
+}
+
+# Arm ARM C5.2 NZCV: MRS Xt, NZCV reads PSTATE.{N,Z,C,V} into bits 31:28, rest zero.
+:mrs Rt_GPR64, nzcv
+is b_2431=0xd5 & b_2223=0 & l=1 & Op0=3 & Op1_uimm3=3 & CRn=4 & CRm=2 & Op2_uimm3=0 & nzcv & Rt_GPR64
+{
+	local flags:1 = (NG << 3) | (ZR << 2) | (CY << 1) | OV;
+	local wide:8 = zext(flags);
+	Rt_GPR64 = wide << 28;
+}
+
+# Arm ARM C5.2 NZCV: MSR NZCV, Xt sets PSTATE.{N,Z,C,V} from bits 31:28.
+:msr nzcv, Rt_GPR64
+is b_2431=0xd5 & b_2223=0 & l=0 & Op0=3 & Op1_uimm3=3 & CRn=4 & CRm=2 & Op2_uimm3=0 & nzcv & Rt_GPR64
+{
+	local shifted:8 = Rt_GPR64 >> 28;
+	local flags:1 = shifted:1;
+	NG = (flags >> 3) & 1;
+	ZR = (flags >> 2) & 1;
+	CY = (flags >> 1) & 1;
+	OV = flags & 1;
 }

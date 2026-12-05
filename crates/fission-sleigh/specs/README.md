@@ -67,6 +67,7 @@ and logged here.
 |---|---|---|---|
 | 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
+| 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | TBD |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -222,6 +223,15 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   for little-endian, so a matching compare failed and no store happened (found by an Apple
   M4 run once Fission's attach-table holes were fixed, fission-systems/Fission#1391).
   Re-apply with `scripts/sleigh/apply_aarch64_casp_pair_order.py`.
+- `AARCH64/AARCH64base.sinc` (and the three `AARCH64*` digests in `compiled.sha256`):
+  `MSR NZCV, Xt` and `MRS Xt, NZCV` have dedicated constructors backed by the condition-flag
+  varnodes `NG`/`ZR`/`CY`/`OV` (Arm ARM C5.2 NZCV: `MSR NZCV, Xt` sets `PSTATE.{N,Z,C,V}`
+  from `Xt<31:28>` with `N=31, Z=30, C=29, V=28`; `MRS Xt, NZCV` returns them in bits `31:28`
+  with all other bits zero). Upstream routed `nzcv` through the generic `CopReg` MSR/MRS
+  constructors, which copied to/from an isolated `nzcv` pseudo-register that no flag reader
+  or writer touches (#1794; evidence: Arm ARM C5.2 NZCV and native differential on an Apple
+  M4 Pro). Other `CopReg` system-register accesses are unchanged. Re-apply with
+  `scripts/sleigh/apply_aarch64_msr_mrs_nzcv.py`.
 - `AARCH64/AARCH64ldst.sinc` (and the three compiled `AARCH64*.sla`): `LD1`..`LD4` and
   `LD1R`..`LD4R` with a 64-bit arrangement (`.8B/.4H/.2S/.1D`) zero bits 127:64 (and the SVE
   upper bits) of every destination, as `V[t, 64] = rval` does; upstream left them, marked
