@@ -51,6 +51,7 @@ change, and only `release-tag.yml` attaches the results to a release.
 | Scoop (Windows) | `fission-cli.scoop.json` | `cd.yml` windows-manifests: `scoop install` from a local server | `fission-systems/scoop-bucket` (not created yet) | bucket pulls from the latest release |
 | winget (Windows) | `FissionSystems.FissionCli*.yaml` | `cd.yml` windows-manifests: `winget validate` + portable layout | `microsoft/winget-pkgs` (not submitted yet) | maintainer opens a PR |
 | Container | none (image) | `cd.yml` container: built and run per architecture | `ghcr.io/fission-systems/fission` | `release-tag.yml` container-image, when `FISSION_PUBLISH_GHCR` is `true` |
+| MCP bundle | `fission-mcp.mcpb` | `cd.yml` mcp-bundle: `mcpb validate`, then the bundled server lists its tools | Releases page (Claude Desktop and other MCPB clients); the official MCP Registry | `release-tag.yml`; mcp-registry, when `FISSION_PUBLISH_MCP_REGISTRY` is `true` |
 
 ### cargo binstall
 
@@ -148,12 +149,31 @@ own token (`packages: write`). It does nothing until the repository variable
 published and never gates it. The rehearsal builds and runs the image on each
 architecture's own runner.
 
+### MCP bundle and the MCP Registry
+
+`fission-mcp.mcpb` packages `fission_cli mcp` as an
+[MCP bundle](https://github.com/modelcontextprotocol/mcpb): a zip with a
+`manifest.json` that Claude Desktop and other MCPB clients install in one
+step. It holds one binary per OS key MCPB selects on: a universal macOS
+binary (arm64 and x86_64, joined with `lipo`), Linux x86_64 and Windows
+x86_64. MCPB picks by OS, not by CPU, so Linux arm64 users install
+`fission_cli` another way and add `fission_cli mcp` to their client by hand.
+`scripts/release/build_mcpb.py` declares in the manifest exactly the tools the
+bundled server returns from `tools/list`, so the two cannot drift.
+
+The [official MCP Registry](https://registry.modelcontextprotocol.io) lists
+the server as `io.github.fission-systems/fission`, pointing at that release
+asset with its SHA-256. `release-tag.yml` mcp-registry publishes the entry
+with `mcp-publisher` (pinned, its Sigstore bundle verified) and the
+workflow's own OIDC token, which proves the `io.github.fission-systems`
+namespace; no credential is stored. It runs for final releases only, does
+nothing until the repository variable `FISSION_PUBLISH_MCP_REGISTRY` is
+`true`, and never gates the release.
+
 ## Not built
 
-**PyPI and npm wrappers.** `fission_cli` is a CLI that agents run through a
-shell; it has no MCP server or library API that a `uvx`/`npx` launcher would
-make easier to reach, and every agent environment that can run `pip` can run
-`install.sh` or a package manager above. Each archive is about 106 MB, past
-PyPI's default 100 MB file limit, and an npm wrapper would download the same
-archive in a postinstall script. Revisit if Fission gains an MCP server,
-where `uvx`/`npx` is how clients launch one.
+**PyPI and npm wrappers.** Each archive is about 106 MB, past PyPI's default
+100 MB file limit, and an npm wrapper would download the same archive in a
+postinstall script. MCP clients that would launch Fission through `uvx` or
+`npx` install the MCP bundle above instead, or run `fission_cli mcp` from
+any channel in this table.

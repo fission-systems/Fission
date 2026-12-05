@@ -547,9 +547,86 @@ jobs:
             /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
             /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
 
+  # fission-mcp.mcpb: `fission_cli mcp` as an MCP bundle, which Claude Desktop
+  # and other MCPB clients install in one step and through which the official
+  # MCP Registry lists the server (release-tag.yml publishes the entry). One
+  # binary per OS key MCPB knows: a universal darwin binary joined here with
+  # lipo, linux x86_64, windows x86_64. build_mcpb.py lists the tools by
+  # running the universal binary's MCP server, which is also the smoke.
+  mcp-bundle:
+    name: MCP bundle (.mcpb)
+    needs: [build-packages]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      MCPB_CLI: "@anthropic-ai/mcpb@2.1.2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            image/icon.png
+            LICENSE
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: dist-*-{apple-darwin,unknown-linux-gnu,pc-windows-msvc}
+          path: archive
+          merge-multiple: true
+
+      - name: Build the bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-v0.0.0-dryrun}"
+          bins="$(mktemp -d)"
+          for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu; do
+            tar -C "$bins" -xzf "archive/fission-$t.tar.gz"
+          done
+          unzip -q archive/fission-x86_64-pc-windows-msvc.zip -d "$bins"
+          lipo -create -output "$bins/fission_cli-universal" \
+            "$bins/fission-aarch64-apple-darwin/bin/fission_cli" \
+            "$bins/fission-x86_64-apple-darwin/bin/fission_cli"
+          lipo "$bins/fission_cli-universal" -verify_arch arm64 x86_64
+          sips -Z 512 image/icon.png --out "$bins/icon.png" >/dev/null
+          mkdir -p dist
+          python3 scripts/release/build_mcpb.py bundle "$tag" \
+            --darwin "$bins/fission_cli-universal" \
+            --linux "$bins/fission-x86_64-unknown-linux-gnu/bin/fission_cli" \
+            --win32 "$bins/fission-x86_64-pc-windows-msvc/bin/fission_cli.exe" \
+            --icon "$bins/icon.png" --license LICENSE --out dist/fission-mcp.mcpb
+          (cd dist && shasum -a 256 fission-mcp.mcpb > fission-mcp.mcpb.sha256)
+          ls -l dist
+
+      # The MCPB project's own validator, pinned, against the manifest as
+      # shipped; then the bundled darwin binary runs from the unpacked bundle.
+      - name: Validate and smoke the unpacked bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          check="$(mktemp -d)"
+          unzip -q dist/fission-mcp.mcpb -d "$check"
+          npx --yes "$MCPB_CLI" validate "$check/manifest.json"
+          test -x "$check/server/darwin/fission_cli"
+          test -x "$check/server/linux/fission_cli"
+          test -s "$check/server/win32/fission_cli.exe"
+          python3 -c 'import sys; sys.path.insert(0, "scripts/release"); import build_mcpb; \
+            print([t["name"] for t in build_mcpb.list_tools(sys.argv[1])])' \
+            "$check/server/darwin/fission_cli"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-mcp-bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   formula-and-digests:
     name: Homebrew formula & candidate digests
-    needs: [build-packages, linux-packages, aur, windows-manifests, container]
+    needs: [build-packages, linux-packages, aur, windows-manifests, container, mcp-bundle]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -613,6 +690,7 @@ jobs:
             FissionSystems.FissionCli.yaml
             FissionSystems.FissionCli.installer.yaml
             FissionSystems.FissionCli.locale.en-US.yaml
+            fission-mcp.mcpb
           )
           cd dist
           for asset in "${targets[@]}"; do
