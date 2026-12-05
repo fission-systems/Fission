@@ -167,15 +167,22 @@ Comparable coverage:
 
 ## 8. Results
 
-Remeasured at `ac3e662c2`, on the same 348 binaries:
+Remeasured on the same 348 binaries, at `ac3e662c2` and again after review at
+`9beeb84ec`:
 
-| Corpus | Shape | Before | After |
-|---|---|---|---|
-| M1 `aarch64-gcc-O2`: unresolved narrow table, any rendering | B | 1,519 functions / 145 programs | 124 / 114 |
-| M1 `aarch64-gcc-O2`: as `__fission_branchind` | B | 1,046 / 133 | 9 / 7 |
-| M1 `gcc-O2`: hoisted relative cast-call | A | 7 / 3 | 4 / 2 |
-| M1 `gcc-O2`: any `__fission_branchind` function | — | 10,792 | 10,792 (0 new, 0 gone) |
-| RE-loop round 3 | A+B | 6 lost | 0 lost |
+| Corpus | Shape | Before | `ac3e662c2` | `9beeb84ec` |
+|---|---|---|---|---|
+| M1 `aarch64-gcc-O2`: unresolved narrow table, any rendering | B | 1,519 functions / 145 programs | 124 / 114 | 131 / 117 |
+| ...of those, gained a `switch` | B | — | 1,388 | 1,387 |
+| M1 `gcc-O2`: hoisted relative cast-call | A | 7 / 3 | 4 / 2 | 7 / 3 |
+| Functions with fewer `switch`es than base | — | — | 0 | 0 |
+| RE-loop round 3 | A+B | 6 lost | 0 lost | 0 lost |
+
+The `ac3e662c2` shape-A gains were not real. Their dispatches were already
+dropped at the final re-check, but the dropped dispatch kept the CFG builder's
+union wiring. Once the drop removed the edges, all 7 M1 rows stay unresolved:
+each has a callee-saved base across a call. On M1, shape A is recovered only
+for bases that no call crosses: the fixtures and the round-3 rows.
 
 `verify --tier ground-truth` (256 planned runs):
 - `switch_router` O2 goes from Diverged on 3 checked runs to Equivalent 256/256, on both x86-64 and AArch64.
