@@ -2177,7 +2177,11 @@ fn x86_32_import_call_does_not_read_arguments_pushed_before_an_earlier_call() {
         .lines()
         .find(|line| line.contains("three_params(") && !line.contains("extern"))
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
-    assert!(call.contains("three_params(0, eax)"), "{rendered}");
+    let f = call_result(&rendered, "sub_401100");
+    assert!(
+        call.contains(&format!("three_params(0, {f})")),
+        "{rendered}"
+    );
 }
 
 /// `push 5; push 4; push 3; push 2; push 1; call f; add esp, 0xc; push 0;
@@ -2313,7 +2317,11 @@ fn x86_32_import_call_does_not_read_past_a_callee_cleaned_call() {
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
     // Read through, `f`'s argument became the third: `three_params(0, eax,
     // param_8_0)`.
-    assert!(call.contains("three_params(0, eax)"), "{rendered}");
+    let f = call_result(&rendered, "sub_401100");
+    assert!(
+        call.contains(&format!("three_params(0, {f})")),
+        "{rendered}"
+    );
 }
 
 /// `push 2; push 1; call f` with no declaration for `f`: the staged-store
@@ -2771,7 +2779,13 @@ fn x86_32_push_of_a_loop_carried_register_is_an_argument() {
         .lines()
         .find(|line| line.contains("sub_401200(") && !line.contains("extern"))
         .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
-    assert!(call.contains("sub_401200(local_4, esi);"), "{rendered}");
+    // The pushed register is the loop's counter.
+    let header = &rendered[rendered.find("for (").expect("for loop") + "for (".len()..];
+    let counter = header.split_once(" = ").expect("for-loop initialiser").0;
+    assert!(
+        call.contains(&format!("sub_401200(local_4, {counter});")),
+        "{rendered}"
+    );
 }
 
 /// What the body of the direct callee at `target` proves: it returns with the
@@ -2792,6 +2806,17 @@ fn with_callee_stack_frame(
         },
     );
     context
+}
+
+/// The variable a printed `name = callee(...);` assigns the call's result to.
+fn call_result<'a>(rendered: &'a str, callee: &str) -> &'a str {
+    rendered
+        .lines()
+        .find_map(|line| {
+            let (name, rhs) = line.trim().split_once(" = ")?;
+            rhs.starts_with(&format!("{callee}(")).then_some(name)
+        })
+        .unwrap_or_else(|| panic!("no result of {callee} in:\n{rendered}"))
 }
 
 fn printed_call<'a>(rendered: &'a str, callee: &str) -> &'a str {
@@ -2830,8 +2855,9 @@ fn x86_32_call_reads_arguments_pushed_before_a_call_its_callee_proves_caller_cle
     );
 
     let rendered = render_x86_32_import_caller(&func, &context);
+    let f = call_result(&rendered, "sub_401100");
     assert!(
-        printed_call(&rendered, "three_params").contains("three_params(0, eax, 7)"),
+        printed_call(&rendered, "three_params").contains(&format!("three_params(0, {f}, 7)")),
         "{rendered}"
     );
 }
