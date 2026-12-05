@@ -43,7 +43,7 @@ pub struct Program {
     verify_cache: RefCell<Option<VerifyCache>>,
 }
 
-/// The parts of a `verify` call that depend on the bytes, not the function.
+/// The parts of a `verify` call shared by all functions of the current program.
 ///
 /// The command builds them once per binary and checks every function of a
 /// batch against them (`run_verify`); a page that checks one function at a
@@ -784,6 +784,39 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn a_project_edit_rebuilds_the_verification_inputs() {
+        let Some(bytes) = fixture() else {
+            return;
+        };
+        let mut workspace = Workspace::load(bytes, "fixture.elf").expect("load");
+        let flags = ["--tier".to_string(), "concrete".to_string()];
+        workspace
+            .program()
+            .verify(SUM_BYTES, &flags)
+            .expect("verify");
+        workspace
+            .db_edit(DbCommand::Name {
+                addr: SUM_BYTES,
+                name: "changed_sum".into(),
+            })
+            .expect("rename");
+        assert!(decomp_code(&workspace, SUM_BYTES).contains("changed_sum"));
+
+        let program = workspace.program();
+        program
+            .verify(SUM_BYTES, &flags)
+            .expect("verify after rename");
+        let cache = program.verify_cache.borrow();
+        let verified = cache
+            .as_ref()
+            .expect("verify cache")
+            .binary
+            .function_at_exact(SUM_BYTES)
+            .expect("verification entry");
+        assert_eq!(verified.name, "changed_sum");
     }
 
     /// A refused edit is the command's refusal and leaves the project alone.
