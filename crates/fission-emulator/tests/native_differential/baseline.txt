@@ -68,20 +68,19 @@ aarch64 GMI x8 #1817 address-tag bit dropped @host @directed
 # Found by the constructor-directed cases (directed.rs); every run has them.
 # 64-bit (8B) vector forms: MOVI writes one byte instead of the replicated
 # immediate; BIF/BIT/BSL leave bits 127:64 instead of clearing them.
-aarch64 MOVI q16,q23 #1793 8B immediate not replicated @directed
-aarch64 BIF q24 #1793 8B form keeps bits 127:64 @directed
-aarch64 BIT q4 #1793 8B form keeps bits 127:64 @directed
-aarch64 BSL q8 #1793 8B form keeps bits 127:64 @directed
+aarch64 MOVI q13,q27 #1793 8B immediate not replicated @directed
+aarch64 BIF q12 #1793 8B form keeps bits 127:64 @directed
+aarch64 BIT q7 #1793 8B form keeps bits 127:64 @directed
+aarch64 BSL q17 #1793 8B form keeps bits 127:64 @directed
 aarch64 XPACI x23 #1795 PAC field not stripped @directed
-aarch64 XPACD x15 #1795 PAC field not stripped @directed
 aarch64 XPACLRI x30 #1795 PAC field not stripped @directed
-aarch64 BFCVT q13~fp16 #1796 IEEE half instead of BFloat16 @directed
-aarch64 BFCVTN q29 #1796 IEEE half instead of BFloat16 @directed
-aarch64 BFCVTN2 q1 #1796 IEEE half instead of BFloat16 @directed
-aarch64 FCVTXN q2,q24 #1797 round to nearest instead of to odd @directed
-aarch64 FCVTXN2 q24 #1797 round to nearest instead of to odd @directed
+aarch64 BFCVT q23~fp16,q23~nan~fp16 #1796 IEEE half instead of BFloat16 @directed
+aarch64 BFCVTN q26 #1796 IEEE half instead of BFloat16 @directed
+aarch64 BFCVTN2 q25 #1796 IEEE half instead of BFloat16 @directed
+aarch64 FCVTXN q7,q9 #1797 round to nearest instead of to odd @directed
+aarch64 FCVTXN2 q9 #1797 round to nearest instead of to odd @directed
 aarch64 FJCVTZS CY,NG,OV,ZR #1798 NZCV not written, no modulo/NaN handling @directed
-aarch64 FMOV q12~fp16,q29~fp16,q30~fp16,x26~fp16,x7~fp16 #1799 half-precision immediate and GPR<->Hn moves convert @directed
-aarch64 SABD q26 #1800 .4S lane 2 computed from the wrong bits @directed
-aarch64 UCVTF q0,q14,q20,q25~fp16 #1800 64-bit unsigned source converted as signed @directed
-aarch64 RMIF CY,OV #1871 set_NZCV writes NG into flags the mask leaves alone @directed
+aarch64 FMOV q12~fp16,q16~fp16,q27~fp16,q4~fp16,x22~fp16,x23~fp16 #1799 half-precision immediate and GPR<->Hn moves convert @directed
+aarch64 SABD q28 #1800 .4S lane 2 computed from the wrong bits @directed
+aarch64 UCVTF q0,q10,q24~fp16,q30~fp16,q4 #1800 64-bit unsigned source converted as signed @directed
+aarch64 RMIF CY,ZR #1871 set_NZCV writes NG into flags the mask leaves alone @directed

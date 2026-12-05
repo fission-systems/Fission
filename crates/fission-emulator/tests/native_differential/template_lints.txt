@@ -98,6 +98,7 @@ aarch64 zero-extend SMAX AARCH64base.sinc:8457 #1801 CSSC W form keeps X[d]<63:3
 aarch64 zero-extend SMIN AARCH64base.sinc:8475 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend SMIN AARCH64base.sinc:8493 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend UMAX AARCH64base.sinc:8511 #1801 CSSC W form keeps X[d]<63:32>
+aarch64 zero-extend UMAX AARCH64base.sinc:8529 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend UMIN AARCH64base.sinc:8547 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend UMIN AARCH64base.sinc:8565 #1801 CSSC W form keeps X[d]<63:32>
 aarch64 zero-extend UQDECB AARCH64sve.sinc:6954 #1801 SVE scalar W form keeps X[d]<63:32>
