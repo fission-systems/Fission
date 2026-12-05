@@ -23,7 +23,7 @@
     
     
       
-        <title>1.0.0 criteria (draft, 2026-10-31) - Fission</title>
+        <title>1.0.0 criteria (draft, 2026-10-31; RC checklist 2026-12-05) - Fission</title>
       
     
     
@@ -74,7 +74,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#100-criteria-draft-2026-10-31" class="md-skip">
+        <a href="#100-criteria-draft-2026-10-31-rc-checklist-2026-12-05" class="md-skip">
           Skip to content
         </a>
       
@@ -108,7 +108,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              1.0.0 criteria (draft, 2026-10-31)
+              1.0.0 criteria (draft, 2026-10-31; RC checklist 2026-12-05)
             
           </span>
         </div>
@@ -1488,6 +1488,78 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#release-candidate-checklist-2026-12-05" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Release-candidate checklist (2026-12-05)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Release-candidate checklist (2026-12-05)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#a-maintainer-decisions-decided-2026-12-05" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        A. Maintainer decisions (decided 2026-12-05)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#b-contract-work-must-land-before-the-rc" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        B. Contract work (must land before the RC)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#c-correctness-adr-0018-adr-0021" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        C. Correctness (ADR 0018 / ADR 0021)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d-release-engineering-and-security-p0-issues" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D. Release engineering and security (P0 issues)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#e-the-rc-itself" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        E. The RC itself
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-100-would-promise" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1601,10 +1673,118 @@
   
 
 
-<h1 id="100-criteria-draft-2026-10-31">1.0.0 criteria (draft, 2026-10-31)<a class="headerlink" href="#100-criteria-draft-2026-10-31" title="Permanent link">&para;</a></h1>
+<h1 id="100-criteria-draft-2026-10-31-rc-checklist-2026-12-05">1.0.0 criteria (draft, 2026-10-31; RC checklist 2026-12-05)<a class="headerlink" href="#100-criteria-draft-2026-10-31-rc-checklist-2026-12-05" title="Permanent link">&para;</a></h1>
 <p>Status: draft for the maintainer to accept, change or reject. Every claim is
 tagged <strong>verified</strong> (checked in the tree or by running it on 2026-10-31) or
 <strong>unverified</strong>. Nothing here is a release decision.</p>
+<h2 id="release-candidate-checklist-2026-12-05">Release-candidate checklist (2026-12-05)<a class="headerlink" href="#release-candidate-checklist-2026-12-05" title="Permanent link">&para;</a></h2>
+<p>The order to 1.0: work through this list, tag <code>v1.0.0-rc.1</code> through
+<code>release-tag.yml</code>, then tag <code>v1.0.0</code> once the RC has no new blocker. Every fact
+below was read from <code>main</code> at <code>6ff9097ab</code> on 2026-12-05. The sections after this
+one are the October analysis that the list is built on.</p>
+<p>Everything a 1.0 promises is hard to change afterwards: under
+<code>docs/VERSIONING.md</code>, breaking the CLI contract, a stable schema or the install
+layout after 1.0 means 2.0. So the <em>contract</em> items come first. Pseudocode
+quality is not part of the promise (see "What 1.0.0 would promise" below).</p>
+<h3 id="a-maintainer-decisions-decided-2026-12-05">A. Maintainer decisions (decided 2026-12-05)<a class="headerlink" href="#a-maintainer-decisions-decided-2026-12-05" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[x] <strong>A1. Contract default: stays opt-in.</strong> Without <code>--contract v1</code> or
+  <code>FISSION_CONTRACT=v1</code> every command prints the human form (verified,
+  <code>crates/fission-cli/src/cli/contract/mod.rs</code>). The 1.0 promise covers
+  <code>--contract v1 --json</code> output, its envelope, exit codes and error codes; the
+  human-readable form is not covered.</li>
+<li>[x] <strong>A2. Promised commands: all 27.</strong> The contract covers 27 commands
+  (<code>contract_commands()</code>: every canonical subcommand except <code>schema</code>, <code>skill</code>
+  and <code>mcp</code>). 12 have a typed <code>data</code> schema today: <code>callgraph</code>, <code>db</code>, <code>debug</code>,
+  <code>decomp</code>, <code>disasm</code>, <code>hex</code>, <code>info</code>, <code>list</code>, <code>quotient</code>, <code>strings</code>, <code>verify</code>,
+  <code>xrefs</code>. The other 15 are promised too and need a schema (B1): <code>call</code>,
+  <code>identify</code>, <code>inventory</code>, <code>languages</code>, <code>leads</code>, <code>nir-stats</code>, <code>patch</code>,
+  <code>pcode-stages</code>, <code>pcode-topology</code>, <code>raw-pcode</code>, <code>resources</code>, <code>sandbox</code>,
+  <code>script</code>, <code>search</code>, <code>similar</code> (verified,
+  <code>crates/fission-cli/src/cli/contract/schema.rs</code>).</li>
+<li>[x] <strong>A3. Support matrix: accepted as recommended</strong> (see "Recommended matrix
+  for 1.0" below). Promised: ELF x86-64, x86-32, ARM32/Thumb; PE x64, x86. The
+  rest is best effort.</li>
+<li>[x] <strong>A4. Windows live debugging: in the promise.</strong> It still builds only
+  behind <code>--features windows_native_debugger</code> (verified,
+  <code>crates/fission-cli/Cargo.toml</code>), so B5 has to land first.</li>
+<li>[x] <strong>A5. Plugin API: kept.</strong> The plugin system is needed. Its design lives
+  in <a href="https://github.com/fission-systems/fission-plugin-api">fission-systems/fission-plugin-api</a>.
+  Open item B6.</li>
+<li>[x] <strong>A6. Correctness bar: a published known-limitations list</strong>, not zero
+  <code>Diverged</code> lines (C1).</li>
+</ul>
+<h3 id="b-contract-work-must-land-before-the-rc">B. Contract work (must land before the RC)<a class="headerlink" href="#b-contract-work-must-land-before-the-rc" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[ ] <strong>B1.</strong> A typed schema with a drift test for each of the 15 untyped
+  commands in A2, so <code>untyped_data_commands</code> is empty.</li>
+<li>[ ] <strong>B2. Legacy flat syntax.</strong> <code>info</code>, <code>list</code>, <code>disasm</code> and <code>decomp</code> are still
+  accepted in the flat form with a deprecation warning
+  (<code>crates/fission-cli/src/cli/args/legacy.rs</code>; <code>docs/CLI.md</code> says "one
+  transition period"; verified). Recommendation: remove it in the last 0.x
+  release, since after 1.0 removal is a breaking change.</li>
+<li>[ ] <strong>B3. Dead aliases and flags.</strong> <code>mlil-preview</code> is still a deprecated alias
+  (<code>docs/CLI.md</code>, verified). Re-check <code>--layer</code>, <code>--compiler-id</code>, <code>--format</code> and
+  <code>--engine</code> (October list, unverified today), then remove each or date it.</li>
+<li>[ ] <strong>B4. Deprecation policy</strong> written into <code>docs/VERSIONING.md</code>: how long a
+  deprecated flag or field lives after 1.0, and how it is announced.</li>
+<li>[ ] <strong>B5. Windows live debugging ready to promise (A4).</strong> Ship it in the
+  release build rather than behind a feature, run its live tests on a Windows CI
+  runner, and re-check the open <code>area:dynamic</code> issues inside the promised
+  matrix (PE x64, x86).</li>
+<li>[ ] <strong>B6. Plugin API (A5).</strong>
+  <a href="https://github.com/fission-systems/fission-plugin-api">fission-plugin-api</a>
+  is a separate SDK and compatibility runtime for IDA, Ghidra, Binary Ninja,
+  angr and r2 scripts. It talks to Fission only through this CLI contract:
+  <code>fission_cli --contract v1 list|hex|info|strings|disasm|decomp|xrefs ... --json</code>.
+  All seven of those commands already have typed schemas. Its
+  <code>fission.pin.json</code> pins release <code>v0.6.0</code>, contract <code>fission-cli/1</code> (verified
+  2026-12-05). For 1.0:</li>
+<li>bump that pin to <code>v1.0.0-rc.1</code>;</li>
+<li>run its test suite against the RC binary as a release check (E2).</li>
+</ul>
+<p>The in-tree <code>crates/fission-plugin</code> is a separate subsystem: dylib plugins
+  and runtime events behind <code>interactive_runtime</code>, re-exported by
+  <code>fission-dynamic</code>. Its October reports #557 and #451 are closed. Decided
+  2026-12-05: it stays, outside the 1.0 promise. Say so in <code>docs/CLI.md</code> and
+  the release notes.</p>
+<h3 id="c-correctness-adr-0018-adr-0021">C. Correctness (ADR 0018 / ADR 0021)<a class="headerlink" href="#c-correctness-adr-0018-adr-0021" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[ ] <strong>C1. Verify gate.</strong> <code>.github/verify-gate/baseline.txt</code> holds 28
+  <code>Diverged</code> lines, all tagged #1549: family A 7, B 15, D 4, E 2 (verified).
+  Work on it is open. Per A6, 1.0 does not need zero lines: publish a
+  known-limitations list (one entry per remaining family, with its issue, the
+  affected shape and the verify evidence) and attach it to the release (E2).</li>
+<li>[ ] <strong>C2. Confirmed semantic defects.</strong> 17 open issues carry both
+  <code>status:confirmed</code> and <code>risk:semantic</code>: #1509 #1508 #1502 #1500 #1396 #1072
+  #1068 #1061 #1060 #1059 #1056 #1053 #1052 #1051 #1050 #1049 #1048 (verified,
+  GitHub label query). Apply the backlog rule below: each one blocks only if it
+  reproduces inside the A3 matrix. Write the decision on the issue.</li>
+<li>[ ] <strong>C3. Solver P0 #1274</strong> (<code>status:needs-repro</code>): reproduce it or close it
+  as not reproduced. A solver that answers wrongly undermines <code>verify</code>.</li>
+</ul>
+<h3 id="d-release-engineering-and-security-p0-issues">D. Release engineering and security (P0 issues)<a class="headerlink" href="#d-release-engineering-and-security-p0-issues" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[ ] <strong>D1. #1208, release identity.</strong> PR #1310 landed the tag-to-version check
+  (<code>scripts/release/check_identity.py</code>) and the binary's build identity.
+  <code>release-tag.yml</code> accepts <code>-rc.N</code> tags and publishes them as prereleases
+  (verified). The issue is still open with its four boxes unchecked: audit each
+  box against the tree, then close it or list what is left.</li>
+<li>[ ] <strong>D2. #1170, hostile-input threat model.</strong> Document what the emulator
+  sandbox does and does not isolate before 1.0 invites untrusted binaries.</li>
+<li>[ ] <strong>D3. #1121 and #1119</strong>: tick their checklists against this document, or
+  move unticked boxes out of 1.0 explicitly.</li>
+</ul>
+<h3 id="e-the-rc-itself">E. The RC itself<a class="headerlink" href="#e-the-rc-itself" title="Permanent link">&para;</a></h3>
+<ul>
+<li>[ ] <strong>E1.</strong> Version <code>1.0.0-rc.1</code> in <code>crates/fission-cli/Cargo.toml</code> (lockstep
+  rule in <code>docs/VERSIONING.md</code>), cut through "Prepare Release PR" and "Release
+  Tag (CI green)" exactly as <code>docs/CI_RELEASE_GATES.md</code> says.</li>
+<li>[ ] <strong>E2.</strong> Install smoke on every channel the release publishes; the
+  conformance artifacts (schemas, error codes, verify gate result, support
+  matrix) are attached to the release.</li>
+<li>[ ] <strong>E3.</strong> <code>v1.0.0</code> from the same flow once the RC shows no new blocker.</li>
+</ul>
 <h2 id="what-100-would-promise">What 1.0.0 would promise<a class="headerlink" href="#what-100-would-promise" title="Permanent link">&para;</a></h2>
 <p>Fission is <strong>agent-first</strong>: there is deliberately no GUI or TUI (both were built
 once and removed on purpose), and the product is the headless CLI plus its JSON
@@ -1896,6 +2076,8 @@ areas with the most open defect reports are loader (30), emulator JIT (21), pcod
 <p>Suggested rule for 1.0: an open defect blocks the release only if it is in the
 support matrix above and has a reproduction.</p>
 <h2 id="decisions-needed-from-the-maintainer">Decisions needed from the maintainer<a class="headerlink" href="#decisions-needed-from-the-maintainer" title="Permanent link">&para;</a></h2>
+<p>Decided on 2026-12-05; the answers are in section A of the RC checklist at
+the top. The October text is kept as the reasoning.</p>
 <ol>
 <li><strong>Is <code>--contract v1</code> the default in 1.0?</strong> Recommended: <strong>no, keep it
    opt-in, and say so in the promise.</strong> Facts: contract mode requires the
