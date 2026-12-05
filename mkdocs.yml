@@ -68,6 +68,7 @@ nav:
     - FreshBench: BENCHMARK_FRESHBENCH.md
     - Quality metrics: QUALITY_METRICS.md
   - Evaluation: EVALUATION.md
+  - Break Fission: BREAK_FISSION.md
   - Contributing: contributing.md
   - Developer Policies:
     - Malware Sample Policy: MALWARE_SAMPLE_POLICY.md
