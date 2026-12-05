@@ -152,11 +152,14 @@ pub(crate) fn unsymbolized_global_name(address: u64) -> String {
 ///   belongs to the named object (or not to a single one), which says more
 ///   than an address;
 /// - the name is not a parameter's, and a local of that name (the builder's
-///   rescue binding for the same RAM) has the same type.
+///   rescue binding for the same RAM) has the same type;
+/// - the function spells the address nowhere else. An address that is also
+///   added to, passed or stored is the base of more than the one object the
+///   declaration would claim (`*(uchar *)a` next to `a + i`), so it stays a
+///   number there and here, printed in hex ([`address_constants`]).
 ///
-/// An address used any other way -- added to, passed, compared -- is left as
-/// it is: nothing in that use says it is the address of one object of one
-/// type.
+/// An address used only in those other ways is left as it is: nothing in
+/// that use says it is the address of one object of one type.
 fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPreviewOptions) {
     if options.sections.is_empty() {
         return;
@@ -172,8 +175,10 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
         }
     };
 
-    // Every constant-address access: its type, or `None` once two disagree.
+    // Every constant-address access: its type, or `None` once two disagree,
+    // and how many accesses spell it.
     let mut accesses: BTreeMap<u64, Option<NirType>> = BTreeMap::new();
+    let mut access_counts: BTreeMap<u64, usize> = BTreeMap::new();
     let mut record = |address: u64, ty: &NirType| -> Option<String> {
         accesses
             .entry(address)
@@ -183,6 +188,7 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
                 }
             })
             .or_insert_with(|| Some(ty.clone()));
+        *access_counts.entry(address).or_default() += 1;
         None
     };
     for binding in &mut hir.locals {
@@ -194,6 +200,23 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
     if accesses.is_empty() {
         return;
     }
+    // How often the function spells each accessed address at all: more than
+    // its accesses means it is also used as a number.
+    let mut spelled: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut count = |expr: &HirExpr| {
+        if let HirExpr::Const(value, _) = expr
+            && let Ok(address) = u64::try_from(*value)
+            && accesses.contains_key(&address)
+        {
+            *spelled.entry(address).or_default() += 1;
+        }
+    };
+    for binding in &hir.locals {
+        if let Some(initializer) = &binding.initializer {
+            super::lang::for_each_expr(initializer, &mut count);
+        }
+    }
+    for_each_stmt_expr(&hir.body, &mut count);
 
     // Byte ranges of every access, typed or not, for the overlap test. An
     // access of unknown width occupies at least its first byte.
@@ -217,6 +240,9 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
         };
         let end = address.saturating_add(width);
         if !options.is_mapped_global(address) || !options.is_mapped_global(end - 1) {
+            continue;
+        }
+        if spelled.get(&address) != access_counts.get(&address) {
             continue;
         }
         let overlaps = ranges
@@ -1249,6 +1275,17 @@ mod tests {
             assign("g", load(0x40_4004, u32_ty())),
             // A symbol starts inside it.
             assign("i", load(0x40_7000, u32_ty())),
+            // Read, and also the base of an index: more than one object.
+            assign("j", load(0x40_8000, u32_ty())),
+            assign(
+                "k",
+                HirExpr::Binary {
+                    op: crate::midend::HirBinaryOp::Add,
+                    lhs: Box::new(i64_const(0x40_8000)),
+                    rhs: Box::new(HirExpr::Var("x".into())),
+                    ty: u32_ty(),
+                },
+            ),
             // An address used as a number, not dereferenced.
             assign(
                 "h",
