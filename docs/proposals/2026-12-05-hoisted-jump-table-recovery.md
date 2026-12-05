@@ -193,6 +193,15 @@ Remeasured on the same 348 binaries, at `ac3e662c2` and again after review at
 | Functions with fewer `switch`es than base | — | — | 0 | 0 |
 | RE-loop round 3 | A+B | 6 lost | 0 lost | 0 lost |
 
+Second review round (`4ffbf0056`): invariant 5 now asks whether each
+indirect branch is a resolved dispatch, not whether it has successors (the
+union wiring always gives it some). On the same 348 binaries, `gcc-O2` output
+is unchanged. On `aarch64-gcc-O2`, 133 functions lose switches they had at
+`9beeb84ec` (3,365 → 2,661 switch statements), none below base. 114 of them
+are one CDP8 library function linked into 114 programs. In each, another
+dispatch is dropped or never resolved, so no table read with outside facts is
+trusted.
+
 The `ac3e662c2` shape-A gains were not real. Their dispatches were already
 dropped at the final re-check, but the dropped dispatch kept the CFG builder's
 union wiring. Once the drop removed the edges, all 7 M1 rows stay unresolved:
