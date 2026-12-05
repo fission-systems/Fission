@@ -3388,6 +3388,57 @@ fn assign(name: &str, rhs: HirExpr) -> HirStmt {
     }
 }
 
+// --- A value read before a loop must not move into a condition the loop
+// re-evaluates when the loop body can write memory. -------------------------
+//
+// `t = *p; while (t != 0) { g(); }` reads `*p` once. `while (*p != 0) { g(); }`
+// reads it before every test, after `g()` may have written it: a different
+// program. The same holds for a store or a global write in the body, for a
+// `do`/`while` (whose body runs before the first test), and for a `for` built
+// from such a `while`.
+
+fn loop_clobber_load(ptr: &str) -> HirExpr {
+    HirExpr::Load {
+        ptr: Box::new(HirExpr::Var(ptr.into())),
+        ty: int_ty(32, true),
+    }
+}
+
+fn loop_clobber_ne_zero(var: &str) -> HirExpr {
+    HirExpr::Binary {
+        op: HirBinaryOp::Ne,
+        lhs: Box::new(HirExpr::Var(var.into())),
+        rhs: Box::new(HirExpr::Const(0, int_ty(32, true))),
+        ty: NirType::Bool,
+    }
+}
+
+fn loop_clobber_lt(lhs: &str, rhs: &str) -> HirExpr {
+    HirExpr::Binary {
+        op: HirBinaryOp::SLt,
+        lhs: Box::new(HirExpr::Var(lhs.into())),
+        rhs: Box::new(HirExpr::Var(rhs.into())),
+        ty: NirType::Bool,
+    }
+}
+
+fn loop_clobber_call(target: &str) -> HirExpr {
+    HirExpr::Call {
+        origin: None,
+        target: target.into(),
+        args: vec![],
+        ty: int_ty(32, true),
+    }
+}
+
+fn loop_clobber_assign(name: &str, rhs: HirExpr) -> HirStmt {
+    HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.into()),
+        rhs,
+    }
+}
+
 fn ret(expr: HirExpr) -> HirStmt {
     HirStmt::Return(Some(expr), Default::default())
 }
@@ -3624,4 +3675,604 @@ fn presentation_firewall_counts_reads_of_globals_as_loads() {
         super::invariants::check_hir_presentation_invariants(&before, &after, &HashSet::new())
             .is_ok()
     );
+}
+
+/// `t = <seed>; <loop>; return 0;`, polished with `globals`.
+fn loop_clobber_polish(seed: HirExpr, loop_stmt: HirStmt, globals: &[&str]) -> HirFunction {
+    let mut func = HirFunction {
+        name: "f".into(),
+        params: vec![param("param_1"), param("param_2")],
+        locals: vec![local("t"), local("i"), local("x")],
+        return_type: int_ty(32, true),
+        body: vec![
+            loop_clobber_assign("t", seed),
+            loop_stmt,
+            HirStmt::Return(
+                Some(HirExpr::Const(0, int_ty(32, true))),
+                Default::default(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let globals: HashSet<String> = globals.iter().map(|g| g.to_string()).collect();
+    apply_hir_presentation_with_globals(&mut func, &globals);
+    func
+}
+
+/// Whether `expr` reads memory: any load-like node (`*p`, `p[i]`, `p->f`, an
+/// aggregate copy) anywhere in it, or a global named in `globals`. A call is
+/// not itself a read here; its arguments are walked.
+fn loop_clobber_expr_reads(expr: &HirExpr, globals: &[&str]) -> bool {
+    let reads = |e: &HirExpr| loop_clobber_expr_reads(e, globals);
+    match expr {
+        HirExpr::Load { .. }
+        | HirExpr::Index { .. }
+        | HirExpr::FieldAccess { .. }
+        | HirExpr::AggregateCopy { .. } => true,
+        HirExpr::Var(name) => globals.contains(&name.as_str()),
+        HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) | HirExpr::Const(_, _) => false,
+        HirExpr::Unary { expr, .. } | HirExpr::Cast { expr, .. } => reads(expr),
+        HirExpr::PtrOffset { base, .. } => reads(base),
+        HirExpr::Binary { lhs, rhs, .. } => reads(lhs) || reads(rhs),
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => reads(cond) || reads(then_expr) || reads(else_expr),
+        HirExpr::Call { args, .. } => args.iter().any(reads),
+    }
+}
+
+/// Whether any loop test (`while`, `do`/`while`, `for` condition) anywhere in
+/// `stmts` reads memory: a load, or a global named in `globals`.
+fn loop_test_reads_memory(stmts: &[HirStmt], globals: &[&str]) -> bool {
+    let walk = |body: &[HirStmt]| loop_test_reads_memory(body, globals);
+    let walk_one = |stmt: &Option<Box<HirStmt>>| {
+        stmt.as_deref()
+            .is_some_and(|s| loop_test_reads_memory(std::slice::from_ref(s), globals))
+    };
+    stmts.iter().any(|stmt| match stmt {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
+            loop_clobber_expr_reads(cond, globals) || walk(body)
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            cond.as_ref()
+                .is_some_and(|c| loop_clobber_expr_reads(c, globals))
+                || walk_one(init)
+                || walk_one(update)
+                || walk(body)
+        }
+        HirStmt::Block(body) => walk(body),
+        HirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => walk(then_body) || walk(else_body),
+        HirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| walk(&case.body)) || walk(default)
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_when_the_body_calls() {
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![HirStmt::Expr(loop_clobber_call("g"), Default::default())],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_when_the_body_stores() {
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Var("param_2".into())),
+                    ty: int_ty(32, true),
+                },
+                rhs: HirExpr::Const(0, int_ty(32, true)),
+            }],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_when_the_body_writes_a_global() {
+    // `param_1` may point at `counter`.
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![loop_clobber_assign(
+                "counter",
+                HirExpr::Const(0, int_ty(32, true)),
+            )],
+        },
+        &["counter"],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &["counter"]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_global_read_out_of_a_while_test_when_the_body_calls() {
+    let func = loop_clobber_polish(
+        HirExpr::Var("counter".into()),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![HirStmt::Expr(loop_clobber_call("g"), Default::default())],
+        },
+        &["counter"],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &["counter"]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_when_a_nested_if_calls() {
+    // The clobber sits one level down, in an `if` inside the body.
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![HirStmt::If {
+                origin: Default::default(),
+                cond: loop_clobber_ne_zero("param_2"),
+                then_body: vec![HirStmt::Expr(loop_clobber_call("g"), Default::default())],
+                else_body: vec![],
+            }],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_that_itself_calls() {
+    // `while (t != 0 && g())`: `g()` of one iteration runs before the next
+    // test, so the test itself is part of the span the load would cross.
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: HirExpr::Binary {
+                op: HirBinaryOp::LogicalAnd,
+                lhs: Box::new(loop_clobber_ne_zero("t")),
+                rhs: Box::new(loop_clobber_call("g")),
+                ty: NirType::Bool,
+            },
+            body: vec![loop_clobber_assign(
+                "x",
+                HirExpr::Const(1, int_ty(32, true)),
+            )],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_do_while_test_when_the_body_calls() {
+    // The body runs before the first test, so even one iteration differs.
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::DoWhile {
+            origin: Default::default(),
+            body: vec![HirStmt::Expr(loop_clobber_call("g"), Default::default())],
+            cond: loop_clobber_ne_zero("t"),
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_for_test_when_the_body_calls() {
+    // `i = 0; t = *p; while (i < t) { g(); i = i + 1; }`: once `t` is inlined
+    // the seed fold turns the `while` into `for (i = 0; i < *p; i++)`, whose
+    // test re-reads `*p` (what main printed before this fix).
+    let ty = int_ty(32, true);
+    let mut func = HirFunction {
+        name: "f".into(),
+        params: vec![param("param_1")],
+        locals: vec![local("t"), local("i")],
+        return_type: ty.clone(),
+        body: vec![
+            loop_clobber_assign("i", HirExpr::Const(0, ty.clone())),
+            loop_clobber_assign("t", loop_clobber_load("param_1")),
+            HirStmt::While {
+                origin: Default::default(),
+                cond: loop_clobber_lt("i", "t"),
+                body: vec![
+                    HirStmt::Expr(loop_clobber_call("g"), Default::default()),
+                    loop_clobber_assign(
+                        "i",
+                        HirExpr::Binary {
+                            op: HirBinaryOp::Add,
+                            lhs: Box::new(HirExpr::Var("i".into())),
+                            rhs: Box::new(HirExpr::Const(1, ty.clone())),
+                            ty: ty.clone(),
+                        },
+                    ),
+                ],
+            },
+            HirStmt::Return(Some(HirExpr::Var("i".into())), Default::default()),
+        ],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut func, &HashSet::new());
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+/// Negative control: with nothing in the body that writes memory, the load
+/// is the same value on every test and still folds into the condition.
+#[test]
+fn inline_still_folds_a_load_into_a_while_test_when_the_body_writes_no_memory() {
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![HirStmt::If {
+                origin: Default::default(),
+                cond: loop_clobber_ne_zero("param_2"),
+                then_body: vec![loop_clobber_assign(
+                    "x",
+                    HirExpr::Load {
+                        ptr: Box::new(HirExpr::Var("param_2".into())),
+                        ty: int_ty(32, true),
+                    },
+                )],
+                else_body: vec![],
+            }],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+/// Negative control for the `for` form.
+#[test]
+fn inline_still_folds_a_load_into_a_for_test_when_the_body_writes_no_memory() {
+    let ty = int_ty(32, true);
+    let mut func = HirFunction {
+        name: "f".into(),
+        params: vec![param("param_1")],
+        locals: vec![local("t"), local("i")],
+        return_type: ty.clone(),
+        body: vec![
+            loop_clobber_assign("i", HirExpr::Const(0, ty.clone())),
+            loop_clobber_assign("t", loop_clobber_load("param_1")),
+            HirStmt::While {
+                origin: Default::default(),
+                cond: loop_clobber_lt("i", "t"),
+                body: vec![loop_clobber_assign(
+                    "i",
+                    HirExpr::Binary {
+                        op: HirBinaryOp::Add,
+                        lhs: Box::new(HirExpr::Var("i".into())),
+                        rhs: Box::new(HirExpr::Const(1, ty.clone())),
+                        ty: ty.clone(),
+                    },
+                )],
+            },
+            HirStmt::Return(Some(HirExpr::Var("i".into())), Default::default()),
+        ],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut func, &HashSet::new());
+    let code = crate::midend::print_hir_function(&func);
+    assert!(loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_a_goto_can_reenter() {
+    // `if (p2) { t = *p1; while (t != 0) { L1: x = 1; } } g(); goto L1;`
+    // The goto reaches the test after `g()` without passing `t = *p1`.
+    let func = HirFunction {
+        name: "f".into(),
+        params: vec![param("param_1"), param("param_2")],
+        locals: vec![local("t"), local("x")],
+        return_type: int_ty(32, true),
+        body: vec![
+            HirStmt::If {
+                origin: Default::default(),
+                cond: loop_clobber_ne_zero("param_2"),
+                then_body: vec![
+                    loop_clobber_assign("t", loop_clobber_load("param_1")),
+                    HirStmt::While {
+                        origin: Default::default(),
+                        cond: loop_clobber_ne_zero("t"),
+                        body: vec![
+                            HirStmt::Label("L1".into()),
+                            loop_clobber_assign("x", HirExpr::Const(1, int_ty(32, true))),
+                        ],
+                    },
+                ],
+                else_body: vec![],
+            },
+            HirStmt::Expr(loop_clobber_call("g"), Default::default()),
+            HirStmt::Goto("L1".into()),
+        ],
+        ..Default::default()
+    };
+    let mut func = func;
+    apply_hir_presentation_with_globals(&mut func, &HashSet::new());
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_when_a_switch_case_calls() {
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![HirStmt::Switch {
+                origin: Default::default(),
+                expr: HirExpr::Var("param_2".into()),
+                cases: vec![HirSwitchCase {
+                    values: vec![1],
+                    body: vec![HirStmt::Expr(loop_clobber_call("g"), Default::default())],
+                }],
+                default: vec![],
+            }],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_when_a_nested_while_calls() {
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![HirStmt::While {
+                origin: Default::default(),
+                cond: loop_clobber_ne_zero("param_2"),
+                body: vec![HirStmt::Expr(loop_clobber_call("g"), Default::default())],
+            }],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+#[test]
+fn inline_keeps_a_load_out_of_a_while_test_when_a_nested_for_calls() {
+    // The inner `i = 0; while (i < p2) { g(); i = i + 1; }` becomes a `for`.
+    // (The seed fold builds no `for` whose test calls; that shape is covered
+    // by `loop_retest_walk_sees_a_write_in_every_nested_statement_kind`.)
+    let ty = int_ty(32, true);
+    let func = loop_clobber_polish(
+        loop_clobber_load("param_1"),
+        HirStmt::While {
+            origin: Default::default(),
+            cond: loop_clobber_ne_zero("t"),
+            body: vec![
+                loop_clobber_assign("i", HirExpr::Const(0, ty.clone())),
+                HirStmt::While {
+                    origin: Default::default(),
+                    cond: loop_clobber_lt("i", "param_2"),
+                    body: vec![
+                        HirStmt::Expr(loop_clobber_call("g"), Default::default()),
+                        loop_clobber_assign(
+                            "i",
+                            HirExpr::Binary {
+                                op: HirBinaryOp::Add,
+                                lhs: Box::new(HirExpr::Var("i".into())),
+                                rhs: Box::new(HirExpr::Const(1, ty.clone())),
+                                ty: ty.clone(),
+                            },
+                        ),
+                    ],
+                },
+            ],
+        },
+        &[],
+    );
+    let code = crate::midend::print_hir_function(&func);
+    assert!(
+        code.contains("for ("),
+        "inner loop should be a `for`:\n{code}"
+    );
+    assert!(!loop_test_reads_memory(&func.body, &[]), "{code}");
+}
+
+/// Every statement kind the loop walk descends into, checked directly: each
+/// writing shape must block the fold and the same shape without the write
+/// must not. Some of these (a bare `Block`, a `for` init or update that
+/// calls) do not survive the presentation pipeline, so the pipeline tests
+/// above cannot reach them.
+#[test]
+fn loop_retest_walk_sees_a_write_in_every_nested_statement_kind() {
+    let ty = int_ty(32, true);
+    let call = || HirStmt::Expr(loop_clobber_call("g"), Default::default());
+    let local = || loop_clobber_assign("x", HirExpr::Const(1, ty.clone()));
+    let calls = || HirExpr::Binary {
+        op: HirBinaryOp::Ne,
+        lhs: Box::new(loop_clobber_call("g")),
+        rhs: Box::new(HirExpr::Const(0, ty.clone())),
+        ty: NirType::Bool,
+    };
+    let pure = || loop_clobber_ne_zero("param_2");
+    let switch = |expr: HirExpr, case: Vec<HirStmt>, default: Vec<HirStmt>| HirStmt::Switch {
+        origin: Default::default(),
+        expr,
+        cases: vec![HirSwitchCase {
+            values: vec![1],
+            body: case,
+        }],
+        default,
+    };
+    let for_loop =
+        |init: HirStmt, cond: HirExpr, update: HirStmt, body: Vec<HirStmt>| HirStmt::For {
+            origin: Default::default(),
+            init: Some(Box::new(init)),
+            cond: Some(cond),
+            update: Some(Box::new(update)),
+            body,
+        };
+    let while_loop = |cond: HirExpr, body: Vec<HirStmt>| HirStmt::While {
+        origin: Default::default(),
+        cond,
+        body,
+    };
+    let do_while = |cond: HirExpr, body: Vec<HirStmt>| HirStmt::DoWhile {
+        origin: Default::default(),
+        body,
+        cond,
+    };
+    let if_stmt = |cond: HirExpr, then_body: Vec<HirStmt>, else_body: Vec<HirStmt>| HirStmt::If {
+        origin: Default::default(),
+        cond,
+        then_body,
+        else_body,
+    };
+    let global_write = || loop_clobber_assign("counter", HirExpr::Const(0, ty.clone()));
+    let store = || HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Deref {
+            ptr: Box::new(HirExpr::Var("param_2".into())),
+            ty: ty.clone(),
+        },
+        rhs: HirExpr::Const(0, ty.clone()),
+    };
+    // (what, body statement that writes, same shape that does not)
+    let cases: Vec<(&str, HirStmt, Option<HirStmt>)> = vec![
+        ("call", call(), Some(local())),
+        ("store", store(), Some(local())),
+        ("global write", global_write(), Some(local())),
+        (
+            "block",
+            HirStmt::Block(vec![call()]),
+            Some(HirStmt::Block(vec![local()])),
+        ),
+        (
+            "if test",
+            if_stmt(calls(), vec![], vec![]),
+            Some(if_stmt(pure(), vec![], vec![])),
+        ),
+        ("if then", if_stmt(pure(), vec![call()], vec![]), None),
+        ("if else", if_stmt(pure(), vec![], vec![call()]), None),
+        (
+            "switch scrutinee",
+            switch(calls(), vec![], vec![]),
+            Some(switch(pure(), vec![], vec![])),
+        ),
+        (
+            "switch case",
+            switch(pure(), vec![call()], vec![]),
+            Some(switch(pure(), vec![local()], vec![local()])),
+        ),
+        ("switch default", switch(pure(), vec![], vec![call()]), None),
+        (
+            "while test",
+            while_loop(calls(), vec![]),
+            Some(while_loop(pure(), vec![local()])),
+        ),
+        ("while body", while_loop(pure(), vec![call()]), None),
+        (
+            "do/while test",
+            do_while(calls(), vec![]),
+            Some(do_while(pure(), vec![local()])),
+        ),
+        ("do/while body", do_while(pure(), vec![call()]), None),
+        (
+            "for init",
+            for_loop(call(), pure(), local(), vec![]),
+            Some(for_loop(local(), pure(), local(), vec![local()])),
+        ),
+        (
+            "for test",
+            for_loop(local(), calls(), local(), vec![]),
+            None,
+        ),
+        (
+            "for update",
+            for_loop(local(), pure(), call(), vec![]),
+            None,
+        ),
+        (
+            "for body",
+            for_loop(local(), pure(), local(), vec![call()]),
+            None,
+        ),
+        ("label", HirStmt::Label("L1".into()), None),
+        ("goto", HirStmt::Goto("L1".into()), None),
+    ];
+    let globals: HashSet<String> = ["counter".to_string()].into_iter().collect();
+    for (what, writes, clean) in cases {
+        let target = while_loop(loop_clobber_ne_zero("t"), vec![writes]);
+        assert!(
+            loop_retest_may_write_memory(&target, &globals),
+            "{what}: write missed"
+        );
+        if let Some(clean) = clean {
+            let target = while_loop(loop_clobber_ne_zero("t"), vec![clean]);
+            assert!(
+                !loop_retest_may_write_memory(&target, &globals),
+                "{what}: clean shape blocked"
+            );
+        }
+    }
+    // The target loop's own test and `for` parts count too.
+    assert!(loop_retest_may_write_memory(
+        &while_loop(calls(), vec![]),
+        &globals
+    ));
+    assert!(loop_retest_may_write_memory(
+        &do_while(calls(), vec![]),
+        &globals
+    ));
+    assert!(loop_retest_may_write_memory(
+        &for_loop(call(), pure(), local(), vec![]),
+        &globals
+    ));
+    assert!(!loop_retest_may_write_memory(
+        &for_loop(local(), pure(), local(), vec![local()]),
+        &globals
+    ));
+    // Anything that is not a loop is evaluated once.
+    assert!(!loop_retest_may_write_memory(
+        &if_stmt(calls(), vec![call()], vec![]),
+        &globals
+    ));
 }

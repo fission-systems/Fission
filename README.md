@@ -15,8 +15,9 @@ ELF, PE and Mach-O to C · a versioned JSON contract and an MCP server · output
 [![Try it in your browser](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/Fissionsystem)
 
-[**Website**](https://fission-systems.dev) · [**Docs**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**Blog**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx)
+[**Website**](https://fission-systems.dev) · [**Docs**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**Blog**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx) · [**Patreon**](https://www.patreon.com/c/Fissionsystem)
 
 **English** · [한국어](README.ko.md) · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
@@ -248,6 +249,13 @@ With `fission_cli` on PATH, the Claude Code plugin in this repository adds the
 /plugin install fission@fission
 ```
 
+In Claude Desktop (or any client that installs MCP bundles), download
+`fission-mcp.mcpb` from the [latest release](https://github.com/fission-systems/Fission/releases/latest) and open it. The bundle
+carries `fission_cli` for macOS, Linux x86_64 and Windows x86_64, so nothing
+else needs installing. The server is also in the official
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)
+as `io.github.fission-systems/fission`.
+
 The MCP server is `fission_cli mcp`. It has five tools: `info`,
 `list_functions`, `decompile`, `xrefs` and `verify`. Each one runs the command
 it is named for under `--contract v1` and returns that envelope, so an agent
@@ -310,6 +318,10 @@ and quick questions and chat to [Discord](https://discord.gg/grDMvFfDRx).
 A binary and an address where the output is wrong or hard to read is the most
 useful [issue](https://github.com/fission-systems/Fission/issues). Write-ups on
 how Fission is built and checked are on the [blog](https://fission-systems.dev/blog/).
+Found decompiled C that does not do what the machine code does? [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md):
+a confirmed case puts your name in the Hall of Fame.
+If Fission is useful to you, you can support it on [Patreon](https://www.patreon.com/c/Fissionsystem);
+everything stays free and open source either way.
 
 Thanks to [@cingxcong](https://github.com/cingxcong) for the Android arm64 (Termux) build ([#1458](https://github.com/fission-systems/Fission/pull/1458)).
 

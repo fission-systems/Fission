@@ -420,10 +420,7 @@ fn preview_proven_void_call_does_not_hide_post_call_return_def() {
         Some(&context),
     )
     .expect("preview render");
-    assert!(
-        code.contains("rax = 7;") && code.contains("return rax;"),
-        "{code}"
-    );
+    assert!(code.contains("return 7;"), "{code}");
     assert!(
         code.contains("unsigned long long x64_proven_void_call_then_value(void)"),
         "{code}"
@@ -2356,11 +2353,16 @@ fn preview_recovers_win64_register_arg_from_live_call_result() {
     // fully inlined or temp-mediated forms that keep the recovered names.
     assert!(code.contains("fibonacci("), "{code}");
     assert!(code.contains("printf("), "{code}");
+    let through_a_variable = code
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" = fibonacci(10);"))
+        .is_some_and(|result| {
+            code.lines()
+                .any(|line| line.contains("printf(") && line.contains(result))
+        });
     assert!(
         code.contains("printf(5368725504, 15, 10, (unsigned long long)fibonacci(10), 15, 20);")
-            || (code.contains("rax = fibonacci(")
-                && code.contains("printf(")
-                && code.contains("rax")),
+            || through_a_variable,
         "{code}"
     );
     assert!(!code.contains("FUN_"), "{code}");
@@ -4708,18 +4710,26 @@ fn a_register_piece_overwritten_before_any_read_is_not_emitted() {
     // The table address is compared and then dead: none of its pieces --
     // its low byte as `rdx`, the bytes above as a temporary -- is stored.
     assert!(!code.contains(TABLE_UPPER_PIECE), "{code}");
-    assert!(
-        !before_loop
-            .lines()
-            .any(|line| line.trim().starts_with("rdx = ")),
-        "{code}"
-    );
+    // Every value stored before the loop is read later.
+    for line in before_loop.lines() {
+        let Some((name, _)) = line.trim().split_once(" = ") else {
+            continue;
+        };
+        if !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+            continue;
+        }
+        let read_later = code[code.find(line).expect("line") + line.len()..]
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == name);
+        assert!(read_later, "`{name}` is stored and never read:\n{code}");
+    }
     // The loop's own pieces are read by the sum, which mixes the low byte
     // the `if` may rewrite with the bytes above it, and stay.
     assert!(
-        loop_body
-            .lines()
-            .any(|line| line.trim().starts_with("rdx = (uchar)")),
+        loop_body.lines().any(|line| line
+            .trim()
+            .split_once(" = (uchar)")
+            .is_some_and(|(name, _)| { name.chars().all(|c| c.is_alphanumeric() || c == '_') })),
         "{code}"
     );
     assert!(loop_body.contains("<< 8"), "{code}");

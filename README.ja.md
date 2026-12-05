@@ -15,8 +15,9 @@ ELF・PE・Mach-O を C へ · バージョン管理された JSON 契約と MCP
 [![ブラウザで試す](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/Fissionsystem)
 
-[**Web サイト**](https://fission-systems.dev) · [**ドキュメント**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**ブログ**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx)
+[**Web サイト**](https://fission-systems.dev) · [**ドキュメント**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**ブログ**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx) · [**Patreon**](https://www.patreon.com/c/Fissionsystem)
 
 [English](README.md) · [한국어](README.ko.md) · **日本語** · [简体中文](README.zh-CN.md)
 
@@ -240,6 +241,13 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 /plugin install fission@fission
 ```
 
+Claude Desktop(または MCP バンドルをインストールできる他のクライアント)では、
+[最新リリース](https://github.com/fission-systems/Fission/releases/latest)の `fission-mcp.mcpb` をダウンロードして開くだけです。
+バンドルには macOS、Linux x86_64、Windows x86_64 用の `fission_cli` が入っているので、
+ほかに何もインストールする必要はありません。公式の
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission) にも
+`io.github.fission-systems/fission` として登録されています。
+
 MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
 `decompile`、`xrefs`、`verify` の 5 つで、それぞれ同名のコマンドを
 `--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
@@ -304,6 +312,10 @@ cargo fmt --all --check
 へどうぞ。気軽な質問や雑談は [Discord](https://discord.gg/grDMvFfDRx) で。出力が間違っている、または読みにくいバイナリとアドレスが最も役に立つ
 [issue](https://github.com/fission-systems/Fission/issues) です。Fission をどう作り、
 どう検査しているかの記事は[ブログ](https://fission-systems.dev/blog/)にあります。
+機械語と違う動作をする逆コンパイル結果を見つけたら [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md) へ。
+確認されると Hall of Fame に名前が載ります。
+Fission が役に立ったら [Patreon](https://www.patreon.com/c/Fissionsystem) で支援できます。支援の有無にかかわらず、
+すべての機能は無料のオープンソースのままです。
 
 Android arm64(Termux)ビルドを提供してくれた [@cingxcong](https://github.com/cingxcong) に感謝します([#1458](https://github.com/fission-systems/Fission/pull/1458))。
 

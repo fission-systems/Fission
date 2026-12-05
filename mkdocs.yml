@@ -68,6 +68,7 @@ nav:
     - FreshBench: BENCHMARK_FRESHBENCH.md
     - Quality metrics: QUALITY_METRICS.md
   - Evaluation: EVALUATION.md
+  - Break Fission: BREAK_FISSION.md
   - Contributing: contributing.md
   - Developer Policies:
     - Malware Sample Policy: MALWARE_SAMPLE_POLICY.md
@@ -76,6 +77,7 @@ nav:
     - Release: RELEASE.md
     - Distribution channels: DISTRIBUTION.md
   - Release Notes:
+    - Fission 0.8.0: changelog/v0.8.0.md
     - Fission 0.7.0: changelog/v0.7.0.md
     - Fission 0.6.0: changelog/v0.6.0.md
     - Fission 0.5.0: changelog/v0.5.0.md

@@ -622,7 +622,7 @@ enum CliCommand {
     Script(ScriptArgs),
     /// Headless emulation and platform-native debugger operations
     #[command(
-        long_about = "Headless debugger commands for emulated and native targets.\n\nNative debugging uses Linux ptrace on Linux builds; Windows requires `--features windows_native_debugger`; macOS native process control is not implemented. Run `fission_cli debug capabilities --json` to inspect the selected backend and operation support before use. Reported support does not guarantee target availability or operating-system permissions.\n"
+        long_about = "Headless debugger commands for emulated and native targets.\n\nNative debugging uses Linux ptrace on Linux builds; Windows uses the Win32 debug API (the `windows_native_debugger` feature, on by default) for x86-64 and WOW64 x86 processes; macOS native process control is not implemented. Run `fission_cli debug capabilities --json` to inspect the selected backend and operation support before use. Reported support does not guarantee target availability or operating-system permissions.\n"
     )]
     Debug(DebugArgs),
     /// Sandbox (emulator) execution

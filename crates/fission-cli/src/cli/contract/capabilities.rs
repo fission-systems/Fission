@@ -267,7 +267,10 @@ fn find_semantics(name: &str) -> Option<&'static CommandSemantics> {
 fn feature_enabled(name: &str) -> bool {
     match name {
         "debugger" => cfg!(feature = "debugger"),
-        "windows_native_debugger" => cfg!(feature = "windows_native_debugger"),
+        // A default feature, so it is enabled in every default build, but it
+        // compiles the Win32 debugger only on Windows: report whether this
+        // binary has it, not whether Cargo turned the flag on.
+        "windows_native_debugger" => cfg!(all(feature = "windows_native_debugger", windows)),
         "allocator-mimalloc" => cfg!(feature = "allocator-mimalloc"),
         "allocator-jemallocator" => cfg!(feature = "allocator-jemallocator"),
         "sentry" => cfg!(feature = "sentry"),
@@ -356,7 +359,7 @@ fn feature_gates_json() -> Value {
         },
         "debugger_session_support": {
             "emulated": feature_enabled("debugger"),
-            "native_windows": feature_enabled("windows_native_debugger") && cfg!(windows),
+            "native_windows": feature_enabled("windows_native_debugger"),
             "note": "live backend operation support matrix is exposed by `fission_cli debug --emulator capabilities --json`"
         }
     })

@@ -1271,13 +1271,14 @@ fn a_later_compare_that_sets_what_an_arm_returns_is_not_a_switch() {
     let body = &code[code.find("switchy(").expect(&code)..];
     assert!(!body.contains("switch ("), "{code}");
     // The carried write must survive -- returned directly or through the
-    // register the arm returns (`rax = 77; ... return rax;`); which of the
-    // two depends on the order the structurer visits the branches, not on
+    // variable the arm returns (`v = 77; ... return v;`); which of the two
+    // depends on the order the structurer visits the branches, not on
     // whether the chain is a switch.
-    assert!(
-        body.contains("return 77;") || (body.contains("= 77;") && body.contains("return rax;")),
-        "{code}"
-    );
+    let through_a_variable = body
+        .lines()
+        .find_map(|line| line.trim().strip_suffix(" = 77;"))
+        .is_some_and(|name| body.contains(&format!("return {name};")));
+    assert!(body.contains("return 77;") || through_a_variable, "{code}");
     assert!(body.contains("return 55;"), "{code}");
 }
 

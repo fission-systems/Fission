@@ -15,8 +15,9 @@ ELF、PE、Mach-O 到 C · 带版本的 JSON 契约与 MCP 服务器 · 输出�
 [![在浏览器中试用](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
 [![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/Fissionsystem)
 
-[**官网**](https://fission-systems.dev) · [**文档**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**博客**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx)
+[**官网**](https://fission-systems.dev) · [**文档**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**博客**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx) · [**Patreon**](https://www.patreon.com/c/Fissionsystem)
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · **简体中文**
 
@@ -228,6 +229,12 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 /plugin install fission@fission
 ```
 
+在 Claude Desktop(或其他能安装 MCP 包的客户端)中，从[最新发布](https://github.com/fission-systems/Fission/releases/latest)下载
+`fission-mcp.mcpb` 并打开即可。包内带有 macOS、Linux x86_64 和 Windows x86_64 的
+`fission_cli`，无需另外安装。它也已登记在官方
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)，
+名称为 `io.github.fission-systems/fission`。
+
 MCP 服务器是 `fission_cli mcp`。它提供 `info`、`list_functions`、`decompile`、
 `xrefs` 和 `verify` 五个工具，每个工具以 `--contract v1` 运行同名命令并返回其
 envelope，因此智能体得到的答案与命令行相同。只添加服务器：
@@ -286,6 +293,10 @@ cargo fmt --all --check
 最有用的 [issue](https://github.com/fission-systems/Fission/issues) 是一个输出错误或
 难以阅读的二进制文件加上地址。关于 Fission 如何构建与检查的文章见
 [博客](https://fission-systems.dev/blog/)。
+发现反编译出的 C 与机器码行为不一致？请提交到 [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md)，
+确认后你的名字会进入 Hall of Fame。
+如果 Fission 对你有用，可以在 [Patreon](https://www.patreon.com/c/Fissionsystem) 上支持它；无论是否支持，
+所有功能都免费并保持开源。
 
 感谢 [@cingxcong](https://github.com/cingxcong) 贡献 Android arm64(Termux)构建([#1458](https://github.com/fission-systems/Fission/pull/1458))。
 
