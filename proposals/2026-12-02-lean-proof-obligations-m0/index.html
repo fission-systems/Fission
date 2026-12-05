@@ -1,0 +1,2014 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A decompiler CLI for agents and scripts. ELF, PE and Mach-O to C, with a JSON contract and emulator-checked output.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/proposals/2026-12-02-lean-proof-obligations-m0/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>Lean proof obligations for Verify, M0: pure bit-vector claims, checked by comparator - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#lean-proof-obligations-for-verify-m0-pure-bit-vector-claims-checked-by-comparator" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Lean proof obligations for Verify, M0: pure bit-vector claims, checked by comparator
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v0.7.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#1-what-was-built" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. What was built
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#2-protocol-and-trust-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Protocol and trust boundary
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#3-lift-and-semantics-library-agreement-with-the-emulator" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Lift and semantics library: agreement with the emulator
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#4-adversarial-fixtures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Adversarial fixtures
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#5-fissions-own-rewrites" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. Fission's own rewrites
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#6-against-the-rfcs-first-milestone" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Against the RFC's first milestone
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-limitations" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Limitations
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#8-decision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        8. Decision
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="lean-proof-obligations-for-verify-m0-pure-bit-vector-claims-checked-by-comparator">Lean proof obligations for Verify, M0: pure bit-vector claims, checked by comparator<a class="headerlink" href="#lean-proof-obligations-for-verify-m0-pure-bit-vector-claims-checked-by-comparator" title="Permanent link">&para;</a></h1>
+<p><strong>RFC:</strong> #1348 (Phase A of its table: universally quantified fixed-width expression equality)
+<strong>Code:</strong> <code>crates/fission-dir/src/formal.rs</code>, <code>formal/expr.rs</code> and their tests; the Lake project <code>formal/</code>
+<strong>Status:</strong> research prototype. Nothing in the product calls it, the CLI is
+unchanged, and an ordinary build or test run needs no Lean. Decompiler output
+cannot change.</p>
+<h2 id="1-what-was-built">1. What was built<a class="headerlink" href="#1-what-was-built" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>An expression type and its lift</strong> (<code>formal/expr.rs</code>). <code>BitExpr</code> is a
+  fixed-width integer expression. <code>lift</code> builds one from straight-line
+  P-code over register-like spaces, following <code>fission-emulator</code>'s
+  interpreter op for op. It admits 27 opcodes: <code>COPY</code>, the integer arithmetic,
+  logic and comparisons, <code>INT_LEFT</code>/<code>INT_RIGHT</code>, <code>INT_ZEXT</code>/<code>INT_SEXT</code>,
+  <code>SUBPIECE</code>, <code>INT_NEGATE</code>, <code>INT_2COMP</code>, the four boolean operations and the
+  three carry/borrow flags. It refuses anything else, memory, overlapping
+  locations (sub-register views included) and widths outside 1..=8 bytes. The
+  prototype owns this type so that it does not extend <code>fission-dir</code>'s
+  retired <code>product</code>/<code>native</code> code
+  (<a href="../../adr/0021-dir-is-a-verification-tool/">ADR 0021</a> §4).</li>
+<li><strong>A semantics library</strong> (<code>formal/FissionFormal/PCode.lean</code>). It has one
+  definition per node of <code>BitExpr</code>: <code>add sub mul band bor bxor</code>, the six
+  comparisons, <code>shl lshr</code>, <code>zext sext subpiece</code>. It has no axioms, no
+  <code>native_decide</code> and no <code>implemented_by</code>.</li>
+<li><strong>An exporter</strong> (<code>export_challenge</code>). It states a <code>ProofObligation</code> (two
+  expressions, input widths, a description and the digest of the artifact the
+  claim is about) as a Lean <em>challenge</em>:</li>
+</ul>
+<div class="language-lean highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="kd">def</span><span class="w"> </span><span class="n">lhs</span><span class="w"> </span><span class="o">(</span><span class="n">x0</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">BitVec</span><span class="w"> </span><span class="mi">32</span><span class="o">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">BitVec</span><span class="w"> </span><span class="mi">32</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="o">(</span><span class="n">Fission.PCode.shl</span><span class="w"> </span><span class="n">x0</span><span class="w"> </span><span class="o">(</span><span class="mi">0x2</span><span class="bp">#</span><span class="mi">32</span><span class="o">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">BitVec</span><span class="w"> </span><span class="mi">32</span><span class="o">)</span>
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="kd">def</span><span class="w"> </span><span class="n">rhs</span><span class="w"> </span><span class="o">(</span><span class="n">x0</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">BitVec</span><span class="w"> </span><span class="mi">32</span><span class="o">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">BitVec</span><span class="w"> </span><span class="mi">32</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="o">(</span><span class="n">Fission.PCode.mul</span><span class="w"> </span><span class="n">x0</span><span class="w"> </span><span class="o">(</span><span class="mi">0x4</span><span class="bp">#</span><span class="mi">32</span><span class="o">)</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">BitVec</span><span class="w"> </span><span class="mi">32</span><span class="o">)</span>
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="kd">theorem</span><span class="w"> </span><span class="n">obligation</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="bp">∀</span><span class="w"> </span><span class="o">(</span><span class="n">x0</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="n">BitVec</span><span class="w"> </span><span class="mi">32</span><span class="o">),</span><span class="w"> </span><span class="n">lhs</span><span class="w"> </span><span class="n">x0</span><span class="w"> </span><span class="bp">=</span><span class="w"> </span><span class="n">rhs</span><span class="w"> </span><span class="n">x0</span><span class="w"> </span><span class="o">:=</span><span class="w"> </span><span class="kd">by</span>
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span><span class="gr">sorry</span>
+</span></code></pre></div>
+<p>The same obligation always gives the same text and the same digest. The
+  exporter refuses what it cannot state instead of approximating it: widths
+  outside 1..=64, undeclared inputs, operand widths that do not fit the
+  operation, and sides of different widths.
+- <strong>A manifest</strong> (<code>ProofManifest</code>). It holds the statement digest, the
+  artifact digest, the semantics version, the toolchain and the axiom profile.
+- <strong>A checker</strong> (<code>LeanChecker::check</code>). It regenerates the challenge from the
+  obligation, compares the manifest with it, assembles a throwaway Lake
+  project, and runs <code>lake comparator</code> under <code>timeout</code>.
+- <strong>Two untrusted provers</strong> (<code>Prover</code>), as fixed tactic scripts:
+  - <code>Kernel</code> unfolds the definitions, then tries <code>rfl</code>, <code>decide</code>, <code>bv_omega</code>
+    and <code>simp</code>.
+  - <code>NativeBitBlast</code> unfolds the definitions, then runs <code>bv_decide</code>.
+- <strong>A verdict type</strong> that keeps the outcomes apart: <code>Proved</code>;
+  <code>Rejected { IllegalAxiom | StatementMismatch | BuildFailed | Other }</code>;
+  <code>Stale</code>; <code>Unsupported</code>; <code>Timeout</code>; <code>ToolMissing</code>; <code>CheckerError</code>. A rejection
+  is never reported as a counterexample, and a failed search never as
+  inequivalence.</p>
+<h2 id="2-protocol-and-trust-boundary">2. Protocol and trust boundary<a class="headerlink" href="#2-protocol-and-trust-boundary" title="Permanent link">&para;</a></h2>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-1-1"><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>P-code op(s) --formal::lift--&gt; BitExpr x2                     (trusted)
+</span><span id="__span-1-2"><a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>   --export_challenge--&gt; Challenge.lean + statement digest     (trusted)
+</span><span id="__span-1-3"><a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>   --any prover--&gt; Solution.lean                               (untrusted)
+</span><span id="__span-1-4"><a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>   --lake comparator, in bwrap--&gt; Proved / Rejected            (trusted: Lean kernel + comparator)
+</span></code></pre></div>
+<p><code>lake comparator</code> (bundled with the toolchain) builds the solution in a
+bubblewrap sandbox. It never loads the solution's <code>.olean</code> files into its own
+process. It then checks three things:</p>
+<ul>
+<li>the solution's theorem and every definition it depends on are the
+  challenge's, compared as kernel terms rather than text;</li>
+<li>the proof's axiom closure lies in the permitted list;</li>
+<li>the kernel accepts the exported declarations.</li>
+</ul>
+<p><strong>Trusted:</strong></p>
+<ul>
+<li>the lift and the exporter;</li>
+<li>the agreement of the lift and the semantics library with
+  <code>fission-emulator</code>'s P-code interpreter (tested in §3, not proved);</li>
+<li>the Lean toolchain, its kernel, and comparator.</li>
+</ul>
+<p><strong>Untrusted:</strong> the solution, whoever wrote it.</p>
+<p>A proof shows a statement about two expressions. It says nothing about
+whether the P-code models the binary; that remains SLEIGH's and the
+lifter's business.</p>
+<p><strong>The strict profile</strong> permits only <code>propext</code>, <code>Quot.sound</code> and
+<code>Classical.choice</code>. It excludes <code>Lean.ofReduceBool</code> and the per-proof axioms
+that <code>native_decide</code> and <code>bv_decide</code> emit, since those state the results of
+native evaluation that the kernel did not check.</p>
+<p><strong>What the digests bind.</strong> The artifact digest sits in the challenge's
+header comment, so it is part of the statement digest. Comparator ignores
+comments, so a <em>proof</em> is not bound to an artifact: the same proof proves the
+same mathematical statement wherever it occurs. The <em>manifest</em> is what is
+bound to it. The checker returns <code>Stale</code> when the manifest's statement
+digest, artifact digest, semantics version or toolchain differs from what the
+obligation produces now. It does so before running any tool.</p>
+<h2 id="3-lift-and-semantics-library-agreement-with-the-emulator">3. Lift and semantics library: agreement with the emulator<a class="headerlink" href="#3-lift-and-semantics-library-agreement-with-the-emulator" title="Permanent link">&para;</a></h2>
+<p><code>lean_semantics_agree_with_the_emulator</code> generates 4,000 random straight-line
+P-code programs with a fixed seed:</p>
+<ul>
+<li>one to five operations each, every one of the 27 lifted opcodes (the test
+  asserts each occurs);</li>
+<li>operand sizes of 1, 2, 4 and 8 bytes, registers and constants;</li>
+<li>registers redefined and read again;</li>
+<li>shift counts of any width, both in and past the operand's width;</li>
+<li><code>SUBPIECE</code> offsets inside and past the value;</li>
+<li>input values biased towards the edges.</li>
+</ul>
+<p>For each program the test runs it in <code>fission-emulator</code>'s P-code
+interpreter, which ADR 0021 names as the oracle, lifts it, and states
+<code>e args = value</code> for the kernel to <code>decide</code>. One case in a hundred gets a
+deliberately wrong value. The kernel rejects exactly those 40 and accepts the
+other 3,960, in 84.5 s for the whole file.</p>
+<p><strong>Negative control.</strong> With the lift's boolean operations left
+un-normalised (<code>BoolAnd(a, b)</code> as <code>a &amp; b</code>), the same test fails with 101
+rejections instead of 40.</p>
+<p><strong>Finding: the first version of the library crashed Lean.</strong> It defined
+<code>shl a n</code> as <code>a &lt;&lt;&lt; n.toNat</code>. With a 64-bit shift amount near <code>2^64</code>, Lean
+evaluated the shift and aborted with <code>INTERNAL PANIC: Nat.shiftl exponent is
+too big</code>. The library now tests the amount against the width first. The test
+is on bit-vectors (<code>inRange</code>), so <code>bv_decide</code> can still reason about it. The
+meaning is unchanged, and three <code>#guard</code>s pin the boundary. The lesson for
+the exporter: the challenge statement is input to Lean's evaluator. A
+statement that is legal but adversarial (a huge constant shift) can crash or
+stall the checker, and the checker has to treat that as <code>BuildFailed</code> or
+<code>Timeout</code>, never as a verdict about the claim.</p>
+<h2 id="4-adversarial-fixtures">4. Adversarial fixtures<a class="headerlink" href="#4-adversarial-fixtures" title="Permanent link">&para;</a></h2>
+<p><code>the_checker_accepts_proofs_and_refuses_everything_else</code> and
+<code>a_stale_manifest_is_reported_before_any_tool_runs</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Solution</th>
+<th>Verdict</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>kernel tactics (<code>x &lt;&lt; 2 == x * 4</code>)</td>
+<td><code>Proved</code></td>
+</tr>
+<tr>
+<td><code>bv_decide</code> on the same claim (it closes it while normalising, before SAT)</td>
+<td><code>Proved</code></td>
+</tr>
+<tr>
+<td>the challenge itself (<code>sorry</code>)</td>
+<td><code>IllegalAxiom("sorryAx")</code></td>
+</tr>
+<tr>
+<td><code>axiom cheat : ∀ x0, lhs x0 = rhs x0</code> then <code>exact cheat</code></td>
+<td><code>IllegalAxiom("Fission.Obligation.cheat")</code></td>
+</tr>
+<tr>
+<td><code>rhs</code> redefined so the proof closes it</td>
+<td><code>StatementMismatch</code> (comparator: <code>Const does not match … rhs</code>)</td>
+</tr>
+<tr>
+<td>a weaker theorem under the same name (<code>lhs x0 = lhs x0</code>)</td>
+<td><code>StatementMismatch</code></td>
+</tr>
+<tr>
+<td>not Lean</td>
+<td><code>BuildFailed</code></td>
+</tr>
+<tr>
+<td><code>bv_decide</code> on <code>(x ^ y) + 2 * (x &amp; y) == x + y</code> (needs SAT)</td>
+<td><code>IllegalAxiom("…obligation._native.bv_decide.ax_1_26")</code></td>
+</tr>
+<tr>
+<td>kernel tactics on the same claim</td>
+<td><code>BuildFailed</code></td>
+</tr>
+<tr>
+<td><code>native_decide</code> on a closed claim</td>
+<td><code>IllegalAxiom("…_native.native_decide.ax_1_1")</code></td>
+</tr>
+<tr>
+<td>either prover on the false claim <code>x \| 0x80 == x</code></td>
+<td><code>BuildFailed</code>; the emulator's counterexample is <code>x = 0</code></td>
+</tr>
+<tr>
+<td>a solution whose build never ends (<code>#eval</code> loop) with a 20 s limit</td>
+<td><code>Timeout</code>; no Lean process survives the test</td>
+</tr>
+<tr>
+<td>manifest for another artifact, another statement, semantics version or toolchain</td>
+<td><code>Stale</code>, before any tool runs</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Wrong rewrites</strong> (<code>wrong_rewrites_are_refused_and_their_counterexamples_reproduced</code>):</p>
+<ul>
+<li>a signed comparison folded with the unsigned rule;</li>
+<li>a fold not truncated to its width (<code>0xff + 1 =&gt; 1</code> at 8 bits);</li>
+<li><code>x | 0x80 =&gt; x</code>;</li>
+<li>the optimizer's own <code>BoolAnd(V, V) =&gt; V</code> (§5).</li>
+</ul>
+<p>Both provers fail on each. The counterexample, found by running both sides
+in the emulator, is then restated as <code>lhs c ≠ rhs c</code> and decided by the
+kernel from the library definitions, so it is reproduced by a second
+implementation. A refutation stated at an
+input where the two sides agree is rejected, which shows the check is not
+vacuous.</p>
+<h2 id="5-fissions-own-rewrites">5. Fission's own rewrites<a class="headerlink" href="#5-fissions-own-rewrites" title="Permanent link">&para;</a></h2>
+<p><code>optimizer_rewrites_through_the_checker</code> builds a corpus from the production
+<code>OptimizationRules::try_optimize</code>:</p>
+<ul>
+<li>20 opcodes;</li>
+<li>operand sizes of 1, 2, 4 and 8 bytes;</li>
+<li>operand shapes <code>(x, y)</code>, <code>(x, x)</code>, <code>(x, c)</code> and <code>(c, x)</code> for nine edge
+  constants per size;</li>
+<li>a fixed sample of constant pairs.</li>
+</ul>
+<p>Each rewrite the optimizer makes becomes an obligation. Both sides are
+lifted by <code>formal::lift</code>, and inputs are matched by location. Counterexamples
+come from running both sides in <code>fission-emulator</code>'s interpreter.</p>
+<p><strong>Result</strong> (all 1,649 rewrites, three workers on four cores, 30 minutes):</p>
+<table>
+<thead>
+<tr>
+<th>Outcome under the strict profile</th>
+<th>Rewrites</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>proved by the kernel tactics</td>
+<td>1,605</td>
+</tr>
+<tr>
+<td>kernel tactics fail; <code>bv_decide</code> closes it while normalising, so no native axiom; <strong>accepted</strong></td>
+<td>32</td>
+</tr>
+<tr>
+<td>only <code>bv_decide</code> with SAT proves it; native axiom; <strong>refused</strong></td>
+<td>4</td>
+</tr>
+<tr>
+<td>neither proves it; the emulator refutes it</td>
+<td>8</td>
+</tr>
+<tr>
+<td>the emulator refutes it, yet a prover proves it</td>
+<td>0</td>
+</tr>
+</tbody>
+</table>
+<p>The 32 are <code>x &amp; all-ones =&gt; x</code> (both orders), <code>x | 0 =&gt; x</code> (both
+orders), <code>x &lt; x =&gt; 0</code> and <code>x &lt;= x =&gt; 1</code> (signed and unsigned), at every
+width. The kernel tactics lack the lemma for each, not the power.</p>
+<p>The 4 are <code>BoolOr(V, true) =&gt; true</code> and <code>BoolXor(V, true) =&gt; BoolNegate(V)</code>,
+each in both orders. Both claims hold for every 8-bit <code>V</code>, but only SAT
+closes them, so the strict profile cannot accept them as stated.</p>
+<p>Every accepted proof is of a claim the emulator also finds true. Every
+claim the emulator refutes is unproved.</p>
+<p><strong>Latency per check</strong> (comparator, one obligation, including its sandboxed
+build):</p>
+<ul>
+<li>kernel prover: p50 3.01 s, p90 3.69 s, max 6.12 s;</li>
+<li><code>bv_decide</code>, on the 44 the kernel prover missed: p50 4.22 s, p90 5.90 s,
+  max 12.28 s.</li>
+</ul>
+<p><strong>Finding: some rewrites hold only on P-code's boolean domain.</strong> Eight of
+them are <code>BoolAnd(V, V) =&gt; V</code>, <code>BoolAnd(V, true) =&gt; V</code>, <code>BoolOr(V, V) =&gt; V</code>,
+<code>BoolOr(V, false) =&gt; V</code> and <code>BoolXor(V, false) =&gt; V</code> (both operand orders
+where they differ). The interpreter normalises a boolean operand to 0 or 1,
+so with <code>V = 2</code> the original yields 1 and the rewrite yields 2. P-code's specification limits boolean
+varnodes to 0 and 1, so these rewrites are correct for well-formed P-code.
+They are not correct as universal bit-vector equalities, and the checker
+rightly does not prove them. Stating them needs a precondition (<code>V ≤ 1</code>),
+which is RFC Phase B, not M0.</p>
+<p><strong>Not stateable:</strong> the rewrites of <code>IntDiv</code>, <code>IntRem</code> and <code>IntSRight</code> (312
+in this corpus). The semantics library has no definition for those
+opcodes, so <code>lift</code> refuses them and no obligation exists. Context-dependent rules
+(<code>try_optimize_with_tracker</code>: dead bits, masks, pointer arithmetic) are out
+of scope: their claims depend on facts about other operations.</p>
+<h2 id="6-against-the-rfcs-first-milestone">6. Against the RFC's first milestone<a class="headerlink" href="#6-against-the-rfcs-first-milestone" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>#1348 item</th>
+<th>M0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Lean semantics + exporter for an audited subset; correspondence tested</td>
+<td>done (§3), against the emulator on random programs; exhaustive small widths only in the counterexample search, not through Lean</td>
+</tr>
+<tr>
+<td>Proofs of constant folding, algebraic simplification, MBA; <code>bv_decide</code> where applicable</td>
+<td>done for folding and identities (§5); the MBA identity is proved by <code>bv_decide</code> only with a native axiom, which the strict profile refuses (§4); in the optimizer corpus 1,637 of 1,649 are accepted (§5)</td>
+</tr>
+<tr>
+<td>Opt-in checker, manifest, version pinning, statement identity, axiom closure, replay without an AI service</td>
+<td>done (§1, §2); no dependency hashes beyond the toolchain, since the library has no dependencies</td>
+</tr>
+<tr>
+<td>Reuse Verify evidence/CLI contracts (<code>verify --tier formal</code>)</td>
+<td><strong>not done</strong>: no CLI wiring; <code>Verdict</code> is separate from <code>ValidationVerdict</code> until adoption</td>
+</tr>
+<tr>
+<td>Positive and negative fixtures</td>
+<td>done (§4) except an empty admissible domain, which needs preconditions (Phase B)</td>
+</tr>
+<tr>
+<td>CI reproduces proofs on a pinned toolchain; Rust path unaffected without Lean</td>
+<td>half: Lean tests are <code>#[ignore]</code>, so CI is unaffected; no CI job installs Lean yet</td>
+</tr>
+<tr>
+<td>Benchmark of coverage, latency and limits</td>
+<td>§5</td>
+</tr>
+<tr>
+<td>Limitations and an adoption decision</td>
+<td>§7, §8</td>
+</tr>
+</tbody>
+</table>
+<h2 id="7-limitations">7. Limitations<a class="headerlink" href="#7-limitations" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Correspondence is tested, not proved.</strong> The lift, the library and the
+  emulator's interpreter are three hand-written definitions of the same
+  semantics.</li>
+<li><strong>Only universal equalities over the expression fragment.</strong> No
+  preconditions, memory, control flow, flags beyond what the fragment encodes,
+  or division.</li>
+<li><strong>Strict-profile coverage depends on the tactics.</strong> The kernel tactics are
+  weak on mixed bitwise/arithmetic claims, and <code>bv_decide</code> is complete for the
+  fragment only at the cost of a native axiom. Closing that gap needs either
+  generic lemmas proved once (for example, MBA identities quantified over
+  the width) and instantiated per obligation, or an independently checked SAT
+  certificate (#1232).</li>
+<li><strong>Each check costs about three seconds</strong> (p50 3.0 s), mostly comparator setting up its
+  sandbox and building three modules. Checking every rewrite one at a time is
+  impractical. The RFC's own plan (generic lemmas, caching by statement
+  digest) is the way forward.</li>
+<li><strong>The checker trusts comparator and one kernel.</strong> Replaying the export with
+  independent checkers is #1349.</li>
+<li><strong><code>bwrap</code> must be able to create user namespaces.</strong> This held in the
+  development container but does not on every CI runner.</li>
+</ul>
+<h2 id="8-decision">8. Decision<a class="headerlink" href="#8-decision" title="Permanent link">&para;</a></h2>
+<p><strong>Do not adopt into the product.</strong></p>
+<ul>
+<li>Verify already checks this fragment with its own solver path, which
+  reports equivalent, unknown or a counterexample.</li>
+<li>A Lean proof adds independent kernel checking, at about three seconds per
+  obligation, with no consumer yet.</li>
+</ul>
+<p><strong>Keep as research, with these follow-ups:</strong></p>
+<ol>
+<li>Independent replay of accepted proofs with the bundled external checkers
+   (#1349).</li>
+<li>Preconditions on obligations (Phase B), starting with P-code booleans,
+   which §5 shows the optimizer relies on.</li>
+<li>Width-generic lemmas for the optimizer's identity rules. Each rule is then
+   proved once, and an obligation is discharged by instantiating a lemma
+   rather than by a fresh tactic run.</li>
+</ol>
+<p>Revisit <code>verify --tier formal</code> only once item 3 exists, so that a check costs
+a lemma lookup rather than a sandbox build.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>
