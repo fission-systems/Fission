@@ -23,7 +23,7 @@
 //! supplies them. The text needs `import "unsafe"`.
 
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
-use super::common::{self, OPAQUE_INDIRECT_CALL, Prepared, decode_string_literal};
+use super::common::{self, Prepared, decode_string_literal};
 use super::flatten::{Exit, GotoShape, Machine, flatten};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{LoopKind, ScopeId, Stmt, for_each_stmt, lower};
@@ -998,7 +998,7 @@ impl<'a> GoEmitter<'a> {
             NirType::Unknown => Scalar::U64,
             other => self.env.scalar(other),
         };
-        if target == OPAQUE_INDIRECT_CALL && !args.is_empty() {
+        if fission_midend_core::labels::is_transfer_through_pointer(target) && !args.is_empty() {
             let helper = format!(
                 "fission_call_{}",
                 go_type(call_ty).replace(['.', '[', ']'], "_")
