@@ -97,6 +97,8 @@ jobs:
           # The two samples the landing page opens.
           cp crates/fission-dir/testdata/ground_truth_fixture.elf _site/sample.elf
           cp crates/fission-loader/testdata/go_hello_linux_amd64.elf _site/sample-go.elf
+          # For search engines: robots.txt, sitemap.xml and the IndexNow key file.
+          cp web/studio/robots.txt web/studio/sitemap.xml web/studio/664dba6010d8d2b063acc2813df8d98e.txt _site/
           touch _site/.nojekyll
           {
             echo "### Studio site"
