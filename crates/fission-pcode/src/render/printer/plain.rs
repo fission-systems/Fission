@@ -223,7 +223,7 @@ pub(super) fn print_lvalue(lhs: &HirLValue, depth: usize) -> String {
         HirLValue::Var(name) => name.clone(),
         HirLValue::Deref { ptr, ty } => {
             if let Some(target) = peel_simple_deref_target(ptr) {
-                format!("*{target}")
+                format!("*{}", print_literal_name(target))
             } else {
                 format!(
                     "*({} *)({})",
@@ -249,7 +249,7 @@ pub(super) fn print_lvalue(lhs: &HirLValue, depth: usize) -> String {
                     HirExpr::Var(name)
                     | HirExpr::AddressOfGlobal(name)
                     | HirExpr::AddressOfLocal(name) => {
-                        format!("{name}[{index}]")
+                        format!("{}[{index}]", print_literal_name(name))
                     }
                     _ => format!("(({} *)({inner}))[{index}]", print_type(elem_ty)),
                 }
@@ -285,12 +285,12 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         HirExpr::AddressOfLocal(name) => (format!("&{name}"), 110),
         HirExpr::AddressOfGlobal(name) => {
             if fission_midend_core::ir::is_string_literal_name(name) {
-                (name.clone(), 120)
+                (print_literal_name(name).into_owned(), 120)
             } else {
                 (format!("&{name}"), 110)
             }
         }
-        HirExpr::Var(name) => (name.clone(), 120),
+        HirExpr::Var(name) => (print_literal_name(name).into_owned(), 120),
         HirExpr::Const(value, ty) => (print_integer_const(*value, ty), 120),
         HirExpr::Cast { ty, expr } => {
             if matches!(ty, NirType::Ptr(_))
@@ -429,7 +429,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         }
         HirExpr::Load { ptr, ty } => {
             if let Some(target) = peel_simple_deref_target(ptr) {
-                (format!("*{target}"), 110)
+                (format!("*{}", print_literal_name(target)), 110)
             } else {
                 let inner = print_expr_prec(ptr, 0, depth + 1);
                 (format!("*({} *)({inner})", print_type(ty)), 110)
@@ -460,7 +460,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                     HirExpr::Var(name)
                     | HirExpr::AddressOfGlobal(name)
                     | HirExpr::AddressOfLocal(name) => {
-                        format!("{name}[{index}]")
+                        format!("{}[{index}]", print_literal_name(name))
                     }
                     _ => format!("(({} *)({inner}))[{index}]", print_type(elem_ty)),
                 }

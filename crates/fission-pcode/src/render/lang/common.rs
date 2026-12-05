@@ -423,9 +423,9 @@ pub(crate) fn for_each_expr(expr: &HirExpr, visit: &mut impl FnMut(&HirExpr)) {
 
 /// The bytes of a string literal as the pipeline names it -- a Rust
 /// `escape_default` spelling inside double quotes, `L`/`u`-prefixed for
-/// UTF-16 -- with its terminator: what the object holds in memory, one byte
-/// per character or two (little-endian) per code unit. `None` if `name` is
-/// not one.
+/// UTF-16 -- with its terminator. Narrow literals use UTF-8 bytes, while
+/// wide literals use little-endian UTF-16 code units. Returns `None` for
+/// names that cannot be decoded as literals.
 pub(crate) fn decode_string_literal(name: &str) -> Option<Vec<u8>> {
     use fission_midend_core::ir::{
         StringLiteralWidth, string_literal_escaped_text, string_literal_width,
