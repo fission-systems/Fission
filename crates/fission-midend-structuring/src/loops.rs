@@ -637,9 +637,135 @@ fn body_overwrites_before_any_read(body: &[PreHirStmt], name: &str) -> bool {
     false
 }
 
-/// Fold `cond_prefix` (already proven all-trivial/side-effect-free by the
-/// caller) directly into `cond`, processing statements innermost-use-first
-/// (reverse program order) so chained temps (`a = f(x); b = g(a); if (b)`)
+fn expr_contains_call(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Call { .. } => true,
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(..) => false,
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_contains_call(expr),
+        PreHirExpr::Binary { lhs, rhs, .. } => expr_contains_call(lhs) || expr_contains_call(rhs),
+        PreHirExpr::Index { base, index, .. } => {
+            expr_contains_call(base) || expr_contains_call(index)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_contains_call(cond)
+                || expr_contains_call(then_expr)
+                || expr_contains_call(else_expr)
+        }
+    }
+}
+
+fn lvalue_reads_var(lv: &PreHirLValue, name: &str) -> bool {
+    match lv {
+        PreHirLValue::Var(_) => false,
+        PreHirLValue::Deref { ptr, .. } => count_var_refs(ptr, name) > 0,
+        PreHirLValue::Index { base, index, .. } => {
+            count_var_refs(base, name) > 0 || count_var_refs(index, name) > 0
+        }
+        PreHirLValue::FieldAccess { base, .. } => count_var_refs(base, name) > 0,
+    }
+}
+
+fn stmt_reads_var(stmt: &PreHirStmt, name: &str) -> bool {
+    match stmt {
+        PreHirStmt::Assign { lhs, rhs } => {
+            lvalue_reads_var(lhs, name) || count_var_refs(rhs, name) > 0
+        }
+        _ => stmt_references_var(stmt, name),
+    }
+}
+
+const LOOP_LIVENESS_BLOCK_BUDGET: usize = 64;
+
+fn any_var_read_before_write_from(
+    host: &mut impl StructuringHost,
+    starts: &[usize],
+    names: &[&str],
+) -> Result<bool, MlilPreviewError> {
+    if names.is_empty() {
+        return Ok(false);
+    }
+    let mut followed_into: crate::HashMap<usize, HashSet<&str>> = crate::HashMap::default();
+    let mut pending: Vec<(usize, Vec<&str>)> = starts
+        .iter()
+        .map(|&start| (start, names.to_vec()))
+        .collect();
+    let mut entered = 0usize;
+    while let Some((idx, arriving)) = pending.pop() {
+        if idx >= host.block_count() {
+            return Ok(true);
+        }
+        let already = followed_into.entry(idx).or_default();
+        let mut unwritten: Vec<&str> = arriving
+            .into_iter()
+            .filter(|name| already.insert(*name))
+            .collect();
+        if unwritten.is_empty() {
+            continue;
+        }
+        entered += 1;
+        if entered > LOOP_LIVENESS_BLOCK_BUDGET {
+            return Ok(true);
+        }
+        let stmts = host.lower_block_stmts(idx)?;
+        let terminator = host.lower_block_terminator(idx)?;
+        for stmt in &stmts {
+            if unwritten.iter().any(|name| stmt_reads_var(stmt, name)) {
+                return Ok(true);
+            }
+            if let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(written),
+                ..
+            } = stmt
+            {
+                unwritten.retain(|name| name != written);
+            }
+        }
+        if unwritten.is_empty() {
+            continue;
+        }
+        let term_expr = match &terminator {
+            LoweredTerminator::Cond { cond: e, .. }
+            | LoweredTerminator::Switch { expr: e, .. }
+            | LoweredTerminator::Return(Some(e)) => Some(e),
+            LoweredTerminator::Unsupported { .. } => return Ok(true),
+            LoweredTerminator::Return(None)
+            | LoweredTerminator::Goto(_)
+            | LoweredTerminator::Fallthrough(_) => None,
+        };
+        if let Some(expr) = term_expr
+            && unwritten.iter().any(|name| count_var_refs(expr, name) > 0)
+        {
+            return Ok(true);
+        }
+        let mut nexts = host.successors()[idx].clone();
+        for &(from, to) in host.fas_virtual_edges() {
+            if from == idx && !nexts.contains(&to) {
+                nexts.push(to);
+            }
+        }
+        for succ in nexts {
+            pending.push((succ, unwritten.clone()));
+        }
+    }
+    Ok(false)
+}
+
+/// Fold call-free assignments in `cond_prefix` into a call-free `cond`,
+/// processing statements innermost-use-first
+/// (reverse program order) so chained temps (`a = x + 1; b = a & mask; if (b)`)
 /// resolve correctly. Bails (returns `None`, leaving the existing
 /// conservative shape untouched) unless every prefix variable is either (a)
 /// used exactly once in the condition built so far, and gets substituted
@@ -655,7 +781,9 @@ fn try_fold_cond_prefix(
     cond: &PreHirExpr,
     body: &[PreHirStmt],
 ) -> Option<PreHirExpr> {
-    if cond_prefix.is_empty() {
+    // Combining a call and another expression can change their evaluation
+    // order, including when the sibling expression reads through an alias.
+    if cond_prefix.is_empty() || expr_contains_call(cond) {
         return None;
     }
     let diag = structuring_diag_enabled();
@@ -684,15 +812,20 @@ fn try_fold_cond_prefix(
             }
             return None;
         }
+        if expr_contains_call(rhs) {
+            return None;
+        }
         match count_var_refs(&folded, name) {
-            0 => {
-                // Dead byproduct (e.g. an unused CMP flag) -- drop it, but
-                // only if its own rhs doesn't reach outside this prefix
-                // chain (it can't: `rhs` was already required trivial by
-                // the caller, and any prefix var it reads gets the same
-                // 0/1-use check on its own turn below).
+            0 => {}
+            1 => {
+                let substituted = substitute_var(&folded, name, rhs);
+                // AddressOfLocal uses the binding's storage. Value substitution
+                // leaves it intact, so the assignment still has to execute.
+                if count_var_refs(&substituted, name) != 0 {
+                    return None;
+                }
+                folded = substituted;
             }
-            1 => folded = substitute_var(&folded, name, rhs),
             n => {
                 if diag {
                     eprintln!(
@@ -908,7 +1041,18 @@ fn try_lower_while_impl(
                 exit_idx,
             )));
         }
+        let prefix_names: Vec<&str> = cond_prefix
+            .iter()
+            .filter_map(|stmt| match stmt {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    ..
+                } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
         if loop_exit_return.is_none()
+            && !any_var_read_before_write_from(host, &[exit_idx], &prefix_names)?
             && let Some(folded_cond) = try_fold_cond_prefix(&cond_prefix, &cond, &body)
         {
             if diag {
@@ -1487,6 +1631,7 @@ pub fn try_lower_for(
         return Ok(None);
     };
     let exit_addr = host.block_target_key(exit_idx);
+    let head_addr = host.block_target_key(idx);
     let (while_cond, body_addr) = if true_target == exit_addr {
         let Some(body_addr) = false_target else {
             return Ok(None);
@@ -1500,11 +1645,37 @@ pub fn try_lower_for(
 
     // A for-loop head contributes only its condition to the resulting HIR.
     // Prove from raw p-code that lowering the discarded prefix cannot emit
-    // a side effect or nested control-flow statement. Materializing the
-    // entire head merely to perform this rejection is prohibitively costly
-    // for unrolled arithmetic loops and cannot improve the candidate.
+    // a side effect or nested control-flow statement, and then verify that any
+    // lowered variable assignments in `head` are pure and completely dead
+    // across both `while_cond` and every path leaving `head`.
     if !host.head_has_only_discardable_pure_ops(idx) {
         return Ok(None);
+    }
+    let head_stmts = host.lower_block_stmts(idx)?;
+    if !head_stmts.is_empty() {
+        let mut head_names = Vec::with_capacity(head_stmts.len());
+        for stmt in &head_stmts {
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+            } = stmt
+            else {
+                return Ok(None);
+            };
+            if expr_contains_call(rhs) || count_var_refs(&while_cond, name) > 0 {
+                return Ok(None);
+            }
+            head_names.push(name.as_str());
+        }
+        let mut head_succs = host.successors()[idx].clone();
+        for &(from, to) in host.fas_virtual_edges() {
+            if from == idx && !head_succs.contains(&to) {
+                head_succs.push(to);
+            }
+        }
+        if any_var_read_before_write_from(host, &head_succs, &head_names)? {
+            return Ok(None);
+        }
     }
 
     let diag = structuring_diag_enabled();
@@ -1526,6 +1697,38 @@ pub fn try_lower_for(
         return Ok(None);
     }
     let init_idx = outside_preds[0];
+    if init_idx == idx || init_idx == latch_idx || body_set.contains(&init_idx) {
+        return Ok(None);
+    }
+    if host.successors()[init_idx].as_slice() != [idx]
+        || host
+            .fas_virtual_edges()
+            .iter()
+            .any(|&(from, to)| from == init_idx || to == init_idx)
+    {
+        return Ok(None);
+    }
+    if !matches!(
+        host.lower_block_terminator(init_idx)?,
+        LoweredTerminator::Goto(target) | LoweredTerminator::Fallthrough(Some(target))
+            if target == head_addr
+    ) {
+        return Ok(None);
+    }
+    let init_key = host.block_target_key(init_idx);
+    let init_preds = &host.predecessors()[init_idx];
+    let init_entry_safe = match init_preds.as_slice() {
+        [] => true,
+        [pred] => {
+            host.successors()[*pred].as_slice() == [init_idx]
+                && host.next_block_address(*pred) == Some(init_key)
+                && init_idx + 1 == idx
+        }
+        _ => false,
+    };
+    if !init_entry_safe {
+        return Ok(None);
+    }
 
     // Init block must lower to exactly one Assign statement
     let init_stmts = host.lower_block_stmts(init_idx)?;
@@ -1565,8 +1768,23 @@ pub fn try_lower_for(
         }
     };
 
-    // ── Invariant 4: latch lowers to exactly one Assign (the update) ──
-    // We lower latch stmts only (not the back-edge terminator).
+    // ── Invariant 4: latch lowers to exactly one Assign (the update) and
+    // transfers unconditionally back to the loop head ──
+    if host.successors()[latch_idx].as_slice() != [idx]
+        || host
+            .fas_virtual_edges()
+            .iter()
+            .any(|&(from, _)| from == latch_idx)
+    {
+        return Ok(None);
+    }
+    if !matches!(
+        host.lower_block_terminator(latch_idx)?,
+        LoweredTerminator::Goto(target) | LoweredTerminator::Fallthrough(Some(target))
+            if target == head_addr
+    ) {
+        return Ok(None);
+    }
     let latch_stmts = host.lower_block_stmts(latch_idx)?;
     if latch_stmts.len() != 1 {
         if diag {
@@ -2849,6 +3067,7 @@ pub(crate) mod tests {
         block_addrs: Vec<u64>,
         stmts: Vec<Vec<PreHirStmt>>,
         terminators: Vec<LoweredTerminator>,
+        pub(crate) head_pure: Vec<bool>,
         /// `(predecessor, join) -> value`: what
         /// [`StructuringHost::lower_return_join_expr_for_predecessor`]
         /// answers. Empty unless a test sets it.
@@ -2892,6 +3111,7 @@ pub(crate) mod tests {
                 block_addrs,
                 stmts,
                 terminators,
+                head_pure: vec![false; n],
                 return_join_exprs: Vec::new(),
             }
         }
@@ -3221,8 +3441,8 @@ pub(crate) mod tests {
         fn block_only_computes(&self, _block_idx: usize) -> bool {
             false
         }
-        fn head_has_only_discardable_pure_ops(&self, _block_idx: usize) -> bool {
-            false
+        fn head_has_only_discardable_pure_ops(&self, block_idx: usize) -> bool {
+            *self.head_pure.get(block_idx).unwrap_or(&false)
         }
         fn cached_terminator_branch_targets(&self, _block_idx: usize) -> Option<Vec<u64>> {
             None
@@ -3611,5 +3831,293 @@ pub(crate) mod tests {
                 "block {b} missing from lowered rotated loop body: {rendered}"
             );
         }
+    }
+
+    fn call_expr(target: &str) -> PreHirExpr {
+        PreHirExpr::Call {
+            origin: None,
+            target: target.to_string(),
+            args: Vec::new(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        }
+    }
+
+    #[test]
+    fn try_fold_cond_prefix_does_not_drop_call_on_zero_ref() {
+        let cond_prefix = vec![assign("t", call_expr("side_effect"))];
+        let cond = var("zf");
+        let body: Vec<PreHirStmt> = Vec::new();
+        assert!(try_fold_cond_prefix(&cond_prefix, &cond, &body).is_none());
+    }
+
+    #[test]
+    fn try_fold_cond_prefix_does_not_reorder_call_into_short_circuit_or_multi_stmt() {
+        let cond_prefix = vec![assign("a", call_expr("f")), assign("b", call_expr("g"))];
+        let cond = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(var("b")),
+            rhs: Box::new(var("a")),
+            ty: NirType::Bool,
+        };
+        let body: Vec<PreHirStmt> = Vec::new();
+        assert!(try_fold_cond_prefix(&cond_prefix, &cond, &body).is_none());
+
+        // Single call pushed into an existing short-circuit cond is also unsafe.
+        let single = vec![assign("a", call_expr("f"))];
+        let short_cond = PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs: Box::new(var("guard")),
+            rhs: Box::new(var("a")),
+            ty: NirType::Bool,
+        };
+        assert!(try_fold_cond_prefix(&single, &short_cond, &body).is_none());
+    }
+
+    #[test]
+    fn try_fold_cond_prefix_preserves_call_load_order_and_local_identity() {
+        let load = |ptr| PreHirExpr::Load {
+            ptr: Box::new(ptr),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        let compare_with_value = |lhs| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Eq,
+            lhs: Box::new(lhs),
+            rhs: Box::new(var("value")),
+            ty: NirType::Bool,
+        };
+        assert!(
+            try_fold_cond_prefix(
+                &[assign("value", call_expr("write_through_pointer"))],
+                &compare_with_value(load(var("pointer"))),
+                &[],
+            )
+            .is_none()
+        );
+        assert!(
+            try_fold_cond_prefix(
+                &[assign("value", load(var("pointer")))],
+                &compare_with_value(call_expr("write_through_pointer")),
+                &[],
+            )
+            .is_none()
+        );
+        assert!(
+            try_fold_cond_prefix(
+                &[assign("local", u32_const(1))],
+                &load(PreHirExpr::AddressOfLocal("local".into())),
+                &[],
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn try_lower_while_does_not_fold_cond_prefix_when_var_is_live_after_exit() {
+        // CFG:
+        //   0 (head): eax = *p; if (eax == 0) goto 2 (exit) else goto 1 (body)
+        //   1 (body): work = 1; goto 0 (head)
+        //   2 (exit): return eax
+        let addrs = vec![0x4000, 0x4010, 0x4020];
+        let succs = vec![vec![1, 2], vec![0], vec![]];
+        let load_p = PreHirExpr::Load {
+            ptr: Box::new(var("p")),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        let stmts = vec![
+            vec![assign("eax", load_p)],
+            vec![assign("work", u32_const(1))],
+            vec![],
+        ];
+        let terms = vec![
+            LoweredTerminator::Cond {
+                cond: eq_expr(var("eax"), u32_const(0)),
+                true_target: addrs[2],
+                false_target: Some(addrs[1]),
+            },
+            LoweredTerminator::Goto(addrs[0]),
+            LoweredTerminator::Return(Some(var("eax"))),
+        ];
+        let mut host = MockRotatedLoopHost::new(succs, addrs, stmts, terms);
+        host.set_loop_bodies(vec![crate::loop_analysis::LoopBody {
+            head: 0,
+            tails: vec![1],
+            body: vec![0, 1],
+            exit_idx: Some(2),
+            all_exits: vec![2],
+        }]);
+
+        let (stmt, exit_idx) = try_lower_while(&mut host, 0)
+            .expect("lowering succeeds")
+            .expect("while lowered conservatively");
+        assert_eq!(exit_idx, 2);
+        // Must emit `while (true) { eax = *p; if (...) break; work = 1; }` rather
+        // than folding `eax = *p` into the loop condition and dropping `eax` at exit.
+        let PreHirStmt::While { cond, body } = stmt else {
+            panic!("expected While, got {stmt:?}");
+        };
+        assert_eq!(cond, PreHirExpr::Const(1, NirType::Bool));
+        assert!(matches!(
+            body.first(),
+            Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(n), .. }) if n == "eax"
+        ));
+    }
+
+    fn clean_for_host() -> MockRotatedLoopHost {
+        // 0: i = 0; goto 1
+        // 1: head (pure) if (i < 10) goto 2 else goto 4
+        // 2: body = 1; goto 3
+        // 3: i = i + 1; goto 1
+        // 4: return 0
+        let addrs = vec![0x5000, 0x5010, 0x5020, 0x5030, 0x5040];
+        let succs = vec![vec![1], vec![2, 4], vec![3], vec![1], vec![]];
+        let stmts = vec![
+            vec![assign("i", u32_const(0))],
+            vec![],
+            vec![assign("body_hit", u32_const(1))],
+            vec![assign(
+                "i",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(var("i")),
+                    rhs: Box::new(u32_const(1)),
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                },
+            )],
+            vec![],
+        ];
+        let cond = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Lt,
+            lhs: Box::new(var("i")),
+            rhs: Box::new(u32_const(10)),
+            ty: NirType::Bool,
+        };
+        let terms = vec![
+            LoweredTerminator::Goto(addrs[1]),
+            LoweredTerminator::Cond {
+                cond,
+                true_target: addrs[2],
+                false_target: Some(addrs[4]),
+            },
+            LoweredTerminator::Goto(addrs[3]),
+            LoweredTerminator::Goto(addrs[1]),
+            LoweredTerminator::Return(Some(u32_const(0))),
+        ];
+        let mut host = MockRotatedLoopHost::new(succs, addrs, stmts, terms);
+        host.head_pure[1] = true;
+        host.set_loop_bodies(vec![crate::loop_analysis::LoopBody {
+            head: 1,
+            tails: vec![3],
+            body: vec![1, 2, 3],
+            exit_idx: Some(4),
+            all_exits: vec![4],
+        }]);
+        host
+    }
+
+    #[test]
+    fn try_lower_for_rejects_conditional_latch_branching_or_targeted_init_and_live_head_def() {
+        // Positive control: clean for loop succeeds.
+        let mut clean = clean_for_host();
+        let lowered = try_lower_for(&mut clean, 1).expect("clean for succeeds");
+        assert!(matches!(lowered, Some((PreHirStmt::For { .. }, 4))));
+
+        // 1. Conditional latch (latch has 2 successors [1, 4] and Cond terminator) is rejected.
+        let mut cond_latch = clean_for_host();
+        let latch_cond = PreHirExpr::Var("cont".to_string());
+        cond_latch.successors = vec![vec![1], vec![2, 4], vec![3], vec![1, 4], vec![]];
+        cond_latch.terminators[3] = LoweredTerminator::Cond {
+            cond: latch_cond,
+            true_target: cond_latch.block_addrs[1],
+            false_target: Some(cond_latch.block_addrs[4]),
+        };
+        cond_latch.predecessors[4].push(3);
+        cond_latch.refresh_cfg_fact_cache();
+        cond_latch.dom_tree = cond_latch.cfg_facts.dominators().clone();
+        assert!(try_lower_for(&mut cond_latch, 1).unwrap().is_none());
+
+        // 2. Branching init (init has Cond out to head & exit) is rejected.
+        let mut branch_init = clean_for_host();
+        branch_init.successors[0] = vec![1, 4];
+        branch_init.predecessors[4].push(0);
+        branch_init.terminators[0] = LoweredTerminator::Cond {
+            cond: var("init_ok"),
+            true_target: branch_init.block_addrs[1],
+            false_target: Some(branch_init.block_addrs[4]),
+        };
+        branch_init.refresh_cfg_fact_cache();
+        branch_init.dom_tree = branch_init.cfg_facts.dominators().clone();
+        assert!(try_lower_for(&mut branch_init, 1).unwrap().is_none());
+
+        // 3. Targeted init (block before init branches into init, or external jump into init) is rejected.
+        let addrs6 = vec![0x5000, 0x5010, 0x5020, 0x5030, 0x5040, 0x5050];
+        let succs6 = vec![vec![1, 5], vec![2], vec![3, 5], vec![4], vec![2], vec![]];
+        let stmts6 = vec![
+            vec![],
+            vec![assign("i", u32_const(0))],
+            vec![],
+            vec![assign("b", u32_const(1))],
+            vec![assign("i", var("i"))],
+            vec![],
+        ];
+        let terms6 = vec![
+            LoweredTerminator::Cond {
+                cond: var("c0"),
+                true_target: addrs6[1],
+                false_target: Some(addrs6[5]),
+            },
+            LoweredTerminator::Goto(addrs6[2]),
+            LoweredTerminator::Cond {
+                cond: var("c2"),
+                true_target: addrs6[3],
+                false_target: Some(addrs6[5]),
+            },
+            LoweredTerminator::Goto(addrs6[4]),
+            LoweredTerminator::Goto(addrs6[2]),
+            LoweredTerminator::Return(Some(u32_const(0))),
+        ];
+        let mut targeted_init = MockRotatedLoopHost::new(succs6, addrs6, stmts6, terms6);
+        targeted_init.head_pure[2] = true;
+        targeted_init.set_loop_bodies(vec![crate::loop_analysis::LoopBody {
+            head: 2,
+            tails: vec![4],
+            body: vec![2, 3, 4],
+            exit_idx: Some(5),
+            all_exits: vec![5],
+        }]);
+        assert!(try_lower_for(&mut targeted_init, 2).unwrap().is_none());
+
+        // 4. Head defines a variable live in exit -> rejected.
+        let mut live_head_exit = clean_for_host();
+        live_head_exit.stmts[1] = vec![assign("h_val", u32_const(7))];
+        live_head_exit.terminators[4] = LoweredTerminator::Return(Some(var("h_val")));
+        assert!(try_lower_for(&mut live_head_exit, 1).unwrap().is_none());
+
+        // 5. Head defines a variable live in body -> rejected.
+        let mut live_head_body = clean_for_host();
+        live_head_body.stmts[1] = vec![assign("h_val", u32_const(7))];
+        live_head_body.stmts[2] = vec![assign("body_hit", var("h_val"))];
+        assert!(try_lower_for(&mut live_head_body, 1).unwrap().is_none());
+
+        // 6. Head defines a variable referenced directly by `while_cond` -> rejected.
+        let mut live_head_cond = clean_for_host();
+        live_head_cond.stmts[1] = vec![assign("h_val", u32_const(7))];
+        live_head_cond.terminators[1] = LoweredTerminator::Cond {
+            cond: eq_expr(var("i"), var("h_val")),
+            true_target: live_head_cond.block_addrs[2],
+            false_target: Some(live_head_cond.block_addrs[4]),
+        };
+        assert!(try_lower_for(&mut live_head_cond, 1).unwrap().is_none());
     }
 }
