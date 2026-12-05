@@ -35,6 +35,7 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | `crates/fission-causal` | Experimental CSIC (RFC #1101 Track B): one-variable counterfactual interventions on emulator replays; no production dependents |
 | [`crates/fission-plugin`](https://github.com/fission-systems/Fission/tree/main/crates/fission-plugin) | Plugin contracts (`contracts`), manager/loader/hooks (`interactive_runtime`) |
 | [`crates/fission-cli`](https://github.com/fission-systems/Fission/tree/main/crates/fission-cli) | CLI product (`fission_cli`) |
+| `crates/fission-mcp` | MCP server core for `fission_cli mcp`: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into `fission_cli`, not a binary, and no Fission crate dependency (the tool table and flags stay in `fission-cli`) |
 | `crates/fission-wasm` | The CLI's JSON contract (`info`, `list`, `disasm`, `decomp --addr`) and an emulator debug session as a `wasm32-wasip1` module: bytes in, JSON out, resources embedded, no filesystem, no processes; a library and contract, no UI (see its README) |
 | [`crates/fission-script`](https://github.com/fission-systems/Fission/tree/main/crates/fission-script) | Rust-native embedded scripting (Rhai) for read-only binary automation |
 | [`crates/fission-decompiler`](https://github.com/fission-systems/Fission/tree/main/crates/fission-decompiler) | Decompilation orchestration, Rust-Sleigh bridge, routing/workers |
