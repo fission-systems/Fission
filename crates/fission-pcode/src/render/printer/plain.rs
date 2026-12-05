@@ -390,7 +390,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         HirExpr::Call {
             target, args, ty, ..
         } => {
-            if target == "__fission_callind_opaque" && !args.is_empty() {
+            if target == fission_midend_core::labels::OPAQUE_INDIRECT_CALL && !args.is_empty() {
                 let fn_ptr = print_expr_prec(&args[0], 0, depth + 1);
                 let remaining_args = args[1..]
                     .iter()

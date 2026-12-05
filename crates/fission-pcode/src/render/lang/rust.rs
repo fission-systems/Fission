@@ -27,7 +27,7 @@
 //! `unsafe extern "C"` block above it.
 
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
-use super::common::{self, OPAQUE_INDIRECT_CALL, Prepared, decode_string_literal};
+use super::common::{self, Prepared, decode_string_literal};
 use super::flatten::{Exit, Machine, flatten, has_goto};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{Case, LoopKind, Out, ScopeId, Stmt, for_each_stmt, lower};
@@ -1067,7 +1067,7 @@ impl<'a> RustEmitter<'a> {
             NirType::Unknown => Scalar::U64,
             other => self.env.scalar(other),
         };
-        if target == OPAQUE_INDIRECT_CALL && !args.is_empty() {
+        if fission_midend_core::labels::is_transfer_through_pointer(target) && !args.is_empty() {
             // A call through a pointer with no prototype: C's default
             // argument promotions decide what each argument is passed as.
             let callee = self.expr(&args[0]);

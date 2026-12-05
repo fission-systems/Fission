@@ -14,8 +14,10 @@ ELF・PE・Mach-O を C へ · バージョン管理された JSON 契約と MCP
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![ブラウザで試す](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
 [![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/Fissionsystem)
 
-[**Web サイト**](https://fission-systems.dev) · [**ドキュメント**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**ブログ**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions)
+[**Web サイト**](https://fission-systems.dev) · [**ドキュメント**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**ブログ**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx) · [**Patreon**](https://www.patreon.com/c/Fissionsystem)
 
 [English](README.md) · [한국어](README.ko.md) · **日本語** · [简体中文](README.zh-CN.md)
 
@@ -300,9 +302,13 @@ cargo fmt --all --check
 ```
 
 質問やアイデアは [Discussions](https://github.com/fission-systems/Fission/discussions)
-へどうぞ。出力が間違っている、または読みにくいバイナリとアドレスが最も役に立つ
+へどうぞ。気軽な質問や雑談は [Discord](https://discord.gg/grDMvFfDRx) で。出力が間違っている、または読みにくいバイナリとアドレスが最も役に立つ
 [issue](https://github.com/fission-systems/Fission/issues) です。Fission をどう作り、
 どう検査しているかの記事は[ブログ](https://fission-systems.dev/blog/)にあります。
+機械語と違う動作をする逆コンパイル結果を見つけたら [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md) へ。
+確認されると Hall of Fame に名前が載ります。
+Fission が役に立ったら [Patreon](https://www.patreon.com/c/Fissionsystem) で支援できます。支援の有無にかかわらず、
+すべての機能は無料のオープンソースのままです。
 
 Android arm64(Termux)ビルドを提供してくれた [@cingxcong](https://github.com/cingxcong) に感謝します([#1458](https://github.com/fission-systems/Fission/pull/1458))。
 
