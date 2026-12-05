@@ -1670,6 +1670,53 @@ mod tests {
         assert!(dbg.step_off.is_none());
     }
 
+    /// A module whose debug event carries no readable name is named from the
+    /// event's file handle: its Win32 path, without the `\\?\` prefix. No
+    /// process; the name puts it in the pre-merge Windows job.
+    #[test]
+    fn windows_native_backend_a_file_handle_is_named_by_its_win32_path() {
+        use std::os::windows::io::AsRawHandle;
+        let dir = std::env::temp_dir().join(format!("fission-win-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("module.dll");
+        std::fs::write(&path, b"MZ").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let named =
+            file_handle_path(HANDLE(file.as_raw_handle() as isize)).expect("the file is named");
+        assert!(!named.starts_with(r"\\?\"), "{named}");
+        assert!(named.ends_with("module.dll"), "{named}");
+        // The temp directory may be spelled with 8.3 names; compare the files.
+        assert_eq!(
+            std::fs::canonicalize(&named).unwrap(),
+            std::fs::canonicalize(&path).unwrap()
+        );
+        assert_eq!(file_handle_path(HANDLE(0)), None);
+        assert_eq!(file_handle_path(HANDLE(-1)), None);
+        drop(file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After its exit event is continued, the process is forgotten: not
+    /// attached, terminated, its WOW64 state and pending status gone.
+    /// No process; the name puts it in the pre-merge Windows job.
+    #[test]
+    fn windows_native_backend_an_exited_process_is_no_longer_attached() {
+        let mut dbg = WindowsDebugger::new();
+        dbg.state.attached_pid = Some(1234);
+        dbg.state.status = DebugStatus::Suspended;
+        dbg.is_wow64 = Some(true);
+        dbg.wow64_loader_breakpoint_pending = true;
+        dbg.pending_continue_status = Some(DBG_CONTINUE);
+        dbg.forget_exited_process();
+        assert!(!dbg.is_attached());
+        assert_eq!(dbg.attached_pid(), None);
+        assert_eq!(dbg.state.status, DebugStatus::Terminated);
+        assert_eq!(dbg.is_wow64, None);
+        assert!(!dbg.wow64_loader_breakpoint_pending);
+        assert!(dbg.pending_continue_status.is_none());
+        assert!(dbg.process_handle.is_none());
+    }
+
     /// A launched WOW64 process raises a second loader breakpoint, in its
     /// 32-bit ntdll. It was reported as a `BreakpointHit` at an address
     /// nobody set (#1812). It is absorbed once, for a launch only; a later
