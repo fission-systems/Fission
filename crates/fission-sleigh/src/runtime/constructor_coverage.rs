@@ -108,16 +108,34 @@ impl ConstructorTracer {
 /// (an operand-size or VEX field) is reached through the caller's prefixes;
 /// a prefix that reached one constructor is tried first for the others with
 /// the same context pattern.
+///
+/// Each constructor's search draws from its own random stream, derived from
+/// the run seed, the pass, and the constructor's [`constructor_identity`]
+/// (its table, display and patterns: not its index, not its source line). A
+/// spec edit that adds or removes one constructor therefore leaves every
+/// other constructor's draws as they were; only what the edited
+/// constructor's own decodes reached can move.
 pub struct DirectedSearch {
     tracer: ConstructorTracer,
     address: u64,
     max_len: usize,
+    /// Constructor -> its leaf patterns, in [`pattern_hash`] order so that a
+    /// draw does not depend on where the decision tree put them.
     patterns: BTreeMap<ConstructorKey, Vec<Arc<CompiledDisjointPattern>>>,
+    /// Constructor -> [`constructor_identity`].
+    identity: BTreeMap<ConstructorKey, u64>,
     found: BTreeMap<ConstructorKey, Vec<u8>>,
+    /// Constructor -> the constructor whose search first reached it (`None`:
+    /// an encoding the caller added).
+    found_by: BTreeMap<ConstructorKey, Option<ConstructorKey>>,
+    /// The constructor being searched for, while its search runs.
+    searching: Option<ConstructorKey>,
     /// Table -> encodings that reach it and the table's offset in them.
     table_seeds: BTreeMap<String, Vec<(Vec<u8>, usize)>>,
     /// Context pattern -> prefixes that reached a constructor with it.
     prefix_memo: BTreeMap<String, Vec<Vec<u8>>>,
+    seed: u64,
+    /// The current constructor search's stream state.
     rng: u64,
     decodes: u64,
 }
@@ -135,12 +153,16 @@ impl DirectedSearch {
         let tracer = ConstructorTracer::new(frontend)?;
         let compiled = tracer.compiled();
         let mut patterns = BTreeMap::new();
+        let mut identity = BTreeMap::new();
         for (name, table) in &compiled.subtables {
-            for (index, pats) in compiled_table::leaf_patterns(table) {
+            for (index, mut pats) in compiled_table::leaf_patterns(table) {
                 let key = ConstructorKey {
                     table: name.clone(),
                     index,
                 };
+                pats.sort_by_cached_key(|p| pattern_hash(p));
+                let display = key.resolve(compiled).map_or("", |c| c.display.as_str());
+                identity.insert(key.clone(), constructor_identity(name, display, &pats));
                 patterns.insert(key, pats);
             }
         }
@@ -149,10 +171,14 @@ impl DirectedSearch {
             address,
             max_len,
             patterns,
+            identity,
             found: BTreeMap::new(),
+            found_by: BTreeMap::new(),
+            searching: None,
             table_seeds: BTreeMap::new(),
             prefix_memo: BTreeMap::new(),
-            rng: seed ^ 0x9E37_79B9_7F4A_7C15,
+            seed,
+            rng: 0,
             decodes: 0,
         })
     }
@@ -191,6 +217,7 @@ impl DirectedSearch {
         for (key, offset) in trace {
             if !self.found.contains_key(&key) {
                 self.found.insert(key.clone(), insn.to_vec());
+                self.found_by.insert(key.clone(), self.searching.clone());
                 let seeds = self.table_seeds.entry(key.table.clone()).or_default();
                 if seeds.len() < SEEDS_PER_TABLE {
                     seeds.push((bytes.to_vec(), offset));
@@ -210,7 +237,7 @@ impl DirectedSearch {
         attempts: usize,
         rounds: usize,
     ) {
-        for _ in 0..rounds {
+        for round in 0..rounds {
             let before = self.found.len();
             let missing: Vec<ConstructorKey> = self
                 .patterns
@@ -222,11 +249,14 @@ impl DirectedSearch {
                 if self.found.contains_key(&key) {
                     continue;
                 }
+                self.rng = stream_seed(self.seed, self.identity[&key], round as u64);
+                self.searching = Some(key.clone());
                 if key.table == ROOT_TABLE {
                     self.search_root(&key, prefix, attempts);
                 } else {
                     self.search_subtable(&key, attempts);
                 }
+                self.searching = None;
             }
             if self.found.len() == before {
                 break;
@@ -236,10 +266,7 @@ impl DirectedSearch {
 
     fn next(&mut self) -> u64 {
         self.rng = self.rng.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.rng;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
+        mix64(self.rng)
     }
 
     fn random_bytes(&mut self, n: usize) -> Vec<u8> {
@@ -332,6 +359,81 @@ impl DirectedSearch {
             }
         }
     }
+}
+
+/// FNV-1a over `bytes`, continuing from `hash`.
+fn fnv1a(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    hash
+}
+
+const FNV_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
+
+/// The splitmix64 finalizer: spreads every input bit over the output.
+fn mix64(mut z: u64) -> u64 {
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// A hash of a pattern's structure (offsets, sizes, mask and value words),
+/// stable across builds and hosts.
+fn pattern_hash(pattern: &CompiledDisjointPattern) -> u64 {
+    fn block(h: u64, tag: u8, b: &CompiledPatternBlock) -> u64 {
+        let mut h = fnv1a(h, &[tag]);
+        h = fnv1a(h, &b.offset.to_le_bytes());
+        h = fnv1a(h, &b.nonzero_size.to_le_bytes());
+        h = fnv1a(h, &(b.mask_words.len() as u64).to_le_bytes());
+        for w in b.mask_words.iter().chain(&b.value_words) {
+            h = fnv1a(h, &w.to_le_bytes());
+        }
+        h
+    }
+    fn walk(h: u64, p: &CompiledDisjointPattern) -> u64 {
+        match p {
+            CompiledDisjointPattern::Instruction(b) => block(h, 1, b),
+            CompiledDisjointPattern::Context(b) => block(h, 2, b),
+            CompiledDisjointPattern::Combine {
+                context,
+                instruction,
+            } => block(block(h, 3, context), 4, instruction),
+            CompiledDisjointPattern::Or(alts) => {
+                let h = fnv1a(h, &[5]);
+                let h = fnv1a(h, &(alts.len() as u64).to_le_bytes());
+                alts.iter().fold(h, walk)
+            }
+        }
+    }
+    walk(FNV_OFFSET, pattern)
+}
+
+/// What names a constructor across spec edits: its table, its display
+/// template and its patterns. Not its index, which every constructor removed
+/// before it in the table shifts, and not its source line, which every edit
+/// above it in the file shifts; an edit to the constructor's own pattern or
+/// display is an edit to the constructor and may move its draws.
+/// `patterns` must be in [`pattern_hash`] order.
+fn constructor_identity(
+    table: &str,
+    display: &str,
+    patterns: &[Arc<CompiledDisjointPattern>],
+) -> u64 {
+    let mut h = fnv1a(FNV_OFFSET, table.as_bytes());
+    h = fnv1a(h, &[0]);
+    h = fnv1a(h, display.as_bytes());
+    h = fnv1a(h, &[0]);
+    for p in patterns {
+        h = fnv1a(h, &pattern_hash(p).to_le_bytes());
+    }
+    h
+}
+
+/// The start of one constructor's stream in one pass of the search.
+fn stream_seed(seed: u64, identity: u64, round: u64) -> u64 {
+    mix64(mix64(mix64(seed) ^ identity) ^ round)
 }
 
 /// The context half of a (non-`Or`) pattern, as a memo key.
@@ -445,5 +547,74 @@ mod tests {
             "search reached {found_roots} of {all_roots} root constructors ({} in all from {seeded} seeded)",
             found.len()
         );
+    }
+
+    /// Run a short search over `frontend` without searching for `exclude`.
+    fn short_search(
+        frontend: &RuntimeSleighFrontend,
+        exclude: Option<&ConstructorKey>,
+    ) -> DirectedSearch {
+        let mut search = DirectedSearch::new(frontend, PC, 4, 1).unwrap();
+        if let Some(key) = exclude {
+            search.patterns.remove(key);
+        }
+        search.add(&ADD);
+        search.search(&mut |_next: &mut dyn FnMut() -> u64| Vec::new(), 16, 2);
+        search
+    }
+
+    /// A spec edit that adds or removes one constructor must not move the
+    /// encodings found for the others (#1872 removed one AArch64 system
+    /// register and re-drew registers across the whole ISA). Two searches
+    /// whose constructor sets differ by one root constructor that reached
+    /// nothing but itself find the same encoding for every other
+    /// constructor, byte for byte. With one stream threaded through every
+    /// constructor in key order, dropping the first such constructor shifts
+    /// every later draw.
+    #[test]
+    fn dropping_an_unrelated_constructor_leaves_every_other_encoding() {
+        let frontend = aarch64();
+        let full = short_search(&frontend, None);
+        // The first root constructor its own search found that reached no
+        // other constructor first: nothing else's encoding came from it.
+        let reached_by = |x: &ConstructorKey| {
+            full.found_by
+                .iter()
+                .filter(|(k, by)| *k != x && by.as_ref() == Some(x))
+                .count()
+        };
+        let unrelated = full
+            .found_by
+            .iter()
+            .filter(|(k, by)| k.table == ROOT_TABLE && by.as_ref() == Some(*k))
+            .map(|(k, _)| k)
+            .find(|k| reached_by(k) == 0)
+            .expect("a root constructor that reached only itself")
+            .clone();
+        let without = short_search(&frontend, Some(&unrelated));
+
+        let mut moved = Vec::new();
+        for (key, bytes) in full.found() {
+            if *key == unrelated {
+                continue;
+            }
+            match without.found().get(key) {
+                Some(b) if b == bytes => {}
+                other => moved.push((key.clone(), bytes.clone(), other.cloned())),
+            }
+        }
+        let extra: Vec<_> = without
+            .found()
+            .keys()
+            .filter(|k| **k != unrelated && !full.found().contains_key(*k))
+            .collect();
+        assert!(
+            moved.is_empty() && extra.is_empty(),
+            "dropping {unrelated:?} moved {} of {} encodings (first: {:02x?}) and added {extra:?}",
+            moved.len(),
+            full.found().len(),
+            moved.first()
+        );
+        assert!(full.found().len() > 1000, "{} found", full.found().len());
     }
 }
