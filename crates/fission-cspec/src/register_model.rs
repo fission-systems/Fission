@@ -117,10 +117,13 @@ impl RegisterModel {
         self.name_index.clone()
     }
 
+    /// Return a copy of the `(offset, size)` to register-name map.
     pub fn to_offset_map(&self) -> HashMap<(u64, u32), String> {
         self.by_offset.clone()
     }
 
+    /// Look up a register name's `(offset, size)`, trying the name as given
+    /// and in upper and lower case.
     pub fn lookup_name(&self, name: &str) -> Option<(u64, u32)> {
         self.name_index
             .get(name)
@@ -129,6 +132,7 @@ impl RegisterModel {
             .copied()
     }
 
+    /// Build a register model from parsed SLA register entries.
     pub fn build_from_parsed(parsed: &[ParsedRegister]) -> Self {
         let mut by_offset = HashMap::default();
         let mut name_index = SlaRegisterMap::default();
@@ -175,6 +179,7 @@ impl RegisterModel {
         }
     }
 
+    /// Set the primary return register offset and return the model.
     pub fn with_return_offset(mut self, offset: Option<u64>) -> Self {
         self.return_offset = offset;
         self
@@ -263,6 +268,7 @@ pub fn register_model_for_language(language_id: &str) -> Option<Arc<RegisterMode
     model
 }
 
+/// Parse the SLA spec for `language_id` and build its register model.
 pub fn build_register_model_for_language(language_id: &str) -> Option<Arc<RegisterModel>> {
     let languages_root = sleigh_languages_root();
     let slaspec = global_language_slaspec_index(&languages_root)
@@ -411,6 +417,7 @@ fn sla_maps_for_abi(abi: CallingConvention) -> SlaMaps {
     maps
 }
 
+/// Build a [`RegisterNamer`] using ABI defaults and the cached SLA register maps.
 pub fn register_namer_for_abi(abi: CallingConvention) -> RegisterNamer {
     let model = register_model_for_abi(abi);
     let (sla_map, sla_map_by_offset) = sla_maps_for_abi(abi);
@@ -430,6 +437,7 @@ pub fn register_namer_for_abi(abi: CallingConvention) -> RegisterNamer {
     }
 }
 
+/// Build a [`RegisterNamer`] from render options.
 pub fn register_namer_from_options(options: &crate::NirRenderOptions) -> RegisterNamer {
     RegisterNamer::from_options(options)
 }
@@ -457,7 +465,9 @@ pub fn apply_register_model_for_options(options: &mut crate::NirRenderOptions) -
 /// Space-aware SLA-first register naming helper.
 #[derive(Debug, Clone)]
 pub struct RegisterNamer {
+    /// Calling convention this namer describes.
     pub abi: CallingConvention,
+    /// `(offset, size)` to register-name map, when available.
     pub sla_map: Option<std::sync::Arc<HashMap<(u64, u32), String>>>,
     /// `sla_map` grouped by offset, built once alongside it. `hw_name_at`'s
     /// "any size >= prefer_size at this offset" fallback used to do
@@ -466,21 +476,27 @@ pub struct RegisterNamer {
     /// the deep SESE-region-search recursion). Grouping by offset up front
     /// turns that into an O(variants at this offset) scan instead.
     sla_map_by_offset: Option<std::sync::Arc<HashMap<u64, Vec<(u32, String)>>>>,
+    /// Offsets of the integer parameter registers from the cspec.
     pub int_param_offsets: Vec<u64>,
     /// Float parameter register offsets from `.cspec`. See
     /// `ResolvedPrototype::float_param_offsets`.
     pub float_param_offsets: Vec<u64>,
     /// True when `<group>` pairs the float and integer lists slot-for-slot.
     pub float_shares_int_slots: bool,
+    /// Offset of the primary return register, when known.
     pub return_offset: Option<u64>,
     /// Float/double return register offset (e.g. x86's `ST0`) from `.cspec`,
     /// when the active prototype declares one. See
     /// `ResolvedPrototype::float_return_offset` for why this is distinct
     /// from `return_offset`.
     pub float_return_offset: Option<u64>,
+    /// Offset and size of the return-target (link) register, when known.
     pub return_target: Option<(u64, u32)>,
+    /// Offset of the stack pointer register, when known.
     pub stack_pointer_offset: Option<u64>,
+    /// Register model backing this namer, when available.
     pub model: Option<Arc<RegisterModel>>,
+    /// Pointer size in bytes.
     pub pointer_size: u32,
 }
 
