@@ -640,25 +640,81 @@ fn a_dispatch_the_complete_cfg_confirms_keeps_its_edges() {
     assert_eq!(function.blocks[2].successors, vec![3]);
 }
 
-/// A second dispatch whose targets are unknown is a path the CFG does not
-/// show: its real targets could rewrite the base and jump back to the loop.
-/// With one in the function the hoisted table is not confirmed.
-#[test]
-fn an_unknown_indirect_branch_elsewhere_refutes_entry_constants() {
+/// The hoisted table plus a second `BranchInd` at ENTRY+0x90 that reads an
+/// unknown register. The CFG builder wires a `BranchInd` it knows nothing
+/// about to the union of every indirect target in the function -- here the
+/// table's case body -- so its successor list is not empty.
+fn hoisted_table_and_another_branch() -> PcodeFunction {
     let mut function = hoisted_displacement_table(false);
     function.blocks[2].successors.clear();
-    function.blocks.push(block(
+    let mut other = block(
         5,
         ENTRY + 0x90,
         vec![op(ENTRY + 0x90, PcodeOpcode::BranchInd, None, vec![rdx()])],
-    ));
+    );
+    other.successors = vec![3];
+    function.blocks.push(other);
+    function
+}
+
+/// A second dispatch whose targets were never resolved is a path the CFG does
+/// not show, whatever successors the CFG builder gave it: its real targets
+/// could rewrite the base and jump back to the loop. With one in the function
+/// the hoisted table is not confirmed.
+#[test]
+fn an_unresolved_indirect_branch_elsewhere_refutes_entry_constants() {
+    let mut function = hoisted_table_and_another_branch();
     let found = resolve(&function, &displacement_table());
     assert!(
         found.get(&(ENTRY + 0x1f)).is_some_and(|d| d.depends_on_cfg),
         "{found:?}"
     );
-    assert!(!indirect_successors_known(&function));
+    assert!(!found.contains_key(&(ENTRY + 0x90)), "{found:?}");
     let (edges, dropped) = confirm_and_rewire(&mut function, &found);
     assert_eq!(dropped, [ENTRY + 0x1f].into_iter().collect());
+    assert!(edges.is_empty(), "{edges:?}");
+}
+
+/// The control: the same two branches, the second one resolved (its own
+/// targets known, read from its block alone). Every path is then on the CFG
+/// and the hoisted table holds.
+#[test]
+fn a_resolved_indirect_branch_elsewhere_leaves_entry_constants_standing() {
+    let mut function = hoisted_table_and_another_branch();
+    let mut found = resolve(&function, &displacement_table());
+    found.insert(
+        ENTRY + 0x90,
+        ResolvedDispatch {
+            targets: vec![ENTRY + 0x40],
+            depends_on_cfg: false,
+        },
+    );
+    let (edges, dropped) = confirm_and_rewire(&mut function, &found);
+    assert!(dropped.is_empty(), "{dropped:?}");
+    assert_eq!(
+        edges.get(&(ENTRY + 0x1f)),
+        Some(&vec![ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50])
+    );
+}
+
+/// Two dispatches read with facts from the rest of the CFG, and the complete
+/// CFG refutes one. Its targets are then unknown -- an unresolved branch -- and
+/// the other was confirmed on a CFG that had the wrong edges for it, so both
+/// lose their edges.
+#[test]
+fn one_refuted_dispatch_takes_every_cfg_dependent_one_with_it() {
+    let mut function = hoisted_table_and_another_branch();
+    let mut found = resolve(&function, &displacement_table());
+    // Targets the complete CFG cannot reproduce: the branch reads rdx, which
+    // nothing on any path defines.
+    found.insert(
+        ENTRY + 0x90,
+        ResolvedDispatch {
+            targets: vec![ENTRY + 0x80],
+            depends_on_cfg: true,
+        },
+    );
+    let (edges, dropped) = confirm_and_rewire(&mut function, &found);
+    assert_eq!(dropped, [ENTRY + 0x1f, ENTRY + 0x90].into_iter().collect());
     assert!(edges.is_empty(), "{edges:?}");
 }

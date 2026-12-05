@@ -1634,9 +1634,11 @@ pub fn attach_inferred_indirect_edges(
 }
 
 /// Re-read every dispatch in `cfg_dependent` on `final_function` with all of
-/// `discovered_edges` wired, and remove from `discovered_edges` each whose
-/// table no longer reads the same. With no final decode there is no complete
-/// CFG to check against, so they are all removed. Returns the removed sources.
+/// `discovered_edges` wired. They stand only together: when the function has
+/// an indirect branch that is not in `discovered_edges`, or any of them no
+/// longer reads the same, all of them are removed from `discovered_edges`.
+/// With no final decode there is no complete CFG to check against, so they
+/// are all removed too. Returns the removed sources.
 ///
 /// Removing a dispatch from the map only stops *these* edges being attached.
 /// Its targets are still decode entries, and the CFG builder wires every
@@ -1651,57 +1653,73 @@ pub fn confirm_cfg_dependent_dispatches(
     memory_context: &DecodeMemoryContext,
     little_endian: bool,
 ) -> std::collections::BTreeSet<u64> {
-    let confirmed = final_function.map(|function| {
-        let mut complete = function.clone();
-        attach_inferred_indirect_edges(&mut complete, discovered_edges);
-        // A constant at a block's entry is the value on every path the CFG
-        // shows. An indirect branch whose targets are still unknown is a path
-        // it does not show -- its real targets may write the base and loop
-        // back -- so with one in the function no outside fact holds.
-        if !indirect_successors_known(&complete) {
-            return BTreeMap::new();
-        }
-        resolve_indirect_branch_dispatches(
-            &complete,
-            entry_address,
-            bytes,
-            memory_context,
-            little_endian,
-        )
-    });
+    if cfg_dependent.is_empty() {
+        return std::collections::BTreeSet::new();
+    }
+    // A constant at a block's entry is the value on every path the CFG shows.
+    // An indirect branch whose own targets were not resolved is a path it does
+    // not show: the CFG builder wires it to the union of every indirect target
+    // in the function, but its real targets may be elsewhere, write the base
+    // and loop back. So with one in the function no outside fact holds.
+    let confirmed = final_function
+        .filter(|function| unresolved_indirect_branches(function, discovered_edges).is_empty())
+        .map(|function| {
+            let mut complete = function.clone();
+            attach_inferred_indirect_edges(&mut complete, discovered_edges);
+            resolve_indirect_branch_dispatches(
+                &complete,
+                entry_address,
+                bytes,
+                memory_context,
+                little_endian,
+            )
+        });
     let as_set = |targets: &[u64]| {
         targets
             .iter()
             .copied()
             .collect::<std::collections::BTreeSet<_>>()
     };
-    let mut dropped = std::collections::BTreeSet::new();
-    for source in cfg_dependent {
-        let holds = confirmed
+    let every_one_holds = cfg_dependent.iter().all(|source| {
+        confirmed
             .as_ref()
             .and_then(|confirmed| confirmed.get(source))
             .zip(discovered_edges.get(source))
-            .is_some_and(|(again, found)| as_set(&again.targets) == as_set(found));
-        if !holds {
-            discovered_edges.remove(source);
-            dropped.insert(*source);
-        }
+            .is_some_and(|(again, found)| as_set(&again.targets) == as_set(found))
+    });
+    if every_one_holds {
+        return std::collections::BTreeSet::new();
     }
-    dropped
+    // The check read every table on a CFG carrying all of these edges. Once
+    // one of them is wrong its dispatch's targets are unknown, which is the
+    // unresolved branch above: the others' entry constants were read on a
+    // CFG missing that dispatch's real paths, so none of them holds either.
+    for source in cfg_dependent {
+        discovered_edges.remove(source);
+    }
+    cfg_dependent.clone()
 }
 
-/// Whether every `BranchInd` in `function` has its successors: no edge into a
-/// decoded block is missing. A direct branch whose target is not a block
-/// leaves the function, and nothing comes back into it that way.
-pub fn indirect_successors_known(function: &PcodeFunction) -> bool {
-    function.blocks.iter().all(|block| {
-        block
-            .ops
-            .iter()
-            .rev()
-            .find(|op| op.opcode == PcodeOpcode::BranchInd)
-            .is_none_or(|_| !block.successors.is_empty())
-    })
+/// The `BranchInd` sources in `function` whose own targets are not in
+/// `resolved`: each is wired to the function-wide union of indirect targets,
+/// which says nothing about where it really goes.
+pub fn unresolved_indirect_branches(
+    function: &PcodeFunction,
+    resolved: &BTreeMap<u64, Vec<u64>>,
+) -> std::collections::BTreeSet<u64> {
+    function
+        .blocks
+        .iter()
+        .filter_map(|block| {
+            block
+                .ops
+                .iter()
+                .rev()
+                .find(|op| op.opcode == PcodeOpcode::BranchInd)
+                .map(|op| op.address)
+        })
+        .filter(|source| !resolved.contains_key(source))
+        .collect()
 }
 
 /// Leave the dispatches at `sources` with no successors: their targets are

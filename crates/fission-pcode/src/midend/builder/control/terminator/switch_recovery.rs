@@ -388,20 +388,7 @@ impl<'a> PreviewBuilder<'a> {
         if block.ops[term_idx].opcode != PcodeOpcode::BranchInd {
             return None;
         }
-        // An entry constant is the value on every path the CFG shows. An
-        // indirect branch with no successors is a path it does not show: its
-        // real targets may rewrite the base and come back. The decoder drops
-        // a table read with entry constants in such a function for the same
-        // reason (`confirm_cfg_dependent_dispatches`).
-        let every_indirect_branch_wired = self.pcode.blocks.iter().all(|block| {
-            block
-                .ops
-                .iter()
-                .rev()
-                .find(|op| op.opcode == PcodeOpcode::BranchInd)
-                .is_none_or(|_| !block.successors.is_empty())
-        });
-        if !every_indirect_branch_wired {
+        if !indirect_branches_own_their_successors(self.pcode, pcode_idx) {
             return None;
         }
         // The block's inputs: storage some op reads before any op writes it.
@@ -911,16 +898,11 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
-        // A table of narrow scaled offsets is not read here: the reader below
-        // decodes 4- or 8-byte entries, and would read a byte table four
-        // entries at a time. The emulator fallback runs the dispatch itself
+        // A table of narrow scaled offsets is not read here (see
+        // `wide_entry_width`). The emulator fallback runs the dispatch itself
         // for each index, which reads any entry width the code does.
-        if selector.narrow_entry.is_some() {
-            return None;
-        }
+        let entry_width = selector.wide_entry_width(u64::from(self.options.pointer_size.max(1)))?;
         let little_endian = binary.is_little_endian();
-        let pointer_size = u64::from(self.options.pointer_size.max(1));
-        let entry_width = selector.entry_size.min(pointer_size).max(4) as usize;
         let decode_modes = branchind_decode_modes(
             selector.relative_entries,
             selector.table_base,
@@ -1889,4 +1871,134 @@ fn varnodes_overlap(a: &Varnode, b: &Varnode) -> bool {
         && a.space_id == b.space_id
         && a.offset < b.offset.saturating_add(u64::from(b.size))
         && b.offset < a.offset.saturating_add(u64::from(a.size))
+}
+
+/// Whether the CFG shows every path around the dispatch in block `dispatch`,
+/// so a constant every path into it agrees on is the value it really has.
+///
+/// The decoder wires each dispatch whose table it resolved to that table's
+/// targets, and every other indirect branch to the union of all indirect
+/// targets in the function -- which holds every resolved table's targets too.
+/// It leaves a table it read with entry constants and then refuted with no
+/// successors (`fission_sleigh::runtime::confirm_cfg_dependent_dispatches`).
+/// So the dispatch must have successors, and no other indirect branch may be
+/// without its own: one with none, or whose successors contain the dispatch's
+/// (or are contained in them, when the dispatch is the one on the union), was
+/// not resolved, and its real targets may rewrite the base and come back.
+pub(super) fn indirect_branches_own_their_successors(
+    pcode: &PcodeFunction,
+    dispatch: usize,
+) -> bool {
+    let successor_set = |block: &crate::PcodeBasicBlock| {
+        block
+            .successors
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<u32>>()
+    };
+    let Some(own) = pcode.blocks.get(dispatch).map(successor_set) else {
+        return false;
+    };
+    if own.is_empty() {
+        return false;
+    }
+    pcode
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(idx, block)| {
+            *idx != dispatch
+                && block
+                    .ops
+                    .iter()
+                    .any(|op| op.opcode == PcodeOpcode::BranchInd)
+        })
+        .all(|(_, block)| {
+            let other = successor_set(block);
+            !other.is_empty() && !other.is_superset(&own) && !own.is_superset(&other)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::indirect_branches_own_their_successors;
+    use crate::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+
+    fn block(index: u32, opcode: PcodeOpcode, successors: Vec<u32>) -> PcodeBasicBlock {
+        let address = 0x1000 + u64::from(index) * 0x10;
+        let target = Varnode {
+            space_id: 1,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        PcodeBasicBlock {
+            index,
+            start_address: address,
+            successors,
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode,
+                address,
+                output: None,
+                inputs: vec![target],
+                asm_mnemonic: None,
+            }],
+        }
+    }
+
+    /// Block 0 dispatches to cases 2 and 3; block 1 is another indirect
+    /// branch with `other` as its successors.
+    fn dispatch_and_another(other: Vec<u32>) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![
+                block(0, PcodeOpcode::BranchInd, vec![2, 3]),
+                block(1, PcodeOpcode::BranchInd, other),
+                block(2, PcodeOpcode::Return, vec![]),
+                block(3, PcodeOpcode::Return, vec![]),
+                block(4, PcodeOpcode::Return, vec![]),
+            ],
+        }
+    }
+
+    #[test]
+    fn another_branch_with_its_own_targets_leaves_the_dispatch_its_paths() {
+        assert!(indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![4]),
+            0
+        ));
+    }
+
+    /// The union of indirect targets holds the dispatch's own: the other
+    /// branch was never resolved.
+    #[test]
+    fn another_branch_on_the_union_hides_paths() {
+        assert!(!indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![2, 3, 4]),
+            0
+        ));
+    }
+
+    /// Seen from the other side: the dispatch is the one on the union.
+    #[test]
+    fn a_dispatch_on_the_union_was_not_resolved() {
+        assert!(!indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![3]),
+            0
+        ));
+    }
+
+    /// No successors: a refuted table the decoder detached, or a branch it
+    /// knows nothing about in a function with no indirect targets.
+    #[test]
+    fn a_branch_with_no_successors_hides_paths() {
+        assert!(!indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![]),
+            0
+        ));
+        let mut detached = dispatch_and_another(vec![4]);
+        detached.blocks[0].successors.clear();
+        assert!(!indirect_branches_own_their_successors(&detached, 0));
+    }
 }

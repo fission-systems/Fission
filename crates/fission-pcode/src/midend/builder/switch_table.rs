@@ -41,6 +41,19 @@ pub(super) struct RecoveredSwitchSelector {
     pub proof_kind: DispatcherProofKind,
 }
 
+impl RecoveredSwitchSelector {
+    /// The bytes per entry the jump-table reader decodes, or `None` when it
+    /// cannot read this table. It decodes 4- or 8-byte addresses and
+    /// displacements, so it would read a table of narrow scaled offsets four
+    /// entries at a time.
+    pub fn wide_entry_width(&self, pointer_size: u64) -> Option<usize> {
+        if self.narrow_entry.is_some() {
+            return None;
+        }
+        Some(self.entry_size.min(pointer_size).max(4) as usize)
+    }
+}
+
 /// One entry of a relative table that stores a scaled offset rather than a
 /// displacement: AArch64's `ldrb w, [table, idx]; add x, base, w, lsl #2`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -792,6 +805,20 @@ mod tests {
                 scale: 4,
             })
         );
+    }
+
+    // The table reader decodes 4- and 8-byte entries; it must not take a
+    // byte table, which it would read four entries at a time.
+    #[test]
+    fn the_wide_table_reader_takes_no_narrow_entries() {
+        let opts = options_with_section(0x200000, 0x220000);
+        let narrow = byte_table(cast(64, false, cast(8, false, byte_entry())));
+        let narrow = recover_switch_discriminant(&narrow, &opts).expect("a byte table");
+        assert_eq!(narrow.wide_entry_width(8), None);
+        let wide = load32(add(cst(0x200120), shl(var("sel"), cst(2))));
+        let wide = recover_switch_discriminant(&wide, &opts).expect("a 4-byte table");
+        assert_eq!(wide.narrow_entry, None);
+        assert_eq!(wide.wide_entry_width(8), Some(4));
     }
 
     // `(long)(char)x` sign-extends: the extension is the narrow type's.

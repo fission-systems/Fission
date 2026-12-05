@@ -19,8 +19,7 @@ pub use decode::{Resync, ResyncSweep, UndecodedRange};
 pub use instruction_reuse::{InstructionRecords, InstructionReuse};
 pub use lift::{
     attach_inferred_indirect_edges, confirm_cfg_dependent_dispatches, detach_indirect_edges,
-    indirect_successors_known, resolve_indirect_branch_dispatches, resolve_indirect_branch_targets,
-    ResolvedDispatch,
+    resolve_indirect_branch_dispatches, resolve_indirect_branch_targets, ResolvedDispatch,
 };
 pub use packed_decode::PackedDecodedPcodeFunction;
 pub use raw_decode_seed::RawDecodeSeed;

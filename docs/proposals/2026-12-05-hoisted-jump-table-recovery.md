@@ -86,8 +86,16 @@ block_2 @ 0x401160      ; AArch64, the dispatch (guard: cmp w1,#0xfa; b.ls)
    recovered edge attached, and dropped if the answer changes. A dropped
    dispatch loses its edges: the decode entries only it claimed are taken
    back, and its BranchInd keeps no successor.
-5. No outside fact holds while some indirect branch has no successors: that
-   branch is a path the CFG does not show.
+5. No outside fact holds while some indirect branch's own targets were not
+   resolved: the CFG builder wires such a branch to the union of every
+   indirect target in the function, which says nothing about where it really
+   goes, so it is a path the CFG does not show. The decoder asks whether each
+   `BranchInd` is a resolved dispatch; the builder, which has only the CFG,
+   asks whether each other `BranchInd` has successors of its own -- one on the
+   union contains the dispatch's, or is contained in them when the dispatch is
+   the one on the union. The facts stand together: when the final check
+   refutes one dispatch, its targets become unknown and every dispatch read
+   with outside facts is dropped.
 6. Once a table entry is loaded, the only thing added to it is the constant
    its displacements are from. Anything else -- an unknown register, a value
    from an op the reader does not model -- makes the target unknown.
@@ -95,9 +103,16 @@ block_2 @ 0x401160      ; AArch64, the dispatch (guard: cmp w1,#0xfa; b.ls)
    the run makes the answer unknown.
 ```
 
-Limitation: invariant 3 is checked by sampling (0..=4096 and 11 large or
-sign-boundary values), not proved. A guard admitting `i < n || i == K` with
-`K` above 4096 and outside the samples would pass.
+Limitations:
+- Invariant 3 is checked by sampling (0..=4096 and 11 large or sign-boundary
+  values), not proved. A guard admitting `i < n || i == K` with `K` above 4096
+  and outside the samples would pass.
+- The builder's side of invariant 5 reads it from successor sets. A function
+  whose only indirect branch was never resolved by the decoder, but whose
+  union of indirect targets happens to be exactly what that branch's table
+  reads with entry constants, would pass it. That union is then the CFG the
+  constants were read on, the same self-consistency the decoder's final
+  check accepts.
 
 ISA-agnostic check (ADR 0009):
 
