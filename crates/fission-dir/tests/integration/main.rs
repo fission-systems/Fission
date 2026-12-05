@@ -24,6 +24,7 @@ mod phase2_corpus_ground_truth;
 mod phase2_ground_truth;
 mod phase3_symbolic;
 mod subword_zext_identity;
+mod symbolic_memory;
 mod symbolic_path_coverage;
 
 #[test]

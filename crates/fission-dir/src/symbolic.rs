@@ -13,6 +13,7 @@
 //! there.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use fission_midend_core::ir::{HirFunction, NirBindingOrigin, NirType};
 use fission_midend_prehir::PreHirFunction;
@@ -22,8 +23,8 @@ use fission_solver::solver::SatResult;
 
 use crate::eval::{interpret_hir, interpret_prehir};
 use crate::lower_sym::{
-    self, LowerSymError, LoweredFunctionPaths, PATH_EXPLORE_BUDGET, SymbolicExitKind,
-    checked_scalar_type,
+    self, LowerSymError, LoweredFunctionPaths, MemoryRead, PATH_EXPLORE_BUDGET, SharedMemory,
+    SymbolicExitKind, checked_scalar_type,
 };
 use crate::product::{
     AssumptionKind, AssuranceBand, AssuranceClassification, AssuranceContractError,
@@ -237,6 +238,17 @@ pub struct SymbolicVerificationOptions {
     pub check_leaf_reachability: bool,
     /// Budget cap for opt-in per-leaf reachability checks.
     pub max_leaf_reachability_checks: usize,
+    /// The target's pointer width in bits (16, 32 or 64), which turns on
+    /// pointer-typed values and read-only memory (`Load`, `PtrOffset`,
+    /// `Index`, `FieldAccess` through a pointer; see
+    /// [`crate::lower_sym::SharedMemory`]). `None` refuses both, as the tier
+    /// did before: a pointer lowered at a width the machine does not compute
+    /// addresses in would prove wrap-around it does not do.
+    ///
+    /// Applies to the AST-lowered checks (`check_symbolic_equivalence_with_*`).
+    /// [`check_lowered_paths_equivalence`] takes caller-built paths, which
+    /// carry no record of the reads they make, and ignores it.
+    pub pointer_bits: Option<u32>,
 }
 
 impl Default for SymbolicVerificationOptions {
@@ -248,6 +260,7 @@ impl Default for SymbolicVerificationOptions {
             max_solver_checked_leaves: 256,
             check_leaf_reachability: false,
             max_leaf_reachability_checks: 64,
+            pointer_bits: None,
         }
     }
 }
@@ -389,8 +402,11 @@ pub(crate) fn classify_solver_result(result: SatResult) -> SolverVerdict {
     }
 }
 
-fn validate_scalar_type(ty: &NirType) -> Result<(u32, bool), &'static str> {
-    checked_scalar_type(ty)
+fn validate_scalar_type(
+    ty: &NirType,
+    pointer_bits: Option<u32>,
+) -> Result<(u32, bool), &'static str> {
+    checked_scalar_type(ty, pointer_bits)
 }
 
 fn is_valid_param_origin(origin: NirBindingOrigin) -> bool {
@@ -439,6 +455,10 @@ struct PreparedSymbolicQuery {
     domain_predicate: Option<SymExpr>,
     explored_paths: u64,
     path_obligations: SymbolicPathObligationReport,
+    /// Either side reads memory: a `Sat` model then picks memory contents the
+    /// looser-than-machine model allows (see `SharedMemory`), which is not a
+    /// counterexample.
+    reads_memory: bool,
 }
 
 fn format_failure_evidence(detail: impl Into<String>) -> ValidationEvidence {
@@ -693,6 +713,7 @@ struct PreparedInputDomain {
 fn prepare_input_domain(
     prehir: &PreHirFunction,
     hir: &HirFunction,
+    pointer_bits: Option<u32>,
 ) -> Result<PreparedInputDomain, Box<SymbolicEquivalenceReport>> {
     validate_abi_signature(prehir, hir)?;
 
@@ -726,17 +747,18 @@ fn prepare_input_domain(
             .map(|(i, p)| (i, p.name.clone(), p.origin, p.initializer.is_some())),
     )?;
 
-    let (pre_ret_bits, pre_ret_signed) =
-        validate_scalar_type(&prehir.return_type).map_err(|msg| {
+    let (pre_ret_bits, pre_ret_signed) = validate_scalar_type(&prehir.return_type, pointer_bits)
+        .map_err(|msg| {
             let reason = UnsupportedReason::UnsupportedType(msg);
             let detail = reason.to_string();
             unsupported_err(None, Vec::new(), reason, detail)
         })?;
-    let (hir_ret_bits, hir_ret_signed) = validate_scalar_type(&hir.return_type).map_err(|msg| {
-        let reason = UnsupportedReason::UnsupportedType(msg);
-        let detail = reason.to_string();
-        unsupported_err(None, Vec::new(), reason, detail)
-    })?;
+    let (hir_ret_bits, hir_ret_signed) = validate_scalar_type(&hir.return_type, pointer_bits)
+        .map_err(|msg| {
+            let reason = UnsupportedReason::UnsupportedType(msg);
+            let detail = reason.to_string();
+            unsupported_err(None, Vec::new(), reason, detail)
+        })?;
 
     let mut assumptions = Vec::new();
     let mut param_correspondences = Vec::with_capacity(hir.params.len());
@@ -744,16 +766,18 @@ fn prepare_input_domain(
     let mut param_vars = Vec::with_capacity(hir.params.len());
 
     for (idx, (pre_p, hir_p)) in prehir.params.iter().zip(&hir.params).enumerate() {
-        let (pre_bits, pre_signed) = validate_scalar_type(&pre_p.ty).map_err(|msg| {
-            let reason = UnsupportedReason::UnsupportedType(msg);
-            let detail = reason.to_string();
-            unsupported_err(None, Vec::new(), reason, detail)
-        })?;
-        let (hir_bits, hir_signed) = validate_scalar_type(&hir_p.ty).map_err(|msg| {
-            let reason = UnsupportedReason::UnsupportedType(msg);
-            let detail = reason.to_string();
-            unsupported_err(None, Vec::new(), reason, detail)
-        })?;
+        let (pre_bits, pre_signed) =
+            validate_scalar_type(&pre_p.ty, pointer_bits).map_err(|msg| {
+                let reason = UnsupportedReason::UnsupportedType(msg);
+                let detail = reason.to_string();
+                unsupported_err(None, Vec::new(), reason, detail)
+            })?;
+        let (hir_bits, hir_signed) =
+            validate_scalar_type(&hir_p.ty, pointer_bits).map_err(|msg| {
+                let reason = UnsupportedReason::UnsupportedType(msg);
+                let detail = reason.to_string();
+                unsupported_err(None, Vec::new(), reason, detail)
+            })?;
 
         let basis = match (pre_p.origin, hir_p.origin) {
             (Some(pre_origin), Some(hir_origin)) => {
@@ -985,6 +1009,64 @@ fn bool_or(a: &SymExpr, b: &SymExpr) -> SymExpr {
             f: Box::new(b.clone()),
         },
     }
+}
+
+/// Every read HIR makes must be one PreHIR makes on the same input: the same
+/// width at the same address, on an input where PreHIR's read happens too.
+///
+/// Return values alone cannot see a read HIR adds. `if (p == 0) return 0;
+/// return *p;` and `t = *p; if (p == 0) return 0; return t;` return the same
+/// value on every input, but the second reads through a null pointer the
+/// first never touches, so the machine faults where PreHIR does not. A read
+/// HIR drops is no such problem: it can only make HIR fault less.
+///
+/// `Err` carries the reason the obligation is not discharged; a solver
+/// `Unknown` or error is not discharged either.
+fn check_reads_contained<F>(
+    reads: &SideReads,
+    domain: Option<&SymExpr>,
+    run_sat: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(&SymExpr) -> Result<SatResult, String>,
+{
+    let domain = domain.cloned().unwrap_or_else(|| bool_const(true));
+    for (n, read) in reads.hir.iter().enumerate() {
+        // The same read, guard and all, needs no solver.
+        if reads.prehir.contains(read) {
+            continue;
+        }
+        let mut made_by_prehir = bool_const(false);
+        for pre in reads.prehir.iter().filter(|pre| pre.bits == read.bits) {
+            let same_place = SymExpr::new_eq(pre.address.clone(), read.address.clone());
+            made_by_prehir = bool_or(&made_by_prehir, &bool_and(&pre.guard, &same_place));
+        }
+        let uncovered = bool_and(&bool_and(&domain, &read.guard), &bool_not(&made_by_prehir));
+        let query = SymExpr::new_eq(uncovered, bool_const(true));
+        let bits = read.bits;
+        match run_sat(&query) {
+            Ok(SatResult::Unsat) => {}
+            Ok(SatResult::Sat) => {
+                return Err(format!(
+                    "HIR read {n} ({bits}-bit) happens on inputs where PreHIR makes no {bits}-bit \
+                     read at that address -- HIR may read memory the machine code does not"
+                ));
+            }
+            Ok(SatResult::Unknown) => {
+                return Err(format!(
+                    "solver returned Unknown checking that HIR read {n} ({bits}-bit) is one \
+                     PreHIR makes"
+                ));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "solver failed checking that HIR read {n} ({bits}-bit) is one PreHIR makes: \
+                     {err}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Tree-visit bound for the symbolic tier's solver queries.
@@ -1547,12 +1629,14 @@ enum PathProvenance {
     Unverified(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_lowered_paths_with_runner<F>(
     prehir: &PreHirFunction,
     hir: &HirFunction,
     mut domain_info: PreparedInputDomain,
     prehir_paths: &LoweredFunctionPaths,
     hir_paths: &LoweredFunctionPaths,
+    reads: &SideReads,
     options: SymbolicVerificationOptions,
     domain: Option<SymbolicDomainAssumption>,
     provenance: PathProvenance,
@@ -1724,6 +1808,33 @@ where
         );
     }
 
+    if let Err(reason) = check_reads_contained(reads, valid_domain_expr, run_sat) {
+        return inconclusive_report(
+            None,
+            Some(obligations),
+            domain_info.assumptions,
+            vec![UnresolvedEffect {
+                kind: UnresolvedEffectKind::MemoryAlias,
+                description: reason.clone(),
+            }],
+            explored_paths,
+            max_paths,
+            reason,
+        );
+    }
+    if reads.any() {
+        domain_info.assumptions.push(ValidationAssumption {
+            kind: AssumptionKind::Memory,
+            description: format!(
+                "memory is not changed by anything else while the function runs; neither side \
+                 stores or calls (checked), and each of HIR's {} read(s) is one PreHIR makes on \
+                 the same input (checked against PreHIR's {})",
+                reads.hir.len(),
+                reads.prehir.len()
+            ),
+        });
+    }
+
     let prehir_result = match prehir_paths.fold_return_ite() {
         Ok(expr) => expr,
         Err(err) => {
@@ -1810,6 +1921,7 @@ where
         domain_predicate: domain.map(|d| d.predicate.clone()),
         explored_paths,
         path_obligations: obligations,
+        reads_memory: reads.any(),
     };
 
     solve_prepared_symbolic_query(prehir, hir, query)
@@ -1913,6 +2025,18 @@ fn solve_prepared_symbolic_query(
                 },
             }
         }
+        SolverVerdict::Counterexample if query.reads_memory => inconclusive_report(
+            Some(query.correspondence),
+            Some(query.path_obligations),
+            query.assumptions,
+            Vec::new(),
+            query.explored_paths,
+            Some(PATH_EXPLORE_BUDGET as u64),
+            "solver found inputs and memory contents on which the return values differ, but \
+             the memory model is looser than the machine (reads of different widths are \
+             independent), so this is not a confirmed divergence"
+                .to_string(),
+        ),
         SolverVerdict::Counterexample => {
             validate_solver_witness_report(prehir, hir, &query, &param_node_ids, |id| {
                 solver.get_value(id)
@@ -1925,9 +2049,7 @@ fn solve_prepared_symbolic_query(
             Vec::new(),
             query.explored_paths,
             Some(PATH_EXPLORE_BUDGET as u64),
-            UnsupportedReason::Construct(
-                "solver returned Unknown -- should be rare/never with no memory theory engaged",
-            ),
+            UnsupportedReason::Construct("solver returned Unknown"),
             "solver returned Unknown",
         ),
     }
@@ -1998,15 +2120,22 @@ where
         return unsupported_report(None, None, Vec::new(), Vec::new(), 0, None, reason, detail);
     }
 
-    let domain_info = match prepare_input_domain(prehir, hir) {
+    let domain_info = match prepare_input_domain(prehir, hir, options.pointer_bits) {
         Ok(info) => info,
         Err(report) => return *report,
     };
 
     let domain = build_domain(&domain_info.param_vars);
 
-    let (prehir_paths, hir_paths) = match lower_both_sides(prehir, hir, &domain_info) {
-        Ok(paths) => paths,
+    // One memory for both sides: the same arrays, so a read of the same
+    // width at the same address is the same value on either side.
+    let memory = options
+        .pointer_bits
+        .and_then(SharedMemory::new)
+        .map(Rc::new);
+    let (prehir_paths, hir_paths, reads) = match lower_both_sides(prehir, hir, &domain_info, memory)
+    {
+        Ok(lowered) => lowered,
         Err(report) => return *report,
     };
 
@@ -2017,6 +2146,7 @@ where
         domain_info,
         &prehir_paths,
         &hir_paths,
+        &reads,
         options,
         domain,
         PathProvenance::AstLowered,
@@ -2024,17 +2154,35 @@ where
     )
 }
 
-/// Lower both bodies over the shared parameter variables in `domain_info`.
+/// The memory reads each side makes (see [`crate::lower_sym::SharedMemory`]);
+/// both empty when the check runs without memory.
+#[derive(Debug, Clone, Default)]
+struct SideReads {
+    prehir: Vec<MemoryRead>,
+    hir: Vec<MemoryRead>,
+}
+
+impl SideReads {
+    fn any(&self) -> bool {
+        !self.prehir.is_empty() || !self.hir.is_empty()
+    }
+}
+
+/// Lower both bodies over the shared parameter variables in `domain_info`,
+/// reading `memory` when given.
 fn lower_both_sides(
     prehir: &PreHirFunction,
     hir: &HirFunction,
     domain_info: &PreparedInputDomain,
-) -> Result<(LoweredFunctionPaths, LoweredFunctionPaths), Box<SymbolicEquivalenceReport>> {
-    let prehir_paths = lower_sym::prehir::lower_paths_checked(
+    memory: Option<Rc<SharedMemory>>,
+) -> Result<(LoweredFunctionPaths, LoweredFunctionPaths, SideReads), Box<SymbolicEquivalenceReport>>
+{
+    let (prehir_paths, prehir_reads) = lower_sym::prehir::lower_paths_with_memory(
         &prehir.body,
         &prehir.params,
         &prehir.locals,
         &domain_info.param_vars,
+        memory.clone(),
     )
     .map_err(|err| {
         Box::new(map_lowering_error(
@@ -2045,11 +2193,12 @@ fn lower_both_sides(
             0,
         ))
     })?;
-    let hir_paths = lower_sym::hir::lower_paths_checked(
+    let (hir_paths, hir_reads) = lower_sym::hir::lower_paths_with_memory(
         &hir.body,
         &hir.params,
         &hir.locals,
         &domain_info.param_vars,
+        memory,
     )
     .map_err(|err| {
         Box::new(map_lowering_error(
@@ -2060,7 +2209,11 @@ fn lower_both_sides(
             prehir_paths.leaves.len() as u64,
         ))
     })?;
-    Ok((prehir_paths, hir_paths))
+    let reads = SideReads {
+        prehir: prehir_reads,
+        hir: hir_reads,
+    };
+    Ok((prehir_paths, hir_paths, reads))
 }
 
 /// Verify equivalence from pre-lowered [`LoweredFunctionPaths`] built over the
@@ -2085,7 +2238,9 @@ pub fn check_lowered_paths_equivalence(
     options: SymbolicVerificationOptions,
     domain: Option<SymbolicDomainAssumption>,
 ) -> SymbolicEquivalenceReport {
-    let mut domain_info = match prepare_input_domain(prehir, hir) {
+    // Caller-built paths carry no record of the reads they make, so this
+    // check runs without memory, whatever `options.pointer_bits` says.
+    let mut domain_info = match prepare_input_domain(prehir, hir, None) {
         Ok(info) => info,
         Err(report) => return *report,
     };
@@ -2172,10 +2327,11 @@ pub fn check_lowered_paths_equivalence(
         let detail = reason.to_string();
         return unsupported_report(None, None, Vec::new(), Vec::new(), 0, None, reason, detail);
     }
-    let (relowered_pre, relowered_hir) = match lower_both_sides(prehir, hir, &domain_info) {
-        Ok(paths) => paths,
-        Err(report) => return *report,
-    };
+    let (relowered_pre, relowered_hir, no_reads) =
+        match lower_both_sides(prehir, hir, &domain_info, None) {
+            Ok(lowered) => lowered,
+            Err(report) => return *report,
+        };
     let provenance = if &relowered_pre == prehir_paths && &relowered_hir == hir_paths {
         PathProvenance::AstLowered
     } else {
@@ -2193,6 +2349,7 @@ pub fn check_lowered_paths_equivalence(
         domain_info,
         prehir_paths,
         hir_paths,
+        &no_reads,
         options,
         domain,
         provenance,
@@ -3151,7 +3308,7 @@ mod tests {
         hir: &fission_midend_core::ir::HirFunction,
         return_mode: super::ReturnComparisonMode,
     ) -> Result<super::PreparedSymbolicQuery, Box<super::SymbolicEquivalenceReport>> {
-        let mut domain_info = super::prepare_input_domain(prehir, hir)?;
+        let mut domain_info = super::prepare_input_domain(prehir, hir, None)?;
         let pre_paths = crate::lower_sym::prehir::lower_paths_checked(
             &prehir.body,
             &prehir.params,
@@ -3239,6 +3396,7 @@ mod tests {
             param_specs: domain_info.param_specs,
             domain_predicate: None,
             explored_paths,
+            reads_memory: false,
             path_obligations: super::SymbolicPathObligationReport {
                 domain_non_vacuity: super::ObligationStatus::DischargedByConstruction,
                 domain_kind: super::DomainNonVacuityStatus::UnconstrainedNonEmpty,
@@ -4654,7 +4812,7 @@ mod tests {
         // Call index 0 = domain non-vacuity, 1 = prehir coverage, 2 = prehir exclusivity,
         // 3 = prehir overlap consistency. Inject `SatResult::Unknown` at each step in turn.
         for unknown_call in [0usize, 1, 2, 3] {
-            let domain_info = prepare_input_domain(&pre, &hir).expect("input domain");
+            let domain_info = prepare_input_domain(&pre, &hir, None).expect("input domain");
             let x = domain_info.param_vars[0].clone();
             let cond_true = SymExpr::Const { val: 1, size: 1 };
             let mut paths = LoweredFunctionPaths {
@@ -4699,6 +4857,7 @@ mod tests {
                 domain_info,
                 &paths,
                 &paths,
+                &super::SideReads::default(),
                 options,
                 Some(dom),
                 super::PathProvenance::Unverified("hand-built test paths".to_string()),
