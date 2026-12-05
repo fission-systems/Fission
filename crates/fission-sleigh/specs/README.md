@@ -67,7 +67,7 @@ and logged here.
 |---|---|---|---|
 | 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
-| 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | TBD |
+| 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
 
 ## Local deviations from upstream Ghidra 12.2
 
