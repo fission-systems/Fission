@@ -3286,3 +3286,72 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
         "{seed_stmts:?}"
     );
 }
+
+#[test]
+fn hir_presentation_keeps_a_global_read_before_a_call_that_may_write_it() {
+    // `t = g; y = f(); t = t + 1; return t + y;` -- `f` may store to `g`, so
+    // folding the seed forward into `t = g + 1` after the call would read the
+    // value `f` left, not the one `t` was given. Evaluating `g` has no
+    // effect, but it is still a read of memory.
+    let call = HirExpr::Call {
+        origin: None,
+        target: "f".into(),
+        args: vec![],
+        ty: int_ty(32, true),
+    };
+    let assign = |name: &str, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.into()),
+        rhs,
+    };
+    let plus = |lhs: HirExpr, rhs: HirExpr| HirExpr::Binary {
+        op: HirBinaryOp::Add,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: int_ty(32, true),
+    };
+    let mut func = HirFunction {
+        name: "h".into(),
+        params: vec![],
+        locals: vec![local("t"), local("y"), local("g")],
+        return_type: int_ty(32, true),
+        body: vec![
+            assign("t", HirExpr::Var("g".into())),
+            assign("y", call),
+            assign(
+                "t",
+                plus(
+                    HirExpr::Var("t".into()),
+                    HirExpr::Const(1, int_ty(32, true)),
+                ),
+            ),
+            HirStmt::Return(
+                Some(plus(HirExpr::Var("t".into()), HirExpr::Var("y".into()))),
+                Default::default(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let globals: HashSet<String> = ["g".to_string()].into_iter().collect();
+    apply_hir_presentation_with_globals(&mut func, &globals);
+    let position = |found: &dyn Fn(&HirStmt) -> bool| func.body.iter().position(|s| found(s));
+    let reads_g = position(&|stmt| match stmt {
+        HirStmt::Assign { rhs, .. } => expr_mentions_var(rhs, "g"),
+        HirStmt::Return(Some(expr), _) => expr_mentions_var(expr, "g"),
+        _ => false,
+    });
+    let calls_f = position(&|stmt| {
+        matches!(
+            stmt,
+            HirStmt::Assign {
+                rhs: HirExpr::Call { .. },
+                ..
+            }
+        )
+    });
+    assert!(
+        reads_g.zip(calls_f).is_some_and(|(read, call)| read < call),
+        "the read of `g` moved past the call: {:#?}",
+        func.body
+    );
+}

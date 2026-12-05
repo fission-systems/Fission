@@ -89,7 +89,7 @@ fn apply_hir_presentation_passes(func: &mut HirFunction, globals: &HashSet<Strin
         changed |= flatten_redundant_blocks(&mut func.body);
         changed |= propagate_pure_var_aliases(func, globals);
         changed |= fold_self_update_after_seed(&mut func.body);
-        changed |= fold_seed_transform(&mut func.body);
+        changed |= fold_seed_transform(&mut func.body, globals);
         // Shared `goto L; ... L: return e` → direct returns (enables if-else recovery).
         changed |= goto_recovery::expand_goto_shared_returns(&mut func.body);
         changed |= collapse_trivial_assign_returns(&mut func.body, globals);

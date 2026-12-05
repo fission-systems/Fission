@@ -141,9 +141,9 @@ pub(super) fn inline_single_use_in_stmts(
                     // is redefined before the use.
                     // A load may be moved to its use only across a span that
                     // writes no memory; a pure expression needs no such check.
-                    let reads_memory = !expr_is_presentation_pure(&rhs)
-                        || globals.iter().any(|global| expr_mentions_var(&rhs, global));
-                    if reads_memory && memory_clobbered_between(stmts, i + 1, target) {
+                    let reads_memory =
+                        !expr_is_presentation_pure(&rhs) || expr_reads_global(&rhs, globals);
+                    if reads_memory && memory_clobbered_between(stmts, i + 1, target, globals) {
                         i += 1;
                         continue;
                     }

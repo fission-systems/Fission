@@ -1389,6 +1389,47 @@ mod tests {
     }
 
     #[test]
+    fn a_load_is_not_moved_past_a_store_to_an_address_named_global() {
+        // `t = *p; *(uint *)0x401000 = 5; return t;` -- `p` may point at
+        // 0x401000, so the read must stay before the write once the write
+        // prints as `DAT_401000 = 5`. A store spelled through a constant
+        // pointer was a memory write to presentation; the same store spelled
+        // as an assignment to the global must still be one.
+        let options = stripped_options();
+        let pointer = NirType::Ptr(Box::new(u32_ty()));
+        let mut hir = function(vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("t".into()),
+                rhs: HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: u32_ty(),
+                },
+            },
+            store(0x40_1000, u32_ty(), HirExpr::Const(5, u32_ty())),
+            HirStmt::Return(Some(HirExpr::Var("t".into())), Default::default()),
+        ]);
+        hir.params = vec![NirBinding {
+            ty: pointer,
+            ..param("p")
+        }];
+        hir.locals = vec![NirBinding {
+            name: "t".into(),
+            ty: u32_ty(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        }];
+        hir.return_type = u32_ty();
+        recover_global_symbol_accesses(&mut hir, &options);
+        let printed = render(&hir, &options);
+        assert!(printed.contains("DAT_401000 = 5;"), "{printed}");
+        let read = printed.find("*p").expect(&printed);
+        let write = printed.find("DAT_401000 = 5;").unwrap();
+        assert!(read < write, "the read moved past the write:\n{printed}");
+    }
+
+    #[test]
     fn an_address_the_function_dereferences_or_calls_prints_in_hex() {
         let options = stripped_options();
         let mut hir = function(vec![
