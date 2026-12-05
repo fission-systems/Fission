@@ -191,10 +191,13 @@ mod hex_scalar {
     }
 }
 
+/// Errors that can occur while reading, writing or editing a project.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
+    /// The project history is invalid.
     #[error("invalid project history: {0}")]
     History(String),
+    /// The project is locked by another writer.
     #[error(
         "project is being edited (lock {0}); if its writer has stopped, remove this stale lock"
     )]
