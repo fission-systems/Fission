@@ -1,4 +1,4 @@
-// node --test web/try/functions.test.mjs
+// node --test web/studio/functions.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decompilable } from "./functions.js";

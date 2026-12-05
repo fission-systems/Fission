@@ -1,4 +1,4 @@
-// node --test web/try/verdict.test.mjs
+// node --test web/studio/verdict.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { headline } from "./verdict.js";

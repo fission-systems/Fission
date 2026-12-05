@@ -11,7 +11,7 @@
 // none may write.
 //
 // With a third argument (crates/fission-loader/testdata/go_hello_linux_amd64.elf),
-// also loads that Go binary: the try page must offer its functions, which
+// also loads that Go binary: the studio page must offer its functions, which
 // carry no `kind`, and a second `verify` of one function must reuse what the
 // first built and answer the same.
 //
@@ -123,7 +123,7 @@ assert.equal(decomp.result[0].name, "sum_bytes");
 assert.ok(decomp.result[0].code.includes("sum_bytes"));
 
 // `verify --addr --json` with the command's defaults (every tier, 256
-// ground-truth runs), as the try page asks for it. The numbers are what the
+// ground-truth runs), as the studio page asks for it. The numbers are what the
 // native `fission_cli verify` prints for this function: a 32-bit module that
 // counted differently would show here.
 const verified = call({ op: "verify", address: SUM_BYTES });
@@ -156,15 +156,15 @@ assert.equal(back.result.step, hit.result.step);
 assert.equal(call({ op: "emu.read_mem", address: BUFFER, size: 5 }).result.bytes, "0102030405");
 assert.equal(call({ op: "emu.run_until", address: START }).result.pc, START);
 assert.equal(call({ op: "emu.read_regs" }).result.registers.rax, "0xf");
-// `_start` never exits: a bounded continue stops on its budget, as the try page's does.
+// `_start` never exits: a bounded continue stops on its budget, as the studio page's does.
 const bounded = call({ op: "emu.continue", budget: 1000 });
 assert.equal(bounded.result.stop, "instruction-budget");
 
 if (goPath) {
-  const { decompilable } = await import(new URL("../../../../web/try/functions.js", import.meta.url));
+  const { decompilable } = await import(new URL("../../../../web/studio/functions.js", import.meta.url));
   call({ op: "load", name: "go_hello.elf" }, new Uint8Array(readFileSync(goPath)));
   const offered = call({ op: "list" }).result.filter(decompilable);
-  assert.ok(offered.length > 1000, `the try page would offer ${offered.length} functions`);
+  assert.ok(offered.length > 1000, `the studio page would offer ${offered.length} functions`);
   const main = offered.find((f) => f.name === "main.main");
   assert.ok(main, "main.main is offered");
   assert.ok(call({ op: "decomp", address: main.address }).result[0].code.length > 0);

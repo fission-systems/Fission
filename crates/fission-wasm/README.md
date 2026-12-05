@@ -7,8 +7,8 @@ backwards. It reads no files and writes none, starts no processes and starts
 no threads.
 
 It is a library and a contract only. Fission is agent-first and has no GUI by
-design, and this crate adds no web UI. [`web/try/`](../../web/try/) is a static
-demo page of this library (try.fission-systems.dev), kept outside the crate:
+design, and this crate adds no web UI. [`web/studio/`](../../web/studio/) is a static
+demo page of this library (studio.fission-systems.dev), kept outside the crate:
 it shows what the module answers, and is not a product GUI.
 
 ## Build
