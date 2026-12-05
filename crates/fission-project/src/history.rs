@@ -4,27 +4,42 @@ use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+/// A single edit recorded in the project history.
 pub enum DecisionChange {
+    /// A function name change at an address.
     Name {
         #[serde(with = "hex_scalar")]
+        /// Address the change applies to.
         address: u64,
+        /// Name before the change, if any.
         before: Option<String>,
+        /// Name after the change, if any.
         after: Option<String>,
     },
+    /// A comment change at an address.
     Comment {
         #[serde(with = "hex_scalar")]
+        /// Address the change applies to.
         address: u64,
+        /// Comment before the change, if any.
         before: Option<Comment>,
+        /// Comment after the change, if any.
         after: Option<Comment>,
     },
+    /// A signature change at an address.
     Signature {
         #[serde(with = "hex_scalar")]
+        /// Address the change applies to.
         address: u64,
+        /// Signature before the change, if any.
         before: Option<Signature>,
+        /// Signature after the change, if any.
         after: Option<Signature>,
     },
+    /// A breakpoint set change.
     Breakpoints {
         #[serde(with = "hex_list")]
+        /// Breakpoints before the change.
         before: Vec<u64>,
         #[serde(with = "hex_list")]
         after: Vec<u64>,
