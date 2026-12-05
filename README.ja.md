@@ -1,12 +1,21 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+</picture>
 
-**エージェントとスクリプトのために作られた、バイナリ解析・逆コンパイル CLI。**
+**エージェントとスクリプトのために作られた逆コンパイラ CLI。**
+
+ELF・PE・Mach-O を C へ · バージョン管理された JSON 契約と MCP サーバー · 実行して検査した出力
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![ブラウザで試す](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
+[![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
+
+[**Web サイト**](https://fission-systems.dev) · [**ドキュメント**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**ブログ**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions)
 
 [English](README.md) · [한국어](README.ko.md) · **日本語** · [简体中文](README.zh-CN.md)
 
@@ -18,9 +27,11 @@
 
 Fission は ELF・PE・Mach-O バイナリを C に逆コンパイルします。機械語は Ghidra の
 Sleigh プロセッサ仕様で lift し、それ以降(IR、型復元、制御フローの構造化、
-C 出力)はすべて Fission 自身の Rust コードが担います。インターフェースは
-`fission_cli` コマンドラインのみで、エージェントやスクリプト向けにバージョン管理
-された JSON 契約を備えています。GUI は意図的に持ちません。
+C 出力)はすべて Fission 自身の Rust コードが担います。主なインターフェースは
+`fission_cli` コマンドラインで、エージェントやスクリプト向けにバージョン管理
+された JSON 契約を備えています。ネイティブのデスクトップ GUI は意図的に持ちません。
+[Fission Studio](https://studio.fission-systems.dev) は同じエンジンを WebAssembly に
+コンパイルし、ブラウザで動かします。
 
 <p align="center">
   <img src="docs/assets/demo/fission-demo.gif" alt="小さな x86-64 Linux サンプルに対する fission_cli の実行: 関数一覧、ソースと並べた switch の逆コンパイル、同じ呼び出しの JSON 契約出力、エミュレータで結果を検査する verify" width="900" />
@@ -30,6 +41,35 @@ C 出力)はすべて Fission 自身の Rust コードが担います。イン�
 もので、Remotion でアニメーションを付けただけです。打ち直しや編集はしていません。
 サンプル、取り込みスクリプト、映像のソースは [`docs/assets/demo/`](docs/assets/demo/)
 にあります([MP4](docs/assets/demo/fission-demo.mp4) 版もあります)。
+
+## 特長
+
+- **エージェントのために作られています。** `--contract v1 --json` は JSON
+  エンベロープ 1 つと型付きの終了コードを返します。`fission_cli schema` はその
+  JSON Schema を、`fission_cli skill` はバイナリに組み込まれた使い方ガイドを出力し、
+  `fission_cli mcp` は Claude Code、Codex などのための
+  [MCP サーバー](#claude-codecodex-などの-mcp-クライアント)です。
+- **実行して検査します。** `fission_cli verify` は逆コンパイルした関数を解釈実行し、
+  元の機械語を Fission 自身のエミュレータで同じ入力で実行して、戻り値・呼び出し・
+  ストアを比較します。結果は Equivalent か Diverged で、検査した実行回数も報告します
+  ([仕組み](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html))。
+- **独自の Rust パイプライン。** Sleigh プロセッサ仕様はデータとして読み、lift 以降は
+  すべて Fission 自身のコードです。Ghidra は実行しません。
+- **逆コンパイラ以上のもの。** 逆アセンブル、相互参照、コールグラフ、パッチ、
+  スクリプト、エミュレータのサンドボックス、デバッガ、そして元に戻す・やり直しに
+  対応した解析プロジェクト(名前、シグネチャ、メモ)。
+- **どこでも動きます。** Linux、macOS、Windows、Android(Termux)、そして
+  ブラウザ。Homebrew、deb/rpm、Nix、Cargo、インストールスクリプトで導入できます。
+- **計測は公開で。** 出力品質は、どの逆コンパイラのチューニングにも使われていない
+  C プロジェクトのコーパス [FreshBench](https://bench.fission-systems.dev) で採点し、
+  正しさは実行によって別に計測します。
+
+## インストールせずに試す
+
+[Fission Studio](https://studio.fission-systems.dev) はブラウザで動く同じエンジン
+です。小さな ELF や PE ファイルをドロップするか、同梱のサンプルを開くと、関数一覧、
+逆コンパイルされた C、`verify` の判定が見られます。ファイルはタブの中にとどまり、
+何もアップロードされません。ファイルを実行するのは Fission 自身のエミュレータだけです。
 
 ## インストール
 
@@ -258,6 +298,11 @@ cargo build -p fission-cli --release
 cargo nextest run --workspace
 cargo fmt --all --check
 ```
+
+質問やアイデアは [Discussions](https://github.com/fission-systems/Fission/discussions)
+へどうぞ。出力が間違っている、または読みにくいバイナリとアドレスが最も役に立つ
+[issue](https://github.com/fission-systems/Fission/issues) です。Fission をどう作り、
+どう検査しているかの記事は[ブログ](https://fission-systems.dev/blog/)にあります。
 
 Android arm64(Termux)ビルドを提供してくれた [@cingxcong](https://github.com/cingxcong) に感謝します([#1458](https://github.com/fission-systems/Fission/pull/1458))。
 
