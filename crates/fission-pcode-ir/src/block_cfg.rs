@@ -454,8 +454,7 @@ pub fn same_block_forward_branch_target_op_idx(
     None
 }
 
-/// Resolve an instruction-local relative branch to a block by instruction address and sequence number.
-pub fn resolve_instruction_local_branch_target_index(
+fn resolve_instruction_local_branch_target_index(
     pcode: &PcodeFunction,
     op: &PcodeOp,
     vn: &Varnode,

@@ -1086,3 +1086,168 @@ fn aarch64_fmadd_and_fmsub_fpprocessnans3_do_not_collapse_to_default_nan() {
         );
     }
 }
+
+/// Resolve every `Branch`/`CBranch` of `function` to the seq of the first op of the
+/// block its taken edge lands on, keyed by the branch's own seq.
+fn split_branch_targets(function: &PcodeFunction) -> Vec<(u32, Option<u32>)> {
+    use fission_pcode_ir::block_cfg::{build_address_to_index_map, resolve_branch_target_index};
+
+    let addresses = build_address_to_index_map(function);
+    let mut targets = Vec::new();
+    for (block_idx, block) in function.blocks.iter().enumerate() {
+        for op in &block.ops {
+            if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+                continue;
+            }
+            let target =
+                resolve_branch_target_index(function, &addresses, block_idx, op, &op.inputs[0])
+                    .and_then(|idx| function.blocks[idx].ops.first())
+                    .map(|first| first.seq_num);
+            targets.push((op.seq_num, target));
+        }
+    }
+    targets
+}
+
+fn split_test_op(seq_num: u32, address: u64, opcode: PcodeOpcode, inputs: Vec<Varnode>) -> PcodeOp {
+    PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output: None,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+/// A relative branch whose label is the end of its instruction lands on the first op
+/// of the next instruction. When that instruction sits later in the *same* block, the
+/// split must give it its own block and send the taken edge there -- not to the last
+/// piece of the branching instruction -- whether or not the branching instruction
+/// starts its block.
+#[test]
+fn split_relative_branch_leaving_instruction_lands_on_next_instruction_in_same_block() {
+    const A: u64 = 0x1000;
+    const B: u64 = 0x1004;
+    for prefixed in [false, true] {
+        // Seqs are global and increase with address; an optional prefix instruction
+        // shifts every seq by one.
+        let base = u32::from(prefixed);
+        let mut ops = Vec::new();
+        if prefixed {
+            ops.push(split_test_op(
+                0,
+                0x0ffc,
+                PcodeOpcode::Copy,
+                vec![reg(0x10, 8)],
+            ));
+        }
+        ops.extend([
+            // a0: CBranch to the instruction's end label = b0 (seq base+4).
+            split_test_op(
+                base,
+                A,
+                PcodeOpcode::CBranch,
+                vec![cst(4, 4), reg(0x206, 1)],
+            ),
+            // a1: CBranch to a3 (seq base+3), crossing a0's span.
+            split_test_op(
+                base + 1,
+                A,
+                PcodeOpcode::CBranch,
+                vec![cst(2, 4), reg(0x207, 1)],
+            ),
+            split_test_op(base + 2, A, PcodeOpcode::Copy, vec![cst(1, 8)]),
+            split_test_op(base + 3, A, PcodeOpcode::Copy, vec![cst(2, 8)]),
+            split_test_op(base + 4, B, PcodeOpcode::Copy, vec![cst(3, 8)]),
+            split_test_op(base + 5, B, PcodeOpcode::Return, vec![cst(0, 8)]),
+        ]);
+        let start_address = ops[0].address;
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address,
+                successors: vec![],
+                ops,
+            }],
+        };
+
+        let split = crate::midend::cfg::split_complex_instruction_local_cfg(&func)
+            .expect("crossing forward branches must split");
+        assert_eq!(
+            split_branch_targets(&split),
+            vec![(base, Some(base + 4)), (base + 1, Some(base + 3))],
+            "prefixed={prefixed}: {:#?}",
+            split.blocks
+        );
+    }
+}
+
+/// When the label lies past the end of the block, the target is the op with that seq,
+/// wherever its block sits in the vector -- not the next block in vector order.
+#[test]
+fn split_relative_branch_past_block_end_resolves_target_op_exactly() {
+    const A: u64 = 0x1000;
+    const C: u64 = 0x1002;
+    const D: u64 = 0x1010;
+    let func = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: A,
+                successors: vec![],
+                ops: vec![
+                    // Both label the end of instruction A = first op of C (seq 2).
+                    split_test_op(0, A, PcodeOpcode::CBranch, vec![cst(2, 4), reg(0x206, 1)]),
+                    split_test_op(1, A, PcodeOpcode::CBranch, vec![cst(1, 4), reg(0x207, 1)]),
+                ],
+            },
+            // The next block in vector order is D, not the target C.
+            PcodeBasicBlock {
+                index: 1,
+                start_address: D,
+                successors: vec![],
+                ops: vec![split_test_op(3, D, PcodeOpcode::Return, vec![cst(1, 8)])],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: C,
+                successors: vec![],
+                ops: vec![split_test_op(2, C, PcodeOpcode::Return, vec![cst(0, 8)])],
+            },
+        ],
+    };
+
+    let split = crate::midend::cfg::split_complex_instruction_local_cfg(&func)
+        .expect("crossing forward branches must split");
+    assert_eq!(
+        split_branch_targets(&split),
+        vec![(0, Some(2)), (1, Some(2))],
+        "{:#?}",
+        split.blocks
+    );
+}
+
+/// A relative label in the middle of another instruction has no block that starts
+/// there, so no edge can express it; the instruction is left as lifted rather than
+/// split with an edge to the wrong op.
+#[test]
+fn split_leaves_branch_into_middle_of_other_instruction_unsplit() {
+    const A: u64 = 0x1000;
+    const B: u64 = 0x1004;
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: A,
+            successors: vec![],
+            ops: vec![
+                // a0 targets b1, the second op of instruction B.
+                split_test_op(0, A, PcodeOpcode::CBranch, vec![cst(3, 4), reg(0x206, 1)]),
+                split_test_op(1, A, PcodeOpcode::CBranch, vec![cst(1, 4), reg(0x207, 1)]),
+                split_test_op(2, B, PcodeOpcode::Copy, vec![cst(3, 8)]),
+                split_test_op(3, B, PcodeOpcode::Return, vec![cst(0, 8)]),
+            ],
+        }],
+    };
+    assert!(crate::midend::cfg::split_complex_instruction_local_cfg(&func).is_none());
+}

@@ -1,7 +1,6 @@
 use super::*;
 use fission_loader::loader::LoadedBinary;
 use fission_midend_core::ir::CallEffectSummarySource;
-use fission_pcode_ir::block_cfg::resolve_instruction_local_branch_target_index;
 pub use fission_pcode_ir::block_cfg::{
     allocate_virtual_block_target_key, block_label, block_terminator_op, branch_target_address,
     build_address_to_index_map, build_block_target_keys, build_layout_fallthrough_map,
@@ -435,16 +434,90 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
         return None;
     }
 
+    // Seq numbers are global, unique and increase with address, so a relative target
+    // names exactly one op of the function. Resolve against that op, never against a
+    // block (the block holding the branch would match itself) or the vector layout.
+    let seq_location: HashMap<u32, (usize, usize)> = pcode
+        .blocks
+        .iter()
+        .enumerate()
+        .flat_map(|(block_idx, block)| {
+            block
+                .ops
+                .iter()
+                .enumerate()
+                .map(move |(op_idx, op)| (op.seq_num, (block_idx, op_idx)))
+        })
+        .collect();
+    let op_at = |(block_idx, op_idx): (usize, usize)| &pcode.blocks[block_idx].ops[op_idx];
+    // Where the taken edge of a qualifying relative forward branch lands: the target
+    // op's location, plus the target instruction's address when the branch leaves its
+    // own instruction (an end-of-instruction label is a jump to the next instruction).
+    // `None` when no op carries the target seq, or the target is the middle of another
+    // instruction, which no block edge can express.
+    let exact_target = |op: &crate::pcode::PcodeOp| -> Option<((usize, usize), Option<u64>)> {
+        let target_seq = instruction_local_branch_target_seq(op, op.inputs.first()?)?;
+        let location = *seq_location.get(&target_seq)?;
+        let target = op_at(location);
+        if target.address == op.address {
+            return Some((location, None));
+        }
+        let instruction_entry = target_seq
+            .checked_sub(1)
+            .and_then(|prev_seq| seq_location.get(&prev_seq))
+            .is_none_or(|&prev| op_at(prev).address != target.address);
+        instruction_entry.then_some((location, Some(target.address)))
+    };
+
+    // An instruction is split only if every one of its relative forward branches has
+    // an exact target; otherwise it stays as lifted.
+    for (block, qualifying) in pcode.blocks.iter().zip(qualifying_per_block.iter_mut()) {
+        qualifying.retain(|&address| {
+            block.ops.iter().enumerate().all(|(op_idx, op)| {
+                op.address != address
+                    || relative_forward_branch_in_block(block, op_idx, op).is_none()
+                    || exact_target(op).is_some()
+            })
+        });
+    }
+    if qualifying_per_block.iter().all(HashSet::is_empty) {
+        return None;
+    }
+
+    let mut leaders: Vec<BTreeSet<usize>> = vec![BTreeSet::from([0]); pcode.blocks.len()];
+    // Branches that leave their instruction, rewritten to the target instruction's
+    // address, keyed by (block, op) position in `pcode`.
+    let mut cross_addr_rewrite: HashMap<(usize, usize), u64> = HashMap::default();
+    for (block_idx, block) in pcode.blocks.iter().enumerate() {
+        let qualifying = &qualifying_per_block[block_idx];
+        for (op_idx, op) in block.ops.iter().enumerate() {
+            if !qualifying.contains(&op.address)
+                || relative_forward_branch_in_block(block, op_idx, op).is_none()
+            {
+                continue;
+            }
+            let Some(((target_block, target_op), exit_address)) = exact_target(op) else {
+                continue;
+            };
+            if op_idx + 1 < block.ops.len() {
+                leaders[block_idx].insert(op_idx + 1);
+            }
+            leaders[target_block].insert(target_op);
+            if let Some(address) = exit_address {
+                cross_addr_rewrite.insert((block_idx, op_idx), address);
+            }
+        }
+    }
+
     let mut new_blocks: Vec<crate::pcode::PcodeBasicBlock> = Vec::with_capacity(pcode.blocks.len());
     let mut old_index_to_first_new: HashMap<u32, u32> = HashMap::default();
     let mut last_subblock_flags: Vec<(usize, Vec<u32>)> = Vec::new();
 
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
-        let qualifying = &qualifying_per_block[block_idx];
         let first_new_index = new_blocks.len() as u32;
         old_index_to_first_new.insert(block.index, first_new_index);
 
-        if qualifying.is_empty() || block.ops.is_empty() {
+        if leaders[block_idx].len() == 1 || block.ops.is_empty() {
             let new_idx = new_blocks.len();
             let orig_succs = block.successors.clone();
             let mut cloned = block.clone();
@@ -456,58 +529,16 @@ pub(super) fn split_complex_instruction_local_cfg(pcode: &PcodeFunction) -> Opti
             continue;
         }
 
-        let mut leaders: BTreeSet<usize> = BTreeSet::new();
-        leaders.insert(0);
-        // Track rewritten target address when a relative forward branch leaves its
-        // source instruction address (either later instruction in `block` or next block).
-        let mut cross_addr_rewrite: HashMap<usize, u64> = HashMap::default();
-
-        for (op_idx, op) in block.ops.iter().enumerate() {
-            if !qualifying.contains(&op.address) {
-                continue;
-            }
-            let Some(dst_opt) = relative_forward_branch_in_block(block, op_idx, op) else {
-                continue;
-            };
-            if op_idx + 1 < block.ops.len() {
-                leaders.insert(op_idx + 1);
-            }
-            if let Some(dst_idx) = dst_opt
-                && block.ops[dst_idx].address == op.address
-            {
-                leaders.insert(dst_idx);
-                continue;
-            }
-            // An existing relative destination takes precedence over a layout-based exit.
-            if resolve_instruction_local_branch_target_index(pcode, op, &op.inputs[0]).is_some() {
-                continue;
-            }
-            match dst_opt {
-                Some(dst_idx) => {
-                    leaders.insert(dst_idx);
-                    cross_addr_rewrite.insert(op_idx, block.ops[dst_idx].address);
-                }
-                None => {
-                    if let Some(next_block) = pcode.blocks.get(block_idx + 1)
-                        && next_block.start_address != op.address
-                    {
-                        cross_addr_rewrite.insert(op_idx, next_block.start_address);
-                    }
-                }
-            }
-        }
-
-        let leader_vec: Vec<usize> = leaders.into_iter().collect();
+        let leader_vec: Vec<usize> = leaders[block_idx].iter().copied().collect();
         for (slice_pos, &start) in leader_vec.iter().enumerate() {
             let end = leader_vec
                 .get(slice_pos + 1)
                 .copied()
                 .unwrap_or(block.ops.len());
             let mut sub_ops = block.ops[start..end].to_vec();
-            if let Some(target_addr) = end
-                .checked_sub(1)
-                .and_then(|last_orig_idx| cross_addr_rewrite.get(&last_orig_idx).copied())
-                && let Some(last_op) = sub_ops.last_mut()
+            if let Some(target_addr) = end.checked_sub(1).and_then(|last_orig_idx| {
+                cross_addr_rewrite.get(&(block_idx, last_orig_idx)).copied()
+            }) && let Some(last_op) = sub_ops.last_mut()
                 && !last_op.inputs.is_empty()
             {
                 last_op.inputs[0] = crate::pcode::Varnode {
