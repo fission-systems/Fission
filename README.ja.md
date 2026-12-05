@@ -241,6 +241,13 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 /plugin install fission@fission
 ```
 
+Claude Desktop(または MCP バンドルをインストールできる他のクライアント)では、
+[最新リリース](https://github.com/fission-systems/Fission/releases/latest)の `fission-mcp.mcpb` をダウンロードして開くだけです。
+バンドルには macOS、Linux x86_64、Windows x86_64 用の `fission_cli` が入っているので、
+ほかに何もインストールする必要はありません。公式の
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission) にも
+`io.github.fission-systems/fission` として登録されています。
+
 MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
 `decompile`、`xrefs`、`verify` の 5 つで、それぞれ同名のコマンドを
 `--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
