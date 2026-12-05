@@ -67,7 +67,7 @@ aarch64 SUBG ~mtetag #1474 allocation tag not modelled @host
 aarch64 LDG ~mtetag #1474 allocation tag not modelled @host
 aarch64 IRG ~mtetag #1474 random allocation tag not modelled @host @directed
 # MTE runs only where the CPU has it (the arm runner; the M4 Pro SIGILLs).
-aarch64 GMI x5 #1817 address-tag bit dropped @host @directed
+aarch64 GMI x8 #1817 address-tag bit dropped @host @directed
 # Found by the constructor-directed cases (directed.rs); every run has them.
 # 64-bit (8B) vector forms: MOVI writes one byte instead of the replicated
 # immediate; BIF/BIT/BSL leave bits 127:64 instead of clearing them.
@@ -84,7 +84,7 @@ aarch64 BFCVTN2 q1 #1796 IEEE half instead of BFloat16 @directed
 aarch64 FCVTXN q2,q24 #1797 round to nearest instead of to odd @directed
 aarch64 FCVTXN2 q24 #1797 round to nearest instead of to odd @directed
 aarch64 FJCVTZS CY,NG,OV,ZR #1798 NZCV not written, no modulo/NaN handling @directed
-aarch64 FMOV q29~fp16,q30~fp16,x26~fp16,x7~fp16 #1799 half-precision immediate and GPR<->Hn moves convert @directed
+aarch64 FMOV q12~fp16,q29~fp16,q30~fp16,x26~fp16,x7~fp16 #1799 half-precision immediate and GPR<->Hn moves convert @directed
 aarch64 SABD q26 #1800 .4S lane 2 computed from the wrong bits @directed
 aarch64 UCVTF q0,q14,q20,q25~fp16 #1800 64-bit unsigned source converted as signed @directed
 aarch64 RMIF CY,OV #1871 set_NZCV writes NG into flags the mask leaves alone @directed
