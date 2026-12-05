@@ -18,7 +18,7 @@ never decoded:
   table but the guard.
 
 Counts at `6e0bbe751` (`fission_cli decomp --all`, functions whose output has
-the shape; scratch scripts `classify.py`, numbers recomputed after the change):
+the shape; scratch scripts `classify.py`; after-counts in section 8):
 
 | Corpus | Shape | Functions | Programs | Projects |
 |---|---|---|---|---|
@@ -118,7 +118,7 @@ Comparable coverage:
   evaluation gets no byte order, so partial reads stay unknown there).
 - Not covered: a base in a callee-saved register that a call in the loop
   passes through. SCCP drops every register at a call, so these stay
-  unresolved (2 of the 7 M1 x86 rows; see "Follow-ups").
+  unresolved (4 of the 7 M1 x86 rows, 124 aarch64 functions; section 8).
 
 ## 5. Validation Matrix
 
@@ -143,6 +143,37 @@ Comparable coverage:
 - [x] No semantic claim from benchmark-only edits.
 - [x] No duplicate owner: the builder reuses the same SCCP for its own
       expression rebuild instead of carrying a second constant analysis.
+
+## 8. Results
+
+Remeasured at `ac3e662c2`, on the same 348 binaries:
+
+| Corpus | Shape | Before | After |
+|---|---|---|---|
+| M1 `aarch64-gcc-O2`: unresolved narrow table, any rendering | B | 1,519 functions / 145 programs | 124 / 114 |
+| M1 `aarch64-gcc-O2`: as `__fission_branchind` | B | 1,046 / 133 | 9 / 7 |
+| M1 `gcc-O2`: hoisted relative cast-call | A | 7 / 3 | 4 / 2 |
+| M1 `gcc-O2`: any `__fission_branchind` function | — | 10,792 | 10,792 (0 new, 0 gone) |
+| RE-loop round 3 | A+B | 6 lost | 0 lost |
+
+`verify --tier ground-truth` (256 planned runs):
+- `switch_router` O2 goes from Diverged on 3 checked runs to Equivalent 256/256, on both x86-64 and AArch64.
+- `tiny_vm` O2 goes from Diverged 3/3 to 254 agreeing and 2 diverging of 256.
+- The Os rows still diverge, on a call dropped after a shared tail; this is pre-existing.
+
+FreshBench M1 sweep over the whole corpus (285,875 rows): 2,028 output hashes changed.
+
+| Arch | Changed rows | Mapped instructions | GED Δ |
+|---|---|---|---|
+| aarch64 | 431 | +45% | +23,596 |
+| x86-64 clang | 103 | +52% | +3,340 |
+| armv7 | 1,494 | flat | −1,788 |
+
+- On aarch64 and x86-64 clang, the case bodies are now present, and they are over-noded the way the rest of the output is.
+- On armv7, Thumb `tbb`/`tbh` switches now switch on the index instead of the target address.
+- Total GED rose by 0.35%; perfect rows are unchanged (97,931).
+- Decompile CPU rose 2.0%.
+- 9 rows became `output_has_no_function`. The cause is a pre-existing printer construct, a label with nothing after it before `}` (C23-only). tree-sitter cannot always recover from it; with `name: ;` every one of those rows parses. The PR body has the full numbers.
 
 ## Finding: `transfer_leaves_function` claims "leaves" without evidence
 
