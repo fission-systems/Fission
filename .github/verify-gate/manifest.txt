@@ -41,3 +41,12 @@ crates/fission-emulator/testdata/indirect_dispatch_aarch64.elf aarch64
 # Static musl -O2 fixtures (sources in crates/fission-causal/testdata/)
 crates/fission-causal/testdata/x64_rfc_auth_o2.elf x86_64
 crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
+
+# Unsymbolized globals (source in crates/fission-dir/testdata/global_access_fixture.c).
+# On aarch64 the accesses are loads/stores through constant addresses, which
+# the C names `DAT_<hex>`; on x86-64 the builder names them `tmp_<hex>`. The
+# x86-64 build runs the ground-truth tier only: its concrete tier reports a
+# PreHIR-only `undefined_or_unmapped_memory` error on `write_state`'s store
+# (0x201330), on main as well -- a harness asymmetry, not a decompiler fault.
+crates/fission-dir/testdata/global_access_fixture_aarch64.elf aarch64
+crates/fission-dir/testdata/global_access_fixture.elf x86_64 tier=ground-truth
