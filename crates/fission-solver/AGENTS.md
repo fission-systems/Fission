@@ -19,6 +19,7 @@ Scope: `crates/fission-solver`
 | `CnfBuilder` | `src/cnf.rs` | Tseitin encoding of the AIG |
 | `SatSolver` | `src/sat.rs` | CDCL: watched literals, VSIDS heap, phase saving, LBD-scored collection of learned clauses, Luby restarts (unit 100 conflicts), an optional conflict budget |
 | `smtlib` | `src/smtlib.rs`, `src/smtlib/read.rs` | SMT-LIB 2 printer (QF_BV, and QF_ABV once an array is read), so answers can be compared with another solver; `parse_script` reads the printer's fragment back (anything else is a `ReadError` naming it) |
+| `record` | `src/record.rs` | `FISSION_SOLVER_RECORD=<dir>` writes every query a process asks as SMT-LIB with a header (verdict, time, conflicts, AIG size); `examples/solve_smt2.rs` and `scripts/quality/solver_corpus.py` solve such a corpus again with this solver and z3. Recording never changes an answer; a write failure is reported once and ignored. See `docs/proposals/2026-12-03-solver-query-corpus.md` |
 | theories | `src/theory/` | Bitvector (eager bit-blasting) and array (select/store) |
 
 ## Key Invariants

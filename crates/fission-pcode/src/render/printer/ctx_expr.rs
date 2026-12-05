@@ -160,7 +160,7 @@ pub(super) fn print_expr_prec_ctx(
             (format!("{inner}{op}{field_name}"), 110)
         }
         HirExpr::AddressOfGlobal(name) => {
-            if name.starts_with('"') {
+            if fission_midend_core::ir::is_string_literal_name(name) {
                 (name.clone(), 120)
             } else {
                 (format!("&{name}"), 110)

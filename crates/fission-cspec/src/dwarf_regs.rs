@@ -266,10 +266,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let dwarf_path = repo_root.join("utils/sleigh-specs/languages/x86/x86-64.dwarf");
+        let dwarf_path = repo_root.join("crates/fission-sleigh/specs/languages/x86/x86-64.dwarf");
         assert!(
             dwarf_path.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             dwarf_path.display()
         );
         let doc = DwarfRegisterMappings::parse_file(&dwarf_path).expect("parse x86-64.dwarf");
@@ -289,10 +289,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let languages_root = repo_root.join("utils/sleigh-specs/languages");
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
         assert!(
             languages_root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             languages_root.display()
         );
         let doc = load_dwarf_regs_for_pair(&languages_root, "x86:LE:64:default", "gcc")

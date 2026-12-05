@@ -12,7 +12,9 @@ use super::ghidra_patterns::scan_ghidra_patterns;
 use super::instruction_boundaries::InstructionCoverage;
 use super::ranges::{executable_ranges, is_in_executable_ranges, runtime_load_spec_for};
 use super::tail_calls::scan_tail_call_targets;
-use super::targets::{ThunkAbi, discovery_candidate_targets, import_thunk_slot};
+use super::targets::{
+    ThunkAbi, discovery_candidate_targets, import_thunk_slot, is_target_no_return,
+};
 use super::thumb::decode_context_for_address;
 use super::types::FunctionDiscoveryReport;
 
@@ -41,6 +43,33 @@ pub fn discover_functions_with_runtime(binary: &mut LoadedBinary) -> FunctionDis
         jump_edges,
         decodes,
     } = scan_executable_sections(binary, &frontend);
+
+    // A call into an import thunk whose import does not return (a PLT stub of
+    // `__stack_chk_fail`) ends its block. The thunk is named only once it is
+    // accepted below, so every walk and boundary check before then asks here.
+    let mut thunk_entries: Vec<u64> = call_targets
+        .iter()
+        .chain(jump_targets.iter())
+        .copied()
+        .filter(|address| is_in_executable_ranges(*address, &executable_ranges))
+        .collect();
+    thunk_entries.sort_unstable();
+    thunk_entries.dedup();
+    let no_return_thunks: Vec<u64> = thunk_entries
+        .par_iter()
+        .copied()
+        .filter(|&address| {
+            import_thunk_slot(binary, &frontend, &thunk_abi, address, &decodes)
+                .is_some_and(|(slot, _)| is_target_no_return(binary, slot))
+        })
+        .collect();
+    let decodes = decodes.with_no_return_thunks(no_return_thunks);
+    if discovery_diag_enabled() {
+        eprintln!(
+            "DISCOVERY_DIAG: no_return_thunks={}",
+            decodes.no_return_thunk_count()
+        );
+    }
 
     report.decoded_instruction_count = total_decoded;
     report.call_target_count = call_targets.len();

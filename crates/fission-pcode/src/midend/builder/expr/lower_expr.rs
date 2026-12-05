@@ -1,5 +1,5 @@
 use super::*;
-use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition};
+use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition, is_string_literal_name};
 
 /// Total `lower_varnode_inner` entries one top-level lowering may spend.
 ///
@@ -192,6 +192,45 @@ impl<'a> PreviewBuilder<'a> {
             .map(|(site, _)| site);
         self.call_result_site_outranks_def_site(call_site, def_site)
             .then_some(name)
+    }
+
+    /// A read of the stack pointer at the current lowering site.
+    ///
+    /// A free `rsp` in the output is the stack pointer on entry: nothing
+    /// else gives the bare name a single value, and it is what a reader and
+    /// the verifier bind it to. Past a push or a `sub rsp`, the register
+    /// holds that value minus the bytes reserved so far, so the read is
+    /// `rsp - depth`, with the depth this function's stack-pointer
+    /// coordinates prove for this exact site. Where they prove none (a
+    /// dynamic adjustment, conflicting depths at a join), the read keeps the
+    /// bare name as before.
+    fn stack_pointer_read(&self, name: String, vn: &Varnode) -> PreHirExpr {
+        let read = PreHirExpr::Var(name);
+        let Some(entry_offset) = self.current_lowering_site.and_then(|site| {
+            let coordinate = self.rsp_frame_coordinate_table.as_ref()?.get(&site)?;
+            coordinate.checked_sub(self.stack_frame_size)
+        }) else {
+            return read;
+        };
+        let ty = type_from_size(vn.size, false);
+        match entry_offset {
+            0 => read,
+            offset if offset < 0 => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(read),
+                rhs: Box::new(PreHirExpr::Const(
+                    i64::try_from(offset.unsigned_abs()).unwrap_or(i64::MAX),
+                    ty.clone(),
+                )),
+                ty,
+            },
+            offset => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(read),
+                rhs: Box::new(PreHirExpr::Const(offset, ty.clone())),
+                ty,
+            },
+        }
     }
 
     pub(super) fn live_call_result_binding_in_block_for_return_register(
@@ -711,7 +750,11 @@ impl<'a> PreviewBuilder<'a> {
     /// Remember that the printed string literal `literal` stands for the
     /// bytes at `address`. The same text read from a second address makes
     /// it ambiguous: the printed code no longer says which copy it means.
-    fn record_string_literal_address(&mut self, literal: &str, address: u64) {
+    pub(in crate::midend::builder) fn record_string_literal_address(
+        &mut self,
+        literal: &str,
+        address: u64,
+    ) {
         self.string_literal_addresses
             .entry(literal.to_string())
             .and_modify(|known| {
@@ -733,15 +776,14 @@ impl<'a> PreviewBuilder<'a> {
                 // The loader names a scanned string by its text. Printed, the
                 // literal no longer says where it is, so the address it was
                 // read from is kept beside it, as for one read below.
-                if name.starts_with('"') {
+                if is_string_literal_name(name) {
                     self.record_string_literal_address(name, address);
                 }
                 return Ok(PreHirExpr::AddressOfGlobal(name.clone()));
             }
             // Short strings the load-time scan is right to skip -- see
-            // `read_c_string_from_binary`.
-            if let Some(text) = self.read_c_string_from_binary(address) {
-                let literal = format!("\"{}\"", text.escape_default());
+            // `read_string_literal_from_binary`.
+            if let Some(literal) = self.read_string_literal_from_binary(address) {
                 self.record_string_literal_address(&literal, address);
                 return Ok(PreHirExpr::AddressOfGlobal(literal));
             }
@@ -978,7 +1020,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         if merged_read && let Some((site, op)) = naming_def_site {
             if let Some(name) = self.stack_pointer_static_name(vn) {
-                return Ok(PreHirExpr::Var(name.to_string()));
+                return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
             if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
                 return Ok(expr);
@@ -1066,7 +1108,7 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         if let Some(name) = self.stack_pointer_static_name(vn) {
-            return Ok(PreHirExpr::Var(name.to_string()));
+            return Ok(self.stack_pointer_read(name.to_string(), vn));
         }
         if let Some((site, op)) = def_site
             && let Some(expr) = self.name_emitted_for_definition(vn, site, op)

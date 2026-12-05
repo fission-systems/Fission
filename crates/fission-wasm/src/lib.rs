@@ -1,13 +1,19 @@
 //! Fission as a WebAssembly module: bytes in, JSON out.
 //!
 //! The module answers JSON requests with JSON responses. A request names an
-//! `op`. The analysis ops (`load`, `info`, `list`, `disasm`, `decomp`) answer
+//! `op`. The analysis ops (`load`, `info`, `list`, `disasm`, `decomp`,
+//! `verify`) answer
 //! with the payload the matching `fission_cli ... --json` command prints. The
 //! `emu.*` ops drive an emulator debug session and answer with the objects a
 //! `fission_cli debug --emulator session` prints. Nothing is read from or
-//! written to a filesystem: the resources a run needs are compiled in (see
-//! `build.rs`) and served from memory, and so is the SLEIGH runtime cache the
-//! CLI keeps on disk. The host needs to provide no preopened directory.
+//! written to a filesystem: the resources a run needs are compiled in and
+//! served from memory, and so is the SLEIGH runtime cache the CLI keeps on
+//! disk. The host needs to provide no preopened directory.
+//!
+//! `load` first runs the CLI's resource check
+//! ([`fission_core::resource_roots::require_runtime_resources`]): a missing or
+//! damaged resource is an error answer, not an analysis that silently lacks
+//! it.
 //!
 //! The ABI is five C functions over linear memory (see README.md):
 //! `fission_alloc`, `fission_free`, `fission_call`, `fission_response_ptr`,
@@ -35,8 +41,6 @@ pub use embedded::PROCESSORS;
 
 /// Where the embedded SLEIGH specs are mounted.
 pub const SLEIGH_SPEC_ROOT: &str = "/fission/sleigh-specs";
-/// Where the embedded Ghidra data is mounted.
-pub const GHIDRA_DATA_ROOT: &str = "/fission/ghidra-data";
 /// The writable in-memory directory every cache is kept under.
 pub const CACHE_ROOT: &str = "/fission/cache";
 
@@ -44,27 +48,22 @@ pub const CACHE_ROOT: &str = "/fission/cache";
 /// say: the CLI's `--record-interval` default.
 const DEFAULT_RECORD_INTERVAL: u64 = 64;
 
-/// Mount the embedded resources and point every resource lookup at them.
+/// Mount the embedded SLEIGH specs and the caches, and point the spec and
+/// cache lookups at them.
+///
+/// The Ghidra data needs no mount: `fission-core` compiles it in and reads
+/// it in place (`GhidraData::Embedded`), as the CLI does when nothing names
+/// another copy.
 ///
 /// Runs once, before anything reads a resource root: the roots are resolved
 /// from these variables and cached on first use.
 pub fn init() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
-        let mount = |root: &str, files: &'static [(&'static str, &'static [u8])]| {
-            fission_core::resource_fs::mount_files(
-                root,
-                files
-                    .iter()
-                    .map(|(name, bytes)| (*name, Arc::<[u8]>::from(*bytes))),
-            );
-        };
-        mount(SLEIGH_SPEC_ROOT, embedded::SLEIGH_SPECS);
-        mount(GHIDRA_DATA_ROOT, embedded::GHIDRA_DATA);
+        fission_core::resource_fs::mount_files(SLEIGH_SPEC_ROOT, sleigh_spec_files());
         fission_core::resource_fs::mount_writable(CACHE_ROOT);
         let vars = [
             ("FISSION_SLEIGH_SPEC_DIR", SLEIGH_SPEC_ROOT.to_string()),
-            ("FISSION_GHIDRA_DATA_DIR", GHIDRA_DATA_ROOT.to_string()),
             ("FISSION_SLEIGH_CACHE_DIR", format!("{CACHE_ROOT}/sleigh")),
             ("XDG_CACHE_HOME", format!("{CACHE_ROOT}/xdg")),
         ];
@@ -75,6 +74,29 @@ pub fn init() {
             unsafe { std::env::set_var(name, value) };
         }
     });
+}
+
+/// The spec files a run of the embedded processors reads, from the spec
+/// archive compiled into the module: the language manifest, the digest
+/// manifest, every `.ldefs` (the language index scans them all) and each
+/// embedded processor's language directory. The `.sla` images are compiled
+/// from these on first use, in memory, as the CLI compiles them.
+fn sleigh_spec_files() -> Vec<(String, Arc<[u8]>)> {
+    // The archive is checked against its id; a failure is a damaged build.
+    let files = fission_sleigh_specs::files().expect("the embedded SLEIGH spec archive reads back");
+    files
+        .into_iter()
+        .filter(|(name, _)| {
+            let mut parts = name.split('/');
+            match (parts.next(), parts.next()) {
+                (Some("languages"), Some(processor)) => {
+                    name.ends_with(".ldefs") || PROCESSORS.contains(&processor)
+                }
+                _ => true,
+            }
+        })
+        .map(|(name, bytes)| (name, Arc::<[u8]>::from(bytes)))
+        .collect()
 }
 
 /// What one module instance holds between calls.
@@ -120,12 +142,20 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
     let op = request["op"].as_str().ok_or("request names no `op`")?;
     match op {
         "load" => {
+            // A new load replaces the old one whether or not it succeeds: a
+            // failed load must not leave `list`/`decomp` answering for the
+            // binary loaded before it, nor its emulator session running.
+            *state = State::default();
+            // The CLI checks this before every command that loads a binary;
+            // a resource that is missing or fails its digest check (or a
+            // no-return list that cannot be loaded) would otherwise change
+            // the analysis with nothing but a log line.
+            fission_core::resource_roots::require_runtime_resources().map_err(|e| e.to_string())?;
             let name = request["name"].as_str().unwrap_or("input").to_string();
             let program = Program::load(data.to_vec(), &name).map_err(|e| format!("{e:#}"))?;
             let info = program.info().map_err(|e| e.to_string())?;
             state.program = Some(program);
             state.image = Some((data.to_vec(), name));
-            state.session = None;
             Ok((info, Vec::new()))
         }
         "info" => Ok((
@@ -145,6 +175,14 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
             let address = address(request, "address")?;
             let rows = program(state)?.decomp(address).map_err(|e| e.to_string())?;
             Ok((rows, Vec::new()))
+        }
+        "verify" => {
+            let address = address(request, "address")?;
+            let flags = verify_flags(request)?;
+            let report = program(state)?
+                .verify(address, &flags)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((report, Vec::new()))
         }
         "emu.create" => {
             let (bytes, name) = state
@@ -213,7 +251,7 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
             execution_progress(backend, thread, "step_over").map_err(fission)?
         }
         "emu.continue" => {
-            backend.continue_execution().map_err(fission)?;
+            run_bounded(backend, request, |b| b.continue_execution())?;
             execution_progress(backend, thread, "continue").map_err(fission)?
         }
         "emu.run_until" => {
@@ -227,7 +265,7 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
             if temporary {
                 backend.set_sw_breakpoint(address).map_err(fission)?;
             }
-            let ran = backend.continue_execution().map_err(fission);
+            let ran = run_bounded(backend, request, |b| b.continue_execution());
             if temporary {
                 backend.remove_sw_breakpoint(address).map_err(fission)?;
             }
@@ -287,6 +325,65 @@ fn emulator_op(backend: &mut EmulatorBackend, op: &str, request: &Value) -> Resu
         "emu.state" => session_state_json(backend, thread),
         other => return Err(format!("unknown op `{other}`")),
     })
+}
+
+/// The `verify` request's optional fields as the command's flags: `tier`
+/// (`concrete`, `ground-truth`, `symbolic`, `all`), `runs`, `seed`,
+/// `max_inst` and `name`. The command line parses them, so its defaults and
+/// its checks apply.
+fn verify_flags(request: &Value) -> Result<Vec<String>, String> {
+    let mut flags = Vec::new();
+    if let Some(tier) = request.get("tier") {
+        let tier = tier.as_str().ok_or("`tier` must be a string")?;
+        flags.extend(["--tier".to_string(), tier.to_string()]);
+    }
+    for (field, flag) in [
+        ("runs", "--runs"),
+        ("seed", "--seed"),
+        ("max_inst", "--max-inst"),
+    ] {
+        if let Some(value) = request.get(field) {
+            let value = value
+                .as_u64()
+                .ok_or_else(|| format!("`{field}` must be a number"))?;
+            flags.extend([flag.to_string(), value.to_string()]);
+        }
+    }
+    if let Some(name) = request.get("name") {
+        let name = name.as_str().ok_or("`name` must be a string")?;
+        flags.push(format!("--name={name}"));
+    }
+    Ok(flags)
+}
+
+/// Run the machine with the request's optional `budget`: at most that many
+/// instructions for this run, after which it stops with the stop reason
+/// `instruction-budget`. A session limit that comes sooner still applies,
+/// and it is back in place afterwards (there is none by default). Without a budget a program that never stops would
+/// hold the module's only thread.
+fn run_bounded(
+    backend: &mut EmulatorBackend,
+    request: &Value,
+    run: impl FnOnce(&mut EmulatorBackend) -> Result<(), fission_core::FissionError>,
+) -> Result<(), String> {
+    let budget = match request.get("budget") {
+        None => None,
+        Some(value) => Some(value.as_u64().ok_or("`budget` must be a number")?),
+    };
+    let saved = backend.emulator.as_ref().and_then(|emu| emu.max_inst);
+    if let (Some(budget), Some(emu)) = (budget, backend.emulator.as_mut()) {
+        // The nearer of the two limits: a budget never lifts one the session
+        // already has.
+        let this_run = emu.inst_count.saturating_add(budget);
+        emu.max_inst = Some(saved.map_or(this_run, |limit| limit.min(this_run)));
+    }
+    let ran = run(backend);
+    if budget.is_some()
+        && let Some(emu) = backend.emulator.as_mut()
+    {
+        emu.max_inst = saved;
+    }
+    ran.map_err(|e| e.to_string())
 }
 
 /// `"01 02 0a"` or `"01020a"`.
@@ -394,4 +491,46 @@ pub extern "C" fn fission_response_ptr() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn fission_response_len() -> usize {
     RESPONSE.with(|slot| slot.borrow().len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session_limit() -> Option<u64> {
+        STATE.with(|state| {
+            let state = state.borrow();
+            let emu = state.session.as_ref()?.emulator.as_ref()?;
+            emu.max_inst
+        })
+    }
+
+    /// A budget never lifts a limit the session already has: with the
+    /// session's limit 2 instructions away, a budget of 10 still stops at 2,
+    /// and the session's limit is unchanged afterwards. No op sets a session
+    /// limit, so only this test reaches the case.
+    #[test]
+    fn a_budget_does_not_lift_the_sessions_own_limit() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        assert_eq!(
+            handle(r#"{"op": "load", "name": "fixture.elf"}"#, &bytes)["status"],
+            "ok"
+        );
+        assert_eq!(handle(r#"{"op": "emu.create"}"#, &[])["status"], "ok");
+        let limit = STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let emu = state.session.as_mut().unwrap().emulator.as_mut().unwrap();
+            emu.max_inst = Some(emu.inst_count + 2);
+            emu.max_inst
+        });
+
+        let ran = handle(r#"{"op": "emu.continue", "budget": 10}"#, &[]);
+        assert_eq!(ran["result"]["stop"], "instruction-budget", "{ran}");
+        assert_eq!(ran["result"]["step"], 2, "{ran}");
+        assert_eq!(session_limit(), limit);
+    }
 }

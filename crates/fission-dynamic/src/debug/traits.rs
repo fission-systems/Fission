@@ -90,6 +90,9 @@ pub trait ExecutionBackend: Send {
     /// Only a stop for a signal on its way to the target leaves one pending;
     /// the debugger's own breakpoint and step traps, and stops that are not a
     /// delivery (a job-control group stop), never do.
+    ///
+    /// On Windows the value is the code of the target's own exception, which
+    /// the next resume passes back to it unhandled.
     fn pending_signal(&self) -> Option<u32> {
         None
     }
@@ -114,6 +117,12 @@ pub trait ExecutionBackend: Send {
     /// A front end driving a session has to tell "stopped at your breakpoint"
     /// from "ran out of program", and `get_state`'s three-way status cannot:
     /// both are `Suspended`.
+    ///
+    /// The emulator backend answers `stepped`, `breakpoint:0x<addr>`,
+    /// `watchpoint:0x<addr>`, `returned`, `exited`, `signal:<signo>` (a fault
+    /// the guest did not handle killed it: no exit code), `halted`,
+    /// `instruction-budget` (its instruction limit, not a fault in the
+    /// guest), `symbolic-gate`, `no-more-code` and `interrupted`.
     fn stop_reason(&self) -> Option<String> {
         None
     }

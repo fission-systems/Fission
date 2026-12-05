@@ -19,9 +19,8 @@ pub(crate) const OPAQUE_INDIRECT_CALL: &str = "__fission_callind_opaque";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Callee {
     pub params: Vec<Scalar>,
-    /// The parameter types came from the checked-in API signature data
-    /// (`utils/signatures`, through `SIGNATURE_RESOURCES`), not from a call
-    /// site.
+    /// The parameter types came from API signature tables loaded through
+    /// `SIGNATURE_RESOURCES` from a resource bundle or embedded data.
     pub from_signature_data: bool,
     pub ret: Scalar,
     /// Called with a variable argument list: a known variadic runtime
@@ -71,7 +70,7 @@ pub(crate) fn prepare(hir: &HirFunction, options: &MlilPreviewOptions) -> Prepar
     for_each_expr_in_function(&function, &mut |expr| {
         if let HirExpr::Var(name) | HirExpr::AddressOfGlobal(name) | HirExpr::AddressOfLocal(name) =
             expr
-            && !name.starts_with('"')
+            && !fission_midend_core::ir::is_string_literal_name(name)
             && !declared.contains(name.as_str())
         {
             undeclared.insert(name.clone());
@@ -422,10 +421,17 @@ pub(crate) fn for_each_expr(expr: &HirExpr, visit: &mut impl FnMut(&HirExpr)) {
     }
 }
 
-/// The bytes of a string literal as the pipeline names it: a Rust
-/// `escape_default` spelling inside double quotes. `None` if it is not one.
+/// The bytes of a string literal as the pipeline names it -- a Rust
+/// `escape_default` spelling inside double quotes, `L`/`u`-prefixed for
+/// UTF-16 -- with its terminator: what the object holds in memory, one byte
+/// per character or two (little-endian) per code unit. `None` if `name` is
+/// not one.
 pub(crate) fn decode_string_literal(name: &str) -> Option<Vec<u8>> {
-    let inner = name.strip_prefix('"')?.strip_suffix('"')?;
+    use fission_midend_core::ir::{
+        StringLiteralWidth, string_literal_escaped_text, string_literal_width,
+    };
+    let width = string_literal_width(name)?;
+    let inner = string_literal_escaped_text(name)?;
     let mut text = String::new();
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
@@ -461,7 +467,14 @@ pub(crate) fn decode_string_literal(name: &str) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
-    Some(text.into_bytes())
+    Some(match width {
+        StringLiteralWidth::Narrow => text.bytes().chain([0]).collect(),
+        StringLiteralWidth::Utf16 => text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    })
 }
 
 /// Whether the C print declares this function `void`.

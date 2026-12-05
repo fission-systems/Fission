@@ -338,6 +338,18 @@ fn run() -> Result<()> {
     fission_core::resource_roots::validate_user_signature_dirs()
         .map_err(|message| anyhow::anyhow!(message))?;
     match parsed {
+        ParsedInvocation::ResourcesNotices { json } => {
+            match crate::cli::resources::print_resources_notices(json) {
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe) =>
+                {
+                    Ok(())
+                }
+                other => other,
+            }
+        }
         ParsedInvocation::ResourcesStatus { json, verbose } => {
             let mut logging_options =
                 fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
@@ -458,8 +470,6 @@ fn run_oneshot_inner(parsed: ParsedOneShotArgs) -> Result<()> {
 /// emulator and/or solver per function and is meant for targeted
 /// investigation, not a per-commit gate.
 fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
-    use crate::cli::args::VerifyTierArg;
-
     let mut logging_options =
         fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
     let batch = args.addr.is_none();
@@ -487,216 +497,32 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         function_select::select_batch_functions(&binary, false, None).functions
     };
 
-    let run_concrete = matches!(args.tier, VerifyTierArg::Concrete | VerifyTierArg::All);
-    let run_ground_truth = matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All);
-    let run_symbolic = matches!(args.tier, VerifyTierArg::Symbolic | VerifyTierArg::All);
+    let mut harness = verify_harness(&args, || {
+        fission_loader::loader::LoadedBinary::from_file(&args.binary)
+            .with_context(|| format!("failed to read binary at {}", args.binary.display()))
+    });
 
-    // One emulator per binary: building it loads the whole image, and every
-    // call restores the same baseline, so functions cannot see each other.
-    let mut harness = if run_ground_truth || args.cross_check_oracle {
-        Some(
-            fission_dir::EmulatorHarness::build(&args.binary, Some(args.max_inst))
-                .map_err(|err| err.to_string()),
-        )
-    } else {
-        None
-    };
-
-    let mut counts: std::collections::BTreeMap<(String, String), usize> = Default::default();
-    let mut reasons: std::collections::BTreeMap<(String, String), usize> = Default::default();
-    let mut kill_total = fission_dir::mutate::KillMatrix::default();
-    let mut oracle_totals = OracleCrossTotals::default();
+    let mut totals = VerifyTotals::default();
     for func in &functions {
-        let mut out = serde_json::Map::new();
-        if batch {
-            out.insert("address".into(), format!("0x{:x}", func.address).into());
-            out.insert("name".into(), func.name.clone().into());
-        }
-        let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
-        match fission_dir::decompile_one(&binary, &facts, func) {
-            Err(err) => {
-                if !batch {
-                    return Err(err).with_context(|| {
-                        format!("failed to decompile function at 0x{:x}", func.address)
-                    });
-                }
-                tiers.push((
-                    "decompile",
-                    "error".into(),
-                    err.to_string(),
-                    err.to_string(),
-                    serde_json::json!({}),
-                ));
-            }
-            Ok(pair) => {
-                if run_concrete {
-                    let samples = fission_dir::default_samples(pair.hir.params.len());
-                    let report =
-                        fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
-                    tiers.push((
-                        "concrete",
-                        report.outcome.category().into(),
-                        concrete_diff_detail(&report),
-                        concrete_diff_reason(&report),
-                        concrete_diff_fields(&report),
-                    ));
-                }
-                if let Some(harness) = harness.as_mut() {
-                    match harness {
-                        Ok(harness) => {
-                            let plan = ground_truth_plan(&args);
-                            let grounding =
-                                fission_dir::Grounding::for_function(&binary, func.address, &pair);
-                            let report = fission_dir::check_ground_truth_report(
-                                harness,
-                                func.address,
-                                &pair.prehir,
-                                &pair.hir,
-                                &plan,
-                                &grounding,
-                            );
-                            let outcome = &report.outcome;
-                            tiers.push((
-                                "ground_truth",
-                                outcome.category().into(),
-                                format!("{outcome:?}"),
-                                verify_outcome_reason(outcome),
-                                ground_truth_report_fields(&report),
-                            ));
-                        }
-                        Err(err) => tiers.push((
-                            "ground_truth",
-                            "harness".into(),
-                            format!("EmulatorSetupFailed({err})"),
-                            format!("emulator setup failed: {err}"),
-                            serde_json::json!({}),
-                        )),
-                    }
-                }
-                if run_symbolic {
-                    let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
-                        &pair.prehir,
-                        &pair.hir,
-                        symbolic_options(&args),
-                    );
-                    let assurance = symbolic_assurance_fields(&report);
-                    let (category, desc, reason, mut fields) = match report.outcome {
-                        fission_dir::symbolic::SymbolicOutcome::Equivalent => (
-                            "equivalent",
-                            "Equivalent (proved, Unsat)".to_string(),
-                            String::new(),
-                            serde_json::json!({ "proved": true }),
-                        ),
-                        fission_dir::symbolic::SymbolicOutcome::Diverged(cx) => (
-                            "diverged",
-                            format!("Diverged (solver counterexample args={:?})", cx.args),
-                            "solver counterexample".to_string(),
-                            serde_json::json!({
-                                "counterexamples": [{
-                                    // Numbers, as the ground-truth tier's are.
-                                    "args": cx.args,
-                                    "arg_widths": cx.arg_widths,
-                                }],
-                            }),
-                        ),
-                        fission_dir::symbolic::SymbolicOutcome::Unsupported(reason) => (
-                            "unsupported",
-                            format!("Unsupported({reason})"),
-                            reason.to_string(),
-                            serde_json::json!({}),
-                        ),
-                        fission_dir::symbolic::SymbolicOutcome::Inconclusive { reason } => (
-                            "inconclusive",
-                            format!("Inconclusive({reason})"),
-                            reason,
-                            serde_json::json!({}),
-                        ),
-                    };
-                    if let serde_json::Value::Object(map) = &mut fields {
-                        map.insert("assurance".into(), assurance);
-                    }
-                    tiers.push(("symbolic", category.into(), desc, reason, fields));
-                }
-                if args.mutate {
-                    let matrix = verify_mutation_matrix(
-                        &args,
-                        &binary,
-                        func.address,
-                        &pair,
-                        &tiers,
-                        harness.as_mut(),
-                    );
-                    out.insert("mutation".into(), kill_matrix_fields(&matrix));
-                    kill_total.merge(&matrix);
-                }
-            }
-        }
-        if args.cross_check_oracle {
-            let fields = match harness.as_mut() {
-                Some(Ok(harness)) => {
-                    match fission_dir::oracle_cross::cross_check_oracles(
-                        harness,
-                        &binary,
-                        func.address,
-                        &ground_truth_plan(&args),
-                    ) {
-                        Ok(report) => {
-                            oracle_totals.add(&report);
-                            oracle_cross_fields(&report)
-                        }
-                        Err(err) => {
-                            oracle_totals.add_setup_error();
-                            serde_json::json!({ "category": "setup_error", "reason": err })
-                        }
-                    }
-                }
-                Some(Err(err)) => {
-                    serde_json::json!({ "category": "harness", "reason": err.clone() })
-                }
-                None => serde_json::json!({ "category": "harness", "reason": "no emulator" }),
-            };
-            if !batch && !args.json {
-                eprintln!("oracle_cross: {fields}");
-            }
-            out.insert("oracle_cross".into(), fields);
-        }
-        let mut structured = serde_json::Map::new();
-        for (tier, category, desc, reason, fields) in tiers {
-            let mut tier_obj = serde_json::Map::new();
-            tier_obj.insert("category".into(), category.clone().into());
-            tier_obj.insert("detail".into(), desc.clone().into());
-            tier_obj.insert("reason".into(), reason.clone().into());
-            if let serde_json::Value::Object(fields) = fields {
-                tier_obj.extend(fields);
-            }
-            *counts
-                .entry((tier.to_string(), category.clone()))
-                .or_default() += 1;
-            if batch {
-                if category != "equivalent" {
-                    *reasons
-                        .entry((tier.to_string(), verify_reason_key(&reason)))
-                        .or_default() += 1;
-                }
-                out.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
-            } else {
-                report_tier(tier, &desc, args.json, &mut out);
-                structured.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
-            }
-        }
-        if !batch && args.json {
-            // The per-tier strings above are the original single-function
-            // shape and stay as they are; the same results as fields live
-            // under `tiers`.
-            out.insert("tiers".into(), serde_json::Value::Object(structured));
-        }
-        if args.json || batch {
-            out.insert("seed".into(), args.seed.into());
-        }
+        let out = verify_function_value(
+            &args,
+            &binary,
+            &facts,
+            func,
+            batch,
+            &mut harness,
+            &mut totals,
+        )?;
         if batch || args.json {
             println!("{}", serde_json::Value::Object(out));
         }
     }
+    let VerifyTotals {
+        counts,
+        reasons,
+        kill: kill_total,
+        oracle: oracle_totals,
+    } = totals;
 
     if batch {
         eprintln!("verified {} functions", functions.len());
@@ -717,6 +543,247 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         oracle_totals.print();
     }
     Ok(())
+}
+
+/// Whether `args` asks for a tier that runs on the emulator harness.
+pub(super) fn verify_needs_harness(args: &crate::cli::args::VerifyArgs) -> bool {
+    use crate::cli::args::VerifyTierArg;
+    matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All) || args.cross_check_oracle
+}
+
+/// The emulator the ground-truth tier and the oracle cross-check run on, when
+/// `args` asks for either. One per binary: building it loads the whole image,
+/// and every call restores the same baseline, so functions cannot see each
+/// other. `image` reads the binary as given, not unpacked.
+pub(super) fn verify_harness(
+    args: &crate::cli::args::VerifyArgs,
+    image: impl FnOnce() -> Result<LoadedBinary>,
+) -> Option<std::result::Result<fission_dir::EmulatorHarness, String>> {
+    if !verify_needs_harness(args) {
+        return None;
+    }
+    let harness = image()
+        .and_then(|binary| fission_dir::EmulatorHarness::from_binary(binary, Some(args.max_inst)));
+    Some(harness.map_err(|err| err.to_string()))
+}
+
+/// What `verify` adds up over a batch, for the summary on stderr.
+#[derive(Default)]
+pub(super) struct VerifyTotals {
+    counts: std::collections::BTreeMap<(String, String), usize>,
+    reasons: std::collections::BTreeMap<(String, String), usize>,
+    kill: fission_dir::mutate::KillMatrix,
+    oracle: OracleCrossTotals,
+}
+
+/// Verify one function and build the object `verify --json` prints for it.
+///
+/// `run_verify` prints what this returns; the embedder
+/// (`embed::Program::verify`) returns it, so both report the same payload.
+/// Text output (`--json` off) is printed here as the tiers finish. A
+/// decompile failure is an error for a single function and a `decompile`
+/// tier row in a batch.
+pub(super) fn verify_function_value(
+    args: &crate::cli::args::VerifyArgs,
+    binary: &LoadedBinary,
+    facts: &fission_static::analysis::decomp::facts::FactStore,
+    func: &fission_loader::loader::FunctionInfo,
+    batch: bool,
+    harness: &mut Option<std::result::Result<fission_dir::EmulatorHarness, String>>,
+    totals: &mut VerifyTotals,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    use crate::cli::args::VerifyTierArg;
+    let run_concrete = matches!(args.tier, VerifyTierArg::Concrete | VerifyTierArg::All);
+    let run_symbolic = matches!(args.tier, VerifyTierArg::Symbolic | VerifyTierArg::All);
+    let mut out = serde_json::Map::new();
+    if batch {
+        out.insert("address".into(), format!("0x{:x}", func.address).into());
+        out.insert("name".into(), func.name.clone().into());
+    }
+    let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
+    match fission_dir::decompile_one(&binary, &facts, func) {
+        Err(err) => {
+            if !batch {
+                return Err(err).with_context(|| {
+                    format!("failed to decompile function at 0x{:x}", func.address)
+                });
+            }
+            tiers.push((
+                "decompile",
+                "error".into(),
+                err.to_string(),
+                err.to_string(),
+                serde_json::json!({}),
+            ));
+        }
+        Ok(pair) => {
+            if run_concrete {
+                let samples = fission_dir::default_samples(pair.hir.params.len());
+                let report =
+                    fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
+                tiers.push((
+                    "concrete",
+                    report.outcome.category().into(),
+                    concrete_diff_detail(&report),
+                    concrete_diff_reason(&report),
+                    concrete_diff_fields(&report),
+                ));
+            }
+            if let Some(harness) = harness.as_mut() {
+                match harness {
+                    Ok(harness) => {
+                        let plan = ground_truth_plan(&args);
+                        let grounding =
+                            fission_dir::Grounding::for_function(&binary, func.address, &pair);
+                        let report = fission_dir::check_ground_truth_report(
+                            harness,
+                            func.address,
+                            &pair.prehir,
+                            &pair.hir,
+                            &plan,
+                            &grounding,
+                        );
+                        let outcome = &report.outcome;
+                        tiers.push((
+                            "ground_truth",
+                            outcome.category().into(),
+                            format!("{outcome:?}"),
+                            verify_outcome_reason(outcome),
+                            ground_truth_report_fields(&report),
+                        ));
+                    }
+                    Err(err) => tiers.push((
+                        "ground_truth",
+                        "harness".into(),
+                        format!("EmulatorSetupFailed({err})"),
+                        format!("emulator setup failed: {err}"),
+                        serde_json::json!({}),
+                    )),
+                }
+            }
+            if run_symbolic {
+                let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
+                    &pair.prehir,
+                    &pair.hir,
+                    symbolic_options(&args),
+                );
+                let assurance = symbolic_assurance_fields(&report);
+                let (category, desc, reason, mut fields) = match report.outcome {
+                    fission_dir::symbolic::SymbolicOutcome::Equivalent => (
+                        "equivalent",
+                        "Equivalent (proved, Unsat)".to_string(),
+                        String::new(),
+                        serde_json::json!({ "proved": true }),
+                    ),
+                    fission_dir::symbolic::SymbolicOutcome::Diverged(cx) => (
+                        "diverged",
+                        format!("Diverged (solver counterexample args={:?})", cx.args),
+                        "solver counterexample".to_string(),
+                        serde_json::json!({
+                            "counterexamples": [{
+                                // Numbers, as the ground-truth tier's are.
+                                "args": cx.args,
+                                "arg_widths": cx.arg_widths,
+                            }],
+                        }),
+                    ),
+                    fission_dir::symbolic::SymbolicOutcome::Unsupported(reason) => (
+                        "unsupported",
+                        format!("Unsupported({reason})"),
+                        reason.to_string(),
+                        serde_json::json!({}),
+                    ),
+                    fission_dir::symbolic::SymbolicOutcome::Inconclusive { reason } => (
+                        "inconclusive",
+                        format!("Inconclusive({reason})"),
+                        reason,
+                        serde_json::json!({}),
+                    ),
+                };
+                if let serde_json::Value::Object(map) = &mut fields {
+                    map.insert("assurance".into(), assurance);
+                }
+                tiers.push(("symbolic", category.into(), desc, reason, fields));
+            }
+            if args.mutate {
+                let matrix = verify_mutation_matrix(
+                    &args,
+                    &binary,
+                    func.address,
+                    &pair,
+                    &tiers,
+                    harness.as_mut(),
+                );
+                out.insert("mutation".into(), kill_matrix_fields(&matrix));
+                totals.kill.merge(&matrix);
+            }
+        }
+    }
+    if args.cross_check_oracle {
+        let fields = match harness.as_mut() {
+            Some(Ok(harness)) => {
+                match fission_dir::oracle_cross::cross_check_oracles(
+                    harness,
+                    &binary,
+                    func.address,
+                    &ground_truth_plan(&args),
+                ) {
+                    Ok(report) => {
+                        totals.oracle.add(&report);
+                        oracle_cross_fields(&report)
+                    }
+                    Err(err) => {
+                        totals.oracle.add_setup_error();
+                        serde_json::json!({ "category": "setup_error", "reason": err })
+                    }
+                }
+            }
+            Some(Err(err)) => {
+                serde_json::json!({ "category": "harness", "reason": err.clone() })
+            }
+            None => serde_json::json!({ "category": "harness", "reason": "no emulator" }),
+        };
+        if !batch && !args.json {
+            eprintln!("oracle_cross: {fields}");
+        }
+        out.insert("oracle_cross".into(), fields);
+    }
+    let mut structured = serde_json::Map::new();
+    for (tier, category, desc, reason, fields) in tiers {
+        let mut tier_obj = serde_json::Map::new();
+        tier_obj.insert("category".into(), category.clone().into());
+        tier_obj.insert("detail".into(), desc.clone().into());
+        tier_obj.insert("reason".into(), reason.clone().into());
+        if let serde_json::Value::Object(fields) = fields {
+            tier_obj.extend(fields);
+        }
+        *totals
+            .counts
+            .entry((tier.to_string(), category.clone()))
+            .or_default() += 1;
+        if batch {
+            if category != "equivalent" {
+                *totals
+                    .reasons
+                    .entry((tier.to_string(), verify_reason_key(&reason)))
+                    .or_default() += 1;
+            }
+            out.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
+        } else {
+            report_tier(tier, &desc, args.json, &mut out);
+            structured.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
+        }
+    }
+    if !batch && args.json {
+        // The per-tier strings above are the original single-function
+        // shape and stay as they are; the same results as fields live
+        // under `tiers`.
+        out.insert("tiers".into(), serde_json::Value::Object(structured));
+    }
+    if args.json || batch {
+        out.insert("seed".into(), args.seed.into());
+    }
+    Ok(out)
 }
 
 /// `--mutate`: run every tier that called this function equivalent again on

@@ -1532,3 +1532,309 @@ fn every_called_arm_plt_stub_is_named_after_its_import() {
         assert!(no_return.contains(&0x488), "{fixture}: {no_return:?}");
     }
 }
+
+/// What the `.data` word of [`a32_pool_image`] points at, and how the code
+/// before `h` reads.
+#[derive(Clone, Copy)]
+struct PoolImage {
+    /// `f` loads its pool word PC-relatively; else the word is only bytes.
+    load_literal: bool,
+    /// The import `f`'s fail block calls through the PLT.
+    fail_import: &'static str,
+    /// The address the `.data` word holds.
+    pointer: u64,
+    /// The loop in `h`'s body, if any.
+    h_loop: HLoop,
+}
+
+/// The loop [`a32_pool_image`] puts in `h`.
+#[derive(Clone, Copy)]
+enum HLoop {
+    None,
+    /// A conditional branch back to `h`'s own entry.
+    ToEntry,
+    /// A rotated loop: `h` jumps to the condition, which branches back to the
+    /// loop head at [`POOL_IMAGE_H_LOOP_HEAD`].
+    Rotated,
+}
+
+const POOL_IMAGE_H: u64 = 0x1_002c;
+const POOL_IMAGE_SLOT_WORD: u64 = 0x1_0028;
+const POOL_IMAGE_FAIL_BLOCK: u64 = 0x1_0024;
+const POOL_IMAGE_H_LOOP_HEAD: u64 = 0x1_0034;
+const POOL_IMAGE_G: u64 = 0x1_0040;
+
+/// An A32 image laid out the way GCC lays out stack-protected functions:
+///
+/// ```text
+/// 0x10000 stub: GNU ld PLT entry -> slot 0x1100c (`fail_import`)
+/// 0x1000c f:    push {r4, lr}
+/// 0x10010       ldr r0, [pc, #0x10]   ; the pool word at 0x10028 (or mov r0, #0)
+/// 0x10014       cmp r0, #0
+/// 0x10018       bne fail
+/// 0x1001c       bl g
+/// 0x10020       pop {r4, pc}
+/// 0x10024 fail: bl stub               ; f's stack-check failure block
+/// 0x10028       .word 0x440           ; f's literal pool: decodes as `andeq`
+/// 0x1002c h:    push {r4, lr}         ; named only by the .data word
+/// 0x10030       nop                   ; Rotated: b 0x10038
+/// 0x10034       bl g                  ; Rotated: the loop head
+/// 0x10038       nop                   ; ToEntry: bne h; Rotated: bne 0x10034
+/// 0x1003c       pop {r4, pc}
+/// 0x10040 g:    mov r0, #0; mov r1, r0; bx lr
+/// ```
+fn a32_pool_image(image: PoolImage) -> fission_loader::LoadedBinary {
+    use fission_loader::loader::types::ArchitectureDescriptor;
+
+    const NOP: u32 = 0xe1a0_0000; // mov r0, r0
+    const TEXT: u64 = 0x1_0000;
+    const DATA: u64 = 0x2_0000;
+    let mut words: Vec<u32> = ARM_PLT_STUB.to_vec(); // 0x10000 -> slot 0x1100c
+    words.extend([
+        0xe92d_4010, // 0x1000c f: push {r4, lr}
+        if image.load_literal {
+            0xe59f_0010 // 0x10010 ldr r0, [pc, #0x10]
+        } else {
+            0xe3a0_0000 // 0x10010 mov r0, #0
+        },
+        0xe350_0000, // 0x10014 cmp r0, #0
+        0x1a00_0001, // 0x10018 bne 0x10024
+        0xeb00_0007, // 0x1001c bl g
+        0xe8bd_8010, // 0x10020 pop {r4, pc}
+        0xebff_fff5, // 0x10024 bl stub
+        0x0000_0440, // 0x10028 pool word
+        0xe92d_4010, // 0x1002c h: push {r4, lr}
+        match image.h_loop {
+            HLoop::Rotated => 0xea00_0000, // 0x10030 b 0x10038
+            _ => NOP,                      // 0x10030
+        },
+        0xeb00_0001, // 0x10034 bl g
+        match image.h_loop {
+            HLoop::None => NOP,            // 0x10038
+            HLoop::ToEntry => 0x1aff_fffb, // 0x10038 bne h
+            HLoop::Rotated => 0x1aff_fffd, // 0x10038 bne 0x10034
+        },
+        0xe8bd_8010, // 0x1003c pop {r4, pc}
+        0xe3a0_0000, // 0x10040 g: mov r0, #0
+        0xe1a0_1000, // 0x10044 mov r1, r0
+        0xe12f_ff1e, // 0x10048 bx lr
+    ]);
+    let text = arm_words(&words);
+    let text_size = text.len() as u64;
+    let mut bytes = text;
+    bytes.resize(0x100, 0);
+    bytes.extend((image.pointer as u32).to_le_bytes());
+    LoadedBinaryBuilder::new("a32-literal-pool.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .entry_point(TEXT)
+        .arch_spec("ARM:LE:32:v8")
+        .architecture(ArchitectureDescriptor {
+            processor: "ARM".to_string(),
+            endian: "little".to_string(),
+            bitness: 32,
+            variant: "v8".to_string(),
+            abi: None,
+            raw_machine: "EM_ARM".to_string(),
+        })
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: TEXT,
+            virtual_size: text_size,
+            file_offset: 0,
+            file_size: text_size,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_section(SectionInfo {
+            name: ".data".to_string(),
+            virtual_address: DATA,
+            virtual_size: 4,
+            file_offset: 0x100,
+            file_size: 4,
+            is_executable: false,
+            is_readable: true,
+            is_writable: true,
+        })
+        .add_iat_symbol(0x1100c, image.fail_import.to_string())
+        .build()
+        .expect("A32 image")
+}
+
+fn discovered_starts(image: PoolImage) -> Vec<u64> {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = a32_pool_image(image);
+    discover_functions_with_runtime(&mut binary);
+    binary
+        .functions
+        .iter()
+        .map(|function| function.address)
+        .collect()
+}
+
+const POOL_IMAGE: PoolImage = PoolImage {
+    load_literal: true,
+    fail_import: "__stack_chk_fail",
+    pointer: POOL_IMAGE_H,
+    h_loop: HLoop::None,
+};
+
+/// A function placed after another's literal pool starts after data, not
+/// after a return: the word before `h` is a pool slot that decodes as an
+/// ordinary instruction, and the code before the pool ends in a call through
+/// the PLT to `__stack_chk_fail`, which does not return. The sweep saw `f`
+/// load the word PC-relatively, and the PLT stub's slot names the import, so
+/// the boundary check steps over the pool to the call and the `.data` pointer
+/// to `h` becomes a function. Stripped ARM firmware put most of its
+/// handler-table functions behind exactly this shape, and none were found.
+#[test]
+fn a_code_pointer_target_after_a_literal_pool_is_a_function_start() {
+    let starts = discovered_starts(POOL_IMAGE);
+    assert!(starts.contains(&POOL_IMAGE_H), "h not among {starts:x?}");
+}
+
+/// Without the PC-relative load, nothing says the word before `h` is data
+/// rather than the last instruction of code running into `h`.
+#[test]
+fn a_word_no_instruction_loads_is_not_taken_for_a_literal_pool() {
+    let starts = discovered_starts(PoolImage {
+        load_literal: false,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_H), "{starts:x?}");
+    // The image itself decodes: g is still found from its calls.
+    assert!(starts.contains(&POOL_IMAGE_G), "{starts:x?}");
+}
+
+/// A call to an import that returns falls through, so the pool after it does
+/// not follow the end of `f`'s code and `h` is not proven to start anywhere.
+#[test]
+fn a_pool_after_a_call_that_returns_does_not_end_the_code_before_it() {
+    let starts = discovered_starts(PoolImage {
+        fail_import: "puts",
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_H), "{starts:x?}");
+}
+
+/// A word an instruction loads as data is data, whatever it decodes as, and
+/// even right after code that does not fall through.
+#[test]
+fn a_code_pointer_to_a_literal_slot_is_not_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        pointer: POOL_IMAGE_SLOT_WORD,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_SLOT_WORD), "{starts:x?}");
+}
+
+/// `f`'s fail block follows `f`'s return, so it sits where a function could
+/// start, but `f` branches to it conditionally: it is a block of `f`. A data
+/// word that happens to hold its address does not make it a function.
+#[test]
+fn a_code_pointer_to_a_conditional_branch_target_is_not_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        pointer: POOL_IMAGE_FAIL_BLOCK,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_FAIL_BLOCK), "{starts:x?}");
+}
+
+/// A conditional branch back to a function's own entry (a loop, or a tail
+/// call to itself) goes to a real start: only a forward branch makes its
+/// destination a block of the code before it.
+#[test]
+fn a_code_pointer_to_an_entry_a_loop_branches_back_to_is_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        h_loop: HLoop::ToEntry,
+        ..POOL_IMAGE
+    });
+    assert!(starts.contains(&POOL_IMAGE_H), "h not among {starts:x?}");
+}
+
+/// A rotated loop's head follows a jump, so it sits where a function could
+/// start, and a branch comes back to it from below. But the jump before it
+/// goes to that branch's condition: the code before the head enters the loop,
+/// so the head is a block of that code, not a start a data word can name.
+#[test]
+fn a_code_pointer_to_a_rotated_loop_head_is_not_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        h_loop: HLoop::Rotated,
+        pointer: POOL_IMAGE_H_LOOP_HEAD,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_H_LOOP_HEAD), "{starts:x?}");
+    // The loop calls g; the image decodes.
+    assert!(starts.contains(&POOL_IMAGE_G), "{starts:x?}");
+}
+
+/// An A32 literal-pool word the decoder rejects must not make the sweep
+/// decode from the middle of words. With a one-byte resync, the pool word
+/// `0x0004e2b8` followed by a word whose low byte is `0xeb` reads, one byte
+/// on, as `bl` (`0xeb0004e2`) to an address that is not 4-aligned: a branch
+/// target in the middle of a real instruction, which candidate validation's
+/// offcut check then holds against real functions (NETGEAR RAX50 `upnpd`:
+/// 28 of 691 call targets validated). Resyncing on the stream's 4-byte grain
+/// finds the real call after the pool and nothing else.
+#[test]
+fn the_executable_sweep_resyncs_on_the_a32_grain_past_a_literal_pool() {
+    use fission_loader::loader::types::ArchitectureDescriptor;
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    const TEXT: u64 = 0x1_0000;
+    let mut words: Vec<u32> = vec![
+        0xe92d_4010, // 0x10000 push {r4, lr}
+        0xeb00_0002, // 0x10004 bl 0x10014
+        0xe8bd_8010, // 0x10008 pop {r4, pc}
+        0x0004_e2b8, // 0x1000c literal pool: no A32 constructor matches
+        0x0000_00eb, // 0x10010 literal pool: decodes (andeq), low byte 0xeb
+        0xe92d_4010, // 0x10014 push {r4, lr}
+        0xe3a0_0000, // 0x10018 mov r0, #0
+        0xe8bd_8010, // 0x1001c pop {r4, pc}
+    ];
+    // Keep the misaligned `bl` target (0x1139d) inside the section, so only
+    // its alignment can exclude it.
+    words.resize(0x1400 / 4, 0xe1a0_0000); // mov r0, r0
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let binary = LoadedBinaryBuilder::new("a32-pool.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .entry_point(TEXT)
+        .arch_spec("ARM:LE:32:v8")
+        .architecture(ArchitectureDescriptor {
+            processor: "ARM".to_string(),
+            endian: "little".to_string(),
+            bitness: 32,
+            variant: "v8".to_string(),
+            abi: None,
+            raw_machine: "EM_ARM".to_string(),
+        })
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: TEXT,
+            virtual_size: size,
+            file_offset: 0,
+            file_size: size,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("A32 image");
+
+    let _guard = sleigh_runtime_discovery_lock();
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("ARM runtime");
+    let found = super::control_flow_scan::scan_executable_sections(&binary, &frontend);
+    assert_eq!(found.call_targets, vec![0x1_0014]);
+    let misaligned: Vec<_> = found
+        .jump_targets
+        .iter()
+        .filter(|target| *target % 4 != 0)
+        .collect();
+    assert!(
+        misaligned.is_empty(),
+        "misaligned jump targets {misaligned:x?}"
+    );
+}

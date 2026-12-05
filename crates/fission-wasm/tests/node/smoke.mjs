@@ -1,23 +1,32 @@
 // Smoke test of the fission-wasm module under node's WASI, with no
 // directory preopened: every resource comes from inside the module.
 //
-//   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf>
+//   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf]
 //
 // Runs the sequence `tests/contract.rs` runs natively: load, info, list,
-// disasm, decomp, then an emulator session that calls sum_bytes(buf, 5)
+// disasm, decomp, verify, then an emulator session that calls sum_bytes(buf, 5)
 // with a breakpoint, a single step, a reverse step and register/memory
 // reads. Also logs every filesystem call the module makes: none may reach
 // for a resource or a cache (those are compiled in or kept in memory), and
 // none may write.
+//
+// With a third argument (crates/fission-loader/testdata/go_hello_linux_amd64.elf),
+// also loads that Go binary: the try page must offer its functions, which
+// carry no `kind`, and a second `verify` of one function must reuse what the
+// first built and answer the same.
+//
+// Prints a sha256 of every list, decomp and verify response, timing fields
+// left out, so two builds can be compared for identical output from their logs.
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WASI } from "node:wasi";
 import assert from "node:assert/strict";
 
-const [wasmPath, fixturePath] = process.argv.slice(2);
+const [wasmPath, fixturePath, goPath] = process.argv.slice(2);
 if (!wasmPath || !fixturePath) {
-  console.error("usage: smoke.mjs <fission_wasm.wasm> <fixture.elf>");
+  console.error("usage: smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf]");
   process.exit(2);
 }
 
@@ -67,6 +76,8 @@ function put(bytes) {
   return ptr;
 }
 
+let lastMs = 0;
+const digests = [];
 function call(request, data = new Uint8Array()) {
   const req = encoder.encode(JSON.stringify(request));
   const reqPtr = put(req);
@@ -74,6 +85,7 @@ function call(request, data = new Uint8Array()) {
   const started = performance.now();
   const status = x.fission_call(reqPtr, req.length, dataPtr, data.length);
   const ms = performance.now() - started;
+  lastMs = ms;
   x.fission_free(reqPtr, req.length);
   if (data.length) x.fission_free(dataPtr, data.length);
   const out = new Uint8Array(x.memory.buffer, x.fission_response_ptr(), x.fission_response_len());
@@ -81,6 +93,13 @@ function call(request, data = new Uint8Array()) {
   console.log(`${request.op.padEnd(18)} ${String(Math.round(ms)).padStart(6)} ms  ${response.status}`);
   assert.equal(status, response.status === "ok" ? 0 : 1);
   assert.equal(response.status, "ok", `${JSON.stringify(request)} -> ${JSON.stringify(response)}`);
+  if (["list", "decomp", "verify"].includes(request.op)) {
+    // Timings (`decomp_sec`, ...) differ from run to run; the rest may not.
+    const timing = /_(sec|secs|ms)$/;
+    const text = JSON.stringify(response, (key, value) => (timing.test(key) ? undefined : value));
+    const sha = createHash("sha256").update(text).digest("hex");
+    digests.push(`${JSON.stringify(request)} ${sha}`);
+  }
   return response;
 }
 
@@ -102,6 +121,18 @@ assert.equal(disasm.result[2].address, AFTER_ZERO_TEST);
 const decomp = call({ op: "decomp", address: SUM_BYTES });
 assert.equal(decomp.result[0].name, "sum_bytes");
 assert.ok(decomp.result[0].code.includes("sum_bytes"));
+
+// `verify --addr --json` with the command's defaults (every tier, 256
+// ground-truth runs), as the try page asks for it. The numbers are what the
+// native `fission_cli verify` prints for this function: a 32-bit module that
+// counted differently would show here.
+const verified = call({ op: "verify", address: SUM_BYTES });
+const groundTruth = verified.result.tiers.ground_truth;
+assert.equal(groundTruth.denominators.planned_runs, 256);
+assert.equal(groundTruth.category, "equivalent");
+assert.equal(groundTruth.checked, 253);
+assert.equal(groundTruth.denominators.checked_runs, 253);
+console.log(`verify ground_truth: ${groundTruth.detail}; symbolic: ${verified.result.symbolic}`);
 
 const created = call({ op: "emu.create" });
 assert.equal(created.events[0].event, "process_created");
@@ -125,6 +156,30 @@ assert.equal(back.result.step, hit.result.step);
 assert.equal(call({ op: "emu.read_mem", address: BUFFER, size: 5 }).result.bytes, "0102030405");
 assert.equal(call({ op: "emu.run_until", address: START }).result.pc, START);
 assert.equal(call({ op: "emu.read_regs" }).result.registers.rax, "0xf");
+// `_start` never exits: a bounded continue stops on its budget, as the try page's does.
+const bounded = call({ op: "emu.continue", budget: 1000 });
+assert.equal(bounded.result.stop, "instruction-budget");
+
+if (goPath) {
+  const { decompilable } = await import(new URL("../../../../web/try/functions.js", import.meta.url));
+  call({ op: "load", name: "go_hello.elf" }, new Uint8Array(readFileSync(goPath)));
+  const offered = call({ op: "list" }).result.filter(decompilable);
+  assert.ok(offered.length > 1000, `the try page would offer ${offered.length} functions`);
+  const main = offered.find((f) => f.name === "main.main");
+  assert.ok(main, "main.main is offered");
+  assert.ok(call({ op: "decomp", address: main.address }).result[0].code.length > 0);
+  const request = { op: "verify", address: main.address, tier: "ground-truth", runs: 16 };
+  const first = call(request);
+  const firstMs = lastMs;
+  const second = call(request);
+  assert.deepEqual(second.result, first.result, "a repeated verify answers the same");
+  const tier = first.result.tiers.ground_truth;
+  if (tier.category === "equivalent") assert.ok(tier.checked > 0, "equivalent on no run");
+  console.log(
+    `go: ${offered.length} functions offered; verify main.main ${tier.category}, ` +
+      `${Math.round(firstMs)} ms then ${Math.round(lastMs)} ms`,
+  );
+}
 
 if (process.env.FISSION_WASM_LOG_FS) {
   for (const line of fsCalls) console.log(`fs: ${line}`);
@@ -142,5 +197,6 @@ assert.deepEqual(resourceCalls, [], `resources read from the host:\n${resourceCa
 const writes = fsCalls.filter((line) => /^path_(create_directory|rename|unlink_file|remove_directory|symlink|link)/.test(line));
 assert.deepEqual(writes, [], `the module wrote to the host:\n${writes.join("\n")}`);
 console.log(`optional-file probes that missed: ${fsCalls.length} (FISSION_WASM_LOG_FS=1 lists them)`);
+for (const line of digests) console.log(`digest: ${line}`);
 const memory = x.memory.buffer.byteLength;
 console.log(`ok: all ops answered, rax=0xf, no resource or cache read from the host, linear memory ${memory} bytes`);

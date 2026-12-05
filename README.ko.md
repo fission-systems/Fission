@@ -50,9 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/instal
 **릴리스 아카이브**는 6개 타깃용으로
 [릴리스 페이지](https://github.com/fission-systems/Fission/releases/latest)에
 있습니다: Linux x86-64·arm64, Android arm64(Termux), macOS Apple silicon·Intel,
-Windows x64. 아무 곳에나 풀고 `bin/fission_cli`를 실행하면 옆의
-`share/fission/`을 찾아 씁니다. Android에서는 찾지 못하므로
-`--resource-root <prefix>/share/fission`을 넘겨야 합니다.
+Windows x64. 아무 곳에나 풀고 `bin/fission_cli`를 실행하면 됩니다. v0.8.0부터는
+바이너리가 리소스를 직접 담고 있습니다. 그 이전 릴리스는 옆의 `share/fission/`을
+찾아 쓰며, Android에서는 찾지 못하므로 `--resource-root <prefix>/share/fission`을
+넘겨야 합니다.
 
 **Linux 패키지**: v0.5.0 이후 릴리스에는 x86-64·arm64용 `.deb`와 `.rpm`이
 첨부되며 `/usr` 아래에 설치됩니다(glibc 2.35 이상: Debian 12, Ubuntu 22.04,
@@ -68,26 +69,31 @@ sudo dnf install https://github.com/fission-systems/Fission/releases/latest/down
 
 그 밖의 배포 채널과 상태: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
-**Cargo**는 소스에서 빌드합니다. 프로세서 명세와 시그니처(약 100 MB)는
-crates.io에 올리기엔 커서, 같은 버전의 릴리스에서 받습니다:
+**Cargo**는 소스에서 빌드합니다. v0.8.0부터 리소스는 바이너리에 컴파일되어
+들어가며, 태그로 릴리스를 고릅니다:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+```
+
+v0.8.0 이전 태그는 그 릴리스의 리소스도 받아야 합니다:
+
+```bash
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
 ```
 
-**cargo binstall**은 컴파일 대신 릴리스 아카이브를 내려받습니다. 리소스는 위와
-같은 `fission-resources.tar.gz` 단계로 받습니다:
+**cargo binstall**은 컴파일 대신 릴리스 아카이브를 내려받습니다. v0.8.0 이전에는
+리소스를 위와 같은 `fission-resources.tar.gz` 단계로 받습니다:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
 
-**Nix**(flakes)는 소스에서 빌드하고 리소스도 함께 설치합니다:
+**Nix**(flakes)는 소스에서 빌드합니다:
 
 ```bash
 nix run github:fission-systems/Fission -- --version
@@ -173,6 +179,16 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/schemas/`](docs/schemas/)에 있습니다.
 
 ### Claude Code, Codex 및 기타 MCP 클라이언트
+
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code가 fission_cli mcp로 작은 x86-64 Linux crackme를 푸는 모습: 함수 목록, check_key 디컴파일, python3로 검사를 역산해 키를 구하고, 바이너리를 실행해 Access granted 출력" width="900" />
+</p>
+
+위 영상에서 실제 Claude Code 세션은 바이너리와 이 MCP 서버만 받습니다. 키 검사
+함수를 디컴파일하고, 그 검사를 역산한 뒤, 찾은 키로 프로그램을 실행합니다.
+재생되는 프롬프트, 도구 호출, 결과는 모두 캡처된 텍스트 그대로이며, crackme
+소스와 세션, 캡처 스크립트는 [`docs/assets/demo/`](docs/assets/demo/)에
+있습니다([MP4](docs/assets/demo/fission-agent-demo.mp4)로도 볼 수 있습니다).
 
 `fission_cli`가 PATH에 있으면, 이 저장소의 Claude Code 플러그인이
 `fission-cli` 스킬과 MCP 서버를 추가합니다:

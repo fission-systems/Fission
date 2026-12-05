@@ -11,6 +11,7 @@ use crate::constants::binary_format::{
     MACHO_CPU_TYPE_X86, MACHO_CPU_TYPE_X86_64,
 };
 use crate::core::resource_fs as fs;
+use crate::core::resources::{GhidraData, ResourceFile};
 use crate::core_constants::{ELFCLASS32, ELFCLASS64, ELFDATA2LSB, ELFDATA2MSB};
 use rkyv::{Archive, Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -250,16 +251,33 @@ fn opinion_cache_path() -> Option<PathBuf> {
 struct OpinionSources(Vec<(String, u64, u128)>);
 
 impl OpinionSources {
-    fn of(paths: &[PathBuf]) -> Self {
-        let mut entries: Vec<(String, u64, u128)> = paths
+    /// A file on disk is identified by its size and modification time; an
+    /// embedded or verified one by its size and a digest of its bytes, since
+    /// another binary can embed a different file under the same name.
+    fn of(files: &[ResourceFile]) -> Self {
+        fn by_content(file: &ResourceFile, bytes: &[u8]) -> (String, u64, u128) {
+            let digest = fission_util::sha256::sha256(bytes);
+            let mut head = [0u8; 16];
+            head.copy_from_slice(&digest[..16]);
+            (
+                file.describe(),
+                bytes.len() as u64,
+                u128::from_be_bytes(head),
+            )
+        }
+        let mut entries: Vec<(String, u64, u128)> = files
             .iter()
-            .map(|path| {
-                let len = fs::file_len(path).unwrap_or(0);
-                let modified = fs::modified(path)
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                (path.display().to_string(), len, modified)
+            .map(|file| match file {
+                ResourceFile::File(path) => {
+                    let len = fs::file_len(path).unwrap_or(0);
+                    let modified = fs::modified(path)
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos());
+                    (path.display().to_string(), len, modified)
+                }
+                ResourceFile::Embedded { bytes, .. } => by_content(file, bytes),
+                ResourceFile::Verified { bytes, .. } => by_content(file, bytes),
             })
             .collect();
         entries.sort();
@@ -275,29 +293,29 @@ struct OpinionCache {
 
 impl OpinionDatabase {
     fn load() -> Result<Self, String> {
-        let ghidra_root = ghidra_data_root();
-        let opinion_paths = collect_files_with_extension(&ghidra_root, "opinion");
+        let ghidra = GhidraData::resolve();
+        let opinion_files = ghidra.files_with_extension("opinion");
         let ldefs_paths =
             collect_files_with_extension(&sleigh_specs_root().join("languages"), "ldefs");
         Self::load_from(
-            &ghidra_root,
-            opinion_paths,
+            &ghidra.describe(),
+            opinion_files,
             ldefs_paths,
             opinion_cache_path(),
         )
     }
 
     fn load_from(
-        ghidra_root: &Path,
-        opinion_paths: Vec<PathBuf>,
+        ghidra_source: &str,
+        opinion_files: Vec<ResourceFile>,
         ldefs_paths: Vec<PathBuf>,
         cache_path: Option<PathBuf>,
     ) -> Result<Self, String> {
         let sources = OpinionSources::of(
-            &opinion_paths
+            &opinion_files
                 .iter()
-                .chain(&ldefs_paths)
                 .cloned()
+                .chain(ldefs_paths.iter().cloned().map(ResourceFile::File))
                 .collect::<Vec<_>>(),
         );
 
@@ -316,8 +334,8 @@ impl OpinionDatabase {
             languages: Vec::new(),
         };
 
-        for path in opinion_paths {
-            db.parse_opinion_file(&path)?;
+        for file in &opinion_files {
+            db.parse_opinion_file(file)?;
         }
         for path in ldefs_paths {
             db.parse_ldefs_file(&path)?;
@@ -330,8 +348,7 @@ impl OpinionDatabase {
         // binary would be reported as an unsupported machine.
         if db.opinions.is_empty() {
             return Err(format!(
-                "no Ghidra opinion files were loaded from {}",
-                ghidra_root.display()
+                "no Ghidra opinion files were loaded from {ghidra_source}"
             ));
         }
 
@@ -527,9 +544,10 @@ impl OpinionDatabase {
             .collect()
     }
 
-    fn parse_opinion_file(&mut self, path: &Path) -> Result<(), String> {
-        let contents = fs::read_to_string(path)
-            .map_err(|err| format!("read opinion {}: {err}", path.display()))?;
+    fn parse_opinion_file(&mut self, file: &ResourceFile) -> Result<(), String> {
+        let contents = file
+            .read_to_string()
+            .map_err(|err| format!("read opinion {}: {err}", file.describe()))?;
         let mut stack = vec![OpinionQuery::default()];
         for tag in scan_xml_tags(&contents) {
             if tag.name != "constraint" {
@@ -1053,10 +1071,6 @@ fn macho_primary_key(cputype: i32, cpusubtype: i32) -> String {
     }
 }
 
-fn ghidra_data_root() -> PathBuf {
-    crate::core::resource_roots::find_ghidra_data_root()
-}
-
 fn sleigh_specs_root() -> PathBuf {
     crate::core::resource_roots::find_sleigh_specs_root()
 }
@@ -1075,7 +1089,7 @@ struct LanguageManifest {
 }
 
 /// Every SLEIGH language ID (`processor:endian:size:variant`) confirmed
-/// `executable_candidate` in `utils/sleigh-specs/ghidra_language_manifest.json`
+/// `executable_candidate` in the spec root's `ghidra_language_manifest.json`
 /// -- i.e. lift-ready per `sla_runtime_ready_audit`, regardless of whether
 /// any `.opinion` constraint can auto-select it from a real binary's format
 /// header. Used to validate a manually-specified `--language` override
@@ -1088,12 +1102,10 @@ struct LanguageManifest {
 /// The manifest's own `runtime_status` isn't fully trustworthy on its own:
 /// Ghidra's `Toy` architecture (its internal test/example ISA, never a real
 /// decompilation target) is marked `executable_candidate` there too, despite
-/// having no compiled `.sla` checked in under `compiled/Toy/` -- confirmed
-/// by running `sla_runtime_ready_audit --all` directly, which hard-errors
-/// on exactly this ("missing checked-in compiled .sla"). So this also
-/// requires the compiled artifact (`compiled/<processor>/<entry_id>.sla`)
-/// to actually exist on disk before accepting an entry, rather than
-/// trusting the manifest field alone.
+/// having no release build. So this also requires the entry to have a
+/// compiled form: a digest pinned in the `compiled.sha256` compiled into the
+/// binary ([`fission_sleigh_specs::pinned_digests`]), the languages
+/// `fission-sleigh` compiles from source and checks against it.
 pub fn known_language_ids() -> Result<HashSet<String>, String> {
     let path = sleigh_specs_root().join("ghidra_language_manifest.json");
     let content = fs::read_to_string(&path).map_err(|e| {
@@ -1108,18 +1120,12 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
             path.display()
         )
     })?;
-    let compiled_root = sleigh_specs_root().join("compiled");
+    let pinned = fission_sleigh_specs::pinned_digests();
     Ok(manifest
         .entries
         .into_iter()
         .filter(|e| e.runtime_status == "executable_candidate")
-        .filter(|e| {
-            fs::is_file(
-                compiled_root
-                    .join(&e.processor)
-                    .join(format!("{}.sla", e.entry_id)),
-            )
-        })
+        .filter(|e| pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id)))
         .flat_map(|e| e.language_ids)
         .collect())
 }
@@ -1187,7 +1193,7 @@ mod tests {
     #[test]
     fn shipped_cr16_ldefs_keeps_only_its_uncommented_language() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../utils/sleigh-specs/languages/CR16/CR16.ldefs");
+            .join("../fission-sleigh/specs/languages/CR16/CR16.ldefs");
         let contents = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("committed {} unreadable: {e}", path.display()));
         let tags = scan_xml_tags(&contents);
@@ -1249,23 +1255,24 @@ mod tests {
     /// every later run then trusts.
     #[test]
     fn the_opinion_cache_is_used_only_for_the_files_it_was_built_from() {
-        let utils = crate::core::utils::find_workspace_root("FISSION_ROOT")
-            .expect("checkout")
-            .join("utils");
-        let ghidra = utils.join("ghidra-data");
-        let opinions = collect_files_with_extension(&ghidra, "opinion");
-        let ldefs =
-            collect_files_with_extension(&utils.join("sleigh-specs").join("languages"), "ldefs");
+        // The spec source of this checkout, not `sleigh_specs_root()`: that
+        // would unpack the embedded tree into the user's cache.
+        let checkout = crate::core::utils::find_workspace_root("FISSION_ROOT").expect("checkout");
+        let opinions = GhidraData::Embedded.files_with_extension("opinion");
+        let ldefs = collect_files_with_extension(
+            &checkout.join("crates/fission-sleigh/specs/languages"),
+            "ldefs",
+        );
         assert!(!opinions.is_empty() && !ldefs.is_empty());
         let scratch = fission_util::tempdir::tempdir().expect("tempdir");
-        let empty = scratch.path().join("no-ghidra-data");
-        fs::create_dir_all(&empty).unwrap();
+        let embedded = GhidraData::Embedded.describe();
+        let empty = scratch.path().join("no-ghidra-data").display().to_string();
 
         // A cache from the complete tree is not reused when the opinion files
         // are gone.
         let shared = scratch.path().join("shared.json");
         let complete = OpinionDatabase::load_from(
-            &ghidra,
+            &embedded,
             opinions.clone(),
             ldefs.clone(),
             Some(shared.clone()),
@@ -1285,9 +1292,33 @@ mod tests {
                 .is_err()
         );
         assert!(!fresh.exists(), "an incomplete tree must not be cached");
-        let after = OpinionDatabase::load_from(&ghidra, opinions, ldefs, Some(fresh))
+        let after = OpinionDatabase::load_from(&embedded, opinions, ldefs, Some(fresh))
             .expect("complete tree");
         assert_eq!(after.opinions.len(), complete.opinions.len());
+    }
+
+    /// Embedded opinion files are keyed by their bytes, not only their name:
+    /// a binary that embeds a changed file under the same path must not be
+    /// served the cache an older binary wrote.
+    #[test]
+    fn an_embedded_opinion_file_is_keyed_by_its_contents() {
+        let a = ResourceFile::Embedded {
+            path: "ghidra-data/x.opinion",
+            bytes: b"<opinions/>",
+        };
+        let b = ResourceFile::Embedded {
+            path: "ghidra-data/x.opinion",
+            bytes: b"<opinionz/>",
+        };
+        let same = ResourceFile::Embedded {
+            path: "ghidra-data/x.opinion",
+            bytes: b"<opinions/>",
+        };
+        assert_ne!(
+            OpinionSources::of(std::slice::from_ref(&a)),
+            OpinionSources::of(&[b])
+        );
+        assert_eq!(OpinionSources::of(&[a]), OpinionSources::of(&[same]));
     }
 
     #[test]
@@ -1450,7 +1481,7 @@ mod tests {
     #[test]
     fn checked_in_ghidra_manifest_keeps_expected_coverage() {
         let manifest: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../utils/sleigh-specs/ghidra_language_manifest.json"
+            "../../fission-sleigh/specs/ghidra_language_manifest.json"
         ))
         .expect("parse Ghidra language manifest");
         assert_eq!(manifest["processor_count"], 39);

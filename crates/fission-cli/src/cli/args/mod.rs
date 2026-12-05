@@ -60,6 +60,10 @@ pub enum ParsedInvocation {
         json: bool,
         verbose: bool,
     },
+    /// Licences and notices of Fission and of the data compiled into it
+    ResourcesNotices {
+        json: bool,
+    },
     Debug(DebugArgs),
     /// The analysis database: names, notes and breakpoints that survive runs
     Db(DbArgs),
@@ -1517,7 +1521,7 @@ struct LeadsArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Identify functions against bundled Ghidra FID (Function ID) signature databases (`utils/signatures/fid/*.fidbf`).\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
+    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. Install the default packs with scripts/install-resources.sh or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
 struct IdentifyArgs {
@@ -1621,8 +1625,8 @@ struct SimilarArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Inspect bundled runtime resources (signatures, type corpora, detectors).\n\nUse `resources status` to see candidate bundle roots and paths resolved via `PATHS`.",
-    after_help = "Examples:\n  fission_cli resources status\n  fission_cli resources status --json\n  fission_cli --resource-root /opt/fission-data resources status --json"
+    long_about = "Inspect bundled runtime resources (signatures, type corpora, detectors).\n\nUse `resources status` to see candidate bundle roots and paths resolved via `PATHS`, and `resources notices` for the licences and notices of Fission and of the third-party data compiled into it.",
+    after_help = "Examples:\n  fission_cli resources status\n  fission_cli resources status --json\n  fission_cli --resource-root /opt/fission-data resources status --json\n  fission_cli resources notices"
 )]
 struct ResourcesArgs {
     #[command(subcommand)]
@@ -1633,6 +1637,15 @@ struct ResourcesArgs {
 enum ResourcesCommand {
     /// Show candidate bundle roots and resolved resource paths
     Status(ResourcesStatusArgs),
+    /// Print the licences and notices of Fission and of the third-party data compiled into it
+    Notices(ResourcesNoticesArgs),
+}
+
+#[derive(Args, Debug)]
+struct ResourcesNoticesArgs {
+    /// Output in JSON format
+    #[arg(short, long)]
+    json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1905,7 +1918,9 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Sandbox(_) => ("sandbox", "sandbox"),
         ParsedInvocation::Verify(_) => ("verify", "verify"),
         ParsedInvocation::Db(_) => ("db", "db"),
-        ParsedInvocation::ResourcesStatus { .. } => ("resources", "resources"),
+        ParsedInvocation::ResourcesStatus { .. } | ParsedInvocation::ResourcesNotices { .. } => {
+            ("resources", "resources")
+        }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
         ParsedInvocation::Skill => ("skill", "skill"),
         ParsedInvocation::Mcp => ("mcp", "mcp"),
@@ -2022,6 +2037,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 json: s.common.json,
                 verbose: s.common.verbose,
             },
+            ResourcesCommand::Notices(n) => ParsedInvocation::ResourcesNotices { json: n.json },
         },
         cmd => {
             let args = match cmd {
@@ -2363,7 +2379,8 @@ mod tests {
         match parse_oneshot_args_from(args.iter().copied()) {
             ParsedInvocation::OneShot(p) => p,
             ParsedInvocation::Script(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::ResourcesStatus { .. } => {
+            ParsedInvocation::ResourcesStatus { .. }
+            | ParsedInvocation::ResourcesNotices { .. } => {
                 panic!("expected one-shot canonical parse")
             }
             ParsedInvocation::Debug(_) => panic!("expected one-shot canonical parse"),
@@ -2387,7 +2404,8 @@ mod tests {
         match parse_oneshot_args_from(args.iter().copied()) {
             ParsedInvocation::OneShot(p) => p,
             ParsedInvocation::Script(_) => panic!("legacy parser cannot emit script"),
-            ParsedInvocation::ResourcesStatus { .. } => {
+            ParsedInvocation::ResourcesStatus { .. }
+            | ParsedInvocation::ResourcesNotices { .. } => {
                 panic!("legacy parser cannot emit resources status")
             }
             ParsedInvocation::Debug(_) => panic!("legacy parser cannot emit debug"),
@@ -2670,6 +2688,18 @@ mod tests {
             }
             _ => panic!("expected ResourcesStatus"),
         }
+    }
+
+    #[test]
+    fn canonical_resources_notices_parsing() {
+        assert_eq!(
+            parse_oneshot_args_from(["fission_cli", "resources", "notices", "--json"]),
+            ParsedInvocation::ResourcesNotices { json: true }
+        );
+        assert_eq!(
+            parse_oneshot_args_from(["fission_cli", "resources", "notices"]),
+            ParsedInvocation::ResourcesNotices { json: false }
+        );
     }
 
     #[test]

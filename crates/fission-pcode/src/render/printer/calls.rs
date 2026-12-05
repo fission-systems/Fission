@@ -24,14 +24,17 @@ pub(in crate::render) fn call_argument_type<'a>(
     ctx.global_names = Some(global_names);
     move |arg| {
         let ty = match arg {
-            HirExpr::Var(name) | HirExpr::AddressOfGlobal(name) if name.starts_with('"') => {
-                return Some("const char *".into());
+            HirExpr::Var(name) | HirExpr::AddressOfGlobal(name)
+                if let Some(ty) = fission_midend_core::ir::string_literal_c_pointer_type(name) =>
+            {
+                return Some(ty.into());
             }
             HirExpr::Const(value, ty) => {
                 if let Some(name) = ctx.constant_name(*value) {
                     // A relocation or string can print here in place of the
                     // integer literal. Only string names also tell us its type.
-                    return name.starts_with('"').then(|| "const char *".into());
+                    return fission_midend_core::ir::string_literal_c_pointer_type(name)
+                        .map(Into::into);
                 }
                 ty.clone()
             }

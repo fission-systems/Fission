@@ -238,7 +238,11 @@ Not findings:
 - `timeout` (instruction budget spent), which is counted;
 - `emulator_stop` (an HLE-unsupported syscall or an internal limit), which
   is counted with its reason. It says the emulator could not continue, not
-  that the guest is wrong.
+  that the guest is wrong. A run that called a function the HLE does not
+  model is one too, whatever it did next: the HLE answered the call with a
+  synthetic 0, and a crash or hang after that may be the answer's doing
+  (MEASURED on a fixture: a store through the 0 was a reproduced
+  `memory_fault` before this rule).
 
 Crashes are deduplicated by `(kind, pc)`. For each new one the report
 records:
@@ -370,9 +374,9 @@ per-execution hot path:
      §12);
    - PE behind planted-bug fixtures built from source (done:
      `planted_x64.exe`, `planted_x86_32.exe`, §12);
-   - on PE, a Windows HLE that dispatches faults to SEH handlers, and a
-     `CreateFile`/`ReadFile` model that reads `--file`. Today `ReadFile`
-     reads standard input whatever the handle;
+   - on PE, a `CreateFile`/`ReadFile` model that reads `--file` (done:
+     `planted_file_x64.exe`, `tests/pe_file.rs`);
+   - on PE, a Windows HLE that dispatches faults to SEH handlers;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
@@ -524,6 +528,15 @@ The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
 execution with `--feedback none --no-cmplog`. Like the AArch64 build, clang
 keeps the `checksum` call.
 
+**PE file input, MEASURED.** `planted_file_x64.exe` is `planted.c` built
+with `FISSION_FUZZ_INPUT_FILE` set to `input.bin`: it opens that file with
+`CreateFileA` and reads it with `ReadFile`, and the planted store is at the
+same address as in `planted_x64.exe`. With `--file input.bin` and the same
+command and seeds it finds the planted store on 20/20 seeds at exec 774,
+the same as `planted_x64.exe` on `--stdin`, with no emulator stops.
+`tests/pe_file.rs` checks that, and that the same budget on stdin or another
+file name finds nothing.
+
 **Word compares and a checksum, MEASURED.** `planted.c` checks its magic
 one byte at a time, so coverage alone can climb it by havoc (the
 `--no-cmplog` rows above). `gated.c` removes that ladder. It builds into
@@ -592,11 +605,11 @@ with and without `--features fuzz`, same tree):
   architecture manual, and any syscall on the path against the HLE's model.
   `verify` and `call` remain the tools for decompiler correctness; `fuzz`
   does not feed them.
-- **Run-time resources.** The fuzzer lifts with the compiled `.sla` under
-  `utils/sleigh-specs/`, resolved through `PathConfig`
-  (`--resource-root`). It adds no resource paths. Its test fixtures
-  `planted_x64.elf` (9 KiB), `planted_x86_32.elf` (8.6 KiB),
-  `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
+- **Run-time resources.** The fuzzer lifts with the `.sla` compiled from the
+  spec source (`crates/fission-sleigh/specs/`, embedded in the binary),
+  resolved through `PathConfig` (`--resource-root`). It adds no resource
+  paths. Its test fixtures `planted_x64.elf` (9 KiB), `planted_x86_32.elf`
+  (8.6 KiB), `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
   `planted_x86_32.exe` (3 KiB), `gated_x64.elf` (9 KiB) and
   `gated_aarch64.elf` (1.4 KiB) are checked-in binaries, rebuilt from
   `testdata/src/planted.c` and `gated.c` (with `sys.h`) by `build.sh`.
@@ -607,8 +620,16 @@ with and without `--features fuzz`, same tree):
   block, so it should add no distinguishing power, but this is untested). If map pressure shows up on large targets, key edges on
   branch-target blocks only.
 - **HLE coverage of real programs.** A whole-program harness stops at the
-  first syscall the HLE does not model (`emulator_stop`, counted and never a
-  finding). The report's stop count, with the first reason, makes that
-  visible.
+  first syscall or call the HLE does not model (`emulator_stop`, counted and
+  never a finding). The report's stop count, with the reason, makes that
+  visible. MEASURED on 42 programs from a Linux distribution, 2,000 execs
+  each:
+  - 25 busybox applets and a Go program, all static, ran with no stops.
+  - Every dynamically linked glibc tool (16) stopped at startup, before
+    reading input.
+    - 15 stopped on a libc data object (`program_invocation_name`, `stderr`,
+      `stdout`, `optind`). Until the emulator stopped there, these were false
+      `memory_fault` crashes.
+    - 1 stopped on unmodelled calls; it was a timeout before this rule.
 - **Default feature.** Whether `fuzz` becomes default is the owner's call,
   once the size numbers are in.

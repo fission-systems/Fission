@@ -50,9 +50,10 @@ curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/instal
 **リリースアーカイブ**は 6 ターゲット分が
 [リリースページ](https://github.com/fission-systems/Fission/releases/latest)に
 あります:Linux x86-64・arm64、Android arm64(Termux)、macOS Apple silicon・Intel、
-Windows x64。任意の場所に展開して `bin/fission_cli` を実行すると、隣の
-`share/fission/` を見つけて使います。Android では見つけられないため、
-`--resource-root <prefix>/share/fission` を渡してください。
+Windows x64。任意の場所に展開して `bin/fission_cli` を実行します。v0.8.0 からは
+バイナリがリソースを内蔵しています。それ以前のリリースは隣の `share/fission/` を
+見つけて使い、Android では見つけられないため `--resource-root <prefix>/share/fission`
+を渡してください。
 
 **Linux パッケージ**:v0.5.0 より後のリリースには x86-64・arm64 用の `.deb` と
 `.rpm` が添付され、`/usr` 以下にインストールされます(glibc 2.35 以上:Debian 12、
@@ -68,26 +69,31 @@ sudo dnf install https://github.com/fission-systems/Fission/releases/latest/down
 
 その他の配布チャネルと状況:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 
-**Cargo** はソースからビルドします。プロセッサ仕様とシグネチャ(約 100 MB)は
-crates.io には大きすぎるため、対応するリリースから取得します:
+**Cargo** はソースからビルドします。v0.8.0 からリソースはバイナリに組み込まれ、
+タグでリリースを選びます:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+```
+
+v0.8.0 より前のタグでは、そのリリースのリソースも必要です:
+
+```bash
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
 ```
 
 **cargo binstall** はコンパイルせずにリリースアーカイブをダウンロードします。
-リソースは上と同じ `fission-resources.tar.gz` の手順で取得します:
+v0.8.0 より前は、リソースを上と同じ `fission-resources.tar.gz` の手順で取得します:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
 
-**Nix**(flakes)はソースからビルドし、リソースも一緒にインストールします:
+**Nix**(flakes)はソースからビルドします:
 
 ```bash
 nix run github:fission-systems/Fission -- --version
@@ -173,6 +179,17 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/schemas/`](docs/schemas/) にあります。
 
 ### Claude Code、Codex などの MCP クライアント
+
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code が fission_cli mcp で小さな x86-64 Linux の crackme を解く様子: 関数一覧、check_key の逆コンパイル、python3 でチェックを逆算してキーを求め、バイナリを実行して Access granted を表示" width="900" />
+</p>
+
+上の動画では、実際の Claude Code セッションがバイナリとこの MCP サーバーだけを
+受け取ります。キーのチェックを逆コンパイルし、それを逆算して、見つけたキーで
+プログラムを実行します。再生されるプロンプト、ツール呼び出し、結果はすべて
+キャプチャしたテキストのままです。crackme のソース、セッション、キャプチャ
+スクリプトは [`docs/assets/demo/`](docs/assets/demo/) にあります
+([MP4](docs/assets/demo/fission-agent-demo.mp4) 版もあります)。
 
 `fission_cli` が PATH にあれば、このリポジトリの Claude Code プラグインが
 `fission-cli` スキルと MCP サーバーを追加します:
