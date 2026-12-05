@@ -235,6 +235,11 @@ struct OpinionSelectParams<'a> {
 static OPINION_DATABASE: OnceLock<Result<OpinionDatabase, String>> = OnceLock::new();
 
 fn opinion_cache_path() -> Option<PathBuf> {
+    // Unit tests of the public selection entry points run uncached so they
+    // neither depend on nor write into the developer's user cache.
+    if cfg!(test) {
+        return None;
+    }
     let cache_dir = crate::core::resource_roots::fission_cache_dir().or_else(|| {
         crate::core::utils::find_workspace_root("FISSION_ROOT")
             .map(|r| r.join("target").join("fission-core"))
@@ -1221,8 +1226,31 @@ mod tests {
         IMAGE_FILE_MACHINE_ARM64, IMAGE_FILE_MACHINE_I386,
     };
 
+    fn init_test_resources() -> std::sync::MutexGuard<'static, ()> {
+        let guard = crate::core::resource_roots::resource_env_lock();
+        let _ = crate::core::resource_roots::scratch_sleigh_cache();
+        guard
+    }
+
+    #[test]
+    fn opinion_loading_in_tests_stays_out_of_user_cache() {
+        let _guard = init_test_resources();
+        let scratch = crate::core::resource_roots::scratch_sleigh_cache();
+        let specs = sleigh_specs_root();
+        assert!(
+            specs.starts_with(&scratch),
+            "architecture tests must unpack SLEIGH specs under scratch cache {scratch:?}, got {specs:?}"
+        );
+        assert_eq!(
+            opinion_cache_path(),
+            None,
+            "unit tests must not read or write the user opinion cache"
+        );
+    }
+
     #[test]
     fn selects_pe_amd64_from_opinion_data() {
+        let _guard = init_test_resources();
         let (_, spec) = select_pe_load_spec(IMAGE_FILE_MACHINE_AMD64, true, 0x140000000)
             .expect("select PE amd64");
         assert_eq!(spec.pair.language_id.as_str(), "x86:LE:64:default");
@@ -1235,6 +1263,7 @@ mod tests {
 
     #[test]
     fn known_language_ids_covers_common_and_niche_architectures() {
+        let _guard = init_test_resources();
         let known = known_language_ids().expect("load language manifest");
         // mainstream, auto-detectable via .opinion
         assert!(known.contains("x86:LE:64:default"));
@@ -1339,6 +1368,7 @@ mod tests {
 
     #[test]
     fn selects_pe_i386_from_opinion_data() {
+        let _guard = init_test_resources();
         let (_, spec) =
             select_pe_load_spec(IMAGE_FILE_MACHINE_I386, false, 0x400000).expect("select PE i386");
         assert_eq!(spec.pair.language_id.as_str(), "x86:LE:32:default");
@@ -1347,6 +1377,7 @@ mod tests {
 
     #[test]
     fn selects_pe_aarch64_from_opinion_data() {
+        let _guard = init_test_resources();
         let (_, spec) =
             select_pe_load_spec(IMAGE_FILE_MACHINE_ARM64, true, 0).expect("select PE arm64");
         assert_eq!(spec.pair.language_id.as_str(), "AARCH64:LE:64:v8A");
@@ -1355,6 +1386,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_pe_machine() {
+        let _guard = init_test_resources();
         assert!(matches!(
             select_pe_load_spec(0xffff, true, 0),
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
@@ -1363,6 +1395,7 @@ mod tests {
 
     #[test]
     fn selects_elf_x86_64_from_opinion_data() {
+        let _guard = init_test_resources();
         let (_, spec) =
             select_elf_load_spec(EM_X86_64, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("select ELF");
         assert_eq!(spec.pair.language_id.as_str(), "x86:LE:64:default");
@@ -1371,6 +1404,7 @@ mod tests {
 
     #[test]
     fn selects_elf_aarch64_little_endian_from_opinion_data() {
+        let _guard = init_test_resources();
         let (_, spec) =
             select_elf_load_spec(EM_AARCH64, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("select ELF");
         assert_eq!(spec.pair.language_id.as_str(), "AARCH64:LE:64:v8A");
@@ -1378,6 +1412,7 @@ mod tests {
 
     #[test]
     fn selects_elf_arm_secondary_mask_from_opinion_data() {
+        let _guard = init_test_resources();
         let (_, spec) =
             select_elf_load_spec(EM_ARM, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("select ELF");
         assert_eq!(spec.pair.language_id.as_str(), "ARM:LE:32:v8");
@@ -1392,6 +1427,7 @@ mod tests {
 
     #[test]
     fn selects_elf_riscv64_little_endian() {
+        let _guard = init_test_resources();
         let (_, spec) =
             select_elf_load_spec(EM_RISCV, ELFCLASS64, ELFDATA2LSB, 0x5, 0).expect("select ELF");
         assert_eq!(spec.pair.language_id.as_str(), "RISCV:LE:64:default");
@@ -1399,6 +1435,7 @@ mod tests {
 
     #[test]
     fn selects_elf_mips32_r6_little_endian() {
+        let _guard = init_test_resources();
         let (_, spec) = select_elf_load_spec(EM_MIPS, ELFCLASS32, ELFDATA2LSB, 0x9000_1405, 0)
             .expect("select ELF");
         assert_eq!(spec.pair.language_id.as_str(), "MIPS:LE:32:R6");
@@ -1406,6 +1443,7 @@ mod tests {
 
     #[test]
     fn selects_elf_powerpc_default_when_opinion_only_constrains_processor_size() {
+        let _guard = init_test_resources();
         let (_, ppc32_be) = select_elf_load_spec(EM_PPC, ELFCLASS32, ELFDATA2MSB, 0, 0)
             .expect("select PPC32 BE ELF");
         assert_eq!(ppc32_be.pair.language_id.as_str(), "PowerPC:BE:32:default");
@@ -1425,6 +1463,7 @@ mod tests {
 
     #[test]
     fn selects_elf_loongarch64_lp64d() {
+        let _guard = init_test_resources();
         let (_, spec) = select_elf_load_spec(EM_LOONGARCH, ELFCLASS64, ELFDATA2LSB, 0x43, 0)
             .expect("select ELF");
         assert_eq!(spec.pair.language_id.as_str(), "Loongarch:LE:64:lp64d");
@@ -1432,6 +1471,7 @@ mod tests {
 
     #[test]
     fn rejects_endian_mismatch_for_x86_64_elf() {
+        let _guard = init_test_resources();
         assert!(matches!(
             select_elf_load_spec(EM_X86_64, ELFCLASS64, ELFDATA2MSB, 0, 0),
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
@@ -1440,6 +1480,7 @@ mod tests {
 
     #[test]
     fn selects_macho_apple_silicon_from_opinion_data() {
+        let _guard = init_test_resources();
         let (_, spec) =
             select_macho_load_spec(MACHO_CPU_TYPE_ARM64, 0, true, 0).expect("select Mach-O");
         assert_eq!(spec.pair.language_id.as_str(), "AARCH64:LE:64:AppleSilicon");
@@ -1447,6 +1488,7 @@ mod tests {
 
     #[test]
     fn selects_big_endian_macho_specs_and_rejects_endian_mismatch() {
+        let _guard = init_test_resources();
         let (_, ppc32) =
             select_macho_load_spec(MACHO_CPU_TYPE_POWERPC, 0, false, 0).expect("PowerPC BE 32");
         assert_eq!(ppc32.pair.language_id.as_str(), "PowerPC:BE:32:default");
@@ -1468,6 +1510,7 @@ mod tests {
 
     #[test]
     fn opinion_query_supports_secondary_binary_masks() {
+        let _guard = init_test_resources();
         let results =
             query_opinion_database(ELF_LOADER_NAME, &u32::from(EM_ARM).to_string(), Some("0"))
                 .expect("query opinion");

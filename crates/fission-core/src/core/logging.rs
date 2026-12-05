@@ -459,19 +459,31 @@ mod native {
             init_with_options(LoggingOptions::new("info"));
         }
 
+        fn assert_capture_span_trace_in_info_span() {
+            let subscriber = Registry::default().with(EnvFilter::new("info"));
+            tracing::subscriber::with_default(subscriber, || {
+                let span = tracing::info_span!("logging_test_span");
+                {
+                    let _entered = span.enter();
+                    let trace = capture_span_trace();
+                    assert!(trace.contains("logging_test_span"), "{trace}");
+                    assert!(span_trace_context().is_some());
+                }
+                // Outside the span there is nothing to report.
+                assert_eq!(capture_span_trace(), "");
+                assert_eq!(span_trace_context(), None);
+            });
+        }
+
         #[test]
         fn capture_span_trace_is_available() {
-            init_with_options(LoggingOptions::new("info"));
-            let span = tracing::info_span!("logging_test_span");
-            {
-                let _entered = span.enter();
-                let trace = capture_span_trace();
-                assert!(trace.contains("logging_test_span"), "{trace}");
-                assert!(span_trace_context().is_some());
-            }
-            // Outside the span there is nothing to report.
-            assert_eq!(capture_span_trace(), "");
-            assert_eq!(span_trace_context(), None);
+            assert_capture_span_trace_in_info_span();
+        }
+
+        #[test]
+        fn capture_span_trace_is_available_after_warn_global_init() {
+            init_with_options(LoggingOptions::new("warn"));
+            assert_capture_span_trace_in_info_span();
         }
 
         #[test]
