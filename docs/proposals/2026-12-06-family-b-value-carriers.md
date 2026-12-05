@@ -77,12 +77,27 @@ at `[rbp + rbx]` in the loop at `0x1158`. Later loads at the
 formatting join read those same four bytes. The builder's traced
 assignment for the loop store uses `stack_frame + 80 + index`.
 At the join it uses correct offsets including `stack_frame + 23`.
-Both trees keep this contradiction. This first visible error is in
-builder frame-address materialization. A fixed frame-register
-coordinate is only valid while its reaching definition establishes
-the frame base. Audit the unconditional frame-register case in
-`resolve_fixed_frame_stack_address_at` against the address in this
-row and against a conventional established frame pointer.
+Both trees keep this contradiction. The first wrong value is the
+address addition in the builder, before the store is emitted. Both
+raw p-code dumps give the same reaching-definition proof:
+
+| Block | P-code | Address evidence |
+| --- | --- | --- |
+| `0x110f` | 159–160 | Add `0x14` to RSP, then copy the result to RBP. The builder also materializes this definition as `stack_frame + 20`. |
+| `0x1147` | 205 | Call through the PLT. The active SysV x86-64 ABI preserves RBP. |
+| `0x1147` | 206–209 | Multiply RBX by one, add RBP to that index, then store through the resulting address. The builder's materialization trace first substitutes `stack_frame + 80` for RBP at op 207. |
+| `0x1147 → 0x1147` | Backedge | The loop has no overlapping RBP write. Its two predecessors are itself and `0x110f`. Both paths therefore carry the same RBP definition. |
+
+The frame resolvers in the builder have a competing rule.
+`resolve_fixed_frame_stack_address_at` accepts the ABI frame-register
+name and returns the nominal RBP frame bias before consulting the
+reaching definition. A fixed frame coordinate is valid only while
+the reaching definition establishes that base. The intended change
+must consume the frame-coordinate facts and an exact reaching
+definition, including callee-save and loop-edge evidence. Isolate the
+particular caller of the frame shortcut at op 207 before editing.
+A conventional frame pointer and a conflicting reaching definition
+at a join are required controls.
 
 ## 3. Generality / Invariant Proof
 
