@@ -2,14 +2,18 @@
 
 Fission as a WebAssembly module. The host passes bytes in and gets JSON back.
 The module answers the CLI's JSON contract for `info`, `list`, `disasm`,
-`decomp --addr` and `verify --addr`. It also drives an emulator debug session that can step
-backwards. It reads no files and writes none, starts no processes and starts
-no threads.
+`decomp --addr` and `verify --addr`. It also drives an emulator debug session
+that can step backwards, patches the loaded bytes in memory with `fission_cli
+patch`'s checks, and edits the analysis project with `fission_cli db`'s own
+code. It reads no files and writes none, starts no processes and starts no
+threads.
 
-It is a library and a contract only. Fission is agent-first and has no GUI by
-design, and this crate adds no web UI. [`web/studio/`](../../web/studio/) is a static
-demo page of this library (studio.fission-systems.dev), kept outside the crate:
-it shows what the module answers, and is not a product GUI.
+The crate is a library and a contract; it holds no UI. The CLI and its JSON
+contract are Fission's primary surface. [`web/studio/`](../../web/studio/),
+Fission Studio (studio.fission-systems.dev), is a static browser workbench
+built on this module and kept outside the crate. Fission has no native GUI by
+design; a browser page that is a client of this contract is in scope
+([ADR 0023](../../docs/adr/0023-studio-browser-workbench.md)).
 
 ## Build
 
@@ -100,6 +104,67 @@ A hand edit (`emu.set_reg` or `emu.write_mem`) becomes part of the recording.
 Stepping back after one replays the edited machine, and seeking to before one
 undoes it.
 
+`emu.create` launches the bytes as they are at that moment, patches included.
+
+### Patch ops
+
+`fission_cli patch --addr <a> --bytes <hex>|--nop <n>` checks a patch and
+writes the patched copy to `--output`. These ops make the same patch to the
+loaded bytes in memory. The checks are the command's, from the same function
+(`plan_patch` in `fission-cli/src/cli/oneshot/patch.rs`), against the file's
+own bytes (not unpacked), so the refusals are the command's too: an address
+outside every section, in a section with no bytes in the file (`.bss`), past
+the end of the section's content (alignment padding), a NOP count that is not
+a whole number of instructions, bad hex, a decoded record file (Intel HEX,
+S-record). After a patch the program is loaded again from the patched bytes,
+so `list`, `disasm`, `decomp`, `verify` and the next `emu.create` see it. An
+emulator session that was running is closed, since it runs the old bytes.
+
+| Op | Fields | Does |
+|---|---|---|
+| `patch` | `address`, and `bytes` (hex, `"31 c0 c3"`) or `nop` (a count) | Patches the bytes. `result` has `patch --json`'s `address`, `file_offset`, `before` and `after`, plus `index`, the new file's `sha256` and `emulator_session_closed` |
+| `patches` | none | `patches` (each as above, in the order made), `sha256` and `original_sha256` |
+| `unpatch` | optional `index` (default: the last) | Takes one patch back. The others are made again, in order, on the original bytes, with the same checks |
+| `reset` | none | Takes every patch back |
+| `export` | none | The file as it is now (what `patch --output` would write): `name`, `size`, `sha256`, `original_sha256`, `patches` and `base64`, the bytes in standard padded base64 |
+
+A patch whose result no longer loads is refused, and a refused op changes
+nothing. `export` carries the bytes as base64 inside the JSON answer: the ABI
+answers in JSON only, and base64 costs a third more than the file.
+
+### Analysis project ops
+
+The analysis project is the `<binary>.fission.json` file of `fission_cli db`
+(`docs/CLI.md`, "Analysis Project"), held in memory. Each edit op is the `db`
+subcommand of the same name, run by the command's own function, and answers
+with the object `db … --json` prints, `revision` included. The decisions are
+put on the program the way the CLI puts a project file's on every binary it
+loads (`Project::apply`), so `list` and `decomp` show chosen names and
+signatures. A refused edit (a name for an address no function starts at, a
+signature that does not parse, removing what is not recorded) is the
+command's error and changes nothing.
+
+| Op | Fields |
+|---|---|
+| `db.name`, `db.rm-name` | `address`, `name` |
+| `db.sig`, `db.rm-sig` | `address`, `signature` (`"int (char *buf, int len)"`) |
+| `db.note`, `db.rm-note` | `address`, `text` |
+| `db.bp`, `db.rm-bp` | `address` |
+| `db.watch`, `db.rm-watch` | `address`, `size` (default 1), `read`, `no_write` |
+| `db.undo`, `db.redo` | none |
+| `db.show` | none: `result` is the project (`db show --json`) |
+| `db.history` | none: `result` is the revision journal (`db history --json`) |
+| `db.export` | none: `file_name` and `text`, byte for byte the file `fission_cli db` writes |
+| `db.import` | `text`, a project file, read with the checks `fission_cli` reads one with |
+
+A project is bound to a binary by the hash of the analysed image. Here it is
+bound to the binary as loaded, before any patch: it is the project
+`fission_cli db` opens for that file, and `db.import` refuses a project for any
+other. A patch changes bytes in place and never moves an address, so the
+decisions still name the same places and are put on the patched program too.
+The project file holds no patches (its schema is the CLI's and is unchanged);
+Fission Studio saves them beside it ([`web/studio/README.md`](../../web/studio/README.md)).
+
 ## Why a C ABI over JSON, not wasm-bindgen
 
 The brief allowed wasm-bindgen only if no in-house option exists, and one
@@ -167,10 +232,13 @@ every path lookup the module makes, and fails on any of these:
 
 ## Limits
 
-- One loaded program and one emulator session per instance. `load` replaces
-  both. Run more instances for more programs.
-- No analysis-database sidecar. The CLI reads it from beside the binary's
-  path, and the module has no path. FID signature packs are not embedded.
+- One loaded program, its project and patches, and one emulator session per
+  instance. `load` replaces all of them. Run more instances for more programs.
+- No analysis-database sidecar read from beside the binary: the module has no
+  path. The project comes and goes as text (`db.import`, `db.export`). FID
+  signature packs are not embedded.
+- A patch loads the program again, function discovery included: on the
+  fixture that is a few milliseconds, on a large binary it is the `load` time.
 - No universal-binary slice selection, archive member selection or `--base`
   raw image.
 - No wall-clock watchdog on `decomp`. The module is single-threaded, and

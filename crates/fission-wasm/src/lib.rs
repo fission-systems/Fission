@@ -5,7 +5,11 @@
 //! `verify`) answer
 //! with the payload the matching `fission_cli ... --json` command prints. The
 //! `emu.*` ops drive an emulator debug session and answer with the objects a
-//! `fission_cli debug --emulator session` prints. Nothing is read from or
+//! `fission_cli debug --emulator session` prints. `patch`, `patches`,
+//! `unpatch`, `reset` and `export` patch the loaded bytes in memory with
+//! `fission_cli patch`'s checks, and the `db.*` ops edit the analysis
+//! project with `fission_cli db`'s own implementation
+//! ([`fission_cli::cli::oneshot::embed::Workspace`]). Nothing is read from or
 //! written to a filesystem: the resources a run needs are compiled in and
 //! served from memory, and so is the SLEIGH runtime cache the CLI keeps on
 //! disk. The host needs to provide no preopened directory.
@@ -23,7 +27,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Once};
 
-use fission_cli::cli::oneshot::embed::Program;
+use fission_cli::cli::oneshot::embed::{DbCommand, Program, Workspace};
 use fission_dynamic::debug::EmulatorBackend;
 use fission_dynamic::debug::emulator_backend::EMULATED_THREAD_ID;
 use fission_dynamic::debug::session_json::{
@@ -102,9 +106,9 @@ fn sleigh_spec_files() -> Vec<(String, Arc<[u8]>)> {
 /// What one module instance holds between calls.
 #[derive(Default)]
 struct State {
-    /// The binary `load` read: its bytes and name, and the analysed program.
-    image: Option<(Vec<u8>, String)>,
-    program: Option<Program>,
+    /// The binary `load` read, its patches, its project and the analysed
+    /// program.
+    workspace: Option<Workspace>,
     /// The emulator session `emu.create` launched.
     session: Option<EmulatorBackend>,
 }
@@ -152,11 +156,79 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
             // the analysis with nothing but a log line.
             fission_core::resource_roots::require_runtime_resources().map_err(|e| e.to_string())?;
             let name = request["name"].as_str().unwrap_or("input").to_string();
-            let program = Program::load(data.to_vec(), &name).map_err(|e| format!("{e:#}"))?;
-            let info = program.info().map_err(|e| e.to_string())?;
-            state.program = Some(program);
-            state.image = Some((data.to_vec(), name));
+            let workspace = Workspace::load(data.to_vec(), &name).map_err(|e| format!("{e:#}"))?;
+            let info = workspace.program().info().map_err(|e| e.to_string())?;
+            state.workspace = Some(workspace);
             Ok((info, Vec::new()))
+        }
+        "patch" => {
+            let address = address(request, "address")?;
+            let bytes = match request.get("bytes") {
+                None => None,
+                Some(hex) => Some(
+                    hex.as_str()
+                        .ok_or("`bytes` must be a hex string")?
+                        .to_string(),
+                ),
+            };
+            let nop = match request.get("nop") {
+                None => None,
+                Some(count) => Some(count.as_u64().ok_or("`nop` must be a number")? as usize),
+            };
+            if bytes.is_some() && nop.is_some() {
+                // The command line refuses `--bytes` with `--nop` too.
+                return Err("give `bytes` or `nop`, not both".into());
+            }
+            let mut result = workspace_mut(state)?
+                .patch(address, bytes, nop)
+                .map_err(|e| format!("{e:#}"))?;
+            result["emulator_session_closed"] = json!(state.session.take().is_some());
+            Ok((result, Vec::new()))
+        }
+        "patches" => Ok((workspace(state)?.patches(), Vec::new())),
+        "unpatch" | "reset" => {
+            let workspace = workspace_mut(state)?;
+            let mut result = if op == "reset" {
+                workspace.reset()
+            } else {
+                let index = match request.get("index") {
+                    None => None,
+                    Some(index) => Some(index.as_u64().ok_or("`index` must be a number")? as usize),
+                };
+                workspace.unpatch(index)
+            }
+            .map_err(|e| format!("{e:#}"))?;
+            result["emulator_session_closed"] = json!(state.session.take().is_some());
+            Ok((result, Vec::new()))
+        }
+        "export" => Ok((workspace(state)?.export(), Vec::new())),
+        "db.show" => Ok((
+            workspace(state)?.db_show().map_err(|e| e.to_string())?,
+            Vec::new(),
+        )),
+        "db.history" => Ok((
+            workspace(state)?.db_history().map_err(|e| e.to_string())?,
+            Vec::new(),
+        )),
+        "db.export" => Ok((
+            workspace(state)?.db_export().map_err(|e| e.to_string())?,
+            Vec::new(),
+        )),
+        "db.import" => {
+            let text = request["text"]
+                .as_str()
+                .ok_or("`text` must be the project file's text")?;
+            let result = workspace_mut(state)?
+                .db_import(text.as_bytes())
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((result, Vec::new()))
+        }
+        op if op.starts_with("db.") => {
+            let command = db_command(op, request)?;
+            let result = workspace_mut(state)?
+                .db_edit(command)
+                .map_err(|e| format!("{e:#}"))?;
+            Ok((result, Vec::new()))
         }
         "info" => Ok((
             program(state)?.info().map_err(|e| e.to_string())?,
@@ -185,11 +257,10 @@ fn dispatch(state: &mut State, request: &Value, data: &[u8]) -> Outcome {
             Ok((report, Vec::new()))
         }
         "emu.create" => {
-            let (bytes, name) = state
-                .image
-                .as_ref()
-                .ok_or("no binary loaded; send `load` first")?;
-            let binary = LoadedBinary::from_bytes(bytes.clone(), name.clone())
+            // The file as it is now: a patch made before this runs here.
+            let workspace = workspace(state)?;
+            let name = workspace.name();
+            let binary = LoadedBinary::from_bytes(workspace.bytes().to_vec(), name.to_string())
                 .map_err(|e| format!("failed to parse binary `{name}`: {e}"))?;
             let args: Vec<String> = request["args"]
                 .as_array()
@@ -401,11 +472,76 @@ fn hex_bytes(text: &str) -> Result<Vec<u8>, String> {
         .collect()
 }
 
-fn program(state: &State) -> Result<&Program, String> {
+fn workspace(state: &State) -> Result<&Workspace, String> {
     state
-        .program
+        .workspace
         .as_ref()
         .ok_or_else(|| "no binary loaded; send `load` first".to_string())
+}
+
+fn workspace_mut(state: &mut State) -> Result<&mut Workspace, String> {
+    state
+        .workspace
+        .as_mut()
+        .ok_or_else(|| "no binary loaded; send `load` first".to_string())
+}
+
+fn program(state: &State) -> Result<&Program, String> {
+    Ok(workspace(state)?.program())
+}
+
+/// A `db.<edit>` request as the `fission_cli db <edit>` command it names.
+/// The ops are the subcommands' names (`db.name`, `db.rm-name`, ...) and
+/// the fields their arguments; `db.watch` takes `size` (default 1), `read`
+/// and `no_write`, as `--size`, `--read` and `--no-write`.
+fn db_command(op: &str, request: &Value) -> Result<DbCommand, String> {
+    let text = |field: &str| -> Result<String, String> {
+        request[field]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("request has no `{field}` string"))
+    };
+    let flag = |field: &str| -> Result<bool, String> {
+        match request.get(field) {
+            None => Ok(false),
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| format!("`{field}` must be true or false")),
+        }
+    };
+    let addr = || address(request, "address");
+    Ok(match op {
+        "db.name" => DbCommand::Name {
+            addr: addr()?,
+            name: text("name")?,
+        },
+        "db.rm-name" => DbCommand::RmName { addr: addr()? },
+        "db.sig" => DbCommand::Sig {
+            addr: addr()?,
+            signature: text("signature")?,
+        },
+        "db.rm-sig" => DbCommand::RmSig { addr: addr()? },
+        "db.note" => DbCommand::Note {
+            addr: addr()?,
+            text: text("text")?,
+        },
+        "db.rm-note" => DbCommand::RmNote { addr: addr()? },
+        "db.bp" => DbCommand::Bp { addr: addr()? },
+        "db.rm-bp" => DbCommand::RmBp { addr: addr()? },
+        "db.watch" => DbCommand::Watch {
+            addr: addr()?,
+            size: match request.get("size") {
+                None => 1,
+                Some(size) => size.as_u64().ok_or("`size` must be a number")?,
+            },
+            read: flag("read")?,
+            no_write: flag("no_write")?,
+        },
+        "db.rm-watch" => DbCommand::RmWatch { addr: addr()? },
+        "db.undo" => DbCommand::Undo,
+        "db.redo" => DbCommand::Redo,
+        other => return Err(format!("unknown op `{other}`")),
+    })
 }
 
 /// An address given as a number or as a `0x` hex string.

@@ -53,6 +53,8 @@ sentry = { version = "0.49.6", default-features = false, features = ["panic", "b
 fission-analysis-protocol = { path = "../fission-analysis-protocol" }
 fission-script = { path = "../fission-script", optional = true }
 fission-project = { path = "../fission-project" }
+# SHA-256, hex (the browser build's patched-file digests).
+fission-util = { path = "../fission-util" }
 fission-loader = { path = "../fission-loader" }
 fission-analysis-db = { path = "../fission-analysis-db" }
 fission-analysis-kernel = { path = "../fission-analysis-kernel", features = ["emulator"] }
@@ -91,9 +93,6 @@ test = false
 name = "fission_nir_worker"
 path = "src/bin/fission_nir_worker.rs"
 test = false
-
-[dev-dependencies]
-fission-util = { path = "../fission-util" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_System_Threading"] }

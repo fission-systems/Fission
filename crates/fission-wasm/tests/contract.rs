@@ -287,3 +287,195 @@ fn a_bad_request_is_an_error_answer_not_a_panic() {
     assert_eq!(handle("not json", &[])["status"], "error");
     assert_eq!(handle(r#"{"op": "nope"}"#, &[])["status"], "error");
 }
+
+/// Standard padded base64, as a browser's `atob` reads it.
+fn base64_decode(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    for quad in text.as_bytes().chunks(4) {
+        let values: Vec<u32> = quad
+            .iter()
+            .filter(|&&c| c != b'=')
+            .map(|c| ALPHABET.iter().position(|a| a == c).expect("base64") as u32)
+            .collect();
+        let n = values
+            .iter()
+            .enumerate()
+            .fold(0, |n, (i, v)| n | v << (18 - 6 * i));
+        out.extend(n.to_be_bytes()[1..values.len()].iter());
+    }
+    out
+}
+
+fn error(request: Value) -> String {
+    let response = handle(&request.to_string(), &[]);
+    assert_eq!(response["status"], "error", "{request} -> {response}");
+    response["error"].as_str().unwrap().to_string()
+}
+
+/// Call `sum_bytes(BUFFER, 5)` in a fresh emulator session and return RAX
+/// when it is back at `_start`.
+fn run_sum_bytes() -> String {
+    ok(json!({"op": "emu.create"}), &[]);
+    let regs = ok(json!({"op": "emu.read_regs"}), &[]);
+    let rsp = regs["result"]["registers"]["rsp"].as_str().unwrap();
+    let rsp = u64::from_str_radix(rsp.trim_start_matches("0x"), 16).unwrap() - 8;
+    ok(
+        json!({"op": "emu.write_mem", "address": BUFFER, "bytes": "01 02 03 04 05"}),
+        &[],
+    );
+    ok(
+        json!({"op": "emu.write_mem", "address": rsp, "bytes": "9016200000000000"}),
+        &[],
+    );
+    for (name, value) in [
+        ("RSP", json!(rsp)),
+        ("RDI", json!(BUFFER)),
+        ("RSI", json!(5)),
+        ("RIP", json!(SUM_BYTES)),
+    ] {
+        ok(
+            json!({"op": "emu.set_reg", "name": name, "value": value}),
+            &[],
+        );
+    }
+    let ran = ok(
+        json!({"op": "emu.run_until", "address": START, "budget": 10_000}),
+        &[],
+    );
+    assert_eq!(ran["result"]["pc"], START, "{ran}");
+    let regs = ok(json!({"op": "emu.read_regs"}), &[]);
+    regs["result"]["registers"]["rax"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// A patch changes what every op reads: `decomp` shows it, the emulator
+/// runs it (and the session started before it is closed), `export` returns
+/// the patched file, and `reset` takes it back. Refusals are
+/// `fission_cli patch`'s.
+#[test]
+fn a_patch_reaches_decomp_the_emulator_and_export() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+    assert_eq!(run_sum_bytes(), "0xf");
+
+    // mov eax, 42; ret
+    let patched = ok(
+        json!({"op": "patch", "address": SUM_BYTES, "bytes": "b8 2a 00 00 00 c3"}),
+        &[],
+    );
+    assert_eq!(patched["result"]["file_offset"], "0x470");
+    assert_eq!(patched["result"]["emulator_session_closed"], true);
+    assert!(error(json!({"op": "emu.read_regs"})).contains("no emulator session"));
+    let decomp = ok(json!({"op": "decomp", "address": SUM_BYTES}), &[]);
+    let code = decomp["result"][0]["code"].as_str().unwrap();
+    assert!(code.contains("0x2a") || code.contains("42"), "{code}");
+    assert_eq!(run_sum_bytes(), "0x2a");
+
+    let exported = ok(json!({"op": "export"}), &[]);
+    assert_eq!(exported["result"]["size"], bytes.len());
+    assert_eq!(exported["result"]["patches"], 1);
+    assert_ne!(
+        exported["result"]["sha256"],
+        exported["result"]["original_sha256"]
+    );
+    let mut expected = bytes.clone();
+    expected[0x470..0x476].copy_from_slice(&[0xb8, 0x2a, 0, 0, 0, 0xc3]);
+    let text = exported["result"]["base64"].as_str().unwrap();
+    assert_eq!(base64_decode(text), expected);
+
+    let listed = ok(json!({"op": "patches"}), &[]);
+    assert_eq!(listed["result"]["patches"].as_array().unwrap().len(), 1);
+
+    assert!(
+        error(json!({"op": "patch", "address": SUM_BYTES, "bytes": "90", "nop": 1}))
+            .contains("not both")
+    );
+    assert!(
+        error(json!({"op": "patch", "address": "0x10", "bytes": "90"}))
+            .contains("is not inside any section")
+    );
+    assert!(error(json!({"op": "patch", "address": SUM_BYTES, "bytes": "zz"})).contains("not hex"));
+    assert!(error(json!({"op": "unpatch", "index": 5})).contains("there is no patch 5"));
+
+    let reset = ok(json!({"op": "reset"}), &[]);
+    assert_eq!(reset["result"]["removed"], 1);
+    assert_eq!(
+        reset["result"]["sha256"],
+        exported["result"]["original_sha256"]
+    );
+    assert_eq!(run_sum_bytes(), "0xf");
+    assert!(error(json!({"op": "unpatch"})).contains("no patches"));
+}
+
+/// The `db.*` ops are `fission_cli db`'s edits: a name reaches `list`, the
+/// journal undoes it, and the project exports as the file the command
+/// writes and imports back.
+#[test]
+fn project_ops_edit_the_analysis_project() {
+    let Some(bytes) = fixture() else {
+        return;
+    };
+    ok(json!({"op": "load", "name": "fixture.elf"}), &bytes);
+    let named = ok(
+        json!({"op": "db.name", "address": SUM_BYTES, "name": "add_up"}),
+        &[],
+    );
+    assert_eq!(named["result"]["revision"], 1);
+    let listed = |name: &str| {
+        ok(json!({"op": "list"}), &[])["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["address"] == SUM_BYTES && f["name"] == name)
+    };
+    assert!(listed("add_up"));
+    ok(
+        json!({"op": "db.sig", "address": SUM_BYTES, "signature": "int (unsigned char *buf, int len)"}),
+        &[],
+    );
+    ok(
+        json!({"op": "db.note", "address": SUM_BYTES, "text": "adds"}),
+        &[],
+    );
+    ok(json!({"op": "db.bp", "address": AFTER_ZERO_TEST}), &[]);
+    ok(
+        json!({"op": "db.watch", "address": BUFFER, "size": 4, "read": true}),
+        &[],
+    );
+    let shown = ok(json!({"op": "db.show"}), &[]);
+    assert_eq!(shown["result"]["names"]["0x201470"], "add_up");
+    assert_eq!(shown["result"]["breakpoints"][0], AFTER_ZERO_TEST);
+    assert_eq!(shown["result"]["watchpoints"][0]["on_read"], true);
+
+    let exported = ok(json!({"op": "db.export"}), &[]);
+    let text = exported["result"]["text"].as_str().unwrap().to_string();
+    assert_eq!(exported["result"]["file_name"], "fixture.elf.fission.json");
+
+    ok(json!({"op": "db.rm-name", "address": SUM_BYTES}), &[]);
+    assert!(listed("sum_bytes"));
+    ok(json!({"op": "db.undo"}), &[]);
+    assert!(listed("add_up"));
+    ok(json!({"op": "db.redo"}), &[]);
+    let history = ok(json!({"op": "db.history"}), &[]);
+    assert_eq!(history["result"]["revisions"].as_array().unwrap().len(), 6);
+
+    ok(json!({"op": "db.import", "text": text}), &[]);
+    assert!(listed("add_up"));
+    assert_eq!(
+        ok(json!({"op": "db.export"}), &[])["result"]["text"],
+        json!(text)
+    );
+
+    assert!(
+        error(json!({"op": "db.name", "address": "0x1", "name": "x"}))
+            .contains("no function starts at 0x1")
+    );
+    assert!(error(json!({"op": "db.rm-bp", "address": "0x1"})).contains("no breakpoint recorded"));
+    assert!(error(json!({"op": "db.import", "text": "{}"})).contains("is not a Fission project"));
+    assert!(error(json!({"op": "db.show-all"})).contains("unknown op"));
+}

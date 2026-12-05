@@ -1,6 +1,6 @@
 # Fission Agent Guide
 
-Rust-first reverse-engineering/decompilation workspace. Ghidra-native SLEIGH lifting feeds Rust-owned NIR/HIR normalization, structuring and rendering. The product surface is the CLI (`fission_cli`) and its JSON contract; there is no GUI/TUI, by design.
+Rust-first reverse-engineering/decompilation workspace. Ghidra-native SLEIGH lifting feeds Rust-owned NIR/HIR normalization, structuring and rendering. The product surface is the CLI (`fission_cli`) and its JSON contract; there is no native GUI/TUI, by design (the static browser workbench over `fission-wasm`, `web/studio/`, is a client of that contract: ADR 0023).
 
 Crate list and directory roles: [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md). System design: `docs/architecture/ARCHITECTURE.md`. ADRs: `docs/adr/`. Repeatable agent workflows live in `.claude/skills/` (`land-prs`, `measure-honestly`, `shared-machine`) and `.claude/agents/`.
 

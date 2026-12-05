@@ -26,5 +26,6 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0020](0020-unified-evidence-contracts.md) | Evidence contracts live in the leaf crate `fission-evidence`; the analysis kernel sits above the engines |
 | [0021](0021-dir-is-a-verification-tool.md) | DIR is an internal verification tool, not an output surface; semantic equivalence (`verify`) is the primary quality target, goto count is not a failure (supersedes the DIR-product parts of 0014; amends 0006, 0018) |
 | [0022](0022-one-binary-embedded-resources.md) | One binary — SLEIGH spec source and small packs embedded, FID external and optional with local `fid build`, packs built by Rust only, `utils/` removed |
+| [0023](0023-studio-browser-workbench.md) | Fission Studio is a browser workbench over `fission-wasm`; the no-GUI rule covers native front ends, and the CLI and its JSON contract stay the primary surface |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.
