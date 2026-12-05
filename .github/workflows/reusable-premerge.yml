@@ -54,13 +54,14 @@ jobs:
         #
         # `windows_live` builds its targets for x86-64 and for x86 (run under
         # WOW64): the 1.0 promise covers both, and a missing i686 target
-        # fails the test rather than skipping half of it.
+        # fails the test rather than skipping half of it. The CLI's default
+        # features include the Win32 debugger, so it needs no feature flag.
         shell: bash
         run: |
           set -euo pipefail
           rustup target add i686-pc-windows-msvc
           cargo nextest run --locked --no-tests=fail -p fission-dynamic --features windows_native_debugger -E 'test(windows_native_backend_) | binary(windows_live)'
-          cargo nextest run --locked --no-tests=fail -p fission-cli --features windows_native_debugger --test debug_session_cli -E 'test(windows_native_)'
+          cargo nextest run --locked --no-tests=fail -p fission-cli --test debug_session_cli -E 'test(windows_native_)'
       - name: macOS live debugger
         if: runner.os == 'macOS'
         run: |
