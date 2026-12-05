@@ -1,0 +1,161 @@
+# Decompiler Change Proposal: jump tables the dispatch block cannot name alone
+
+Status: implemented in this PR. Template: `docs/templates/DECOMPILER_CHANGE_PROPOSAL.md`.
+
+## 1. Baseline Row Anchor
+
+Two output shapes, both an unresolved `BranchInd` whose case bodies are then
+never decoded:
+
+- **A, relative 32-bit table with a hoisted base (x86-64).**
+  `return ((unsigned long long (*)())((long long)(int)*(uint *)(xVar5 + uVar54 * 4) + xVar5))();`
+  The table address was loaded into a register before the loop; the dispatch
+  block reads the register.
+- **B, narrow scaled table (AArch64).**
+  `return (char *)(__fission_branchind(4198776 + ((long long)(short)*(ushort *)(4220336 + ((unsigned long long)(uint)xVar2 << 1)) << 2)));`
+  `ldrb`/`ldrh` entry, `add x, BASE, w, sxt[bh] #2`, `br`. Mostly the table
+  base is in the block; the entries are 1 or 2 bytes, so nothing ends the
+  table but the guard.
+
+Counts at `6e0bbe751` (`fission_cli decomp --all`, functions whose output has
+the shape; scratch scripts `classify.py`, numbers recomputed after the change):
+
+| Corpus | Shape | Functions | Programs | Projects |
+|---|---|---|---|---|
+| FreshBench M1 `aarch64-gcc-O2` (174 binaries, 82,465 functions) | B | 1,046 | 133 | 11 |
+| FreshBench M1 `gcc-O2` (174 binaries, 69,247 functions) | A | 7 | 3 | 3 |
+| RE-loop round 3 (switch_router, tiny_vm; O2 and Os) | A | 4 | 2 | — |
+| RE-loop round 3 (switch_router; O2 and Os) | B | 2 | 1 | — |
+
+Both shapes clear the >=3 functions / 2 programs / mixed-opt-level bar.
+
+Semantic cases (`fission_cli verify --tier ground-truth`, 256 planned runs):
+all six round-3 functions were `Diverged` on 3 of 3 checked runs ("machine
+call #0 ... is missing from the tree": the call lives in a case body that was
+never decoded).
+
+## 2. Owner Proof
+
+- [x] SLEIGH/raw p-code: the post-decode resolver
+  (`fission-sleigh` `runtime::lift::resolve_indirect_branch_dispatches`) is the
+  first owner that decides a dispatch has no targets. Its evaluation is
+  block-local, so a base held in a register written by another block is
+  unknown, and it reads only 4/8-byte entries.
+- [x] Builder/materialize: `switch_table::recover_switch_discriminant` cannot
+  name the table either (it sees `Var(r13)`, or a narrow entry it does not
+  model), and with targets but no case map the builder numbers cases by
+  position and switches on the loaded *target address* (`switch (xVar723)`).
+
+```text
+block_15 @ 0x3e695      ; x86-64, the dispatch
+  IntMult  u9200 <- rax, 4
+  IntAdd   u9400 <- r12, u9200          ; r12 = 0x5e120 written in block_10
+  Load     u23c00:4 <- u9400
+  IntSExt  rax <- u23c00
+  ...      rax <- rax + r12
+  BranchInd rax
+
+block_2 @ 0x401160      ; AArch64, the dispatch (guard: cmp w1,#0xfa; b.ls)
+  Load     u4d400:2 <- x2 + (zext(w1) << 1)
+  IntZExt  x2 <- u4d400                 ; ldrh
+  Copy     ub400:4 <- x2:4              ; sxth reads the low half back
+  IntSExt  ub600 <- ub400:2
+  IntLeft  ub600 <- ub600, 2
+  IntAdd   x2 <- x1(=0x401178), ub600
+  BranchInd x0 <- x2
+```
+
+## 3. Generality / Invariant Proof
+
+```text
+1. A varnode the dispatch block reads before writing any byte of it holds, on
+   entry, the constant every executable path into the block agrees on
+   (conditional constant propagation over the decoded CFG; the existing
+   ConditionalConstantAnalysis, which had no consumer).
+2. A read of the low bytes of a widened table entry, no narrower than the
+   entry, is still that entry (which bytes are low comes from the byte order).
+   A read sees the last write that touched any of its bytes.
+3. A table of 1- or 2-byte entries is exactly as long as the range check on
+   its index proves: the dispatch's only predecessor ends in a conditional
+   branch, one edge into the dispatch, whose condition -- evaluated with the
+   p-code itself for index values 0..=4096 and a spread of large and
+   sign-boundary values -- admits exactly 0..n. A signed compare admits
+   "negative" indices and proves nothing.
+4. Facts from outside the dispatch block hold for the CFG they were computed
+   on. Each such dispatch is re-resolved on the final CFG, with every
+   recovered edge attached, and dropped if the answer changes.
+```
+
+ISA-agnostic check (ADR 0009):
+
+- [x] No calling convention or ISA enum in any condition. The compare is never
+      pattern-matched: x86 `cmp/ja`, AArch64 `cmp/b.hi`/`b.ls` and any other
+      flag lowering are evaluated the same way.
+- [x] Byte order comes from the binary.
+- [x] Synthetic tests state the CFG/dataflow shape only.
+
+Comparable coverage:
+
+- Similar shape 1: x86-64 hoisted 32-bit relative table (fixture + round 3 + M1).
+- Similar shape 2: AArch64 byte/halfword tables, base local or hoisted (fixture + round 3 + M1).
+- Synthetic invariant tests: `fission-sleigh` `runtime::lift::dispatch_cfg_tests`.
+
+## 4. Risk And Ownership Check
+
+- Existing owner: the decode fixpoint (`run_indirect_branch_fixpoint`) and its
+  resolver; the builder's `lower_branchind_switch_expr` /
+  `infer_branchind_targets_from_jump_table_expr`. Both extended in place, no
+  new pass.
+- Shared substrate: [x] CFG fact (single predecessor, guard edge),
+  [x] P-code semantic contract (the guard is evaluated, not matched),
+  [x] Def-use (entry constants from SCCP).
+- `ConditionalConstantAnalysis` gains `value_after_ops` (evaluate a straight
+  run of ops from a seeded state); its fixpoint is unchanged.
+- Owner-to-owner dependency: `fission-sleigh` already depended on
+  `fission-pcode-ir`; no new crate dependency.
+- Known cases that must not change: a dispatch the block-local reader already
+  resolves is resolved exactly as before (that path runs first, and its
+  evaluation gets no byte order, so partial reads stay unknown there).
+- Not covered: a base in a callee-saved register that a call in the loop
+  passes through. SCCP drops every register at a call, so these stay
+  unresolved (2 of the 7 M1 x86 rows; see "Follow-ups").
+
+## 5. Validation Matrix
+
+- [x] Targeted invariant tests (each watched failing with its fix broken):
+  - `cargo nextest run -p fission-sleigh dispatch_cfg_tests`
+  - `cargo nextest run -p fission-pcode-ir value_after_ops`
+  - `cargo nextest run -p fission-pcode switch_table`
+  - `cargo nextest run -p fission-decompiler hoisted`
+- [x] Crate gates: `cargo nextest run -p fission-pcode-ir -p fission-sleigh -p fission-decompiler -p fission-pcode -p fission-midend-structuring`
+- [x] Verify: see the PR body (round-3 rows, fixtures).
+- [x] Corpus remeasure and FreshBench sweep diff: see the PR body.
+- [x] Boundary audits: `scripts/check/pass_gate_patterns.sh`, `scripts/check/owner_boundaries.sh`.
+
+## 6. AI Review / Prompt Firewall
+
+- [x] No other model was asked for implementation advice.
+- [x] Ghidra/vendor not consulted for output style.
+
+## 7. Review Notes
+
+- [x] No binary/function/address/corpus guards in production code.
+- [x] No semantic claim from benchmark-only edits.
+- [x] No duplicate owner: the builder reuses the same SCCP for its own
+      expression rebuild instead of carrying a second constant analysis.
+
+## Finding: `transfer_leaves_function` claims "leaves" without evidence
+
+`PreviewBuilder::transfer_leaves_function` (`fission-pcode/src/midend/builder/mod.rs`)
+returns true for every `BranchInd` block with no successor in the lifted CFG,
+and the caller then ends the path with `return`. "No successor" covers two
+different facts: the targets were resolved and all lie outside the function (a
+tail jump), and the targets are unknown. Only the first is evidence of leaving.
+
+At `6e0bbe751`, every unresolved indexed-table dispatch got the `return`:
+`aarch64-gcc-O2` 1,194 of 1,194 lines, `gcc-O2` 2 of 2 (the shape-A cast
+calls are also printed as `return`; which path prints them was not traced). A table load indexed by a bounded
+selector is evidence of the opposite: its targets are case bodies inside the
+function. Not changed here (presentation, out of scope); a fix would carry the
+resolver's own verdict -- resolved-external vs unresolved -- to the builder and
+print an unresolved dispatch as an opaque computed jump without a `return`.

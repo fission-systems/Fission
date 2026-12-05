@@ -762,6 +762,13 @@ fn run_indirect_branch_fixpoint(
     // few lines rather than a new pipeline.
     let mut last_good: Option<fission_sleigh::runtime::DecodedPcodeFunction> = None;
     let mut discovered_edges: std::collections::BTreeMap<u64, Vec<u64>> = Default::default();
+    // Dispatches whose table was read with facts from outside the dispatch
+    // block (`ResolvedDispatch::depends_on_cfg`). Those facts were computed on
+    // a CFG still missing every edge the loop had not found yet -- a case body
+    // that rewrites the hoisted table register and loops back is invisible
+    // until its own dispatch is wired -- so each is checked again below on
+    // the complete CFG, and dropped if the answer does not hold there.
+    let mut cfg_dependent: std::collections::BTreeSet<u64> = Default::default();
     let mut result = match initial_override_lifted {
         Some(lifted) => Ok(lifted),
         None => lifter
@@ -788,13 +795,23 @@ fn run_indirect_branch_fixpoint(
             let Ok(lifted) = result.as_ref() else {
                 break;
             };
-            let discovered = fission_sleigh::runtime::resolve_indirect_branch_targets(
+            let discovered = fission_sleigh::runtime::resolve_indirect_branch_dispatches(
                 &lifted.function,
                 decode_entry_address,
                 bytes,
                 memory_context,
                 little_endian,
             );
+            cfg_dependent.extend(
+                discovered
+                    .iter()
+                    .filter(|(_, dispatch)| dispatch.depends_on_cfg)
+                    .map(|(source, _)| *source),
+            );
+            let discovered: std::collections::BTreeMap<u64, Vec<u64>> = discovered
+                .into_iter()
+                .map(|(source, dispatch)| (source, dispatch.targets))
+                .collect();
             if fission_core::cancellation::is_current_cancelled() {
                 break;
             }
@@ -836,6 +853,17 @@ fn run_indirect_branch_fixpoint(
             result = next;
         }
     }
+    if !cfg_dependent.is_empty() {
+        confirm_cfg_dependent_dispatches(
+            result.as_ref().ok().map(|lifted| &lifted.function),
+            &mut discovered_edges,
+            &cfg_dependent,
+            decode_entry_address,
+            bytes,
+            memory_context,
+            little_endian,
+        );
+    }
     if !discovered_edges.is_empty() {
         if let Ok(lifted) = &mut result {
             fission_sleigh::runtime::attach_inferred_indirect_edges(
@@ -851,6 +879,53 @@ fn run_indirect_branch_fixpoint(
         }
     }
     (result, last_good, discovered_edges)
+}
+
+/// Re-read every dispatch in `cfg_dependent` on the final decode with all
+/// discovered edges wired, and drop the ones whose table no longer reads the
+/// same. With no final decode there is no complete CFG to check against, so
+/// they are all dropped.
+fn confirm_cfg_dependent_dispatches(
+    final_function: Option<&PcodeFunction>,
+    discovered_edges: &mut std::collections::BTreeMap<u64, Vec<u64>>,
+    cfg_dependent: &std::collections::BTreeSet<u64>,
+    decode_entry_address: u64,
+    bytes: &[u8],
+    memory_context: &DecodeMemoryContext,
+    little_endian: bool,
+) {
+    let confirmed = final_function.map(|function| {
+        let mut complete = function.clone();
+        fission_sleigh::runtime::attach_inferred_indirect_edges(&mut complete, discovered_edges);
+        fission_sleigh::runtime::resolve_indirect_branch_dispatches(
+            &complete,
+            decode_entry_address,
+            bytes,
+            memory_context,
+            little_endian,
+        )
+    });
+    for source in cfg_dependent {
+        let as_set = |targets: &[u64]| {
+            targets
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        let holds = confirmed
+            .as_ref()
+            .and_then(|confirmed| confirmed.get(source))
+            .zip(discovered_edges.get(source))
+            .is_some_and(|(again, found)| as_set(&again.targets) == as_set(found));
+        if !holds {
+            if std::env::var_os("FISSION_JT_TRACE").is_some() {
+                eprintln!(
+                    "[JT] entry=0x{decode_entry_address:x} dropped unconfirmed dispatch 0x{source:x}"
+                );
+            }
+            discovered_edges.remove(source);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -983,6 +1058,110 @@ mod tests {
                 .map(|block| block.start_address)
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// `testdata/hoisted_switch.c`'s `route` at -O2: a 16-case switch in a
+    /// loop, whose jump table's address the compiler loads once before the
+    /// loop. The dispatch block reads it from a register, so nothing in the
+    /// block alone names the table; the targets come from the constant the
+    /// register holds on every path into the block.
+    fn hoisted_switch_successors(
+        fixture: &str,
+        entry: u64,
+        size: usize,
+    ) -> std::collections::BTreeSet<u64> {
+        let binary = arm_switch_fixture(fixture);
+        let (pcode, _diag, _userops) =
+            decode_rust_sleigh_pcode(&binary, "route", entry, size, 4096, true, true, None)
+                .expect("route decodes");
+        branchind_successors(&pcode)
+    }
+
+    /// x86-64 PIC: `lea r, [rip+TABLE]` before the loop; `movsxd rax,
+    /// [r + i*4]; add rax, r; jmp rax` inside it.
+    #[test]
+    fn a_relative_table_hoisted_out_of_the_loop_wires_every_case() {
+        let expected: std::collections::BTreeSet<u64> = [
+            0x2011c2, 0x2011f2, 0x2011df, 0x2011e8, 0x2011ce, 0x2011f6, 0x201202, 0x2011ed,
+            0x20121b, 0x2011da, 0x201209, 0x2011c7, 0x2011d5, 0x2011fb, 0x201184, 0x2011e3,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            hoisted_switch_successors("hoisted_switch_x86_64.elf", 0x201160, 0xe0),
+            expected
+        );
+    }
+
+    /// AArch64: the table address is hoisted too, and its entries are bytes
+    /// -- `ldrb w, [xT, i]; add x, BASE, w, lsl #2; br x` -- so only the
+    /// guard's `cmp; b.hi` says how many there are.
+    #[test]
+    fn a_byte_table_hoisted_out_of_the_loop_wires_every_case() {
+        let expected: std::collections::BTreeSet<u64> = [
+            0x210194, 0x2101dc, 0x2101bc, 0x2101cc, 0x2101a4, 0x2101e4, 0x2101f8, 0x2101d4,
+            0x210208, 0x2101b4, 0x210200, 0x21019c, 0x2101ac, 0x2101ec, 0x21015c, 0x2101c4,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            hoisted_switch_successors("hoisted_switch_aarch64.elf", 0x210130, 0xf4),
+            expected
+        );
+    }
+
+    /// The decompiled `route`: a switch whose every case reads the table
+    /// entry the source gave it. `default` takes `s[i] - 'a' == 0`, the one
+    /// index the guard admits that shares the default's body (`acc += 0x11`).
+    fn hoisted_switch_code(fixture: &str, entry: u64) -> String {
+        let binary = arm_switch_fixture(fixture);
+        let config = crate::pipeline::rust_sleigh::RustSleighDecompileConfig::cli_defaults();
+        crate::pipeline::rust_sleigh::decompile_with_rust_sleigh(
+            &binary, entry, "route", &config, None, None,
+        )
+        .expect("route decompiles")
+        .code
+    }
+
+    fn assert_route_switch(code: &str) {
+        assert!(!code.contains("__fission_branchind"), "{code}");
+        assert!(
+            !code.contains("(*)())"),
+            "no table read left as a call: {code}"
+        );
+        // The switch is on the selector. A switch on the address read from
+        // the table (0x200120) numbers its cases by position, whatever the
+        // source's values were.
+        assert!(!code.contains("2097440"), "the table is still read: {code}");
+        for case in 1..=15 {
+            assert!(
+                code.contains(&format!("case {case}:")),
+                "case {case} missing: {code}"
+            );
+        }
+        // Two bodies the source pins to a value: `case 11: acc += 0x2000`,
+        // `case 15: acc -= 0x33`.
+        let body = |case: u32| {
+            let at = code.find(&format!("case {case}:")).expect("case present");
+            code[at..]
+                .lines()
+                .skip(1)
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(body(11).contains("8192"), "case 11: {}", body(11));
+        assert!(body(15).contains("51"), "case 15: {}", body(15));
+    }
+
+    #[test]
+    fn a_hoisted_relative_table_decompiles_to_its_switch() {
+        assert_route_switch(&hoisted_switch_code("hoisted_switch_x86_64.elf", 0x201160));
+    }
+
+    #[test]
+    fn a_hoisted_byte_table_decompiles_to_its_switch() {
+        assert_route_switch(&hoisted_switch_code("hoisted_switch_aarch64.elf", 0x210130));
     }
 
     fn branchind_successors(pcode: &PcodeFunction) -> std::collections::BTreeSet<u64> {

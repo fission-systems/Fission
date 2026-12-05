@@ -302,12 +302,21 @@ impl<'a> PreviewBuilder<'a> {
         let alias_expr = alias_expr.map(|expr| self.restore_table_base_literals(expr));
         let predecessor_expr = predecessor_expr.map(|expr| self.restore_table_base_literals(expr));
 
-        let best_jump_table_expr = exact_expr
+        let mut best_jump_table_expr = exact_expr
             .iter()
             .chain(alias_expr.iter())
             .chain(predecessor_expr.iter())
             .find(|expr| super::super::switch_table::has_jump_table_surface(expr, &self.options))
             .cloned();
+        // A table whose address was hoisted out of the dispatching loop: the
+        // block reads it from a register written before the loop, and every
+        // lowering above shows that register's variable, not the address.
+        if best_jump_table_expr.is_none()
+            && let Some(expr) = self.lower_branchind_target_with_entry_constants(idx, switch_var)
+            && super::super::switch_table::has_jump_table_surface(&expr, &self.options)
+        {
+            best_jump_table_expr = Some(expr);
+        }
 
         // Remember the first lowering that still shows the table, and fall back
         // to it when a later lowering only finds the variable it was stored in.
@@ -353,6 +362,193 @@ impl<'a> PreviewBuilder<'a> {
             (None, None, Some(alias), _) => Ok(alias),
             (None, None, None, Some(expr)) => Ok(expr),
             (None, None, None, None) => self.lower_wrapped_varnode(switch_var, visiting),
+        }
+    }
+
+    /// The dispatch's target rebuilt from its own block's p-code, with each
+    /// value the block reads on entry replaced by its constant when every path
+    /// into the block agrees on one.
+    ///
+    /// Only the table arithmetic is rebuilt -- copies, widenings, adds,
+    /// multiplies, shifts and the load. Anything else, and every block input
+    /// that is not a constant (the index), is lowered at its use site exactly
+    /// as the builder lowers it anywhere else. The constants come from
+    /// conditional constant propagation over this function's p-code, whose
+    /// CFG already carries the dispatch's own edges, so a case body that
+    /// rewrote the register on its way back to the loop would have made it
+    /// unknown here.
+    pub(super) fn lower_branchind_target_with_entry_constants(
+        &mut self,
+        idx: usize,
+        switch_var: &Varnode,
+    ) -> Option<PreHirExpr> {
+        let pcode_idx = self.pcode_block_idx(idx);
+        let block = self.pcode.blocks.get(pcode_idx)?;
+        let term_idx = self.block_terminator_index(block)?;
+        if block.ops[term_idx].opcode != PcodeOpcode::BranchInd {
+            return None;
+        }
+        // The block's inputs: storage some op reads before any op writes it.
+        let mut written: Vec<&Varnode> = Vec::new();
+        let mut inputs: Vec<Varnode> = Vec::new();
+        for op in &block.ops[..=term_idx] {
+            for input in &op.inputs {
+                if !input.is_constant
+                    && !written.iter().any(|w| varnodes_overlap(w, input))
+                    && !inputs.contains(input)
+                {
+                    inputs.push(input.clone());
+                }
+            }
+            if let Some(output) = op.output.as_ref() {
+                written.push(output);
+            }
+        }
+        if self.dispatch_entry_constants.is_none() {
+            use fission_pcode_ir::pcode::optimizer::passes::{
+                AnalysisOutcome, ByteOrder, ConditionalConstConfig, ConditionalConstantAnalysis,
+            };
+            let byte_order = if self.options.is_big_endian {
+                ByteOrder::Big
+            } else {
+                ByteOrder::Little
+            };
+            let facts = ConditionalConstantAnalysis::new(ConditionalConstConfig {
+                byte_order,
+                ..ConditionalConstConfig::default()
+            })
+            .analyze(self.pcode);
+            self.dispatch_entry_constants =
+                Some((facts.outcome == AnalysisOutcome::Converged).then_some(facts));
+        }
+        let facts = self.dispatch_entry_constants.as_ref()?.as_ref()?;
+        let byte_order = if self.options.is_big_endian {
+            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Big
+        } else {
+            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Little
+        };
+        let entry_constants: Vec<(Varnode, u64)> = inputs
+            .into_iter()
+            .filter_map(|vn| {
+                facts
+                    .constant_at_entry(pcode_idx, &vn, byte_order)
+                    .map(|value| (vn, value))
+            })
+            .collect();
+        if entry_constants.is_empty() {
+            return None;
+        }
+        let mut visiting = HashSet::default();
+        let expr = self.rebuild_dispatch_value(
+            pcode_idx,
+            term_idx,
+            switch_var,
+            &entry_constants,
+            &mut visiting,
+            0,
+        )?;
+        Some(self.restore_table_base_literals(expr))
+    }
+
+    fn rebuild_dispatch_value(
+        &mut self,
+        pcode_idx: usize,
+        use_idx: usize,
+        vn: &Varnode,
+        entry_constants: &[(Varnode, u64)],
+        visiting: &mut HashSet<VarnodeKey>,
+        depth: usize,
+    ) -> Option<PreHirExpr> {
+        const MAX_DEPTH: usize = 16;
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        if vn.is_constant {
+            return Some(PreHirExpr::Const(
+                vn.constant_val,
+                type_from_size(vn.size, false),
+            ));
+        }
+        let block = &self.pcode.blocks[pcode_idx];
+        let def_idx = block.ops[..use_idx].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+        });
+        let lower_at_use = |this: &mut Self, visiting: &mut HashSet<VarnodeKey>| {
+            let site = LoweringSite {
+                block_idx: pcode_idx,
+                op_idx: use_idx,
+            };
+            this.with_lowering_site(site, |this| this.lower_wrapped_varnode(vn, visiting))
+                .ok()
+        };
+        let Some(def_idx) = def_idx else {
+            if let Some((_, value)) = entry_constants.iter().find(|(input, _)| input == vn) {
+                return Some(PreHirExpr::Const(
+                    *value as i64,
+                    type_from_size(vn.size, false),
+                ));
+            }
+            return lower_at_use(self, visiting);
+        };
+        let def = block.ops[def_idx].clone();
+        // A partial write of the storage read here is not an expression of it.
+        if def.output.as_ref() != Some(vn) {
+            return lower_at_use(self, visiting);
+        }
+        let operand = |this: &mut Self, input: usize, visiting: &mut HashSet<VarnodeKey>| {
+            this.rebuild_dispatch_value(
+                pcode_idx,
+                def_idx,
+                def.inputs.get(input)?,
+                entry_constants,
+                visiting,
+                depth + 1,
+            )
+        };
+        let ty = type_from_size(vn.size, false);
+        let binary = |op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr, ty: NirType| {
+            PreHirExpr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                ty,
+            }
+        };
+        match def.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast if def.inputs.len() == 1 => {
+                operand(self, 0, visiting)
+            }
+            // C widens by the source type, so the narrow operand is cast to
+            // the extension's signedness first: `(long)(char)x` sign-extends.
+            PcodeOpcode::IntZExt | PcodeOpcode::IntSExt if def.inputs.len() == 1 => {
+                let signed = def.opcode == PcodeOpcode::IntSExt;
+                Some(PreHirExpr::Cast {
+                    ty: type_from_size(vn.size, signed),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: type_from_size(def.inputs[0].size, signed),
+                        expr: Box::new(operand(self, 0, visiting)?),
+                    }),
+                })
+            }
+            PcodeOpcode::IntAdd | PcodeOpcode::IntMult | PcodeOpcode::IntLeft
+                if def.inputs.len() == 2 =>
+            {
+                let lhs = operand(self, 0, visiting)?;
+                let rhs = operand(self, 1, visiting)?;
+                let op = match def.opcode {
+                    PcodeOpcode::IntAdd => PreHirBinaryOp::Add,
+                    PcodeOpcode::IntMult => PreHirBinaryOp::Mul,
+                    _ => PreHirBinaryOp::Shl,
+                };
+                Some(binary(op, lhs, rhs, ty))
+            }
+            PcodeOpcode::Load if def.inputs.len() == 2 => Some(PreHirExpr::Load {
+                ptr: Box::new(operand(self, 1, visiting)?),
+                ty,
+            }),
+            _ => lower_at_use(self, visiting),
         }
     }
 
@@ -699,9 +895,18 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
+        let little_endian = binary.is_little_endian();
+        if let Some(narrow) = selector.narrow_entry {
+            return self.infer_narrow_relative_table_targets(
+                idx,
+                &selector,
+                narrow,
+                proven_case_count,
+                little_endian,
+            );
+        }
         let pointer_size = u64::from(self.options.pointer_size.max(1));
         let entry_width = selector.entry_size.min(pointer_size).max(4) as usize;
-        let little_endian = binary.is_little_endian();
         let decode_modes = branchind_decode_modes(
             selector.relative_entries,
             selector.table_base,
@@ -789,6 +994,57 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         best
+    }
+
+    /// The targets of a table of narrow scaled offsets, read for exactly the
+    /// cases the range check proves. Nothing past the bound is read: a byte
+    /// table has no pointer-sized entries to stop at, so the heuristic
+    /// extension the wide reader uses would read the next table's bytes as
+    /// cases. Every entry must land on a block of this function, or the table
+    /// was misread and none of it is used.
+    fn infer_narrow_relative_table_targets(
+        &self,
+        idx: usize,
+        selector: &super::super::switch_table::RecoveredSwitchSelector,
+        narrow: super::super::switch_table::NarrowRelativeEntry,
+        proven_case_count: u64,
+        little_endian: bool,
+    ) -> Option<InferredJumpTableTargets> {
+        let binary = self.binary?;
+        let base = selector.target_base?;
+        let mut recovered_cases = Vec::new();
+        let mut unique_targets = Vec::new();
+        for ordinal in 0..proven_case_count {
+            let entry_addr = selector
+                .table_base
+                .checked_add(ordinal.checked_mul(narrow.width)?)?;
+            let raw = binary.get_bytes(entry_addr, narrow.width as usize)?;
+            let target_addr = narrow.target(&raw, little_endian, base)?;
+            let target_idx =
+                canonical_block_index_for_address(self.pcode, &self.address_to_index, target_addr)?;
+            let target = self.block_target_key(target_idx);
+            recovered_cases.push((selector.min_val + ordinal as i64, target));
+            if !unique_targets.contains(&target) {
+                unique_targets.push(target);
+            }
+        }
+        if unique_targets.len() < 2 {
+            return None;
+        }
+        if preview_builder_diag_enabled() {
+            eprintln!(
+                "[DIAG] branchind_switch_targets block=0x{:x} mode=narrow_relative targets={:?} cases={:?}",
+                self.block_start_address(idx),
+                unique_targets,
+                recovered_cases
+            );
+        }
+        Some(InferredJumpTableTargets {
+            unique_targets,
+            selector_cardinality: proven_case_count as usize,
+            recovered_cases,
+            decode_mode: "narrow_relative",
+        })
     }
 
     pub(super) fn emulate_branchind_targets_with_emulator(
@@ -1661,4 +1917,13 @@ fn combine_and_bounds(lhs: Option<u64>, rhs: Option<u64>, conjunction: bool) -> 
             _ => None,
         }
     }
+}
+
+/// Whether two varnodes share a byte of storage.
+fn varnodes_overlap(a: &Varnode, b: &Varnode) -> bool {
+    !a.is_constant
+        && !b.is_constant
+        && a.space_id == b.space_id
+        && a.offset < b.offset.saturating_add(u64::from(b.size))
+        && b.offset < a.offset.saturating_add(u64::from(a.size))
 }

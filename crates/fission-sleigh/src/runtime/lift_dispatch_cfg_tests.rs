@@ -1,0 +1,429 @@
+//! Dispatches whose table the dispatch block cannot name on its own: a base
+//! hoisted out of the loop, and narrow entries that need the guard's bound.
+//!
+//! The functions are hand-built p-code in Rust-Sleigh's numbering (register
+//! space 4, unique 2, RAM 3), shaped like what the lifter emits for the
+//! hoisted-switch fixtures in `fission-decompiler/testdata/`.
+
+use super::*;
+
+const REG: u64 = 4;
+const UNIQ: u64 = 2;
+const ENTRY: u64 = 0x1000;
+const FUNCTION_LEN: usize = 0x100;
+const TABLE: u64 = 0x2000;
+
+fn vn(space_id: u64, offset: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    }
+}
+
+fn konst(value: u64, size: u32) -> Varnode {
+    Varnode {
+        space_id: 0,
+        offset: value,
+        size,
+        is_constant: true,
+        constant_val: value as i64,
+    }
+}
+
+fn ram(address: u64) -> Varnode {
+    vn(3, address, 8)
+}
+
+fn op(address: u64, opcode: PcodeOpcode, output: Option<Varnode>, inputs: Vec<Varnode>) -> PcodeOp {
+    PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+fn block(index: u32, start_address: u64, ops: Vec<PcodeOp>) -> PcodeBasicBlock {
+    PcodeBasicBlock {
+        index,
+        start_address,
+        successors: Vec::new(),
+        ops,
+    }
+}
+
+fn memory(table: &[u8]) -> DecodeMemoryContext {
+    DecodeMemoryContext {
+        readonly_windows: vec![(TABLE, std::sync::Arc::from(table.to_vec()))],
+        ..DecodeMemoryContext::default()
+    }
+}
+
+fn resolve(function: &PcodeFunction, table: &[u8]) -> BTreeMap<u64, ResolvedDispatch> {
+    resolve_indirect_branch_dispatches(function, ENTRY, &[0u8; FUNCTION_LEN], &memory(table), true)
+}
+
+// AArch64 registers, at their SLEIGH offsets.
+fn x0() -> Varnode {
+    vn(REG, 0x4000, 8)
+}
+fn x1() -> Varnode {
+    vn(REG, 0x4008, 8)
+}
+fn w1() -> Varnode {
+    vn(REG, 0x4008, 4)
+}
+fn x2() -> Varnode {
+    vn(REG, 0x4010, 8)
+}
+fn w2() -> Varnode {
+    vn(REG, 0x4010, 4)
+}
+
+/// The dispatch half of
+///
+/// ```text
+/// adrp x2, TABLE ; add x2, x2, :lo12:TABLE
+/// ldrb w2, [x2, w1, uxtw]
+/// adr  x1, BASE
+/// add  x2, x1, w2, sxtb #2
+/// br   x2
+/// ```
+///
+/// as SLEIGH lifts it: the loaded byte is zero-extended into `x2`, and
+/// `sxtb` reads it back through the low four bytes and then the low byte.
+fn byte_table_dispatch(at: u64, base: u64) -> Vec<PcodeOp> {
+    let index = vn(UNIQ, 0x100, 8);
+    let addr = vn(UNIQ, 0x200, 8);
+    let entry = vn(UNIQ, 0x300, 1);
+    let low_word = vn(UNIQ, 0x400, 4);
+    let low_byte = vn(UNIQ, 0x400, 1);
+    let scaled = vn(UNIQ, 0x500, 8);
+    vec![
+        op(at, PcodeOpcode::Copy, Some(x2()), vec![konst(TABLE, 8)]),
+        op(at, PcodeOpcode::IntZExt, Some(index.clone()), vec![w1()]),
+        op(
+            at,
+            PcodeOpcode::IntAdd,
+            Some(addr.clone()),
+            vec![x2(), index],
+        ),
+        op(
+            at,
+            PcodeOpcode::Load,
+            Some(entry.clone()),
+            vec![konst(3, 8), addr],
+        ),
+        op(at, PcodeOpcode::IntZExt, Some(x2()), vec![entry]),
+        op(at, PcodeOpcode::Copy, Some(x1()), vec![konst(base, 8)]),
+        op(at, PcodeOpcode::Copy, Some(low_word), vec![w2()]),
+        op(
+            at,
+            PcodeOpcode::IntSExt,
+            Some(scaled.clone()),
+            vec![low_byte],
+        ),
+        op(
+            at,
+            PcodeOpcode::IntLeft,
+            Some(scaled.clone()),
+            vec![scaled.clone(), konst(2, 8)],
+        ),
+        op(at, PcodeOpcode::IntAdd, Some(x0()), vec![x1(), scaled]),
+        op(at, PcodeOpcode::BranchInd, None, vec![x0()]),
+    ]
+}
+
+/// `if (w1 > 3) goto default; dispatch(w1)`: the guard ends in a branch to
+/// the default whose condition `condition` computes from `w1`, and falls
+/// through to the dispatch.
+fn guarded_byte_table(condition: PcodeOpcode) -> PcodeFunction {
+    let out_of_range = vn(UNIQ, 0x10, 1);
+    PcodeFunction {
+        blocks: vec![
+            block(
+                0,
+                ENTRY,
+                vec![
+                    op(
+                        ENTRY,
+                        condition,
+                        Some(out_of_range.clone()),
+                        vec![konst(3, 4), w1()],
+                    ),
+                    op(
+                        ENTRY + 4,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![ram(ENTRY + 0x80), out_of_range],
+                    ),
+                ],
+            ),
+            block(
+                1,
+                ENTRY + 0x10,
+                byte_table_dispatch(ENTRY + 0x10, ENTRY + 0x20),
+            ),
+            block(
+                2,
+                ENTRY + 0x80,
+                vec![op(ENTRY + 0x80, PcodeOpcode::Return, None, vec![x0()])],
+            ),
+        ],
+    }
+}
+
+/// Entries `0, 1, -2, 2`, then bytes that would also land in the function
+/// if the table were read past its bound.
+const BYTE_TABLE: [u8; 8] = [0, 1, 0xfe, 2, 3, 4, 5, 6];
+
+#[test]
+fn a_byte_table_is_read_for_exactly_the_cases_its_guard_proves() {
+    let found = resolve(&guarded_byte_table(PcodeOpcode::IntLess), &BYTE_TABLE);
+    let dispatch = found.get(&(ENTRY + 0x10)).expect("the dispatch resolves");
+    assert_eq!(
+        dispatch.targets,
+        vec![ENTRY + 0x20, ENTRY + 0x24, ENTRY + 0x18, ENTRY + 0x28],
+        "four cases, each entry sign-extended (sxtb) and scaled by four"
+    );
+    assert!(dispatch.depends_on_cfg, "the bound came from another block");
+}
+
+/// A signed compare lets every "negative" index through, so it bounds
+/// nothing: reading four entries would invent a table the code does not have.
+#[test]
+fn a_signed_guard_proves_no_bound() {
+    let found = resolve(&guarded_byte_table(PcodeOpcode::IntSLess), &BYTE_TABLE);
+    assert!(found.is_empty(), "no bound, no byte table: {found:?}");
+}
+
+/// With no range check at all a byte table has no end.
+#[test]
+fn a_byte_table_without_a_guard_is_not_read() {
+    let function = PcodeFunction {
+        blocks: vec![block(
+            0,
+            ENTRY + 0x10,
+            byte_table_dispatch(ENTRY + 0x10, ENTRY + 0x20),
+        )],
+    };
+    assert!(resolve(&function, &BYTE_TABLE).is_empty());
+}
+
+/// `sxtb` reads the entry back through `w2`'s low bytes. Which bytes those are
+/// depends on the byte order, so the block-local evaluation, which does not
+/// know it, must not see an entry there at all.
+#[test]
+fn a_low_part_read_keeps_the_entry_only_with_a_byte_order() {
+    let ops = byte_table_dispatch(ENTRY, ENTRY + 0x20);
+    let known = dispatch_at_branch_with(&ops, Some(true), &|_| None).expect("ends in BranchInd");
+    assert_eq!(known.table, Some(TABLE));
+    assert_eq!(known.entry_width, Some(1));
+    assert_eq!(known.entry_signed, Some(true), "the last widening is sxtb");
+    assert_eq!(known.entry_scale, Some(4));
+    assert_eq!(known.added_const, Some(ENTRY + 0x20));
+
+    let blind = dispatch_at_branch(&ops).expect("ends in BranchInd");
+    assert_eq!(blind.entry_width, None, "no byte order, no partial read");
+}
+
+/// A read sees the last write to any of its bytes. A loaded entry in `x2`
+/// whose low half is then overwritten is no longer the entry.
+#[test]
+fn a_partially_overwritten_entry_is_not_read_back() {
+    let index = vn(UNIQ, 0x100, 8);
+    let entry = vn(UNIQ, 0x300, 4);
+    let ops = vec![
+        op(
+            ENTRY,
+            PcodeOpcode::IntMult,
+            Some(index.clone()),
+            vec![x1(), konst(4, 8)],
+        ),
+        op(
+            ENTRY,
+            PcodeOpcode::IntAdd,
+            Some(index.clone()),
+            vec![index.clone(), konst(TABLE, 8)],
+        ),
+        op(
+            ENTRY,
+            PcodeOpcode::Load,
+            Some(entry.clone()),
+            vec![konst(3, 8), index],
+        ),
+        op(ENTRY, PcodeOpcode::IntSExt, Some(x2()), vec![entry]),
+        op(ENTRY, PcodeOpcode::Copy, Some(w2()), vec![w1()]),
+        op(ENTRY, PcodeOpcode::BranchInd, None, vec![x2()]),
+    ];
+    let value = dispatch_at_branch_with(&ops, Some(true), &|_| None).expect("ends in BranchInd");
+    assert_eq!(value.table, None, "x2's low half now holds w1: {value:?}");
+}
+
+// x86-64 registers, at their SLEIGH offsets.
+fn rax() -> Varnode {
+    vn(REG, 0x0, 8)
+}
+fn rdx() -> Varnode {
+    vn(REG, 0x10, 8)
+}
+fn edx() -> Varnode {
+    vn(REG, 0x10, 4)
+}
+fn r13() -> Varnode {
+    vn(REG, 0xa8, 8)
+}
+
+/// ```text
+///         lea  r13, [rip+TABLE]      ; entry block, before the loop
+/// loop:   cmp  edx, 2 ; ja done
+///         movsxd rax, [r13 + rdx*4]
+///         add  rax, r13
+///         jmp  rax
+/// case:   ... ; jmp loop
+/// ```
+///
+/// `case_clobbers_base` makes the case body rewrite r13 before it loops back.
+fn hoisted_displacement_table(case_clobbers_base: bool) -> PcodeFunction {
+    let out_of_range = vn(UNIQ, 0x10, 1);
+    let scaled = vn(UNIQ, 0x100, 8);
+    let addr = vn(UNIQ, 0x200, 8);
+    let entry = vn(UNIQ, 0x300, 4);
+    let index = vn(UNIQ, 0x400, 8);
+    let mut case_ops = Vec::new();
+    if case_clobbers_base {
+        case_ops.push(op(
+            ENTRY + 0x40,
+            PcodeOpcode::Copy,
+            Some(r13()),
+            vec![konst(0x3000, 8)],
+        ));
+    }
+    case_ops.push(op(
+        ENTRY + 0x44,
+        PcodeOpcode::Branch,
+        None,
+        vec![ram(ENTRY + 0x10)],
+    ));
+    let mut function = PcodeFunction {
+        blocks: vec![
+            block(
+                0,
+                ENTRY,
+                vec![op(
+                    ENTRY,
+                    PcodeOpcode::Copy,
+                    Some(r13()),
+                    vec![konst(TABLE, 8)],
+                )],
+            ),
+            block(
+                1,
+                ENTRY + 0x10,
+                vec![
+                    op(
+                        ENTRY + 0x10,
+                        PcodeOpcode::IntLess,
+                        Some(out_of_range.clone()),
+                        vec![konst(2, 4), edx()],
+                    ),
+                    op(
+                        ENTRY + 0x14,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![ram(ENTRY + 0x80), out_of_range],
+                    ),
+                ],
+            ),
+            block(
+                2,
+                ENTRY + 0x18,
+                vec![
+                    op(
+                        ENTRY + 0x18,
+                        PcodeOpcode::IntZExt,
+                        Some(index.clone()),
+                        vec![edx()],
+                    ),
+                    op(
+                        ENTRY + 0x18,
+                        PcodeOpcode::IntMult,
+                        Some(scaled.clone()),
+                        vec![index, konst(4, 8)],
+                    ),
+                    op(
+                        ENTRY + 0x18,
+                        PcodeOpcode::IntAdd,
+                        Some(addr.clone()),
+                        vec![r13(), scaled],
+                    ),
+                    op(
+                        ENTRY + 0x18,
+                        PcodeOpcode::Load,
+                        Some(entry.clone()),
+                        vec![konst(3, 8), addr],
+                    ),
+                    op(ENTRY + 0x18, PcodeOpcode::IntSExt, Some(rax()), vec![entry]),
+                    op(
+                        ENTRY + 0x1c,
+                        PcodeOpcode::IntAdd,
+                        Some(rax()),
+                        vec![rax(), r13()],
+                    ),
+                    op(ENTRY + 0x1f, PcodeOpcode::BranchInd, None, vec![rax()]),
+                ],
+            ),
+            block(3, ENTRY + 0x40, case_ops),
+            block(
+                4,
+                ENTRY + 0x80,
+                vec![op(ENTRY + 0x80, PcodeOpcode::Return, None, vec![rax()])],
+            ),
+        ],
+    };
+    // The edge the decode loop attaches once the table is known: without it
+    // the case body is unreachable and nothing it writes reaches the loop.
+    function.blocks[2].successors = vec![3];
+    function
+}
+
+/// Displacements from TABLE to three case bodies, then one out of the
+/// function, which is where a 4-byte table ends.
+fn displacement_table() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for target in [ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50, 0x9000] {
+        bytes.extend_from_slice(&((target as i64 - TABLE as i64) as i32).to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn a_table_base_hoisted_out_of_the_loop_is_read_through_its_entry_constant() {
+    let function = hoisted_displacement_table(false);
+    let dispatch_block = &function.blocks[2].ops;
+    assert_eq!(
+        dispatch_at_branch(dispatch_block).and_then(|value| value.table),
+        None,
+        "on its own the dispatch block only sees r13, not the table"
+    );
+    let found = resolve(&function, &displacement_table());
+    let dispatch = found.get(&(ENTRY + 0x1f)).expect("the dispatch resolves");
+    assert_eq!(
+        dispatch.targets,
+        vec![ENTRY + 0x40, ENTRY + 0x48, ENTRY + 0x50]
+    );
+    assert!(dispatch.depends_on_cfg);
+}
+
+/// A case body that rewrites the base before looping back leaves no constant
+/// at the dispatch, and nothing is read.
+#[test]
+fn a_base_some_path_rewrites_is_not_a_constant() {
+    let found = resolve(&hoisted_displacement_table(true), &displacement_table());
+    assert!(found.is_empty(), "r13 differs around the loop: {found:?}");
+}

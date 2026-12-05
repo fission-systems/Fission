@@ -33,7 +33,49 @@ pub(super) struct RecoveredSwitchSelector {
     pub target_base: Option<u64>,
     pub relative_entries: bool,
     pub entry_size: u64,
+    /// A relative table whose entries are narrower than a displacement
+    /// (`base + (ext(table[idx]) << k)`): each entry's width, extension and
+    /// the scale it is multiplied by before the add. `None` for absolute
+    /// tables and for 4/8-byte displacements added unscaled.
+    pub narrow_entry: Option<NarrowRelativeEntry>,
     pub proof_kind: DispatcherProofKind,
+}
+
+/// One entry of a relative table that stores a scaled offset rather than a
+/// displacement: AArch64's `ldrb w, [table, idx]; add x, base, w, lsl #2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct NarrowRelativeEntry {
+    /// Bytes per entry: 1 or 2.
+    pub width: u64,
+    /// Whether the entry is sign- rather than zero-extended.
+    pub signed: bool,
+    /// The multiplier applied to the extended entry.
+    pub scale: u64,
+}
+
+impl NarrowRelativeEntry {
+    /// The target for raw entry bytes, or `None` when they do not form one.
+    pub(super) fn target(&self, bytes: &[u8], little_endian: bool, base: u64) -> Option<u64> {
+        let value: i128 = match (bytes.len() as u64 == self.width, bytes) {
+            (true, [b]) if self.signed => i128::from(*b as i8),
+            (true, [b]) => i128::from(*b),
+            (true, [a, b]) => {
+                let raw = if little_endian {
+                    u16::from_le_bytes([*a, *b])
+                } else {
+                    u16::from_be_bytes([*a, *b])
+                };
+                if self.signed {
+                    i128::from(raw as i16)
+                } else {
+                    i128::from(raw)
+                }
+            }
+            _ => return None,
+        };
+        let target = i128::from(base).checked_add(value.checked_mul(i128::from(self.scale))?)?;
+        u64::try_from(target).ok()
+    }
 }
 
 /// Try to recover `(discriminant_expr, min_val)` from a jump-table load.
@@ -104,6 +146,7 @@ fn recover_absolute_switch_selector(
         target_base: None,
         relative_entries: false,
         entry_size,
+        narrow_entry: None,
         proof_kind: if scaled_by_mul {
             DispatcherProofKind::JumpTable
         } else {
@@ -138,7 +181,13 @@ fn recover_relative_switch_selector(
         return None;
     }
 
-    let PreHirExpr::Load { ptr: addr_expr, .. } = peel_casts(relative_side) else {
+    let (entry_expr, entry_scale) = split_entry_scale(relative_side);
+    let entry_signed = entry_extension(entry_expr)?;
+    let PreHirExpr::Load {
+        ptr: addr_expr,
+        ty: load_ty,
+    } = peel_entry_extension(entry_expr)
+    else {
         return None;
     };
     let (table_base, selector_expr, entry_size, scaled_by_mul) =
@@ -146,6 +195,29 @@ fn recover_relative_switch_selector(
     if !options.is_mapped_global(table_base) {
         return None;
     }
+    // A displacement table adds its 4- or 8-byte entry as it is. A narrower
+    // entry is an offset the code widens and scales; it is only a table when
+    // the index steps over whole entries and the widening is known.
+    let entry_bits = match load_ty {
+        NirType::Int { bits, .. } => u64::from(*bits),
+        _ => 0,
+    };
+    let narrow_entry = match entry_bits {
+        8 | 16 => {
+            let width = entry_bits / 8;
+            let signed = entry_signed?;
+            if entry_size != width {
+                return None;
+            }
+            Some(NarrowRelativeEntry {
+                width,
+                signed,
+                scale: entry_scale,
+            })
+        }
+        _ if entry_scale != 1 => return None,
+        _ => None,
+    };
 
     let selector_inner = peel_casts(selector_expr);
     let (discriminant, min_val) =
@@ -158,12 +230,108 @@ fn recover_relative_switch_selector(
         target_base: Some(target_base),
         relative_entries: true,
         entry_size,
+        narrow_entry,
         proof_kind: if scaled_by_mul {
             DispatcherProofKind::JumpTable
         } else {
             DispatcherProofKind::ConstantStrideIndex
         },
     })
+}
+
+/// `entry << k` or `entry * k` on the relative side of `base + entry`: the
+/// entry and its scale; anything else is the entry itself, scaled by one.
+/// The entry keeps its casts: they say how it was widened.
+fn split_entry_scale(expr: &PreHirExpr) -> (&PreHirExpr, u64) {
+    if let PreHirExpr::Binary { op, lhs, rhs, .. } = peel_casts(expr)
+        && let PreHirExpr::Const(k, _) = rhs.as_ref()
+    {
+        let scale = match op {
+            PreHirBinaryOp::Shl => u32::try_from(*k).ok().and_then(|k| 1u64.checked_shl(k)),
+            PreHirBinaryOp::Mul => u64::try_from(*k).ok().filter(|k| *k > 0),
+            _ => None,
+        };
+        if let Some(scale) = scale.filter(|scale| *scale <= 64) {
+            return (lhs, scale);
+        }
+    }
+    (expr, 1)
+}
+
+/// The load under an entry's widening: integer casts and a mask that keeps
+/// exactly the loaded bits.
+fn peel_entry_extension(mut expr: &PreHirExpr) -> &PreHirExpr {
+    loop {
+        expr = peel_casts(expr);
+        match expr {
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } if is_low_bits_mask(rhs) => expr = lhs.as_ref(),
+            _ => return expr,
+        }
+    }
+}
+
+/// How an entry is widened: `Some(Some(signed))` when known, `Some(None)`
+/// when nothing shows it, `None` when a mask drops some of the loaded bits
+/// (the entry is then not the table's raw value). The extension is the
+/// signedness of the outermost type still as narrow as the load (C widens by
+/// the source type: `(long)(char)x` sign-extends); a mask that keeps exactly
+/// the loaded bits zero-extends.
+fn entry_extension(expr: &PreHirExpr) -> Option<Option<bool>> {
+    let load_bits = match peel_entry_extension(expr) {
+        PreHirExpr::Load {
+            ty: NirType::Int { bits, .. },
+            ..
+        } => *bits,
+        _ => return Some(None),
+    };
+    let mut signed = None;
+    let mut current = expr;
+    loop {
+        match current {
+            PreHirExpr::Cast { ty, expr: inner } => {
+                if let NirType::Int { bits, signed: s } = ty
+                    && *bits == load_bits
+                    && signed.is_none()
+                {
+                    signed = Some(*s);
+                }
+                current = inner.as_ref();
+            }
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } if is_low_bits_mask(rhs) => {
+                let PreHirExpr::Const(mask, _) = peel_casts(rhs) else {
+                    return None;
+                };
+                let kept = (*mask as u64).count_ones();
+                if kept < load_bits {
+                    return None;
+                }
+                if kept == load_bits && signed.is_none() {
+                    signed = Some(false);
+                }
+                current = lhs.as_ref();
+            }
+            PreHirExpr::Load {
+                ty: NirType::Int { signed: s, .. },
+                ..
+            } => return Some(signed.or(Some(*s))),
+            _ => return Some(signed),
+        }
+    }
+}
+
+fn is_low_bits_mask(expr: &PreHirExpr) -> bool {
+    matches!(peel_casts(expr), PreHirExpr::Const(mask, _)
+        if *mask > 0 && ((*mask as u64) & ((*mask as u64) + 1)) == 0)
 }
 
 /// Try to decompose `addr` into `(table_base_addr, selector_expr)`.
@@ -591,6 +759,129 @@ mod tests {
             },
             expr: Box::new(inner),
         }
+    }
+
+    fn int(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    fn cast(bits: u32, signed: bool, inner: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Cast {
+            ty: int(bits, signed),
+            expr: Box::new(inner),
+        }
+    }
+
+    fn load_n(bits: u32, ptr: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Load {
+            ptr: Box::new(ptr),
+            ty: int(bits, false),
+        }
+    }
+
+    fn and(lhs: PreHirExpr, rhs: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::And,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: uint64(),
+        }
+    }
+
+    /// AArch64 `ldrb w, [T, i]; add x, BASE, w, lsl #2` as the builder
+    /// lowers it: `BASE + ((ulong)(uchar)*(uchar *)(T + (i << 0)) << 2)`.
+    fn byte_table(entry: PreHirExpr) -> PreHirExpr {
+        add(cst(0x210d5c), shl(entry, cst(2)))
+    }
+
+    fn byte_entry() -> PreHirExpr {
+        load_n(8, add(cst(0x200120), shl(var("sel"), cst(0))))
+    }
+
+    // A narrow table stores offsets the code widens and scales, not
+    // displacements; it is a relative table whose entries say how.
+    #[test]
+    fn a_scaled_byte_table_is_a_relative_table_of_narrow_entries() {
+        let opts = options_with_section(0x200000, 0x220000);
+        let expr = byte_table(cast(64, false, cast(8, false, byte_entry())));
+        let recovered = recover_switch_discriminant(&expr, &opts).expect("a byte table");
+        assert!(recovered.relative_entries);
+        assert_eq!(recovered.table_base, 0x200120);
+        assert_eq!(recovered.target_base, Some(0x210d5c));
+        assert_eq!(recovered.discriminant, var("sel"));
+        assert_eq!(
+            recovered.narrow_entry,
+            Some(NarrowRelativeEntry {
+                width: 1,
+                signed: false,
+                scale: 4,
+            })
+        );
+    }
+
+    // `(long)(char)x` sign-extends: the extension is the narrow type's.
+    #[test]
+    fn a_signed_narrow_type_sign_extends_the_entry() {
+        let opts = options_with_section(0x200000, 0x220000);
+        let halfword = load_n(16, add(cst(0x200120), shl(var("sel"), cst(1))));
+        let expr = byte_table(cast(64, true, cast(16, true, halfword)));
+        let narrow = recover_switch_discriminant(&expr, &opts)
+            .and_then(|recovered| recovered.narrow_entry)
+            .expect("a halfword table");
+        assert_eq!(
+            narrow,
+            NarrowRelativeEntry {
+                width: 2,
+                signed: true,
+                scale: 4
+            }
+        );
+        // 0xfffe is -2: two entries back from the base, not 0xfffe forward.
+        assert_eq!(narrow.target(&[0xfe, 0xff], true, 0x1000), Some(0x1000 - 8));
+        assert_eq!(
+            NarrowRelativeEntry {
+                signed: false,
+                ..narrow
+            }
+            .target(&[0xfe, 0xff], true, 0x1000),
+            Some(0x1000 + 0xfffe * 4)
+        );
+    }
+
+    // A mask that keeps exactly the loaded bits is a zero-extension; one that
+    // drops some of them makes the entry something the table does not hold.
+    #[test]
+    fn a_mask_narrower_than_the_entry_is_not_a_table() {
+        let opts = options_with_section(0x200000, 0x220000);
+        let keeps_all = byte_table(and(cast(32, true, byte_entry()), cst(0xff)));
+        assert_eq!(
+            recover_switch_discriminant(&keeps_all, &opts).and_then(|r| r.narrow_entry),
+            Some(NarrowRelativeEntry {
+                width: 1,
+                signed: false,
+                scale: 4
+            })
+        );
+        let drops_bits = byte_table(and(cast(32, false, byte_entry()), cst(0xf)));
+        assert_eq!(recover_switch_discriminant(&drops_bits, &opts), None);
+    }
+
+    // A narrow entry whose index steps by some other width is not entry `i`.
+    #[test]
+    fn a_narrow_entry_indexed_by_another_stride_is_not_a_table() {
+        let opts = options_with_section(0x200000, 0x220000);
+        let strided = load_n(8, add(cst(0x200120), shl(var("sel"), cst(2))));
+        let expr = byte_table(cast(64, false, strided));
+        assert_eq!(recover_switch_discriminant(&expr, &opts), None);
+    }
+
+    // A 4-byte displacement scaled before the add is no shape a table has.
+    #[test]
+    fn a_scaled_wide_displacement_is_not_a_table() {
+        let opts = options_with_section(0x40b000, 0x40c000);
+        let entry = load32(add(cst(0x40b000), mul(var("sel"), cst(4))));
+        let expr = add(cst(0x40b000), shl(sext_u64(entry), cst(2)));
+        assert_eq!(recover_switch_discriminant(&expr, &opts), None);
     }
 
     // A relative table qualifies for look-through on successors alone; an
