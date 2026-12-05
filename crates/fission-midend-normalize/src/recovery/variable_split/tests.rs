@@ -81,8 +81,17 @@ fn is_callee_saved(name: &str) -> bool {
     matches!(name, "rbx" | "x19")
 }
 
+/// The unwind table's landing pads, as the orchestrator passes them.
+fn is_landing_pad(label: &str) -> bool {
+    label == "lsda_pad"
+}
+
 fn split(func: &mut PreHirFunction) -> VariableSplitStats {
-    split_register_named_variable_webs(func, &is_register, &is_callee_saved)
+    split_register_named_variable_webs(func, &is_register, &is_callee_saved, &is_landing_pad)
+}
+
+fn label(name: &str) -> PreHirStmt {
+    PreHirStmt::Label(name.to_string())
 }
 
 fn local_names(func: &PreHirFunction) -> Vec<&str> {
@@ -458,4 +467,148 @@ fn a_callee_saved_write_reaching_the_exit_on_one_path_keeps_the_name() {
     split(&mut func);
     assert_eq!(local_names(&func), vec!["rbx"]);
     assert_eq!(func.body, before);
+}
+
+/// `local_8 = rbx; rbx = operator_new(16); ctor(rbx); rbx = local_8; return;
+/// lsda_pad: operator_delete(rbx);` -- the pad is entered only by unwinding
+/// out of a call. A throw from `operator_new` leaves the entry value in
+/// `rbx`, a throw from `ctor` the allocation: both reach the pad's read, so
+/// they stay one variable and the body is unchanged.
+#[test]
+fn a_landing_pad_sees_the_values_that_reach_each_call() {
+    let body = vec![
+        set("local_8", var("rbx")),
+        set("rbx", call("operator_new", vec![konst(16)])),
+        eval(call("ctor", vec![var("rbx")])),
+        set("rbx", var("local_8")),
+        PreHirStmt::Return(None, Default::default()),
+        label("lsda_pad"),
+        eval(call("operator_delete", vec![var("rbx")])),
+    ];
+    let mut func = function(
+        vec![
+            binding("rbx", NirBindingOrigin::TempPreserved),
+            binding("local_8", NirBindingOrigin::Temp),
+        ],
+        body,
+    );
+    let before = func.clone();
+    let stats = split(&mut func);
+    assert_eq!(stats.split_names, 0);
+    assert_eq!(func, before);
+}
+
+/// `rax = 0; rax = f(); g(rax); return; lsda_pad: h(rax);` -- a throw from
+/// `f` comes before its assignment, so the pad sees the `0` as well as the
+/// call result: one variable.
+#[test]
+fn a_landing_pad_sees_the_value_before_a_throwing_assignment() {
+    let body = vec![
+        set("rax", konst(0)),
+        set("rax", call("f", vec![])),
+        eval(call("g", vec![var("rax")])),
+        PreHirStmt::Return(None, Default::default()),
+        label("lsda_pad"),
+        eval(call("h", vec![var("rax")])),
+    ];
+    let mut func = function(vec![binding("rax", NirBindingOrigin::TempPreserved)], body);
+    let before = func.body.clone();
+    split(&mut func);
+    assert_eq!(local_names(&func), vec!["xVar0"]);
+    let mut expected = before;
+    rename_all(&mut expected, "rax", "xVar0");
+    assert_eq!(func.body, expected);
+}
+
+/// `rax = 0; while (g()) { rax = 1; } return; lsda_pad: h(rax);` -- a
+/// throw from the loop test sees the value the back edge carries, which
+/// reaches the test after the test's own predecessors were recorded. (No
+/// call precedes `rax = 0`, so the entry value never reaches the pad.)
+#[test]
+fn a_landing_pad_sees_the_value_a_back_edge_carries_to_a_call() {
+    let body = vec![
+        set("rax", konst(0)),
+        PreHirStmt::While {
+            cond: call("g", vec![]),
+            body: Rc::new(vec![set("rax", konst(1))]),
+            origin: Default::default(),
+        },
+        PreHirStmt::Return(None, Default::default()),
+        label("lsda_pad"),
+        eval(call("h", vec![var("rax")])),
+    ];
+    let mut func = function(vec![binding("rax", NirBindingOrigin::TempPreserved)], body);
+    let before = func.body.clone();
+    split(&mut func);
+    // One web with no entry value: renamed as a whole.
+    assert_eq!(local_names(&func), vec!["xVar0"]);
+    let mut expected = before;
+    rename_all(&mut expected, "rax", "xVar0");
+    assert_eq!(func.body, expected);
+}
+
+/// `slot_8 = rcx + 8` as a declaration initializer reads `rcx` at the entry.
+/// The body's own `rcx` value is split off, but `rcx` stays declared for
+/// the initializer.
+#[test]
+fn an_initializer_read_keeps_the_register_declared() {
+    let mut slot = binding("slot_8", NirBindingOrigin::Temp);
+    slot.initializer = Some(add(var("rcx"), konst(8)));
+    let mut func = function(
+        vec![binding("rcx", NirBindingOrigin::Temp), slot],
+        vec![
+            set("rcx", call("f", vec![])),
+            eval(call("g", vec![var("rcx")])),
+            ret(var("slot_8")),
+        ],
+    );
+    split(&mut func);
+    assert_eq!(local_names(&func), vec!["xVar0", "rcx", "slot_8"]);
+    assert_eq!(func.body[0], set("xVar0", call("f", vec![])));
+    assert_eq!(func.body[1], eval(call("g", vec![var("xVar0")])));
+}
+
+/// `do { g(rax); rax = f(); } while (p); return;` -- the read at the top of
+/// the body sees the entry value on the first pass and the call result on
+/// every later one, through the back edge: one variable, the register's.
+#[test]
+fn a_do_while_back_edge_carries_the_body_value_to_its_top() {
+    let body = vec![
+        PreHirStmt::DoWhile {
+            body: Rc::new(vec![
+                eval(call("g", vec![var("rax")])),
+                set("rax", call("f", vec![])),
+            ]),
+            cond: var("param_1"),
+            origin: Default::default(),
+        },
+        PreHirStmt::Return(None, Default::default()),
+    ];
+    let mut func = function(vec![binding("rax", NirBindingOrigin::TempPreserved)], body);
+    let before = func.clone();
+    assert_eq!(split(&mut func).split_names, 0);
+    assert_eq!(func, before);
+}
+
+/// `rax = f(); while (p) { rax = g(); break; } return rax;` -- the value
+/// written before the `break` leaves the loop only through the break, and
+/// meets the earlier value at the return: one variable.
+#[test]
+fn a_while_break_carries_its_value_out_of_the_loop() {
+    let body = vec![
+        set("rax", call("f", vec![])),
+        PreHirStmt::While {
+            cond: var("param_1"),
+            body: Rc::new(vec![set("rax", call("g", vec![])), PreHirStmt::Break]),
+            origin: Default::default(),
+        },
+        ret(var("rax")),
+    ];
+    let mut func = function(vec![binding("rax", NirBindingOrigin::TempPreserved)], body);
+    let before = func.body.clone();
+    split(&mut func);
+    assert_eq!(local_names(&func), vec!["xVar0"]);
+    let mut expected = before;
+    rename_all(&mut expected, "rax", "xVar0");
+    assert_eq!(func.body, expected);
 }

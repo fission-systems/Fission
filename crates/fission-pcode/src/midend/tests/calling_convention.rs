@@ -6029,3 +6029,70 @@ fn register_web_split_leaves_machine_control_registers_named() {
         }
     }
 }
+
+/// Two call results pass through `rax` and never meet at a read:
+/// `rax = sub_2330(); sub_2400(rax); rax = sub_2500(); sub_2600(rax);`.
+/// End to end, each becomes a variable of its own, and neither is spelled
+/// `rax` -- the value-web split in the orchestrator, observed on the printed
+/// output rather than on a hand-built PreHIR tree.
+#[test]
+fn x86_64_two_call_results_through_rax_print_as_two_variables() {
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.format = "ELF64".to_string();
+    options.pointer_size = 8;
+    options.is_64bit = true;
+
+    let rax = || reg(0x0, 8);
+    let rdi = || reg(0x38, 8);
+    let ops = vec![
+        (PcodeOpcode::Call, None, vec![cst(0x2330, 8)], "call 0x2330"),
+        (PcodeOpcode::Copy, Some(rdi()), vec![rax()], "mov rdi,rax"),
+        (PcodeOpcode::Call, None, vec![cst(0x2400, 8)], "call 0x2400"),
+        (PcodeOpcode::Call, None, vec![cst(0x2500, 8)], "call 0x2500"),
+        (PcodeOpcode::Copy, Some(rdi()), vec![rax()], "mov rdi,rax"),
+        (PcodeOpcode::Call, None, vec![cst(0x2600, 8)], "call 0x2600"),
+        (PcodeOpcode::Return, None, vec![cst(0, 8)], "ret"),
+    ];
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x3000,
+            successors: vec![],
+            ops: ops
+                .into_iter()
+                .enumerate()
+                .map(|(seq, (opcode, output, inputs, asm))| PcodeOp {
+                    seq_num: seq as u32,
+                    opcode,
+                    address: 0x3000 + 5 * seq as u64,
+                    output,
+                    inputs,
+                    asm_mnemonic: Some(asm.to_string()),
+                })
+                .collect(),
+        }],
+    };
+
+    let code = render_mlil_preview(&func, "caller", 0x3000, &options).expect("preview render");
+    let result_of = |callee: &str| -> String {
+        code.lines()
+            .find_map(|line| {
+                let (name, rhs) = line.trim().split_once(" = ")?;
+                rhs.starts_with(&format!("{callee}("))
+                    .then(|| name.to_string())
+            })
+            .unwrap_or_else(|| panic!("no result of {callee} in:\n{code}"))
+    };
+    let first = result_of("sub_2330");
+    let second = result_of("sub_2500");
+    assert_ne!(first, second, "one variable per value:\n{code}");
+    assert!(
+        first != "rax" && second != "rax",
+        "a call result is not the register's own value:\n{code}"
+    );
+    assert!(
+        code.contains(&format!("sub_2400({first})"))
+            && code.contains(&format!("sub_2600({second})")),
+        "each read names its own value:\n{code}"
+    );
+}

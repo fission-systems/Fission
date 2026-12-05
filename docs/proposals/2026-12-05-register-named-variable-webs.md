@@ -80,7 +80,7 @@ Why normalize, and not presentation (ADR 0011) or the builder:
   result one merges on purpose so joins and epilogue/`CallInd` results share
   a name. Splitting needs the reaching definitions of the finished structured
   body, which the builder does not have while it emits statements. One split
-  downstream covers every producer: `multi_def` 150,947 -> 3,490 lines.
+  downstream covers every producer: `multi_def` 150,947 -> 16,628 lines.
 
 Not renamed (no lossy cosmetics): the machine-control registers -- stack
 pointer (`.cspec` `<stackpointer>`), return target / link register, program
@@ -102,6 +102,9 @@ program counter), not a parameter, not address-taken, not named by va_start:
   defs(v) = {entry} ∪ {statements that assign v}
   If v is callee-saved, the function exit reads v, and every def reaching the
   exit joins the entry web.
+  A declaration initializer reads v at the entry (the entry web).
+  An exception landing pad (unwind table) is a successor of every statement
+  that calls and of each such statement's predecessors.
   For every use u of v, the reaching definitions R(u) are found on a
   statement-level CFG of the structured body.
   Union-find: all defs in R(u) belong to one web.
@@ -129,9 +132,11 @@ ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
 Comparable coverage (base): `multi_def` repeats in 5,604 functions across 75
 programs at O0/O1/O2/O3/Os on aarch64, armv7, i686 and x86-64.
 
-- Synthetic invariant tests: `crates/fission-midend-normalize/src/recovery/variable_split/tests.rs` (13),
-  and `register_web_split_leaves_machine_control_registers_named` (AArch64
-  and ARM register sets from the checked-in specs).
+- Synthetic invariant tests: `crates/fission-midend-normalize/src/recovery/variable_split/tests.rs` (19),
+  `register_web_split_leaves_machine_control_registers_named` (AArch64
+  and ARM register sets from the checked-in specs), and end to end
+  `x86_64_two_call_results_through_rax_print_as_two_variables` (fails with
+  the orchestrator's split call removed).
 
 ## 4. Risk And Ownership Check
 
@@ -156,8 +161,8 @@ programs at O0/O1/O2/O3/Os on aarch64, armv7, i686 and x86-64.
   until fixed. The fix keeps a binding while any def or use names it.
 - New owner-to-owner dependency: [x] None (orchestrate already calls
   normalize passes).
-- Telemetry: `VariableSplitStats` returned (candidates, split names, new
-  variables, declined); not yet wired into `NirBuildStats`.
+- Telemetry: `VariableSplitStats` (candidates, split names, new variables,
+  declined) is added into `NirBuildStats` as `variable_split_*_count`.
 - Known cases that must not change: entry-value webs (callee-saved register
   reads, ABI parameter reads), address-taken names, loop-carried registers.
 
@@ -166,7 +171,7 @@ programs at O0/O1/O2/O3/Os on aarch64, armv7, i686 and x86-64.
 - [x] Targeted invariant tests:
   - Command: `cargo nextest run -p fission-midend-normalize variable_split`
     and `... run_copy_prop`
-  - Signal: 13 + 1 + 1 pass; each fails when its guard is removed (see PR body).
+  - Signal: 19 + 1 + 2 pass; each fails when its guard is removed (see PR body).
 - [x] Crate-level gate: `cargo nextest run -p fission-midend-normalize` and
   `-p fission-pcode` (results in PR body).
 - [x] Focused rows: the 103-program sample above, before/after

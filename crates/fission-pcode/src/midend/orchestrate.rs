@@ -468,14 +468,23 @@ fn render_mlil_preview_with_binary_and_context_output(
     // program counter (`.pspec` `<programcounter>`). A write to one of them
     // is machine state, not a value of the source program, and renaming it
     // to a temporary would let the scratch cleanup erase it from the output.
+    //
+    // An LSDA landing pad is entered from any call in its try range, an edge
+    // no `goto` spells: the split adds it from every call to every pad label.
     {
         let (register_names, callee_saved) =
             register_web_split_names(builder.register_namer(), options);
-        let _ = fission_midend_normalize::split_register_named_variable_webs(
+        let landing_pads = builder.lsda_landing_pad_labels();
+        let split = fission_midend_normalize::split_register_named_variable_webs(
             &mut hir,
             &|name| register_names.contains(name),
             &|name| callee_saved.contains(name),
+            &|label| landing_pads.contains(label),
         );
+        build_stats.variable_split_candidate_count += split.candidates;
+        build_stats.variable_split_name_count += split.split_names;
+        build_stats.variable_split_new_variable_count += split.new_variables;
+        build_stats.variable_split_declined_count += usize::from(split.declined);
     }
     // Scratch values that cannot reach anything the function observes. This
     // runs here rather than inside normalize because a whole-function

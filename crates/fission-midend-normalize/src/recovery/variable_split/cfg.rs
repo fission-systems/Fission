@@ -14,6 +14,15 @@
 //! node's statement again. One more node follows the body's: the function
 //! exit, reached from every `return` and from the end of the body. It reads
 //! the names whose value the caller sees after the return.
+//!
+//! An exception landing pad is entered from a call in its try range by an
+//! edge no `goto` spells. Every statement that calls gets an edge to every
+//! landing-pad label, and so does each predecessor it has when it is built.
+//! The call throws before its own assignment, so a calling assignment's
+//! pad-visible values are those of its predecessors (an assignment gains no
+//! predecessor later). A calling test can gain one later -- a loop's back
+//! edge -- and since a test writes nothing, its own edge carries exactly the
+//! values that reach it. Any extra value either edge adds only joins webs.
 
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
@@ -27,6 +36,8 @@ pub(super) const ENTRY: NodeId = 0;
 pub(super) struct NodeAccess {
     pub uses: Vec<u32>,
     pub def: Option<u32>,
+    /// The statement calls a function, so it may unwind to a landing pad.
+    pub calls: bool,
 }
 
 pub(super) struct StmtCfg {
@@ -107,6 +118,9 @@ struct Builder<'a> {
     labels: HashMap<String, Vec<NodeId>>,
     gotos: Vec<(NodeId, String)>,
     returns: Vec<NodeId>,
+    /// Nodes an exception may leave from: every calling node and its
+    /// predecessors.
+    throw_sources: Vec<NodeId>,
     budget: usize,
     declined: Option<CfgDecline>,
 }
@@ -114,6 +128,10 @@ struct Builder<'a> {
 impl Builder<'_> {
     fn node(&mut self, preds: &[NodeId], access: NodeAccess) -> NodeId {
         let id = self.succ.len() as NodeId;
+        if access.calls {
+            self.throw_sources.extend_from_slice(preds);
+            self.throw_sources.push(id);
+        }
         self.succ.push(Vec::new());
         self.access.push(access);
         for &pred in preds {
@@ -132,6 +150,7 @@ impl Builder<'_> {
     }
 
     fn reads(&self, expr: &PreHirExpr, out: &mut NodeAccess) {
+        out.calls |= expr_calls(expr);
         let mut names = Vec::new();
         expr_reads(expr, &mut names);
         for name in names {
@@ -421,13 +440,44 @@ pub(super) fn expr_reads<'e>(expr: &'e PreHirExpr, out: &mut Vec<&'e str>) {
     }
 }
 
+/// Whether evaluating `expr` calls a function.
+fn expr_calls(expr: &PreHirExpr) -> bool {
+    match expr {
+        PreHirExpr::Call { .. } => true,
+        PreHirExpr::Var(_)
+        | PreHirExpr::AddressOfGlobal(_)
+        | PreHirExpr::AddressOfLocal(_)
+        | PreHirExpr::Const(..) => false,
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::FieldAccess { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_calls(expr),
+        PreHirExpr::Binary { lhs, rhs, .. }
+        | PreHirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => expr_calls(lhs) || expr_calls(rhs),
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => expr_calls(cond) || expr_calls(then_expr) || expr_calls(else_expr),
+    }
+}
+
 /// Build the graph, or say why this body is left alone. `tracked` maps each
 /// name whose accesses matter to a dense id; the exit node reads the ids in
-/// `live_at_exit`.
+/// `live_at_exit`; `is_landing_pad` says which labels an exception may
+/// enter.
 pub(super) fn build_stmt_cfg(
     body: &[PreHirStmt],
     tracked: &HashMap<String, u32>,
     live_at_exit: &[u32],
+    is_landing_pad: &dyn Fn(&str) -> bool,
     node_budget: usize,
 ) -> Result<StmtCfg, CfgDecline> {
     if body_node_count(body) + 2 > node_budget {
@@ -441,6 +491,7 @@ pub(super) fn build_stmt_cfg(
         labels: HashMap::default(),
         gotos: Vec::new(),
         returns: Vec::new(),
+        throw_sources: Vec::new(),
         budget: node_budget,
         declined: None,
     };
@@ -453,6 +504,7 @@ pub(super) fn build_stmt_cfg(
         NodeAccess {
             uses: live_at_exit.to_vec(),
             def: None,
+            calls: false,
         },
     );
     if let Some(declined) = builder.declined {
@@ -465,6 +517,17 @@ pub(super) fn build_stmt_cfg(
         };
         for target in targets {
             builder.succ[from as usize].push(target);
+        }
+    }
+    let pads: Vec<NodeId> = builder
+        .labels
+        .iter()
+        .filter(|(label, _)| is_landing_pad(label))
+        .flat_map(|(_, nodes)| nodes.iter().copied())
+        .collect();
+    if !pads.is_empty() {
+        for &from in &builder.throw_sources {
+            builder.succ[from as usize].extend_from_slice(&pads);
         }
     }
     for list in &mut builder.succ {

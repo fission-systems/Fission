@@ -30,6 +30,10 @@
 //! stack slot or global). The graph over-approximates control flow wherever
 //! the structured shape leaves a successor open; extra edges only join webs.
 //! A body over the node or work budget is left unchanged.
+//!
+//! A local's declaration initializer runs at the function entry, so a read
+//! there sees the entry web: the register keeps its declaration while
+//! another local's initializer names it.
 
 mod cfg;
 #[cfg(test)]
@@ -71,11 +75,13 @@ struct Rename {
 /// `is_storage_name` says whether a name is a hardware register's own name
 /// (the register model's data, not a list kept here). `is_live_at_exit` says
 /// whether the caller sees the register's value after the return (the
-/// calling convention's data).
+/// calling convention's data). `is_landing_pad` says which labels an
+/// exception may enter from any call (the unwind table's data).
 pub fn split_register_named_variable_webs(
     func: &mut PreHirFunction,
     is_storage_name: &dyn Fn(&str) -> bool,
     is_live_at_exit: &dyn Fn(&str) -> bool,
+    is_landing_pad: &dyn Fn(&str) -> bool,
 ) -> VariableSplitStats {
     let mut stats = VariableSplitStats::default();
     let params: HashSet<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
@@ -85,12 +91,18 @@ pub fn split_register_named_variable_webs(
     }
     let mut escaping = HashSet::default();
     escaping_names(&func.body, &mut escaping);
+    // Names a declaration initializer reads: evaluated at the entry, so they
+    // read the entry web.
+    let mut initializer_reads: HashSet<String> = HashSet::default();
     for local in func.locals.iter().chain(func.params.iter()) {
         if let Some(init) = &local.initializer {
             escaping_names(
                 std::slice::from_ref(&PreHirStmt::Expr(init.clone(), Default::default())),
                 &mut escaping,
             );
+            let mut reads = Vec::new();
+            cfg::expr_reads(init, &mut reads);
+            initializer_reads.extend(reads.into_iter().map(str::to_string));
         }
     }
     let candidates: Vec<String> = func
@@ -120,7 +132,13 @@ pub fn split_register_named_variable_webs(
         .filter(|(_, name)| is_live_at_exit(name))
         .map(|(id, _)| id as u32)
         .collect();
-    let Ok(graph) = build_stmt_cfg(&func.body, &tracked, &live_at_exit, NODE_BUDGET) else {
+    let Ok(graph) = build_stmt_cfg(
+        &func.body,
+        &tracked,
+        &live_at_exit,
+        is_landing_pad,
+        NODE_BUDGET,
+    ) else {
         stats.declined = true;
         return stats;
     };
@@ -212,10 +230,11 @@ pub fn split_register_named_variable_webs(
             web_names.insert(root, fresh_name);
         }
         stats.new_variables += fresh.len();
-        let mut original_still_named = func
-            .locals
-            .iter()
-            .any(|local| &local.name == name && local.initializer.is_some());
+        let mut original_still_named = initializer_reads.contains(name)
+            || func
+                .locals
+                .iter()
+                .any(|local| &local.name == name && local.initializer.is_some());
         // The exit node stands for no statement.
         for node in 0..graph.exit {
             let access = &graph.access[node as usize];
