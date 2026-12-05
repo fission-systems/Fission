@@ -4,7 +4,7 @@
 //! strings to support string inlining in decompiled output (e.g. `printf(0x408020)`
 //! → `printf("Hello")`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 
 use crate::loader::types::SectionInfo;
 
@@ -187,84 +187,123 @@ fn mapped_len(section: &SectionInfo) -> u64 {
     }
 }
 
-fn section_has_proven_trailing_nul(
-    section: &SectionInfo,
-    mapped_file_len: u64,
-    sections: &[SectionInfo],
-    data: &[u8],
-) -> bool {
-    // Explicit zero-filled tail inside the same mapped section (e.g. `.data`
-    // where `virtual_size > file_size`).
-    if section.virtual_size > mapped_file_len {
-        return true;
-    }
-    let Some(va_after) = section.virtual_address.checked_add(mapped_file_len) else {
-        return false;
-    };
-    let covering = |other: &&SectionInfo| {
-        let other_mapped = mapped_len(other);
-        other.is_readable
-            && other_mapped > 0
-            && va_after >= other.virtual_address
-            && va_after < other.virtual_address.saturating_add(other_mapped)
-    };
-    // A file-backed section covering the address decides by its own byte; this
-    // takes precedence over any zero-fill claim at the same address.
-    let mut file_backed = false;
-    let mut zero_fill = false;
-    for other in sections.iter().filter(covering) {
-        let rel = va_after - other.virtual_address;
-        if rel < other.file_size {
-            file_backed = true;
-            let byte = other
-                .file_offset
-                .checked_add(rel)
-                .and_then(|p| usize::try_from(p).ok())
-                .and_then(|pos| data.get(pos).copied());
-            if byte != Some(0) {
-                return false;
-            }
-        } else if other.file_size > 0 {
-            // Zero tail of a file-backed section.
-            zero_fill = true;
-        } else if !is_tls_nobits(&other.name) && !overlaps_other_section(other, sections) {
-            // Plain NOBITS (`.bss`) that owns its address range.
-            zero_fill = true;
-        }
-    }
-    file_backed || zero_fill
+struct BoundaryEvent {
+    address: u64,
+    starts: bool,
+    // File offset minus virtual address. None is readable zero-fill.
+    file_mapping: Option<i128>,
 }
 
-fn overlaps_other_section(target: &SectionInfo, sections: &[SectionInfo]) -> bool {
-    let start = target.virtual_address;
-    let end = start.saturating_add(mapped_len(target));
-    sections.iter().any(|other| {
-        if std::ptr::eq(other, target) || !other.is_readable {
-            return false;
+/// Resolve the requested boundary bytes in a sweep, with two events per
+/// backing range. Relocatable sections can overlap at placeholder addresses,
+/// so a single zero-filled view does not prove that a file-backed byte is zero.
+fn proven_nul_boundaries(
+    mut boundaries: Vec<u64>,
+    sections: &[SectionInfo],
+    data: &[u8],
+) -> Vec<u64> {
+    if boundaries.is_empty() {
+        return boundaries;
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut events = Vec::new();
+    let mut add_span = |start, end, file_mapping| {
+        if start < end {
+            events.extend([
+                BoundaryEvent {
+                    address: start,
+                    starts: true,
+                    file_mapping,
+                },
+                BoundaryEvent {
+                    address: end,
+                    starts: false,
+                    file_mapping,
+                },
+            ]);
         }
-        let other_end = other.virtual_address.saturating_add(mapped_len(other));
-        mapped_len(other) > 0 && other.virtual_address < end && start < other_end
-    })
+    };
+    // Mark disjoint ranges so only a plain NOBITS section that owns its
+    // mapped range can supply zeros. File-backed sections may have zero tails.
+    let mut spans: Vec<_> = sections
+        .iter()
+        .filter_map(|section| {
+            let start = section.virtual_address;
+            let end = start.saturating_add(mapped_len(section));
+            (section.is_readable && start < end).then_some((start, end, section))
+        })
+        .collect();
+    spans.sort_unstable_by_key(|&(start, end, _)| (start, end));
+    let mut earlier_end = 0;
+    for (index, &(start, end, section)) in spans.iter().enumerate() {
+        let overlaps = start < earlier_end
+            || spans
+                .get(index + 1)
+                .is_some_and(|&(next_start, _, _)| next_start < end);
+        earlier_end = earlier_end.max(end);
+        let file_end = start.saturating_add(section.file_size.min(end - start));
+        add_span(
+            start,
+            file_end,
+            Some(i128::from(section.file_offset) - i128::from(start)),
+        );
+        if section.file_size > 0 || (!overlaps && !is_tls_nobits(&section.name)) {
+            add_span(file_end, end, None);
+        }
+    }
+    events.sort_unstable_by_key(|event| event.address);
+    let mut events = events.into_iter().peekable();
+    let mut file_mappings = BTreeMap::<i128, usize>::new();
+    let mut readable_zero_fills = 0usize;
+    boundaries.retain(|&address| {
+        while let Some(event) = events.next_if(|event| event.address <= address) {
+            match (event.file_mapping, event.starts) {
+                (Some(mapping), true) => *file_mappings.entry(mapping).or_default() += 1,
+                (Some(mapping), false) => {
+                    if let Entry::Occupied(mut count) = file_mappings.entry(mapping) {
+                        *count.get_mut() -= 1;
+                        if *count.get() == 0 {
+                            count.remove();
+                        }
+                    }
+                }
+                (None, true) => readable_zero_fills += 1,
+                (None, false) => readable_zero_fills -= 1,
+            }
+        }
+
+        let Some((&offset_delta, _)) = file_mappings.first_key_value() else {
+            return readable_zero_fills > 0;
+        };
+        // Views of the same physical byte corroborate each other. Distinct
+        // backing offsets cannot establish which byte the address denotes.
+        file_mappings.len() == 1
+            && usize::try_from(i128::from(address) + offset_delta)
+                .ok()
+                .and_then(|offset| data.get(offset))
+                == Some(&0)
+    });
+    boundaries
 }
 
 /// Scan all applicable data sections and merge results into a single map.
 ///
 /// Sections whose names match `DATA_SECTION_NAMES` are scanned. Overlapping
-/// addresses are resolved by first-come (lower address) wins.
+/// result addresses are resolved by first-come wins. An unterminated slice
+/// can only contribute its trailing run when the mapped boundary proves a NUL.
 pub fn scan_ascii_strings_from_sections(
     data: &[u8],
     sections: &[SectionInfo],
 ) -> HashMap<u64, String> {
-    let mut merged = HashMap::new();
+    let mut slices = Vec::new();
+    let mut boundaries = Vec::new();
     for section in sections {
         if !is_data_section(&section.name) {
             continue;
         }
-        let mapped_file_len = if section.virtual_size > 0 {
-            section.file_size.min(section.virtual_size)
-        } else {
-            section.file_size
-        };
+        let mapped_file_len = section.file_size.min(mapped_len(section));
         let Ok(file_start) = usize::try_from(section.file_offset) else {
             continue;
         };
@@ -278,10 +317,19 @@ pub fn scan_ascii_strings_from_sections(
             continue;
         }
         let slice = &data[file_start..file_end];
-        let base_addr = section.virtual_address;
-        // A last byte that is already NUL needs no boundary proof.
-        let trailing_nul = slice.last() == Some(&0)
-            || section_has_proven_trailing_nul(section, mapped_file_len, sections, data);
+        let boundary = if slice.last() == Some(&0) {
+            None
+        } else {
+            section.virtual_address.checked_add(mapped_file_len)
+        };
+        boundaries.extend(boundary);
+        slices.push((section.virtual_address, slice, boundary));
+    }
+
+    let proven = proven_nul_boundaries(boundaries, sections, data);
+    let mut merged = HashMap::new();
+    for (base_addr, slice, boundary) in slices {
+        let trailing_nul = boundary.is_some_and(|address| proven.binary_search(&address).is_ok());
         let found = scan_ascii_strings_inner(slice, base_addr, trailing_nul);
         for (va, s) in found {
             merged.entry(va).or_insert(s);
@@ -473,5 +521,47 @@ mod tests {
             &[section_info(".rodata", 0x2000, 5, 0, 5), zero_byte],
         );
         assert!(!file_backed.contains_key(&0x2000), "got {file_backed:?}");
+    }
+
+    #[test]
+    fn overlapping_file_bytes_override_virtual_zero_fill() {
+        let same_section_tail = [
+            section_info(".rodata", 0x2000, 6, 0, 5),
+            section_info(".data", 0x2005, 6, 5, 6),
+        ];
+        let adjacent_bss = [
+            section_info(".rodata", 0x2000, 5, 0, 5),
+            section_info(".bss", 0x2005, 6, 0, 0),
+            section_info(".data", 0x2005, 6, 5, 6),
+        ];
+        for sections in [same_section_tail.as_slice(), adjacent_bss.as_slice()] {
+            let nonzero = scan_ascii_strings_from_sections(b"HELLOWORLD\0", sections);
+            assert!(!nonzero.contains_key(&0x2000), "{nonzero:?}");
+            assert_eq!(nonzero.get(&0x2005).map(String::as_str), Some("WORLD"));
+
+            let zero = scan_ascii_strings_from_sections(b"HELLO\0NEXT\0", sections);
+            assert_eq!(zero.get(&0x2000).map(String::as_str), Some("HELLO"));
+        }
+    }
+
+    #[test]
+    fn overlapping_file_views_cannot_supply_conflicting_terminators() {
+        let sections = [
+            section_info(".rodata", 0x2000, 5, 0, 5),
+            section_info(".data.rel.ro", 0x2005, 1, 11, 1),
+            section_info(".data", 0x2005, 6, 5, 6),
+        ];
+        let conflicting = scan_ascii_strings_from_sections(b"HELLOWORLD\0\0", &sections);
+        assert!(!conflicting.contains_key(&0x2000), "{conflicting:?}");
+        assert_eq!(conflicting.get(&0x2005).map(String::as_str), Some("WORLD"));
+
+        // Aliases with the same backing byte supply the same evidence.
+        let aliased = [
+            sections[0].clone(),
+            section_info(".data.rel.ro", 0x2005, 1, 5, 1),
+            sections[2].clone(),
+        ];
+        let proven = scan_ascii_strings_from_sections(b"HELLO\0NEXT\0", &aliased);
+        assert_eq!(proven.get(&0x2000).map(String::as_str), Some("HELLO"));
     }
 }
