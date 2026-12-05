@@ -1,7 +1,7 @@
 # Fission Studio
 
 A static browser workbench over the [fission-wasm](../../crates/fission-wasm/)
-module (ADR 0023). Drop an x86 or x86-64 ELF or PE file, or open one of the two
+module (ADR 0024). Drop an x86 or x86-64 ELF or PE file, or open one of the two
 samples, and work on it in the tab:
 
 - **Functions**: the function list (`list`), filtered by name or address.
@@ -26,7 +26,7 @@ samples, and work on it in the tab:
 Every answer is the JSON payload that `fission_cli … --json` prints for the
 same request, made by the same code. The command line and its JSON contract
 stay Fission's primary interface. Studio is a browser client of that contract,
-not a native GUI (the removed desktop app); see ADR 0023.
+not a native GUI (the removed desktop app); see ADR 0024.
 
 The file stays in the tab, and only Fission's own p-code emulator runs it,
 inside the module. The page's Content-Security-Policy (`default-src 'self'`,
