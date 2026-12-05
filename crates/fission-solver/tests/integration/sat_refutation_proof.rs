@@ -450,3 +450,95 @@ fn exhaustive_3bit_identities_and_counterexamples_agree_with_certified_verdicts(
         CertifiedVerdict::Sat
     );
 }
+
+/// A proof step budget keeps exactly that many steps: a budget the proof fits
+/// in loses nothing, one step less truncates it to the budget.
+#[test]
+fn a_proof_step_budget_is_the_number_of_steps_kept() {
+    let (_, clauses) = build_pigeonhole_cnf(4, 3);
+    let run = |budget: Option<usize>| {
+        let mut sat = SatSolver::new();
+        sat.enable_proof_logging(budget);
+        for c in &clauses {
+            assert!(sat.add_clause(c.0.clone()));
+        }
+        assert!(!sat.solve(), "PHP(4,3) is UNSAT");
+        sat.proof().expect("proof logging was enabled").clone()
+    };
+    let full = run(None);
+    assert!(!full.truncated);
+    let len = full.steps.len();
+    assert!(len > 2, "{len} steps");
+
+    let fits = run(Some(len));
+    assert!(!fits.truncated);
+    assert_eq!(fits.steps, full.steps);
+
+    let short = run(Some(len - 1));
+    assert!(short.truncated);
+    assert_eq!(short.steps[..], full.steps[..len - 1]);
+}
+
+/// An assumption is checked against what the clauses already fix at level 0:
+/// one they make false is a conflict, one they make true is no news.
+#[test]
+fn an_assumption_against_a_root_fact_is_a_conflict() {
+    let x = Lit::new(1, false);
+    let y = Lit::new(2, false);
+    let mut sat = SatSolver::new();
+    assert!(sat.add_clause(vec![x]));
+    assert!(sat.add_clause(vec![x.not(), y]));
+    assert_eq!(sat.solve_limited(None, &[x.not()]), Some(false));
+    assert_eq!(sat.solve_limited(None, &[y.not()]), Some(false));
+    assert_eq!(sat.solve_limited(None, &[x]), Some(true));
+    assert_eq!(sat.solve_limited(None, &[y, x]), Some(true));
+    assert_eq!(sat.solve_limited(None, &[]), Some(true));
+}
+
+/// A query outside the certificate scope says why, by name.
+#[test]
+fn an_uncertifiable_query_names_its_reasons() {
+    let reasons =
+        |q: SymExpr| match solve_pure_bv_certified(&[q], &[], &CertifiedQueryConfig::default()) {
+            CertifiedVerdict::Unsupported { reasons } => reasons,
+            other => panic!("{other:?}"),
+        };
+    let sel = SymExpr::ArraySelect {
+        array: Box::new(SymExpr::new_array_var("mem", 8, 8)),
+        index: Box::new(SymExpr::new_var("idx", 8)),
+    };
+    let r = reasons(SymExpr::Eq(
+        Box::new(sel),
+        Box::new(SymExpr::new_const(0, 8)),
+    ));
+    assert!(
+        r.iter()
+            .any(|m| m == "array theory operation outside pure-BV certificate scope"),
+        "{r:?}"
+    );
+    assert!(
+        r.iter()
+            .any(|m| m.starts_with("array sort unsupported in pure BV")),
+        "{r:?}"
+    );
+    let f = SymExpr::new_float_var("f", 32);
+    let r = reasons(SymExpr::FEq(Box::new(f.clone()), Box::new(f)));
+    assert!(
+        r.iter()
+            .any(|m| m == "floating-point operation outside pure-BV certificate scope"),
+        "{r:?}"
+    );
+    assert!(
+        r.iter()
+            .any(|m| m.starts_with("float sort unsupported in pure BV")),
+        "{r:?}"
+    );
+    let var = |w| SymExpr::Var {
+        id: 9_998,
+        name: "bad".to_string(),
+        sort: Sort::BitVector(w),
+    };
+    let r = reasons(SymExpr::Eq(Box::new(var(8)), Box::new(var(16))));
+    assert_eq!(r.len(), 1);
+    assert!(r[0].contains("ConflictingVarSort"), "{r:?}");
+}

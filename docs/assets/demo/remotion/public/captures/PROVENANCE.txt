@@ -1,0 +1,5 @@
+fission_cli: fission_cli 0.7.0 (not a release build)
+commit: dd0c6f79c529dd9863454092128bff0be0843849
+sample: docs/assets/demo/inventory.c built by ../build.sh (zig cc, x86_64-linux-gnu -O1)
+sample sha256: 2f51c0fd541afff1566ad42efc6902b0fb46395f36aea8516448c67f37d3ec18
+captured: 2026-12-04T09:06:24Z on Darwin arm64
