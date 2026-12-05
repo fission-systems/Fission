@@ -1574,7 +1574,7 @@ boundary with injected faults (#1254).</p>
 <td><code>fission-solver</code> + differential <code>z3</code></td>
 <td><code>check_symbolic_equivalence</code> over modeled acyclic domain</td>
 <td>No</td>
-<td>Shared wrong PreHIR/HIR semantics; loops/unmodeled calls/memory writes (reads are modelled)</td>
+<td>Shared wrong PreHIR/HIR semantics; loops/memory writes/conditional calls (reads, and calls as opaque events both sides make alike, are modelled)</td>
 </tr>
 <tr>
 <td><code>native_replay_fixture</code></td>

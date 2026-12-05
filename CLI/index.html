@@ -3059,15 +3059,35 @@ loop-free bodies; neither consults the machine code.</p>
 <p>The symbolic tier reads memory but does not model writing it: a pointer is an
 integer of the binary's pointer width, and a body that reads through one
 (<code>*p</code>, <code>p[i]</code>, <code>p-&gt;f</code>) is proved for every memory contents, provided neither
-side stores, calls a function, or names a global, and every read HIR makes is one PreHIR
-makes on the same input. Such a proof is <code>conditionally_proven</code> under a
-<code>memory</code> assumption. A difference the solver finds there is <code>inconclusive</code>,
+side stores or names a global, and every read HIR makes is one PreHIR makes
+on the same input after the same calls. Such a proof is
+<code>conditionally_proven</code> under a <code>memory</code> assumption. A difference the solver finds there is <code>inconclusive</code>,
 not <code>diverged</code>: its memory model is looser than the machine's, so the
 difference may need contents no memory can hold.</p>
 <p>The flag intrinsics the lifter writes for condition codes (<code>__carry</code>,
 <code>__scarry</code>, <code>__sborrow</code>, <code>__popcount</code>) are not calls to either tier: both
 compute them exactly, from the same definition, with the second operand taken
 at the first one's width.</p>
+<p>Any other call is an event the tier knows nothing about but its target and
+arguments. The solver first proves that both sides make the same calls, in
+the same order, with the same arguments, on every input; only then is the
+<code>k</code>th call's value one unknown both sides share, each taking the bits of its
+own declared return type, and a read after a call reads memory as the call
+may have left it. Such a proof is <code>conditionally_proven</code> under an
+<code>external_call</code> assumption; calls that may differ, or a difference that
+depends on what a call returns, are <code>inconclusive</code>. A call whose order C
+leaves open is <code>unsupported</code>: one under <code>?:</code> or the right operand of
+<code>&amp;&amp;</code>/<code>||</code>, two calls in one expression unless one is in the other's
+arguments, and a call and a memory read in one expression unless the read is
+in the call's arguments. So are the <code>__fission_*</code> pseudo-calls the lifter
+writes for an unresolved indirect transfer, and a call through a function
+pointer (a target that is not a function's name, or names a parameter or
+local): targets are compared by name, and a name does not carry a pointer's
+value.</p>
+<p>These proofs compare PreHIR with HIR, not either with the machine: a
+<code>rax == 0</code> both sides write after a call returning <code>int</code>, where the machine
+tests only <code>eax</code>, is proved equivalent here and still diverges at the
+ground-truth tier.</p>
 <p><code>--seed N</code> chooses the ground-truth tier's initial states (arguments,
 registers, memory); run <code>n</code> of a seed is always the same state, so a
 divergence is replayable from its seed and run. JSON output echoes <code>seed</code> and
