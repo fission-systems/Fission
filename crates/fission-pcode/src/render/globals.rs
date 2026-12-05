@@ -2,6 +2,9 @@
 //!
 //! Mutates the structured tree for presentation of known globals only.
 //! Does not perform semantic recovery beyond address→name rewrites.
+//!
+//! Constant addresses with no symbol are spelled at print time, not here
+//! ([`address_names`], [`address_constants`]): the tree keeps its accesses.
 
 use super::{HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions};
 use fission_midend_core::ir::NirType;
@@ -123,8 +126,6 @@ pub(crate) fn recover_global_symbol_accesses(hir: &mut HirFunction, options: &Ml
         let mut aliases = FxHashMap::default();
         recover_global_symbol_accesses_in_stmts(&mut hir.body, &mut globals, &mut aliases);
     }
-    // After the symbol pass: a symbol's name always wins over an address name.
-    name_unsymbolized_global_accesses(hir, options);
 }
 
 /// The name of an unsymbolized global: `DAT_` and its address in lowercase
@@ -136,6 +137,32 @@ pub(crate) fn unsymbolized_global_name(address: u64) -> String {
     format!("DAT_{address:x}")
 }
 
+/// How the printer spells constant addresses: the accesses it prints as a
+/// named global, and the other address constants it prints in hex.
+///
+/// Spelling only. The tree keeps its loads and stores through the constant,
+/// so presentation, the verifier and the other language emitters see exactly
+/// the program they saw before the name existed; the C printer substitutes the
+/// name where it prints the access, and the caller declares it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct AddressSpelling {
+    /// Address -> the name and type its accesses print as.
+    pub names: BTreeMap<u64, (String, NirType)>,
+    /// Constants printed in hex ([`address_constants`]).
+    pub hex: BTreeSet<u64>,
+}
+
+impl AddressSpelling {
+    /// The name an access of type `ty` through `ptr` prints as, if any.
+    pub(crate) fn access_name(&self, ptr: &HirExpr, ty: &NirType) -> Option<&str> {
+        if self.names.is_empty() {
+            return None;
+        }
+        let (name, declared) = self.names.get(&constant_address(ptr)?)?;
+        (declared == ty).then_some(name.as_str())
+    }
+}
+
 /// Name a load or store through a constant address with no symbol:
 /// `*(uint *)(4199296)` prints as `DAT_401380`, declared at file scope with
 /// the access type.
@@ -145,14 +172,16 @@ pub(crate) fn unsymbolized_global_name(address: u64) -> String {
 /// - the whole access lies in a section the loader mapped;
 /// - every access through that address in the function has one scalar type,
 ///   because the declaration has one type;
-/// - no other constant-address access in the function overlaps its bytes,
-///   since distinct C objects do not alias and the overlapping access would
-///   no longer visibly share them;
+/// - its bytes overlap no other constant-address access in the function and
+///   no global the function already declares (`declared`: symbols, and the
+///   builder's own `DAT_`/`tmp_` names), since distinct C objects do not
+///   alias and the overlapping access would no longer visibly share them;
 /// - no symbol starts inside it and no sized symbol covers it -- that access
 ///   belongs to the named object (or not to a single one), which says more
 ///   than an address;
-/// - the name is not a parameter's, and a local of that name (the builder's
-///   rescue binding for the same RAM) has the same type;
+/// - the name is not a parameter's, a symbol's, or a local's or declared
+///   global's of another type (the builder's binding for the same RAM, of
+///   the same type, is the same object and prints the same name);
 /// - the function spells the address nowhere else. An address that is also
 ///   added to, passed or stored is the base of more than the one object the
 ///   declaration would claim (`*(uchar *)a` next to `a + i`), so it stays a
@@ -160,9 +189,13 @@ pub(crate) fn unsymbolized_global_name(address: u64) -> String {
 ///
 /// An address used only in those other ways is left as it is: nothing in
 /// that use says it is the address of one object of one type.
-fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPreviewOptions) {
+pub(crate) fn address_names(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    declared: &BTreeMap<String, NirType>,
+) -> BTreeMap<u64, (String, NirType)> {
     if options.sections.is_empty() {
-        return;
+        return BTreeMap::new();
     }
     let pointer_size = u64::from(options.pointer_size.max(1));
     let width_of = |ty: &NirType| -> Option<u64> {
@@ -176,47 +209,41 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
     };
 
     // Every constant-address access: its type, or `None` once two disagree,
-    // and how many accesses spell it.
+    // and how many accesses spell it. How often the function spells each
+    // address at all: more than its accesses means it is also a number.
     let mut accesses: BTreeMap<u64, Option<NirType>> = BTreeMap::new();
     let mut access_counts: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut record = |address: u64, ty: &NirType| -> Option<String> {
-        accesses
-            .entry(address)
-            .and_modify(|known| {
-                if known.as_ref() != Some(ty) {
-                    *known = None;
-                }
-            })
-            .or_insert_with(|| Some(ty.clone()));
-        *access_counts.entry(address).or_default() += 1;
-        None
-    };
-    for binding in &mut hir.locals {
-        if let Some(initializer) = binding.initializer.as_mut() {
-            rewrite_constant_accesses_in_expr(initializer, &mut record);
+    let mut constants: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut record = |expr: &HirExpr| match expr {
+        HirExpr::Load { ptr, ty } => {
+            if let Some(address) = constant_address(ptr) {
+                accesses
+                    .entry(address)
+                    .and_modify(|known| {
+                        if known.as_ref() != Some(ty) {
+                            *known = None;
+                        }
+                    })
+                    .or_insert_with(|| Some(ty.clone()));
+                *access_counts.entry(address).or_default() += 1;
+            }
         }
-    }
-    rewrite_constant_accesses_in_stmts(&mut hir.body, &mut record);
-    if accesses.is_empty() {
-        return;
-    }
-    // How often the function spells each accessed address at all: more than
-    // its accesses means it is also used as a number.
-    let mut spelled: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut count = |expr: &HirExpr| {
-        if let HirExpr::Const(value, _) = expr
-            && let Ok(address) = u64::try_from(*value)
-            && accesses.contains_key(&address)
-        {
-            *spelled.entry(address).or_default() += 1;
+        HirExpr::Const(value, _) => {
+            if let Ok(address) = u64::try_from(*value) {
+                *constants.entry(address).or_default() += 1;
+            }
         }
+        _ => {}
     };
     for binding in &hir.locals {
         if let Some(initializer) = &binding.initializer {
-            super::lang::for_each_expr(initializer, &mut count);
+            super::lang::for_each_expr(initializer, &mut record);
         }
     }
-    for_each_stmt_expr(&hir.body, &mut count);
+    for_each_stmt_expr(&hir.body, &mut record);
+    if accesses.is_empty() {
+        return BTreeMap::new();
+    }
 
     // Byte ranges of every access, typed or not, for the overlap test. An
     // access of unknown width occupies at least its first byte.
@@ -242,7 +269,7 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
         if !options.is_mapped_global(address) || !options.is_mapped_global(end - 1) {
             continue;
         }
-        if spelled.get(&address) != access_counts.get(&address) {
+        if constants.get(&address) != access_counts.get(&address) {
             continue;
         }
         let overlaps = ranges
@@ -252,31 +279,75 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
             candidates.insert(address, end);
         }
     }
-    // One pass over the symbols: a symbol that starts inside a candidate, or
-    // a sized one that covers its first byte from below, claims it.
-    let mut claimed = BTreeSet::new();
-    if !candidates.is_empty() {
-        for &named in options.global_names.keys() {
-            if let Some((&address, &end)) = candidates.range(..=named).next_back()
-                && named < end
-            {
-                claimed.insert(address);
-            }
+    if candidates.is_empty() {
+        return BTreeMap::new();
+    }
+
+    // The globals the function already declares, by where they live: an
+    // address-spelled name by its own address, a symbol by every address
+    // the loader gives that name.
+    let mut declared_ranges: Vec<(u64, u64, &str)> = Vec::new();
+    // The bytes a declaration claims: its type's, and a pointer's worth for
+    // an unknown type, which is declared at that width.
+    let span = |address: u64, ty: &NirType| {
+        let width = match ty {
+            NirType::Unknown => pointer_size,
+            _ => width_of(ty)
+                .or_else(|| super::printer::type_byte_size(ty).map(u64::from))
+                .unwrap_or(1),
         }
-        for (&base, &size) in &options.global_sizes {
-            let stop = base.saturating_add(size);
-            if base < stop {
-                claimed.extend(
-                    candidates
-                        .range(base + 1..stop)
-                        .map(|(&address, _)| address),
-                );
-            }
+        .max(1);
+        (address, address.saturating_add(width))
+    };
+    for (name, ty) in declared {
+        if let Some(address) = name
+            .strip_prefix("DAT_")
+            .or_else(|| name.strip_prefix("tmp_"))
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+        {
+            let (start, stop) = span(address, ty);
+            declared_ranges.push((start, stop, name.as_str()));
         }
     }
-    let mut chosen: BTreeMap<u64, String> = BTreeMap::new();
-    let mut new_bindings = Vec::new();
-    for &address in candidates.keys() {
+    // One pass over the symbols: a symbol that starts inside a candidate
+    // claims it, as does one whose name a candidate would take; a declared
+    // symbol contributes its bytes to the overlap test.
+    let candidate_names: BTreeMap<String, u64> = candidates
+        .keys()
+        .map(|&address| (unsymbolized_global_name(address), address))
+        .collect();
+    let mut claimed = BTreeSet::new();
+    for (&named, name) in &options.global_names {
+        if let Some((&address, &end)) = candidates.range(..=named).next_back()
+            && named < end
+        {
+            claimed.insert(address);
+        }
+        if let Some(&address) = candidate_names.get(name.as_str()) {
+            claimed.insert(address);
+        }
+        if let Some(ty) = declared.get(name.as_str()) {
+            let (start, stop) = span(named, ty);
+            let stop = options
+                .global_sizes
+                .get(&named)
+                .map_or(stop, |&size| named.saturating_add(size.max(1)));
+            declared_ranges.push((start, stop, name.as_str()));
+        }
+    }
+    for (&base, &size) in &options.global_sizes {
+        let stop = base.saturating_add(size);
+        if base < stop {
+            claimed.extend(
+                candidates
+                    .range(base + 1..stop)
+                    .map(|(&address, _)| address),
+            );
+        }
+    }
+
+    let mut chosen = BTreeMap::new();
+    for (&address, &end) in &candidates {
         if claimed.contains(&address) {
             continue;
         }
@@ -284,33 +355,26 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
             continue;
         };
         let name = unsymbolized_global_name(address);
-        if hir.params.iter().any(|binding| binding.name == name) {
+        if hir.params.iter().any(|binding| binding.name == name)
+            || hir
+                .locals
+                .iter()
+                .any(|binding| binding.name == name && binding.ty != *ty)
+            || declared.get(&name).is_some_and(|known| known != ty)
+        {
             continue;
         }
-        match hir.locals.iter().find(|binding| binding.name == name) {
-            Some(existing) if existing.ty != *ty => continue,
-            Some(_) => {}
-            None => new_bindings.push(crate::midend::NirBinding {
-                name: name.clone(),
-                ty: ty.clone(),
-                surface_type_name: None,
-                origin: None,
-                initializer: None,
-            }),
+        // The builder's own name for these bytes, of this type, is this
+        // object; any other declared object sharing a byte is not.
+        let shares_bytes = declared_ranges.iter().any(|&(start, stop, other)| {
+            start < end && address < stop && !(other == name && start == address)
+        });
+        if shares_bytes {
+            continue;
         }
-        chosen.insert(address, name);
+        chosen.insert(address, (name, ty.clone()));
     }
-    if chosen.is_empty() {
-        return;
-    }
-    let mut rename = |address: u64, _: &NirType| chosen.get(&address).cloned();
-    for binding in &mut hir.locals {
-        if let Some(initializer) = binding.initializer.as_mut() {
-            rewrite_constant_accesses_in_expr(initializer, &mut rename);
-        }
-    }
-    rewrite_constant_accesses_in_stmts(&mut hir.body, &mut rename);
-    hir.locals.extend(new_bindings);
+    chosen
 }
 
 /// Smallest constant [`address_constants`] considers. Below it a mapped
@@ -552,7 +616,7 @@ fn for_each_stmt_expr(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
 
 /// The address a pointer expression spells when it is a constant, through
 /// any casts that keep its value.
-fn constant_address(ptr: &HirExpr) -> Option<u64> {
+pub(crate) fn constant_address(ptr: &HirExpr) -> Option<u64> {
     match ptr {
         HirExpr::Const(value, _) => u64::try_from(*value).ok(),
         HirExpr::Cast { ty, expr } => {
@@ -566,151 +630,6 @@ fn constant_address(ptr: &HirExpr) -> Option<u64> {
             }
         }
         _ => None,
-    }
-}
-
-/// Visit every load and store through a constant address, inner accesses
-/// first; `visit` returns the name to replace the access with, if any.
-fn rewrite_constant_accesses_in_stmts(
-    stmts: &mut [HirStmt],
-    visit: &mut impl FnMut(u64, &NirType) -> Option<String>,
-) {
-    for stmt in stmts {
-        match stmt {
-            HirStmt::Assign { lhs, rhs, .. } => {
-                rewrite_constant_accesses_in_expr(rhs, visit);
-                rewrite_constant_accesses_in_lvalue(lhs, visit);
-            }
-            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
-                rewrite_constant_accesses_in_expr(expr, visit);
-            }
-            HirStmt::VaStart { va_list, .. } => {
-                rewrite_constant_accesses_in_expr(va_list, visit);
-            }
-            HirStmt::Block(body) => rewrite_constant_accesses_in_stmts(body, visit),
-            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
-                rewrite_constant_accesses_in_expr(cond, visit);
-                rewrite_constant_accesses_in_stmts(body, visit);
-            }
-            HirStmt::Switch {
-                expr,
-                cases,
-                default,
-                ..
-            } => {
-                rewrite_constant_accesses_in_expr(expr, visit);
-                for case in cases {
-                    rewrite_constant_accesses_in_stmts(&mut case.body, visit);
-                }
-                rewrite_constant_accesses_in_stmts(default, visit);
-            }
-            HirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } => {
-                rewrite_constant_accesses_in_expr(cond, visit);
-                rewrite_constant_accesses_in_stmts(then_body, visit);
-                rewrite_constant_accesses_in_stmts(else_body, visit);
-            }
-            HirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-                ..
-            } => {
-                if let Some(init) = init.as_mut() {
-                    rewrite_constant_accesses_in_stmts(std::slice::from_mut(init), visit);
-                }
-                if let Some(cond) = cond {
-                    rewrite_constant_accesses_in_expr(cond, visit);
-                }
-                if let Some(update) = update.as_mut() {
-                    rewrite_constant_accesses_in_stmts(std::slice::from_mut(update), visit);
-                }
-                rewrite_constant_accesses_in_stmts(body, visit);
-            }
-            HirStmt::Return(None, _)
-            | HirStmt::Label(_)
-            | HirStmt::Goto(_)
-            | HirStmt::Break
-            | HirStmt::Continue => {}
-        }
-    }
-}
-
-fn rewrite_constant_accesses_in_lvalue(
-    lvalue: &mut HirLValue,
-    visit: &mut impl FnMut(u64, &NirType) -> Option<String>,
-) {
-    match lvalue {
-        HirLValue::Deref { ptr, ty } => {
-            rewrite_constant_accesses_in_expr(ptr, visit);
-            if let Some(address) = constant_address(ptr)
-                && let Some(name) = visit(address, ty)
-            {
-                *lvalue = HirLValue::Var(name);
-            }
-        }
-        HirLValue::Index { base, index, .. } => {
-            rewrite_constant_accesses_in_expr(base, visit);
-            rewrite_constant_accesses_in_expr(index, visit);
-        }
-        HirLValue::FieldAccess { base, .. } => rewrite_constant_accesses_in_expr(base, visit),
-        HirLValue::Var(_) => {}
-    }
-}
-
-fn rewrite_constant_accesses_in_expr(
-    expr: &mut HirExpr,
-    visit: &mut impl FnMut(u64, &NirType) -> Option<String>,
-) {
-    match expr {
-        HirExpr::Load { ptr, ty } => {
-            rewrite_constant_accesses_in_expr(ptr, visit);
-            if let Some(address) = constant_address(ptr)
-                && let Some(name) = visit(address, ty)
-            {
-                *expr = HirExpr::Var(name);
-            }
-        }
-        HirExpr::Cast { expr: inner, .. }
-        | HirExpr::Unary { expr: inner, .. }
-        | HirExpr::PtrOffset { base: inner, .. }
-        | HirExpr::AggregateCopy { src: inner, .. }
-        | HirExpr::FieldAccess { base: inner, .. } => {
-            rewrite_constant_accesses_in_expr(inner, visit);
-        }
-        HirExpr::Binary { lhs, rhs, .. }
-        | HirExpr::Index {
-            base: lhs,
-            index: rhs,
-            ..
-        } => {
-            rewrite_constant_accesses_in_expr(lhs, visit);
-            rewrite_constant_accesses_in_expr(rhs, visit);
-        }
-        HirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            rewrite_constant_accesses_in_expr(cond, visit);
-            rewrite_constant_accesses_in_expr(then_expr, visit);
-            rewrite_constant_accesses_in_expr(else_expr, visit);
-        }
-        HirExpr::Call { args, .. } => {
-            for arg in args {
-                rewrite_constant_accesses_in_expr(arg, visit);
-            }
-        }
-        HirExpr::Var(_)
-        | HirExpr::AddressOfGlobal(_)
-        | HirExpr::AddressOfLocal(_)
-        | HirExpr::Const(_, _) => {}
     }
 }
 
@@ -1227,9 +1146,21 @@ mod tests {
     fn a_load_and_store_through_an_unsymbolized_mapped_address_print_as_one_declared_global() {
         let options = stripped_options();
         let mut hir = function(vec![increment(0x40_1380)]);
+        let original = hir.clone();
         recover_global_symbol_accesses(&mut hir, &options);
+        // Spelling only: the tree presentation, the verifier and the other
+        // languages see is untouched, and no local or variable appears.
+        assert!(hir == original, "{:#?}", hir.body);
         let printed =
             crate::render::render_pseudocode_with_provenance(&hir, &options, &Default::default()).0;
+        let globals = super::super::layered::printed_globals(&hir, &options);
+        assert_eq!(
+            globals
+                .iter()
+                .map(|g| (g.name.as_str(), g.address))
+                .collect::<Vec<_>>(),
+            [("DAT_401380", Some(0x40_1380))]
+        );
         assert!(
             printed.contains("DAT_401380 = DAT_401380 + 1;")
                 || printed.contains("DAT_401380 += 1;")
@@ -1301,10 +1232,99 @@ mod tests {
         options.global_names.insert(0x40_4000, "table".into());
         options.global_sizes.insert(0x40_4000, 16);
         options.global_names.insert(0x40_7002, "half".into());
-        let mut hir = original.clone();
-        recover_global_symbol_accesses(&mut hir, &options);
-        assert!(hir.body == original.body, "{:#?}", hir.body);
-        assert!(hir.locals.is_empty(), "{:#?}", hir.locals);
+        assert!(
+            names(&original, &options).is_empty(),
+            "{:?}",
+            names(&original, &options)
+        );
+    }
+
+    #[test]
+    fn an_address_name_is_refused_when_a_declared_global_or_a_symbol_claims_it() {
+        let options = stripped_options();
+        let u16_ty = NirType::Int {
+            bits: 16,
+            signed: false,
+        };
+        // The builder's own `DAT_401000` (a uint, so bytes 0x401000..4) is
+        // declared; a ushort access at 0x401002 shares its bytes.
+        let mut hir = function(vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("DAT_401000".into()),
+                rhs: HirExpr::Const(7, u32_ty()),
+            },
+            HirStmt::Return(Some(load(0x40_1002, u16_ty.clone())), Default::default()),
+        ]);
+        hir.locals = vec![NirBinding {
+            name: "DAT_401000".into(),
+            ty: u32_ty(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        }];
+        assert!(
+            names(&hir, &options).is_empty(),
+            "{:?}",
+            names(&hir, &options)
+        );
+        // Without the builder's name the access is one object of its own.
+        let mut alone = hir.clone();
+        alone.locals.clear();
+        alone.body = vec![HirStmt::Return(
+            Some(load(0x40_1002, u16_ty.clone())),
+            Default::default(),
+        )];
+        assert_eq!(
+            names(&alone, &options),
+            [(0x40_1002, "DAT_401002".to_string())]
+        );
+
+        // A symbol without a size, which the function names, covers the
+        // bytes of the type it is declared with (an unknown type is declared
+        // pointer-wide).
+        let mut symbol = function(vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("x".into()),
+                rhs: HirExpr::Var("flags".into()),
+            },
+            HirStmt::Return(Some(load(0x40_3002, u16_ty)), Default::default()),
+        ]);
+        symbol.locals = vec![NirBinding {
+            name: "x".into(),
+            ty: u32_ty(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        }];
+        let mut with_symbol = options.clone();
+        with_symbol.global_names.insert(0x40_3000, "flags".into());
+        assert!(
+            names(&symbol, &with_symbol).is_empty(),
+            "{:?}",
+            names(&symbol, &with_symbol)
+        );
+
+        // A loader symbol spelled like the name, at another address: the
+        // declaration would be two objects under one name.
+        let mut clash = options.clone();
+        clash.global_names.insert(0x40_9000, "DAT_401002".into());
+        assert!(
+            names(&alone, &clash).is_empty(),
+            "{:?}",
+            names(&alone, &clash)
+        );
+    }
+
+    /// The addresses `hir` prints as names, with the names.
+    fn names(hir: &HirFunction, options: &MlilPreviewOptions) -> Vec<(u64, String)> {
+        super::super::layered::printed_global_decls(hir, options)
+            .1
+            .names
+            .into_iter()
+            .map(|(address, (name, _))| (address, name))
+            .collect()
     }
 
     #[test]
@@ -1319,9 +1339,7 @@ mod tests {
         };
         let mut with_param = function(vec![increment(0x40_1380)]);
         with_param.params = vec![binding("DAT_401380", u32_ty())];
-        let before = with_param.body.clone();
-        recover_global_symbol_accesses(&mut with_param, &options);
-        assert!(with_param.body == before);
+        assert!(names(&with_param, &options).is_empty());
 
         let mut with_local = function(vec![increment(0x40_1380)]);
         with_local.locals = vec![binding(
@@ -1331,20 +1349,25 @@ mod tests {
                 signed: false,
             },
         )];
-        let before = with_local.body.clone();
-        recover_global_symbol_accesses(&mut with_local, &options);
-        assert!(with_local.body == before);
+        assert!(names(&with_local, &options).is_empty());
 
         // The builder's binding for the same RAM, of the same type, is the
-        // same object: reuse it rather than declaring it twice.
-        let mut same = function(vec![increment(0x40_1380)]);
+        // same object: the access prints under its name, declared once.
+        let mut same = function(vec![
+            increment(0x40_1380),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("DAT_401380".into()),
+                rhs: HirExpr::Const(0, u32_ty()),
+            },
+        ]);
         same.locals = vec![binding("DAT_401380", u32_ty())];
-        recover_global_symbol_accesses(&mut same, &options);
-        assert_eq!(same.locals.len(), 1);
-        assert!(matches!(
-            &same.body[0],
-            HirStmt::Assign { lhs: HirLValue::Var(name), .. } if name == "DAT_401380"
-        ));
+        assert_eq!(
+            names(&same, &options),
+            [(0x40_1380, "DAT_401380".to_string())]
+        );
+        let printed = render(&same, &options);
+        assert_eq!(printed.matches("uint DAT_401380;").count(), 1, "{printed}");
     }
 
     fn render(hir: &HirFunction, options: &MlilPreviewOptions) -> String {
@@ -1622,6 +1645,7 @@ mod tests {
             HirStmt::Assign { lhs: HirLValue::Var(name), .. } if name == "counter"
         ));
         assert!(hir.locals.is_empty());
+        assert!(names(&hir, &options).is_empty());
     }
 
     #[test]

@@ -360,7 +360,9 @@ pub(super) fn print_expr_prec_ctx(
             }
         }
         HirExpr::Load { ptr, ty } => {
-            if ctx.simple_deref_target_matches_access(ptr, ty)
+            if let Some(name) = ctx.address_access_name(ptr, ty) {
+                (name.to_string(), 120)
+            } else if ctx.simple_deref_target_matches_access(ptr, ty)
                 && let Some(target) = peel_simple_deref_target(ptr)
             {
                 (format!("*{}", print_literal_name(target)), 110)
@@ -466,7 +468,9 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
             format!("{inner}{op}{field_name}")
         }
         HirLValue::Deref { ptr, ty } => {
-            if ctx.simple_deref_target_matches_access(ptr, ty)
+            if let Some(name) = ctx.address_access_name(ptr, ty) {
+                name.to_string()
+            } else if ctx.simple_deref_target_matches_access(ptr, ty)
                 && let Some(target) = peel_simple_deref_target(ptr)
             {
                 format!("*{}", print_literal_name(target))

@@ -220,9 +220,9 @@ struct PrintCtx<'a> {
     return_type: &'a NirType,
     inline_guard_goto: bool,
     global_names: Option<&'a HashMap<u64, String>>,
-    /// Constants the function uses as an address of mapped memory; they print
-    /// in hex; `render::globals::address_constants` says which.
-    address_constants: Option<&'a BTreeSet<u64>>,
+    /// How constant addresses print: accesses as a named global, other
+    /// address constants in hex (`render::globals::AddressSpelling`).
+    address_spelling: Option<&'a crate::render::globals::AddressSpelling>,
     /// Standalone print helpers accept raw HIR symbols. The decompiler's
     /// layered path maps symbols when building HIR and must not encode them a
     /// second time.
@@ -286,7 +286,7 @@ impl<'a> PrintCtx<'a> {
             return_type: &func.return_type,
             inline_guard_goto: func.body.len() <= 6,
             global_names: None,
-            address_constants: None,
+            address_spelling: None,
             sanitize_symbols: false,
             profile,
             goto_targets,
@@ -304,7 +304,7 @@ impl<'a> PrintCtx<'a> {
     /// `2^63` (LP64 and ILP32 alike). Those stay as they were.
     fn address_constant_text(&self, value: i64, ty: &NirType) -> Option<String> {
         let address = u64::try_from(value).ok()?;
-        if !self.address_constants?.contains(&address)
+        if !self.address_spelling?.hex.contains(&address)
             || (address >> 31 == 1)
             || address >> 63 != 0
             || print_integer_const(value, ty) != value.to_string()
@@ -312,6 +312,11 @@ impl<'a> PrintCtx<'a> {
             return None;
         }
         Some(format!("0x{address:x}"))
+    }
+
+    /// The global name a load or store of `ty` through `ptr` prints as.
+    fn address_access_name(&self, ptr: &HirExpr, ty: &NirType) -> Option<&'a str> {
+        self.address_spelling?.access_name(ptr, ty)
     }
 
     fn expr_is_pointer(&self, expr: &HirExpr) -> bool {
@@ -579,15 +584,15 @@ pub(crate) fn print_hir_function_with_provenance(
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
-    print_hir_function_with_address_constants(func, global_names, None, profile, definitions)
+    print_hir_function_with_address_spelling(func, global_names, None, profile, definitions)
 }
 
-/// [`print_hir_function_with_provenance`], printing `address_constants` in
-/// hex.
-pub(crate) fn print_hir_function_with_address_constants(
+/// [`print_hir_function_with_provenance`], spelling constant addresses as
+/// `address_spelling` says.
+pub(crate) fn print_hir_function_with_address_spelling(
     func: &HirFunction,
     global_names: Option<&HashMap<u64, String>>,
-    address_constants: Option<&BTreeSet<u64>>,
+    address_spelling: Option<&crate::render::globals::AddressSpelling>,
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
@@ -606,7 +611,7 @@ pub(crate) fn print_hir_function_with_address_constants(
     };
     let mut ctx = PrintCtx::build_with_profile(func, profile);
     ctx.global_names = global_names;
-    ctx.address_constants = address_constants;
+    ctx.address_spelling = address_spelling;
     ctx.line_trace = Some(&trace);
     let code = print_hir_function_impl(func, ctx);
     let (_, _, mappings) = trace.state.into_inner();
