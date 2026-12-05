@@ -1797,16 +1797,17 @@ quality is not part of the promise (see "What 1.0.0 would promise" below).</p>
   (<code>crates/fission-cli/tests/integration/contract_data_schemas_cli.rs</code>,
   <code>scripts/ci/check_contract_schemas.py</code>) run each command on checked-in
   fixtures. <code>fuzz</code> returns <code>data</code> only from a <code>--features fuzz</code> build.</li>
-<li>[ ] <strong>B2. Legacy flat syntax.</strong> <code>info</code>, <code>list</code>, <code>disasm</code> and <code>decomp</code> are still
-  accepted in the flat form with a deprecation warning
-  (<code>crates/fission-cli/src/cli/args/legacy.rs</code>; <code>docs/CLI.md</code> says "one
-  transition period"; verified). Recommendation: remove it in the last 0.x
-  release, since after 1.0 removal is a breaking change.</li>
-<li>[ ] <strong>B3. Dead aliases and flags.</strong> <code>mlil-preview</code> is still a deprecated alias
-  (<code>docs/CLI.md</code>, verified). Re-check <code>--layer</code>, <code>--compiler-id</code>, <code>--format</code> and
-  <code>--engine</code> (October list, unverified today), then remove each or date it.</li>
-<li>[ ] <strong>B4. Deprecation policy</strong> written into <code>docs/VERSIONING.md</code>: how long a
-  deprecated flag or field lives after 1.0, and how it is announced.</li>
+<li>[x] <strong>B2. Legacy flat syntax.</strong> Done: #1891 removed the flat form
+  (<code>args/legacy.rs</code> and its routing are gone). Each flat invocation is now a
+  usage error; the migration table is <code>docs/CLI.md</code>, "Removed before 1.0".</li>
+<li>[x] <strong>B3. Dead aliases and flags.</strong> Done: #1891 removed <code>decomp --engine</code>
+  (with the <code>mlil-preview</code> alias), <code>--profile</code>, <code>--compiler-id</code>, <code>--format</code>,
+  <code>--layer</code> and <code>--dir</code>, and <code>inventory ... --profile</code>/<code>--compiler-id</code>; a test
+  holds each to a usage error (<code>removed_compatibility_flags_are_rejected</code>).</li>
+<li>[x] <strong>B4. Deprecation policy.</strong> Done: #1891 wrote it into
+  <code>docs/VERSIONING.md</code> ("Deprecation policy"): no deprecation period before
+  1.0; after 1.0, deprecate for at least two minor releases and six months,
+  then remove only in a major release.</li>
 <li>[x] <strong>B5. Windows live debugging ready to promise (A4).</strong> Done: #1896
   (live tests, four defects fixed, CI; merged as <code>2e199e0de</code>) and #1897
   (<code>windows_native_debugger</code> a default feature of <code>fission-cli</code>; the Windows
