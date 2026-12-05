@@ -265,7 +265,8 @@ pub fn find_sleigh_specs_root() -> PathBuf {
 
 /// The embedded spec source ([`fission_sleigh_specs`]) as a directory,
 /// `<base>/<id>`, checked against the archive and unpacked when it does not
-/// match ([`fission_sleigh_specs::materialize`]), once per process.
+/// match ([`fission_sleigh_specs::materialize`]), once per cache base per
+/// process.
 ///
 /// `<base>` is `$FISSION_SLEIGH_CACHE_DIR/specs` when that is set, else
 /// `<cache>/sleigh-specs`, else (no cache directory) a directory private to
@@ -275,62 +276,72 @@ pub fn find_sleigh_specs_root() -> PathBuf {
 /// so every reader fails as it would on a missing spec tree.
 #[must_use]
 pub fn embedded_sleigh_specs_root() -> PathBuf {
-    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    ROOT.get_or_init(|| {
-        let primary = if let Some(dir) = std::env::var_os("FISSION_SLEIGH_CACHE_DIR") {
-            Some(PathBuf::from(dir).join("specs"))
-        } else {
-            fission_cache_dir().map(|cache| cache.join("sleigh-specs"))
-        };
-        if let Some(base) = &primary {
-            match fission_sleigh_specs::materialize(base) {
-                Ok(root) => return root,
-                Err(e) => tracing::warn!(
-                    "could not unpack the embedded SLEIGH specs under {} ({e}); using a \
-                     private temporary directory instead",
-                    base.display()
-                ),
-            }
+    static ROOTS: std::sync::Mutex<std::collections::BTreeMap<Option<PathBuf>, PathBuf>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let primary = embedded_sleigh_specs_primary_base();
+    let mut cache = ROOTS.lock().unwrap_or_else(|e| e.into_inner());
+    cache
+        .entry(primary.clone())
+        .or_insert_with(|| materialize_embedded_sleigh_specs(primary.as_deref()))
+        .clone()
+}
+
+fn embedded_sleigh_specs_primary_base() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("FISSION_SLEIGH_CACHE_DIR") {
+        Some(PathBuf::from(dir).join("specs"))
+    } else {
+        fission_cache_dir().map(|cache| cache.join("sleigh-specs"))
+    }
+}
+
+fn materialize_embedded_sleigh_specs(primary: Option<&Path>) -> PathBuf {
+    if let Some(base) = primary {
+        match fission_sleigh_specs::materialize(base) {
+            Ok(root) => return root,
+            Err(e) => tracing::warn!(
+                "could not unpack the embedded SLEIGH specs under {} ({e}); using a \
+                 private temporary directory instead",
+                base.display()
+            ),
         }
-        // The cache is missing or unwritable: a per-user directory only this
-        // user can write, checked to be theirs, and failing that a fresh one
-        // this process created exclusively (left behind, unpacked again by the
-        // next process). Never a shared, predictable path another user could
-        // have planted.
-        match fission_util::tempdir::private_temp_dir("fission") {
-            Ok(dir) => match fission_sleigh_specs::materialize(&dir.join("sleigh-specs")) {
-                Ok(root) => return root,
-                Err(e) => tracing::warn!(
-                    "could not unpack the embedded SLEIGH specs under {} ({e})",
-                    dir.display()
-                ),
-            },
-            Err(e) => tracing::warn!("no private temporary directory: {e}"),
+    }
+    // The cache is missing or unwritable: a per-user directory only this
+    // user can write, checked to be theirs, and failing that a fresh one
+    // this process created exclusively (left behind, unpacked again by the
+    // next process). Never a shared, predictable path another user could
+    // have planted.
+    match fission_util::tempdir::private_temp_dir("fission") {
+        Ok(dir) => match fission_sleigh_specs::materialize(&dir.join("sleigh-specs")) {
+            Ok(root) => return root,
+            Err(e) => tracing::warn!(
+                "could not unpack the embedded SLEIGH specs under {} ({e})",
+                dir.display()
+            ),
+        },
+        Err(e) => tracing::warn!("no private temporary directory: {e}"),
+    }
+    let fresh = match fission_util::tempdir::tempdir() {
+        Ok(dir) => {
+            let path = dir.path().to_path_buf();
+            std::mem::forget(dir);
+            path
         }
-        let fresh = match fission_util::tempdir::tempdir() {
-            Ok(dir) => {
-                let path = dir.path().to_path_buf();
-                std::mem::forget(dir);
-                path
-            }
-            Err(e) => {
-                tracing::error!("no directory for the embedded SLEIGH specs: {e}");
-                return PathBuf::from("/nonexistent-fission-sleigh-specs");
-            }
-        };
-        tracing::warn!(
-            "the embedded SLEIGH specs are unpacked for this process only, under {}",
+        Err(e) => {
+            tracing::error!("no directory for the embedded SLEIGH specs: {e}");
+            return PathBuf::from("/nonexistent-fission-sleigh-specs");
+        }
+    };
+    tracing::warn!(
+        "the embedded SLEIGH specs are unpacked for this process only, under {}",
+        fresh.display()
+    );
+    fission_sleigh_specs::materialize(&fresh).unwrap_or_else(|e| {
+        tracing::error!(
+            "could not unpack the embedded SLEIGH specs under {}: {e}",
             fresh.display()
         );
-        fission_sleigh_specs::materialize(&fresh).unwrap_or_else(|e| {
-            tracing::error!(
-                "could not unpack the embedded SLEIGH specs under {}: {e}",
-                fresh.display()
-            );
-            fresh.join(fission_sleigh_specs::ID)
-        })
+        fresh.join(fission_sleigh_specs::ID)
     })
-    .clone()
 }
 
 /// One resource that analysis cannot run without, as it resolved.
@@ -778,15 +789,39 @@ fn user_data_bundle_roots() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Serialize tests across `fission-core` that read or mutate resource-resolution
+/// environment variables or CLI overrides (`PathConfig::detect`,
+/// `FISSION_SLEIGH_*`, `FISSION_GHIDRA_DATA_DIR`, `FISSION_RESOURCE_ROOT`,
+/// `CLI_RESOURCE_BUNDLE_ROOT`).
+#[cfg(test)]
+pub(crate) fn resource_env_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Points this test process's SLEIGH caches (the embedded spec tree among
+/// them) at a scratch directory, so tests never unpack into or read from the
+/// user's real cache. Process-wide, set once.
+#[cfg(test)]
+pub(crate) fn scratch_sleigh_cache() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        std::mem::forget(dir);
+        // SAFETY: initialized once per test process under `resource_env_lock()`
+        // (or before any resource-resolution test reads `FISSION_SLEIGH_CACHE_DIR`).
+        unsafe { std::env::set_var("FISSION_SLEIGH_CACHE_DIR", &path) };
+        path
+    })
+    .clone()
+}
+
 #[cfg(test)]
 mod resource_bundle_tests {
     use super::*;
     use crate::core::path_config::{PathConfig, legacy_workspace_signatures_dir};
     use std::fs;
-    use std::sync::Mutex;
-
-    /// Serialize tests that touch [`PathConfig::detect`] / env / CLI override global state.
-    static DETECT_LOCK: Mutex<()> = Mutex::new(());
 
     fn touch(dir: &Path, names: &[&str]) {
         for name in names {
@@ -812,7 +847,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn user_signature_directories_follow_the_bundle_and_are_listed_once() {
-        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = resource_env_lock();
         let dir = fission_util::tempdir::tempdir().unwrap();
         touch(dir.path(), &["mine.fn.fpk"]);
         set_cli_signature_paths(vec![dir.path().to_path_buf(), dir.path().to_path_buf()]);
@@ -834,7 +869,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn a_signature_path_that_is_missing_or_a_file_is_an_error() {
-        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = resource_env_lock();
         let dir = fission_util::tempdir::tempdir().unwrap();
 
         set_cli_signature_paths(vec![dir.path().join("nope")]);
@@ -863,7 +898,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn cli_override_selects_signatures_base() {
-        let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
+        let _guard = resource_env_lock();
 
         let dir = fission_util::tempdir::tempdir().unwrap();
         let sig = dir.path().join("signatures");
@@ -878,7 +913,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn a_kind_the_bundle_lacks_does_not_come_from_the_working_directory() {
-        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = resource_env_lock();
         // Select a bundle with only typeinfo and plant resources in both
         // legacy checkout layouts in the working directory beside a sample.
         let bundle = fission_util::tempdir::tempdir().unwrap();
@@ -956,7 +991,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn a_release_bundle_is_found_by_its_manifest_or_its_own_trees() {
-        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = resource_env_lock();
         let resolved_with = |make: &dyn Fn(&Path)| {
             let bundle = fission_util::tempdir::tempdir().unwrap();
             make(bundle.path());
@@ -995,7 +1030,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn missing_sleigh_specs_or_ghidra_data_is_an_error_naming_each() {
-        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = resource_env_lock();
         // A copied binary sees spec and Ghidra-data directories that are
         // absent or incomplete. The env overrides win over every bundle root
         // and the checkout, so this stands for that case on any machine.
@@ -1107,7 +1142,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn an_ambient_bundle_does_not_override_the_embedded_ghidra_data() {
-        let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
+        let _guard = resource_env_lock();
         set_cli_resource_bundle_root(None);
 
         // A per-user bundle with a complete Ghidra tree, as a release before
@@ -1145,7 +1180,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn env_fission_resource_root_selects_bundle() {
-        let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
+        let _guard = resource_env_lock();
 
         set_cli_resource_bundle_root(None);
 
@@ -1167,9 +1202,9 @@ mod resource_bundle_tests {
 
     #[test]
     fn find_ghidra_data_and_sleigh_specs_roots_resolve() {
+        // Other tests point FISSION_GHIDRA_DATA_DIR / FISSION_SLEIGH_CACHE_DIR at scratch trees.
+        let _guard = resource_env_lock();
         scratch_sleigh_cache();
-        // Other tests point FISSION_GHIDRA_DATA_DIR at scratch trees.
-        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let ghidra = crate::core::resources::GhidraData::resolve();
         assert!(
             ghidra.is_complete(),
@@ -1183,24 +1218,9 @@ mod resource_bundle_tests {
         assert!(cache.is_some(), "platform cache dir should resolve");
     }
 
-    /// Points this test process's SLEIGH caches (the embedded spec tree
-    /// among them) at a scratch directory, so tests never unpack into or
-    /// read from the user's real cache. Process-wide, set once.
-    fn scratch_sleigh_cache() -> PathBuf {
-        static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-        DIR.get_or_init(|| {
-            let dir = fission_util::tempdir::tempdir().unwrap();
-            let path = dir.path().to_path_buf();
-            std::mem::forget(dir);
-            // SAFETY: set once, before any reader in this test process.
-            unsafe { std::env::set_var("FISSION_SLEIGH_CACHE_DIR", &path) };
-            path
-        })
-        .clone()
-    }
-
     #[test]
     fn the_embedded_sleigh_specs_unpack_into_a_spec_root() {
+        let _guard = resource_env_lock();
         let scratch = scratch_sleigh_cache();
         let root = embedded_sleigh_specs_root();
         assert!(root.ends_with(fission_sleigh_specs::ID), "{root:?}");
@@ -1222,6 +1242,47 @@ mod resource_bundle_tests {
             sleigh_specs_complete(&root),
             "the embedded tree is complete"
         );
+    }
+
+    #[test]
+    fn embedded_sleigh_specs_root_tracks_changes_to_sleigh_cache_dir() {
+        let _guard = resource_env_lock();
+        let first = fission_util::tempdir::tempdir().unwrap();
+        let second = fission_util::tempdir::tempdir().unwrap();
+        let previous = std::env::var_os("FISSION_SLEIGH_CACHE_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                // SAFETY: serialized by `resource_env_lock()`.
+                unsafe {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("FISSION_SLEIGH_CACHE_DIR", v),
+                        None => std::env::remove_var("FISSION_SLEIGH_CACHE_DIR"),
+                    }
+                }
+            }
+        }
+        let _restore = Restore(previous);
+
+        // SAFETY: serialized by `resource_env_lock()`.
+        unsafe { std::env::set_var("FISSION_SLEIGH_CACHE_DIR", first.path()) };
+        let first_root = embedded_sleigh_specs_root();
+        assert!(
+            first_root.starts_with(first.path()),
+            "{first_root:?} is not under {:?}",
+            first.path()
+        );
+
+        // SAFETY: serialized by `resource_env_lock()`.
+        unsafe { std::env::set_var("FISSION_SLEIGH_CACHE_DIR", second.path()) };
+        let second_root = embedded_sleigh_specs_root();
+        assert!(
+            second_root.starts_with(second.path()),
+            "{second_root:?} is not under {:?}",
+            second.path()
+        );
+        assert_ne!(first_root, second_root);
+        assert_eq!(embedded_sleigh_specs_root(), second_root, "cached per base");
     }
 
     /// A spec root is complete with source and either compiled form: the
@@ -1271,7 +1332,7 @@ mod resource_bundle_tests {
     /// replace the embedded specs; only an explicit root does (next test).
     #[test]
     fn an_ambient_bundle_does_not_override_the_embedded_specs() {
-        let _guard = DETECT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = resource_env_lock();
         scratch_sleigh_cache();
         let data = fission_util::tempdir::tempdir().unwrap();
         let stale = data.path().join("fission/resources/sleigh-specs");
@@ -1299,7 +1360,7 @@ mod resource_bundle_tests {
 
     #[test]
     fn bundle_root_can_provide_sleigh_specs_and_ghidra_data() {
-        let _guard = DETECT_LOCK.lock().expect("detect lock poisoned");
+        let _guard = resource_env_lock();
 
         let dir = fission_util::tempdir::tempdir().unwrap();
         let ghidra_dir = dir.path().join("ghidra-data");

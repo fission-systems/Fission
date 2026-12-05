@@ -1324,6 +1324,7 @@ mod tests {
 
     #[test]
     fn test_path_config_detect() {
+        let _guard = crate::core::resource_roots::resource_env_lock();
         let config = PathConfig::detect();
         // Should at least detect workspace if running from project
         println!("PathConfig:\n{}", config.summary());
@@ -1331,6 +1332,7 @@ mod tests {
 
     #[test]
     fn library_fid_paths_resolve_for_known_libraries() {
+        let _guard = crate::core::resource_roots::resource_env_lock();
         if crate::test_inputs::installed_fid_dir().is_none() {
             return;
         }
@@ -1362,6 +1364,7 @@ mod tests {
     /// since it links a different C runtime (msvcrt/ucrt), not glibc.
     #[test]
     fn preferred_fid_paths_include_libc_for_gcc_but_not_mingw() {
+        let _guard = crate::core::resource_roots::resource_env_lock();
         if crate::test_inputs::installed_fid_dir().is_none() {
             return;
         }
@@ -1396,6 +1399,7 @@ mod tests {
     /// matching for them entirely before this fix).
     #[test]
     fn preferred_fid_paths_select_arm_databases_for_arm_processor() {
+        let _guard = crate::core::resource_roots::resource_env_lock();
         if crate::test_inputs::installed_fid_dir().is_none() {
             return;
         }
