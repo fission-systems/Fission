@@ -1389,8 +1389,10 @@ impl<'a> PreviewBuilder<'a> {
     /// `rsp_prologue_delta_table` entry for this exact op site -- covers
     /// every access after the prologue, and any function whose prologue
     /// didn't fit the recognized push/sub pattern in the first place),
-    /// falls back to the old hardcoded `0`, matching pre-existing behavior
-    /// exactly.
+    /// takes the block to begin at that steady-state depth (`0`) and adds
+    /// what the block itself has pushed or released before `site`, where
+    /// that is proven (`block_stack_pointer_delta_at`): `push ebx; mov eax,
+    /// [esp+8]` reads the slot `[esp+4]` named before the push.
     ///
     /// Inside the prologue (e.g. a `push reg`'s `Store` half, which reads
     /// `rsp` *after* that same push's own `IntSub` already ran), converts
@@ -1437,7 +1439,50 @@ impl<'a> PreviewBuilder<'a> {
                 return None;
             }
         }
-        Some(0)
+        Some(self.block_stack_pointer_delta_at(site))
+    }
+
+    /// Whether the bare stack pointer's coordinate at `site` is tracked from
+    /// its block's start rather than assumed to be that start: whether two
+    /// `esp`-relative addresses taken at different points of one block name
+    /// their slots consistently.
+    pub(in crate::midend::builder) fn stack_pointer_coordinate_proven(
+        &self,
+        site: LoweringSite,
+    ) -> bool {
+        if self.stack_frame_backing.is_some()
+            && let Some(offsets) = &self.rsp_frame_coordinate_table
+        {
+            return offsets.contains_key(&site);
+        }
+        if site.block_idx == 0 {
+            return self.rsp_prologue_delta_table.contains_key(&site);
+        }
+        !self.block_writes_rsp_register(site.block_idx)
+            && self.block_stack_pointer_deltas.contains_key(&site)
+    }
+
+    /// The bare stack pointer's coordinate at `site` where
+    /// [`Self::stack_pointer_coordinate_proven`] holds, and `None` elsewhere.
+    pub(in crate::midend::builder) fn proven_stack_pointer_coordinate(
+        &self,
+        site: LoweringSite,
+    ) -> Option<i64> {
+        if !self.stack_pointer_coordinate_proven(site) {
+            return None;
+        }
+        self.rsp_register_space_offset_at(Some(site))
+    }
+
+    /// The bare stack pointer's coordinate at `site` past the entry block:
+    /// the post-prologue depth its block is taken to begin at, moved by what
+    /// the block has pushed or released before `site`. Zero -- the block's
+    /// own entry depth -- where that move is not proven, and in the entry
+    /// block, whose prologue the callers above place.
+    fn block_stack_pointer_delta_at(&self, site: Option<LoweringSite>) -> i64 {
+        site.and_then(|site| self.block_stack_pointer_deltas.get(&site))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Whether p-code block `block_idx` (assumed not to be the recognized
@@ -1505,40 +1550,40 @@ impl<'a> PreviewBuilder<'a> {
             // stack address resolves whatever its number.
             let whitelisted = match self.options.calling_convention {
                 CallingConvention::Arm32 => match ptr.offset {
-                    0x54 => Some((StackBase::Rsp, 0)),
+                    0x54 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     0x4c => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::PowerPc32 => match ptr.offset {
-                    0x04 => Some((StackBase::Rsp, 0)),
+                    0x04 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     _ => None,
                 },
                 CallingConvention::PowerPc64 => match ptr.offset {
-                    0x08 => Some((StackBase::Rsp, 0)),
+                    0x08 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     _ => None,
                 },
                 CallingConvention::LoongArch32 => match ptr.offset {
-                    0x10c => Some((StackBase::Rsp, 0)),
+                    0x10c => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     0x158 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::LoongArch64 => match ptr.offset {
-                    0x118 => Some((StackBase::Rsp, 0)),
+                    0x118 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     0x1b0 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::Mips32 => match ptr.offset {
-                    0x74 => Some((StackBase::Rsp, 0)),
+                    0x74 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     0x78 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::Mips64 => match ptr.offset {
-                    0xe8 => Some((StackBase::Rsp, 0)),
+                    0xe8 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     0xf0 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },
                 CallingConvention::AArch64 => match ptr.offset {
-                    0x08 => Some((StackBase::Rsp, 0)),
+                    0x08 => Some((StackBase::Rsp, self.block_stack_pointer_delta_at(use_site))),
                     0x40e8 => Some((StackBase::Rbp, 0)),
                     _ => None,
                 },

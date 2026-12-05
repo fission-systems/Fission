@@ -558,7 +558,10 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    fn lowering_block_index(&self, block: &crate::pcode::PcodeBasicBlock) -> usize {
+    pub(in crate::midend::builder) fn lowering_block_index(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+    ) -> usize {
         self.block_position(block).unwrap_or(0)
     }
 

@@ -247,6 +247,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// available only when CFG propagation proves every reachable stack
     /// adjustment and join.
     pub(crate) rsp_frame_coordinate_table: Option<HashMap<LoweringSite, i64>>,
+    /// Past the entry block, how far the stack pointer has moved since its
+    /// block began, at each op where that is proven. See
+    /// `entry_analysis::infer_block_stack_pointer_deltas`.
+    pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
     pub(crate) linear_exit_cache: BuilderCacheMap<usize, Option<LinearExit>>,
     pub(crate) linear_body_cache: BuilderCacheMap<LinearBodyCacheKey, LinearBodyCachedOutcome>,
     pub(crate) active_linear_body_keys: BuilderCacheSet<LinearBodyCacheKey>,
