@@ -197,39 +197,66 @@ fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPrevie
 
     // Byte ranges of every access, typed or not, for the overlap test. An
     // access of unknown width occupies at least its first byte.
-    let ranges: Vec<(u64, u64)> = accesses
+    let ranges: BTreeMap<u64, u64> = accesses
         .iter()
         .map(|(&address, ty)| {
             let width = ty.as_ref().and_then(&width_of).unwrap_or(1);
             (address, address.saturating_add(width))
         })
         .collect();
-    let mut chosen: BTreeMap<u64, String> = BTreeMap::new();
-    let mut new_bindings = Vec::new();
+    let widest = ranges
+        .iter()
+        .map(|(&start, &stop)| stop - start)
+        .max()
+        .unwrap_or(1);
+    // Accesses that pass every test of their own, as `address -> end`.
+    let mut candidates: BTreeMap<u64, u64> = BTreeMap::new();
     for (&address, ty) in &accesses {
-        let Some(ty) = ty else { continue };
-        let Some(width) = width_of(ty) else { continue };
+        let Some(width) = ty.as_ref().and_then(&width_of) else {
+            continue;
+        };
         let end = address.saturating_add(width);
         if !options.is_mapped_global(address) || !options.is_mapped_global(end - 1) {
             continue;
         }
-        if ranges
-            .iter()
-            .any(|&(start, stop)| start != address && start < end && address < stop)
-        {
+        let overlaps = ranges
+            .range(address.saturating_sub(widest - 1)..end)
+            .any(|(&start, &stop)| start != address && address < stop);
+        if !overlaps {
+            candidates.insert(address, end);
+        }
+    }
+    // One pass over the symbols: a symbol that starts inside a candidate, or
+    // a sized one that covers its first byte from below, claims it.
+    let mut claimed = BTreeSet::new();
+    if !candidates.is_empty() {
+        for &named in options.global_names.keys() {
+            if let Some((&address, &end)) = candidates.range(..=named).next_back()
+                && named < end
+            {
+                claimed.insert(address);
+            }
+        }
+        for (&base, &size) in &options.global_sizes {
+            let stop = base.saturating_add(size);
+            if base < stop {
+                claimed.extend(
+                    candidates
+                        .range(base + 1..stop)
+                        .map(|(&address, _)| address),
+                );
+            }
+        }
+    }
+    let mut chosen: BTreeMap<u64, String> = BTreeMap::new();
+    let mut new_bindings = Vec::new();
+    for &address in candidates.keys() {
+        if claimed.contains(&address) {
             continue;
         }
-        if options
-            .global_names
-            .keys()
-            .any(|&named| named >= address && named < end)
-            || options
-                .global_sizes
-                .iter()
-                .any(|(&base, &size)| base < address && address < base.saturating_add(size))
-        {
+        let Some(Some(ty)) = accesses.get(&address) else {
             continue;
-        }
+        };
         let name = unsymbolized_global_name(address);
         if hir.params.iter().any(|binding| binding.name == name) {
             continue;
@@ -1219,6 +1246,8 @@ mod tests {
             assign("f", load(0x40_fffe, u32_ty())),
             // Inside a sized symbol that starts below it.
             assign("g", load(0x40_4004, u32_ty())),
+            // A symbol starts inside it.
+            assign("i", load(0x40_7000, u32_ty())),
             // An address used as a number, not dereferenced.
             assign(
                 "h",
@@ -1233,6 +1262,7 @@ mod tests {
         let mut options = options;
         options.global_names.insert(0x40_4000, "table".into());
         options.global_sizes.insert(0x40_4000, 16);
+        options.global_names.insert(0x40_7002, "half".into());
         let mut hir = original.clone();
         recover_global_symbol_accesses(&mut hir, &options);
         assert!(hir.body == original.body, "{:#?}", hir.body);
