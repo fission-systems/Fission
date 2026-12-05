@@ -151,6 +151,12 @@ pub(super) fn inline_single_use_in_stmts(
                         i += 1;
                         continue;
                     }
+                    // A loop test runs again after the body: the read would
+                    // cross every iteration, not just the span above.
+                    if reads_memory && loop_retest_may_write_memory(&stmts[target], globals) {
+                        i += 1;
+                        continue;
+                    }
                     replace_var_in_stmt(&mut stmts[target], &name, &rhs);
                     stmts.remove(i);
                     changed = true;
@@ -200,6 +206,86 @@ pub(super) fn inline_single_use_in_stmts(
         }
     }
     changed
+}
+
+/// Whether a loop can write memory between two evaluations of its test.
+///
+/// `t = *p; while (t != 0) { g(); }` reads `*p` once; `while (*p != 0)
+/// { g(); }` reads it before every test, after `g()` may have changed it. A
+/// value read before a loop may therefore move into a test the loop
+/// re-evaluates only if nothing the loop runs between two tests writes
+/// memory: the body (which a `do`/`while` runs before even the first test),
+/// a `for` update, and the test itself (`t != 0 && g()` runs `g()` before the
+/// next `t`). A `for` init counts too: it runs after the value was read and
+/// before the first test. Anything else is evaluated once and returns false.
+pub(super) fn loop_retest_may_write_memory(stmt: &HirStmt, globals: &HashSet<String>) -> bool {
+    match stmt {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+            !expr_is_movable_read(cond) || stmts_may_write_memory(body, globals)
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            init.as_deref()
+                .is_some_and(|s| stmt_may_write_memory(s, globals))
+                || cond.as_ref().is_some_and(|c| !expr_is_movable_read(c))
+                || update
+                    .as_deref()
+                    .is_some_and(|s| stmt_may_write_memory(s, globals))
+                || stmts_may_write_memory(body, globals)
+        }
+        _ => false,
+    }
+}
+
+fn stmts_may_write_memory(stmts: &[HirStmt], globals: &HashSet<String>) -> bool {
+    stmts.iter().any(|s| stmt_may_write_memory(s, globals))
+}
+
+/// Whether running `stmt` may write memory a load could read.
+///
+/// Unlike [`stmt_clobbers_memory`], which treats every compound statement as
+/// a barrier, this looks inside one, so a loop body made only of local
+/// arithmetic and reads (the common counted loop) does not block the fold. An
+/// assignment to a global is a store, not a local copy.
+fn stmt_may_write_memory(stmt: &HirStmt, globals: &HashSet<String>) -> bool {
+    match stmt {
+        HirStmt::Assign {
+            lhs: HirLValue::Var(name),
+            ..
+        } if globals.contains(name.as_str()) => true,
+        HirStmt::Block(body) => stmts_may_write_memory(body, globals),
+        HirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            !expr_is_movable_read(cond)
+                || stmts_may_write_memory(then_body, globals)
+                || stmts_may_write_memory(else_body, globals)
+        }
+        HirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            !expr_is_movable_read(expr)
+                || cases
+                    .iter()
+                    .any(|case| stmts_may_write_memory(&case.body, globals))
+                || stmts_may_write_memory(default, globals)
+        }
+        HirStmt::While { .. } | HirStmt::DoWhile { .. } | HirStmt::For { .. } => {
+            loop_retest_may_write_memory(stmt, globals)
+        }
+        _ => stmt_clobbers_memory(stmt),
+    }
 }
 
 /// True if a free variable of an expression is assigned before its use.
