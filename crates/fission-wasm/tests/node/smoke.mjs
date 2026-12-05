@@ -3,12 +3,12 @@
 //
 //   node crates/fission-wasm/tests/node/smoke.mjs <fission_wasm.wasm> <fixture.elf> [go.elf]
 //
-// Runs the sequence `tests/contract.rs` runs natively: load, info, list,
+// Runs the sequences `tests/contract.rs` runs natively: load, info, list,
 // disasm, decomp, verify, then an emulator session that calls sum_bytes(buf, 5)
 // with a breakpoint, a single step, a reverse step and register/memory
-// reads. Also logs every filesystem call the module makes: none may reach
-// for a resource or a cache (those are compiled in or kept in memory), and
-// none may write.
+// reads, then the project (`db.*`) and patch ops. Also logs every
+// filesystem call the module makes: none may reach for a resource or a
+// cache (those are compiled in or kept in memory), and none may write.
 //
 // With a third argument (crates/fission-loader/testdata/go_hello_linux_amd64.elf),
 // also loads that Go binary: the studio page must offer its functions, which
@@ -159,6 +159,46 @@ assert.equal(call({ op: "emu.read_regs" }).result.registers.rax, "0xf");
 // `_start` never exits: a bounded continue stops on its budget, as the studio page's does.
 const bounded = call({ op: "emu.continue", budget: 1000 });
 assert.equal(bounded.result.stop, "instruction-budget");
+
+// The analysis project (`db.*`): a name reaches `list`, undo takes it back,
+// and the project text exports and imports back unchanged.
+call({ op: "db.name", address: SUM_BYTES, name: "add_up" });
+assert.ok(call({ op: "list" }).result.some((f) => f.name === "add_up" && f.address === SUM_BYTES));
+call({ op: "db.bp", address: AFTER_ZERO_TEST });
+const project = call({ op: "db.export" }).result;
+assert.equal(project.file_name, "fixture.elf.fission.json");
+call({ op: "db.undo" }); // the breakpoint
+call({ op: "db.undo" }); // the name
+assert.ok(call({ op: "list" }).result.some((f) => f.name === "sum_bytes"));
+call({ op: "db.import", text: project.text });
+assert.equal(call({ op: "db.export" }).result.text, project.text);
+assert.equal(call({ op: "db.show" }).result.names[SUM_BYTES], "add_up");
+
+// A patch (`mov eax, 42; ret` over sum_bytes) closes the session, reaches
+// decomp, and runs in a new one; `export` hands back the patched file as
+// base64 and `reset` restores the original.
+const patched = call({ op: "patch", address: SUM_BYTES, bytes: "b8 2a 00 00 00 c3" });
+assert.equal(patched.result.emulator_session_closed, true);
+assert.ok(/0x2a|42/.test(call({ op: "decomp", address: SUM_BYTES }).result[0].code));
+call({ op: "emu.create" });
+const rsp2 = BigInt(call({ op: "emu.read_regs" }).result.registers.rsp) - 8n;
+call({ op: "emu.write_mem", address: "0x" + rsp2.toString(16), bytes: "9016200000000000" });
+for (const [name, value] of [["RSP", "0x" + rsp2.toString(16)], ["RIP", SUM_BYTES]]) {
+  call({ op: "emu.set_reg", name, value });
+}
+assert.equal(call({ op: "emu.run_until", address: START, budget: 1000 }).result.pc, START);
+assert.equal(call({ op: "emu.read_regs" }).result.registers.rax, "0x2a");
+const exported = call({ op: "export" }).result;
+const fixtureBytes = readFileSync(fixturePath);
+const patchedFile = Buffer.from(exported.base64, "base64");
+assert.equal(patchedFile.length, fixtureBytes.length);
+assert.deepEqual([...patchedFile.subarray(0x470, 0x476)], [0xb8, 0x2a, 0, 0, 0, 0xc3]);
+assert.equal(exported.sha256, createHash("sha256").update(patchedFile).digest("hex"));
+assert.equal(exported.original_sha256, createHash("sha256").update(fixtureBytes).digest("hex"));
+assert.equal(call({ op: "patches" }).result.patches.length, 1);
+call({ op: "reset" });
+assert.equal(call({ op: "export" }).result.sha256, exported.original_sha256);
+assert.equal(call({ op: "db.show" }).result.names[SUM_BYTES], "add_up", "the project outlives a patch");
 
 if (goPath) {
   const { decompilable } = await import(new URL("../../../../web/studio/functions.js", import.meta.url));
