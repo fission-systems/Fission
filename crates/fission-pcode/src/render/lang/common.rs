@@ -12,9 +12,6 @@ use fission_signatures::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The target of an indirect call through an opaque function pointer.
-pub(crate) const OPAQUE_INDIRECT_CALL: &str = "__fission_callind_opaque";
-
 /// A function this one calls, typed from its first call site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Callee {
@@ -118,7 +115,9 @@ fn collect_callees(function: &HirFunction, env: &TypeEnv) -> BTreeMap<String, Ca
         else {
             return;
         };
-        if target == OPAQUE_INDIRECT_CALL || *target == function.name {
+        if fission_midend_core::labels::is_transfer_through_pointer(target)
+            || *target == function.name
+        {
             return;
         }
         let params: Vec<Scalar> = args.iter().map(|arg| env.of(arg)).collect();

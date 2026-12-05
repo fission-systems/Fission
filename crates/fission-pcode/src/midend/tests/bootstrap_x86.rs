@@ -1509,7 +1509,7 @@ fn preview_tolerates_branchind_without_targets() {
         }],
     };
 
-    let code = render_mlil_preview(
+    let code = render_mechanical_preview(
         &func,
         "x86_branchind_unsupported",
         0x405000,
@@ -1720,7 +1720,7 @@ fn preview_tolerates_unresolved_direct_branch_target() {
         }],
     };
 
-    let code = render_mlil_preview(
+    let code = render_mechanical_preview(
         &func,
         "x86_unresolved_direct_branch",
         0x406000,
@@ -1759,7 +1759,7 @@ fn preview_known_forward_external_direct_branch_becomes_tail_call() {
         },
     );
 
-    let code = render_mlil_preview_with_context(
+    let code = render_mechanical_preview_with_context(
         &func,
         "x86_forward_external_direct_branch",
         0x406000,
@@ -1797,7 +1797,7 @@ fn render_direct_external_branch(configure: impl FnOnce(&mut PreviewTypeContext)
     };
     let mut context = PreviewTypeContext::default();
     configure(&mut context);
-    render_mlil_preview_with_context(
+    render_mechanical_preview_with_context(
         &func,
         "x86_plt_tail",
         0x406000,
@@ -1923,7 +1923,7 @@ fn preview_known_external_tail_call_recovers_same_block_register_arg() {
         },
     );
 
-    let code = render_mlil_preview_with_context(
+    let code = render_mechanical_preview_with_context(
         &func,
         "x64_known_external_tail_arg",
         0x140006000,
@@ -2915,7 +2915,7 @@ fn preview_branchind_single_target_degrades_to_dispatcher_surface() {
         other => panic!("expected dispatcher surface, got {other:?}"),
     }
 
-    let code = render_mlil_preview(
+    let code = render_mechanical_preview(
         &func,
         "dispatcher_single_target",
         0x405200,
@@ -2979,7 +2979,7 @@ fn preview_branchind_self_loop_global_load_prefers_dispatcher_surface() {
     assert_eq!(stats.dispatcher_shape_recovered_count, 1);
     assert_eq!(stats.indirect_target_set_refined_count, 1);
 
-    let code = render_mlil_preview(
+    let code = render_mechanical_preview(
         &func,
         "dispatcher_self_loop_global_load",
         0x405300,

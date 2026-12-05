@@ -23,7 +23,14 @@ pub(super) fn print_stmt_ctx(stmt: &HirStmt, ctx: &PrintCtx<'_>) -> String {
             print_expr_with_ctx(va_list, ctx),
             last_named_param
         ),
-        HirStmt::Expr(expr, _) => format!("{};", print_expr_with_ctx(expr, ctx)),
+        HirStmt::Expr(expr, _) => {
+            let printed = print_expr_with_ctx(expr, ctx);
+            if matches!(ctx.profile, PrintProfile::Hir) && is_bare_indirect_jump(expr) {
+                format!("{printed}; /* indirect jump */")
+            } else {
+                format!("{printed};")
+            }
+        }
         HirStmt::Return(Some(expr), _) => format!("return {};", print_return_expr(expr, ctx)),
         HirStmt::Return(None, _) => "return;".to_string(),
         HirStmt::Break => "break;".to_string(),
@@ -305,4 +312,15 @@ pub(super) fn print_stmt_with_indent_ctx(
             out.push_str("}\n");
         }
     }
+}
+
+/// An unresolved indirect jump printed as a statement of its own. It prints
+/// as a call through the target pointer (a computed `goto *` does not compile
+/// without an address-of-label in the function), so the line says it jumps.
+fn is_bare_indirect_jump(expr: &HirExpr) -> bool {
+    matches!(
+        expr,
+        HirExpr::Call { target, args, .. }
+            if fission_midend_core::labels::is_indirect_jump(target) && !args.is_empty()
+    )
 }
