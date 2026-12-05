@@ -5985,7 +5985,6 @@ fn a_loop_counter_argument_is_read_through_its_loop_variable() {
     );
 }
 
-
 /// The register-web split renames value-holding registers only. The stack
 /// pointer, the return target and the program counter are machine state the
 /// output keeps under their own names (`lr = ...`, `x30 = ...`); the
@@ -6013,11 +6012,17 @@ fn register_web_split_leaves_machine_control_registers_named() {
             crate::midend::orchestrate::register_web_split_names(&namer, &options);
         for name in value {
             assert!(names.contains(name), "{abi:?}: {name} holds values");
-            assert!(!callee_saved.contains(name), "{abi:?}: {name} is not callee-saved");
+            assert!(
+                !callee_saved.contains(name),
+                "{abi:?}: {name} is not callee-saved"
+            );
         }
         for name in saved {
             assert!(names.contains(name), "{abi:?}: {name} holds values");
-            assert!(callee_saved.contains(name), "{abi:?}: {name} is callee-saved");
+            assert!(
+                callee_saved.contains(name),
+                "{abi:?}: {name} is callee-saved"
+            );
         }
         for name in control {
             assert!(!names.contains(name), "{abi:?}: {name} is machine state");
