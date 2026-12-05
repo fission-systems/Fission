@@ -35,8 +35,7 @@ pub struct Program {
     /// copy of this one (an O(1) clone until it is written to).
     undecided: LoadedBinary,
     data: Vec<u8>,
-    /// The bytes as given and their name, for `verify`, which loads the
-    /// binary again without function discovery, as the CLI's `verify` does.
+    /// The original bytes and name used to initialize the machine oracle.
     original: Vec<u8>,
     name: String,
     /// What `verify` builds before it checks a function, kept for the next
@@ -118,6 +117,7 @@ impl Program {
             .apply(&mut binary)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         self.binary = binary;
+        self.verify_cache.get_mut().take();
         Ok(report)
     }
 
@@ -160,10 +160,8 @@ impl Program {
 
         let mut slot = self.verify_cache.borrow_mut();
         if slot.is_none() {
-            let (binary, _) = parse(self.original.clone(), &self.name)?;
-            let facts = fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
-                &binary,
-            );
+            let binary = self.binary.without_scan_inferred_functions();
+            let facts = super::rust_decomp::shared_fact_store(&binary, false, false);
             *slot = Some(VerifyCache {
                 binary,
                 facts,
@@ -171,11 +169,21 @@ impl Program {
             });
         }
         let cache = slot.as_mut().expect("filled above");
-        let function = fission_loader::loader::FunctionInfo {
-            name: args.name.clone(),
-            address,
+        let selection = super::OneShotArgs {
+            address: Some(address),
             ..Default::default()
         };
+        let mut function = super::rust_decomp::collect_target_functions(&selection, &self.binary)?
+            .functions
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| fission_loader::loader::FunctionInfo {
+                address,
+                ..Default::default()
+            });
+        if !args.name.is_empty() {
+            function.name.clone_from(&args.name);
+        }
         // The harness built for this `--max-inst`, else a new one; a call
         // that needs none leaves the kept one alone.
         let needs_harness = super::verify_needs_harness(&args);
