@@ -197,6 +197,10 @@
          <lastmod>2026-12-05</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0023-independent-proof-replay-shares-its-statement/</loc>
+         <lastmod>2026-12-05</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-05</lastmod>
     </url>
@@ -1478,6 +1482,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-02-lean-proof-obligations-m0/</loc>
+         <lastmod>2026-12-05</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-03-lean-independent-replay/</loc>
          <lastmod>2026-12-05</lastmod>
     </url>
     <url>
