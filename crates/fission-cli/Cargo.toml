@@ -16,6 +16,7 @@ name = "fission_cli"
 path = "src/lib.rs"
 
 [features]
+mcp-http = ["fission-mcp/http"]
 # mimalloc by default: a profile of `decomp` over a whole binary put ~25% of
 # non-idle self time in the system allocator (`_xzm_free`, `_xzm_xzone_malloc_
 # tiny`, `_malloc_zone_malloc`), more than any single Fission function. The
