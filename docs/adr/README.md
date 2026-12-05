@@ -26,5 +26,6 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0020](0020-unified-evidence-contracts.md) | Evidence contracts live in the leaf crate `fission-evidence`; the analysis kernel sits above the engines |
 | [0021](0021-dir-is-a-verification-tool.md) | DIR is an internal verification tool, not an output surface; semantic equivalence (`verify`) is the primary quality target, goto count is not a failure (supersedes the DIR-product parts of 0014; amends 0006, 0018) |
 | [0022](0022-one-binary-embedded-resources.md) | One binary — SLEIGH spec source and small packs embedded, FID external and optional with local `fid build`, packs built by Rust only, `utils/` removed |
+| [0023](0023-independent-proof-replay-shares-its-statement.md) | Independent kernels check the proof, not the statement: replay profiles name their kernels, count designs not binaries, never vote, and share the exporter, semantics and statement comparison (Accepted 2026-12-03: an optional external adapter only; #1349) |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.

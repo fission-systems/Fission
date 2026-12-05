@@ -18,16 +18,16 @@ use std::time::Instant;
 
 use BinaryOp as B;
 
-fn input(index: usize, bits: u32) -> E {
+pub(super) fn input(index: usize, bits: u32) -> E {
     E::Input { index, bits }
 }
-fn constant(value: u64, bits: u32) -> E {
+pub(super) fn constant(value: u64, bits: u32) -> E {
     E::Constant { value, bits }
 }
-fn bin(op: BinaryOp, left: E, right: E, bits: u32) -> E {
+pub(super) fn bin(op: BinaryOp, left: E, right: E, bits: u32) -> E {
     E::binary(op, left, right, bits)
 }
-fn mask(bits: u32) -> u64 {
+pub(super) fn mask(bits: u32) -> u64 {
     if bits >= 64 {
         u64::MAX
     } else {
@@ -36,7 +36,7 @@ fn mask(bits: u32) -> u64 {
 }
 
 /// `x0 << 2 == x0 * 4` at 32 bits: true, and closed by the kernel prover.
-fn shift_is_multiply() -> ProofObligation {
+pub(super) fn shift_is_multiply() -> ProofObligation {
     ProofObligation {
         description: "x << 2 == x * 4".into(),
         input_bits: vec![32],
@@ -48,7 +48,7 @@ fn shift_is_multiply() -> ProofObligation {
 
 /// `(x ^ y) + 2 * (x & y) == x + y` at 32 bits: true, but it mixes bitwise
 /// and arithmetic operations, which only bit-blasting decides.
-fn mixed_boolean_arithmetic() -> ProofObligation {
+pub(super) fn mixed_boolean_arithmetic() -> ProofObligation {
     let (x, y) = (input(0, 32), input(1, 32));
     ProofObligation {
         description: "(x ^ y) + 2 * (x & y) == x + y".into(),
@@ -324,6 +324,21 @@ fn classify_keeps_the_outcomes_apart() {
         Rejection::BuildFailed
     );
     assert_eq!(
+        reason(classify(
+            Some(1),
+            "Running nanoda kernel on solution\nnanoda kernel rejected the solution\n\
+             Running Lean default kernel on solution\nerror: nanoda exited with 1\n"
+        )),
+        Rejection::KernelRejected("nanoda".into())
+    );
+    assert_eq!(
+        reason(classify(
+            Some(1),
+            "error: Invalid JSON: offset 37: unexpected end of input\n"
+        )),
+        Rejection::BadExport
+    );
+    assert_eq!(
         reason(classify(Some(1), "something unexpected\n")),
         Rejection::Other
     );
@@ -340,22 +355,22 @@ fn classify_keeps_the_outcomes_apart() {
 // ---------------------------------------------------------------------------
 
 /// xorshift64*, so every run sees the same cases.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
     }
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
     fn pick<T: Copy>(&mut self, items: &[T]) -> T {
         items[self.below(items.len() as u64) as usize]
     }
     /// A value of `bits` bits, biased towards the edges.
-    fn value(&mut self, bits: u32) -> u64 {
+    pub(super) fn value(&mut self, bits: u32) -> u64 {
         let m = mask(bits);
         let edge = [
             0,
@@ -671,15 +686,15 @@ fn operand_shapes(opcode: PcodeOpcode, size: u32) -> Vec<(Varnode, Varnode)> {
     shapes
 }
 
-struct Rewrite {
-    original: PcodeOp,
-    rewritten: PcodeOp,
+pub(super) struct Rewrite {
+    pub(super) original: PcodeOp,
+    pub(super) rewritten: PcodeOp,
 }
 
 /// Every rewrite `OptimizationRules::try_optimize` makes on the operand
 /// shapes above, and the operations it rewrote that Verify cannot
 /// reconstruct (by reason).
-fn optimizer_rewrites() -> (Vec<(Rewrite, ProofObligation)>, BTreeMap<String, usize>) {
+pub(super) fn optimizer_rewrites() -> (Vec<(Rewrite, ProofObligation)>, BTreeMap<String, usize>) {
     let rules = OptimizationRules::new();
     let mut out = Vec::new();
     let mut skipped = BTreeMap::new();
@@ -757,7 +772,7 @@ fn optimizer_rewrites() -> (Vec<(Rewrite, ProofObligation)>, BTreeMap<String, us
 /// Exhaustive at small widths, sampled otherwise: inputs on which the
 /// emulator's interpreter runs the two sides of `rewrite` to different
 /// values, if it finds any.
-fn counterexample(
+pub(super) fn counterexample(
     rewrite: &Rewrite,
     obligation: &ProofObligation,
     rng: &mut Rng,
@@ -964,7 +979,7 @@ fn lift_refuses_what_is_outside_the_fragment() {
 // With Lean
 // ---------------------------------------------------------------------------
 
-fn lean_checker() -> Option<LeanChecker> {
+pub(super) fn lean_checker() -> Option<LeanChecker> {
     let lake = std::env::var_os("FISSION_LAKE")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".elan/bin/lake")))?;
@@ -975,13 +990,13 @@ fn lean_checker() -> Option<LeanChecker> {
     })
 }
 
-fn require_lean() -> LeanChecker {
+pub(super) fn require_lean() -> LeanChecker {
     lean_checker().expect("Lean is not installed; see formal/README.md or set FISSION_LAKE")
 }
 
 /// Build the semantics library and elaborate `source` against it, as
 /// `lake env lean` does. Returns the exit status and output.
-fn run_lean(checker: &LeanChecker, source: &str) -> (bool, String) {
+pub(super) fn run_lean(checker: &LeanChecker, source: &str) -> (bool, String) {
     let build = Command::new(&checker.lake)
         .arg("build")
         .current_dir(&checker.formal_dir)
@@ -1085,13 +1100,17 @@ fn lean_semantics_agree_with_the_emulator() {
     assert_eq!(errors, wrong.len(), "{output}");
 }
 
-fn verdict_of(checker: &LeanChecker, obligation: &ProofObligation, solution: &str) -> Verdict {
+pub(super) fn verdict_of(
+    checker: &LeanChecker,
+    obligation: &ProofObligation,
+    solution: &str,
+) -> Verdict {
     let challenge = export_challenge(obligation).unwrap();
     let manifest = ProofManifest::for_challenge(&challenge, obligation, AxiomProfile::Strict);
     checker.check(obligation, &manifest, solution)
 }
 
-fn rejection(verdict: Verdict) -> Rejection {
+pub(super) fn rejection(verdict: Verdict) -> Rejection {
     match verdict {
         Verdict::Rejected { reason, .. } => reason,
         other => panic!("expected a rejection, got {other:?}"),
