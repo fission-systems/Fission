@@ -311,6 +311,8 @@ and quick questions and chat to [Discord](https://discord.gg/grDMvFfDRx).
 A binary and an address where the output is wrong or hard to read is the most
 useful [issue](https://github.com/fission-systems/Fission/issues). Write-ups on
 how Fission is built and checked are on the [blog](https://fission-systems.dev/blog/).
+Found decompiled C that does not do what the machine code does? [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md):
+a confirmed case puts your name in the Hall of Fame.
 If Fission is useful to you, you can support it on [Patreon](https://www.patreon.com/c/Fissionsystem);
 everything stays free and open source either way.
 

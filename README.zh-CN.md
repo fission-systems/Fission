@@ -287,6 +287,8 @@ cargo fmt --all --check
 最有用的 [issue](https://github.com/fission-systems/Fission/issues) 是一个输出错误或
 难以阅读的二进制文件加上地址。关于 Fission 如何构建与检查的文章见
 [博客](https://fission-systems.dev/blog/)。
+发现反编译出的 C 与机器码行为不一致？请提交到 [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md)，
+确认后你的名字会进入 Hall of Fame。
 如果 Fission 对你有用，可以在 [Patreon](https://www.patreon.com/c/Fissionsystem) 上支持它；无论是否支持，
 所有功能都免费并保持开源。
 

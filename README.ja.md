@@ -305,6 +305,8 @@ cargo fmt --all --check
 へどうぞ。気軽な質問や雑談は [Discord](https://discord.gg/grDMvFfDRx) で。出力が間違っている、または読みにくいバイナリとアドレスが最も役に立つ
 [issue](https://github.com/fission-systems/Fission/issues) です。Fission をどう作り、
 どう検査しているかの記事は[ブログ](https://fission-systems.dev/blog/)にあります。
+機械語と違う動作をする逆コンパイル結果を見つけたら [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md) へ。
+確認されると Hall of Fame に名前が載ります。
 Fission が役に立ったら [Patreon](https://www.patreon.com/c/Fissionsystem) で支援できます。支援の有無にかかわらず、
 すべての機能は無料のオープンソースのままです。
 
