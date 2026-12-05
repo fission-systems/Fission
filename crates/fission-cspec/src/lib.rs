@@ -52,7 +52,7 @@ pub use entry_arity::{
     infer_entry_register_param_arity, infer_entry_register_param_use,
 };
 mod stack_frame;
-pub use stack_frame::summarize_callee_stack_frame;
+pub use stack_frame::{call_stack_alignment, summarize_callee_stack_frame};
 mod slaspec_cache;
 mod slaspec_parse;
 /// Test helpers that populate the SLA register map and cspec from the

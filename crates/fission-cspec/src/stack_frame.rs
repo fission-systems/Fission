@@ -14,7 +14,7 @@
 //! area handed to anything, a tail jump out of the function) drops the fact
 //! it would affect.
 
-use crate::RegisterNamer;
+use crate::{CallingConvention, RegisterNamer};
 use fission_midend_core::ir::NirCalleeStackFrame;
 use fission_pcode_ir::block_cfg;
 use fission_pcode_ir::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
@@ -565,6 +565,23 @@ impl Walk<'_> {
             },
             _ => findings.return_failed = true,
         }
+    }
+}
+
+/// The stack boundary, in bytes, that compilers for `convention` keep the
+/// stack pointer aligned to at a call, where it is a fact of the ABI.
+///
+/// An outgoing argument area is rounded up to this boundary at its top, so
+/// alignment padding there is shorter than one boundary unit. x86-32: the
+/// i386 System V psABI keeps 16 bytes (GCC since 4.5, Clang, MinGW); MSVC
+/// keeps 4 and pads nothing. 16 is the widest of them. Code built with a
+/// wider `-mpreferred-stack-boundary` pads more than this allows, and the
+/// extra pad slots then stay arguments: a smaller boundary only trims less.
+/// `None` where no caller of this reads padding off the stack.
+pub fn call_stack_alignment(convention: CallingConvention) -> Option<u64> {
+    match convention {
+        CallingConvention::X86_32 => Some(16),
+        _ => None,
     }
 }
 

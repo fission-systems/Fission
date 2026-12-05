@@ -204,6 +204,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// first use.
     pub(crate) register_param_use_index:
         std::cell::OnceCell<std::rc::Rc<super::memory::param_width_evidence::SsaUseIndex>>,
+    /// What each call's callee can be handed of this function's stack, for
+    /// the x86-32 argument walk; built on first use.
+    pub(crate) x86_32_call_sights_cache:
+        std::cell::OnceCell<std::rc::Rc<super::calls::stack_address_sight::CallSights>>,
     pub(crate) entry_arity: usize,
     /// Declaration-level fixed prefix for a variadic function, cached from
     /// the type context so register lowering does not repeatedly walk hints.

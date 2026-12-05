@@ -2945,6 +2945,183 @@ fn x86_32_preserved_register_pushed_before_a_crossed_call_stays_an_argument() {
     assert!(call.contains("two_params(0, "), "{rendered}");
 }
 
+/// `mov ecx, <register>` as one x86-32 instruction.
+fn x86_32_set_register(address: u64, dest: Varnode, value: Varnode) -> Vec<PcodeOp> {
+    x86_32_ops(address, vec![(PcodeOpcode::Copy, Some(dest), vec![value])])
+}
+
+/// `lea dest, [esp + disp]`.
+fn x86_32_lea_esp(address: u64, dest: Varnode, disp: i64) -> Vec<PcodeOp> {
+    x86_32_ops(
+        address,
+        vec![(
+            PcodeOpcode::IntAdd,
+            Some(dest),
+            vec![reg(0x10, 4), cst(disp, 4)],
+        )],
+    )
+}
+
+/// A C++ argument passed by value and built in place: `push 7; mov ecx,
+/// esp; call ctor; push 0; call [three]`. `ctor` pops only its return address
+/// and reads nothing above it, so its stack pointer cannot reach the `7`.
+/// It is handed that slot's address in `ecx`, though, and rewrites the
+/// object there: what `three` reads in its second slot is not the `7`. The
+/// arguments stop at `ctor`.
+#[test]
+fn x86_32_slot_whose_address_a_crossed_call_is_handed_in_a_register_is_not_read() {
+    let iat = 0x403028;
+    let ecx = reg(0x4, 4);
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, cst(7, 4), 0x88900),
+        x86_32_set_register(0x401002, ecx, reg(0x10, 4)),
+        x86_32_call(0x401004, 5, Some(0x401100), None),
+        x86_32_push(0x401009, cst(0, 4), 0x88500),
+        x86_32_call(0x40100b, 6, None, Some(iat)),
+    ]);
+    let context = with_callee_stack_frame(
+        x86_32_import_context(iat, "three_params", 3),
+        0x401100,
+        4,
+        4,
+    );
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "three_params");
+    assert!(call.contains("three_params(0"), "{rendered}");
+    assert!(!call.contains('7'), "{rendered}");
+}
+
+/// `push 7; mov eax, esp; push eax; mov eax, 1; call g; add esp, 4; push 0;
+/// call [three]`: `g` reads its one argument, the address of the `7`, and
+/// may write through it. No register holds the address at the call; the
+/// argument does. The arguments stop at `g`.
+#[test]
+fn x86_32_slot_whose_address_is_an_argument_of_a_crossed_call_is_not_read() {
+    let iat = 0x403028;
+    let eax = reg(0x0, 4);
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, cst(7, 4), 0x88900),
+        x86_32_set_register(0x401002, eax.clone(), reg(0x10, 4)),
+        x86_32_push(0x401004, eax.clone(), 0x41600),
+        x86_32_set_register(0x401005, eax, cst(1, 4)),
+        x86_32_call(0x40100a, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40100f, 4),
+        x86_32_push(0x401012, cst(0, 4), 0x88500),
+        x86_32_call(0x401014, 6, None, Some(iat)),
+    ]);
+    let context = with_callee_stack_frame(
+        x86_32_import_context(iat, "three_params", 3),
+        0x401100,
+        4,
+        8,
+    );
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "three_params");
+    assert!(call.contains("three_params(0"), "{rendered}");
+    assert!(!call.contains('7'), "{rendered}");
+}
+
+/// The register case with the address taken in the block before:
+/// `mov ecx, esp; sub ecx, 4` ends the entry block, then `push 7; call ctor;
+/// push 0; call [three]`. `ecx` names the slot the `7` is pushed to.
+#[test]
+fn x86_32_slot_address_taken_in_an_earlier_block_stops_the_walk() {
+    let iat = 0x403028;
+    let esp = reg(0x10, 4);
+    let ecx = reg(0x4, 4);
+    let mut entry = x86_32_frame_prologue();
+    entry.extend(x86_32_set_register(0x400ffa, ecx.clone(), esp));
+    entry.extend(x86_32_ops(
+        0x400ffc,
+        vec![(PcodeOpcode::IntSub, Some(ecx.clone()), vec![ecx, cst(4, 4)])],
+    ));
+    let mut body: Vec<PcodeOp> = [
+        x86_32_push(0x401000, cst(7, 4), 0x88900),
+        x86_32_call(0x401002, 5, Some(0x401100), None),
+        x86_32_push(0x401007, cst(0, 4), 0x88500),
+        x86_32_call(0x401009, 6, None, Some(iat)),
+        x86_32_ops(0x40100f, vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    body.iter_mut().for_each(|op| op.seq_num = 0);
+    let func = x86_32_blocks(vec![(0x400ff7, entry, vec![1]), (0x401000, body, vec![])]);
+    let context = with_callee_stack_frame(
+        x86_32_import_context(iat, "three_params", 3),
+        0x401100,
+        4,
+        4,
+    );
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "three_params");
+    assert!(call.contains("three_params(0"), "{rendered}");
+    assert!(!call.contains('7'), "{rendered}");
+}
+
+/// Control: handed the address of a local above every slot `three` reads
+/// (`lea ecx, [esp+0x40]`), `ctor` cannot rewrite those slots by writing
+/// the object it was given. The walk crosses it and the `7` is read.
+#[test]
+fn x86_32_crossed_call_handed_a_local_above_the_slots_is_still_crossed() {
+    let iat = 0x403028;
+    let ecx = reg(0x4, 4);
+    let func = x86_32_import_caller(vec![
+        x86_32_push(0x401000, cst(7, 4), 0x88900),
+        x86_32_lea_esp(0x401002, ecx, 0x40),
+        x86_32_call(0x401006, 5, Some(0x401100), None),
+        x86_32_push(0x40100b, cst(0, 4), 0x88500),
+        x86_32_call(0x40100d, 6, None, Some(iat)),
+    ]);
+    let context = with_callee_stack_frame(
+        x86_32_import_context(iat, "three_params", 3),
+        0x401100,
+        4,
+        4,
+    );
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "three_params");
+    assert!(call.contains("three_params(0, 7"), "{rendered}");
+}
+
+/// Control: `lea eax, [esp+0x40]; push eax; call [h]; add esp, 4; push 7;
+/// call ctor; push 0; call [three]`. `h`'s purge is unknown, so past it the
+/// stack pointer has no known offset from before, and `h` may have returned
+/// the local's address in any register `ctor` reads. That address was taken
+/// before `h`: memory it can legitimately name was live then, above the
+/// stack pointer, and the slots `three` reads are pushed after `h`. The walk
+/// crosses `ctor` and the `7` is read.
+#[test]
+fn x86_32_stack_address_taken_before_an_unknown_purge_does_not_stop_the_walk() {
+    let iat = 0x403028;
+    let other_iat = 0x40302c;
+    let eax = reg(0x0, 4);
+    let func = x86_32_import_caller(vec![
+        x86_32_lea_esp(0x401000, eax.clone(), 0x40),
+        x86_32_push(0x401004, eax, 0x41600),
+        x86_32_call(0x401005, 6, None, Some(other_iat)),
+        x86_32_release_stack(0x40100b, 4),
+        x86_32_push(0x40100e, cst(7, 4), 0x88900),
+        x86_32_call(0x401010, 5, Some(0x401100), None),
+        x86_32_push(0x401015, cst(0, 4), 0x88500),
+        x86_32_call(0x401017, 6, None, Some(iat)),
+    ]);
+    let context = with_callee_stack_frame(
+        x86_32_import_context(iat, "three_params", 3),
+        0x401100,
+        4,
+        4,
+    );
+
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = printed_call(&rendered, "three_params");
+    assert!(call.contains("three_params(0, 7"), "{rendered}");
+}
+
 /// GCC keeps `esp` 16-byte aligned at calls and may pad with a push of a dead
 /// register: `push esi; push 3; push 2; push 1; call f; add esp, 0x10` for a
 /// three-parameter `f`. Every push and the cleanup say four arguments; `f`'s

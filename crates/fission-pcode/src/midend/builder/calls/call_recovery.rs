@@ -2,11 +2,6 @@ use super::state::CallArgumentMergePlan;
 use super::*;
 use fission_midend_core::ir::sanitize_c_identifier;
 
-/// An alignment pad only rounds the outgoing area up to the stack boundary,
-/// so it is shorter than one boundary unit: with the 16-byte boundary the
-/// i386 System V ABI keeps at calls, at most three 4-byte slots.
-const X86_32_MAX_ALIGNMENT_PAD_SLOTS: usize = 3;
-
 fn resolve_add_op_stack_address(
     builder: &PreviewBuilder<'_>,
     add: &PcodeOp,
@@ -101,7 +96,7 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or(fallback)
     }
 
-    fn is_callee_saved_register_varnode(&self, vn: &Varnode) -> bool {
+    pub(super) fn is_callee_saved_register_varnode(&self, vn: &Varnode) -> bool {
         if is_register_varnode(vn) && !self.options.cspec_unaffected_offsets.is_empty() {
             if self.options.cspec_unaffected_offsets.contains(&vn.offset) {
                 return true;
@@ -1341,7 +1336,7 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or(0);
         let area = args
             .len()
-            .max(released_slots.min(args.len() + X86_32_MAX_ALIGNMENT_PAD_SLOTS));
+            .max(released_slots.min(args.len() + self.max_alignment_pad_slots()));
         let Some(stores) = self.x86_32_argument_slot_stores(block, call_idx, area) else {
             return;
         };
@@ -1351,6 +1346,18 @@ impl<'a> PreviewBuilder<'a> {
             .rposition(fission_midend_prehir::util::expr::expr_has_side_effecting_call)
             .map_or(0, |last| last + 1);
         args.truncate(args.len().min(area - pads).max(keep_effects));
+    }
+
+    /// An alignment pad only rounds the outgoing area up to the stack
+    /// boundary the ABI keeps at calls, so it is shorter than one boundary
+    /// unit: with x86-32's 16 bytes, at most three 4-byte slots. No boundary
+    /// known, no pad.
+    fn max_alignment_pad_slots(&self) -> usize {
+        let slot = u64::from(self.options.pointer_size);
+        fission_cspec::call_stack_alignment(self.options.calling_convention)
+            .filter(|_| slot > 0)
+            .and_then(|boundary| usize::try_from(boundary / slot).ok())
+            .map_or(0, |slots| slots.saturating_sub(1))
     }
 
     /// How many slots at the top of an outgoing area of `area` slots are an
@@ -1391,9 +1398,10 @@ impl<'a> PreviewBuilder<'a> {
         if bound == 0 {
             return 0;
         }
+        let max_pads = self.max_alignment_pad_slots();
         let mut kind = None;
         let mut pads = 0;
-        while pads < X86_32_MAX_ALIGNMENT_PAD_SLOTS && area - pads > bound {
+        while pads < max_pads && area - pads > bound {
             let slot = area - pads - 1;
             let this = match stores.get(&slot) {
                 None if slot >= unwritten_from => Pad::Unwritten,
@@ -1614,6 +1622,15 @@ impl<'a> PreviewBuilder<'a> {
                 else {
                     break;
                 };
+                // The reach covers what the callee touches through its own
+                // stack pointer. Handed a pointer into the slots read here
+                // (`mov ecx, esp` for an argument built in place, or the
+                // address pushed as one of its own arguments), it can
+                // rewrite any of them: a store before it is not what this
+                // call reads.
+                if self.x86_32_call_may_be_handed_slots(block, prev_idx, entry_depth, area) {
+                    break;
+                }
                 depth = entry_depth;
                 crossed_reach = Some(crossed_reach.map_or(reach, |seen| seen.max(reach)));
                 continue;
@@ -1902,7 +1919,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// The stack facts of the direct callee of call `op`, read off its body.
-    fn x86_32_callee_stack_frame(
+    pub(super) fn x86_32_callee_stack_frame(
         &self,
         op: &PcodeOp,
     ) -> Option<fission_midend_core::ir::NirCalleeStackFrame> {
@@ -2485,7 +2502,7 @@ impl<'a> PreviewBuilder<'a> {
                 .is_some_and(|name| name == "ebp")
     }
 
-    fn is_x86_32_esp(&self, vn: &Varnode) -> bool {
+    pub(super) fn is_x86_32_esp(&self, vn: &Varnode) -> bool {
         self.options.calling_convention == CallingConvention::X86_32
             && is_register_space_id(vn.space_id)
             && self
