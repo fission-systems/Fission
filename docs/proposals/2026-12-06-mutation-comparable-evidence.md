@@ -97,7 +97,48 @@ sample must stay visible even if the overall function remains inconclusive.
 
 ## 6. Review notes
 
-No external model or reference decompiler was used. The measured comparison
-identifies the population shift. The paired replay measurement remains
-unimplemented and is required to establish that V2 preserves detection on
-the previously checked inputs.
+No external model or reference decompiler was used.
+
+### Measured paired replay
+
+Two instrumented quick-release builds of the commits in section 1 used
+separate target directories. They logged the concrete and ground-truth
+comparison events during the original command. The audit admitted V2's
+partial-agreement rows to mutation replay only. Their ordinary verifier
+verdict remained inconclusive. It matched mutants by fixture, function
+address, tier, operator, site ordinal, instruction origin and a fingerprint
+of HIR parameters, locals, return type and body. The ground-truth inputs
+included the deterministic seed, planned ordinal, slot width and raw
+argument words. The concrete inputs included the ordered argument values.
+
+| Build | Instrumented CLI SHA-256 |
+| --- | --- |
+| Main | `1ff174f46de91a2654931e8e7aa700d4ce5470547108dc7b24095b1447e4f18a` |
+| V2 | `bb9a9ee7d80e5eb7fa7b3d87a9bf7bc75e31d977c27643f6d10a56aa1289d64a` |
+
+All 340 tier-specific mutants paired, including each operation that dropped
+out of V2's default matrix. The observed case identities and classifications
+matched across builds for all 16,866 concrete and 12,909 ground-truth input
+observations, including original replays. The replay used the existing
+early divergence limit, so those counts describe observed cases. Symbolic
+was compared by solver verdict. A whole-tree debug fingerprint initially
+differed for some functions despite matching site identities and
+observations. The recorded run fingerprints execution structure and storage.
+
+| Tier | Killed on originally agreed inputs, main / V2 | Survived, main / V2 | Inconclusive, main / V2 | Previously excluded kills confirmed |
+| --- | ---: | ---: | ---: | ---: |
+| Concrete | 46 / 46 | 71 / 71 | 0 / 0 | 9 of 9 |
+| Ground truth | 123 / 123 | 64 / 64 | 32 / 32 | 60 of 68 |
+| Symbolic | 2 / 2 | 0 / 0 | 2 / 2 | No exclusions |
+
+All 24 differences between ground truth's legacy 147 kills and the 123
+paired mismatches are `suspect` outcomes on input cases that previously
+agreed. Eight of the 24 are in the group dropped from V2's default matrix.
+The existing mutation summary counts them as kills. The stricter comparison
+retains their observed suspicion and assigns the mutation an inconclusive
+result. This same change in interpretation applies to both builds.
+
+This experiment verifies equal detection under the paired criteria for this
+V2 candidate. Standard `verify --mutate` still excludes partial-agreement
+rows. The production case-observation interface and the stable mutation
+identity contract remain open.
