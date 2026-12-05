@@ -1983,7 +1983,7 @@ fn condition_rewrite_pushes_demorgan_negation_into_conjunction() {
         }),
         ty: NirType::Bool,
     };
-    while canonicalize_conditions_in_expr(&mut expr) {}
+    while canonicalize_conditions_in_expr(&mut expr, &HashSet::new()) {}
     assert_eq!(
         expr,
         HirExpr::Binary {
@@ -2020,7 +2020,7 @@ fn condition_rewrite_turns_bitwise_or_zero_check_into_logical_form() {
         rhs: Box::new(HirExpr::Const(0, int_ty(32, false))),
         ty: NirType::Bool,
     };
-    assert!(canonicalize_conditions_in_expr(&mut expr));
+    assert!(canonicalize_conditions_in_expr(&mut expr, &HashSet::new()));
     assert_eq!(
         expr,
         HirExpr::Binary {
@@ -2058,7 +2058,10 @@ fn condition_rewrite_removes_redundant_ite_comparison() {
         rhs: Box::new(HirExpr::Const(1, int_ty(32, true))),
         ty: NirType::Bool,
     };
-    assert!(canonicalize_conditions_in_expr(&mut eq_true));
+    assert!(canonicalize_conditions_in_expr(
+        &mut eq_true,
+        &HashSet::new()
+    ));
     assert_eq!(eq_true, HirExpr::Var("cond".into()));
 
     let mut eq_false = HirExpr::Binary {
@@ -2067,7 +2070,10 @@ fn condition_rewrite_removes_redundant_ite_comparison() {
         rhs: Box::new(HirExpr::Const(0, int_ty(32, true))),
         ty: NirType::Bool,
     };
-    assert!(canonicalize_conditions_in_expr(&mut eq_false));
+    assert!(canonicalize_conditions_in_expr(
+        &mut eq_false,
+        &HashSet::new()
+    ));
     assert_eq!(
         eq_false,
         HirExpr::Unary {
@@ -2091,7 +2097,10 @@ fn condition_rewrite_removes_redundant_ite_comparison() {
         rhs: Box::new(HirExpr::Const(5, int_ty(32, true))),
         ty: NirType::Bool,
     };
-    assert!(canonicalize_conditions_in_expr(&mut tautology));
+    assert!(canonicalize_conditions_in_expr(
+        &mut tautology,
+        &HashSet::new()
+    ));
     assert_eq!(tautology, HirExpr::Const(1, NirType::Bool));
 
     let mut contradiction = HirExpr::Binary {
@@ -2100,7 +2109,10 @@ fn condition_rewrite_removes_redundant_ite_comparison() {
         rhs: Box::new(HirExpr::Const(5, int_ty(32, true))),
         ty: NirType::Bool,
     };
-    assert!(canonicalize_conditions_in_expr(&mut contradiction));
+    assert!(canonicalize_conditions_in_expr(
+        &mut contradiction,
+        &HashSet::new()
+    ));
     assert_eq!(contradiction, HirExpr::Const(0, NirType::Bool));
 }
 
@@ -2124,7 +2136,7 @@ fn condition_rewrite_preserves_bitwise_or_with_side_effects() {
         ty: NirType::Bool,
     };
     let original = expr.clone();
-    assert!(!canonicalize_conditions_in_expr(&mut expr));
+    assert!(!canonicalize_conditions_in_expr(&mut expr, &HashSet::new()));
     assert_eq!(expr, original);
 }
 
@@ -2155,7 +2167,7 @@ fn condition_rewrite_keeps_select_compare_when_other_arm_is_not_a_constant() {
     ] {
         let mut expr = select_cmp(op, then_expr, else_expr, 5);
         let original = expr.clone();
-        assert!(!canonicalize_conditions_in_expr(&mut expr));
+        assert!(!canonicalize_conditions_in_expr(&mut expr, &HashSet::new()));
         assert_eq!(expr, original);
     }
 }
@@ -2164,11 +2176,11 @@ fn condition_rewrite_keeps_select_compare_when_other_arm_is_not_a_constant() {
 fn condition_rewrite_folds_select_compare_against_distinct_constants() {
     let c = |v: i64| HirExpr::Const(v, int_ty(32, true));
     let mut eq = select_cmp(HirBinaryOp::Eq, c(5), c(7), 5);
-    assert!(canonicalize_conditions_in_expr(&mut eq));
+    assert!(canonicalize_conditions_in_expr(&mut eq, &HashSet::new()));
     assert_eq!(eq, HirExpr::Var("c".into()));
 
     let mut ne = select_cmp(HirBinaryOp::Ne, c(5), c(7), 5);
-    assert!(canonicalize_conditions_in_expr(&mut ne));
+    assert!(canonicalize_conditions_in_expr(&mut ne, &HashSet::new()));
     assert!(matches!(
         ne,
         HirExpr::Unary {
@@ -3276,7 +3288,7 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
         },
     ];
     assert!(
-        !fold_seed_if_overwrite_assign(&mut seed_stmts),
+        !fold_seed_if_overwrite_assign(&mut seed_stmts, &HashSet::new()),
         "seed-if must not fold across Label(L_mid): {seed_stmts:?}"
     );
     assert!(
@@ -3285,6 +3297,95 @@ fn trivial_assign_return_and_seed_if_do_not_fold_across_labels() {
             .any(|s| matches!(s, HirStmt::Label(l) if l == "L_mid")),
         "{seed_stmts:?}"
     );
+}
+
+#[test]
+fn hir_presentation_keeps_a_global_read_before_a_call_that_may_write_it() {
+    // `t = g; y = f(); t = t + 1; return t + y;` -- `f` may store to `g`, so
+    // folding the seed forward into `t = g + 1` after the call would read the
+    // value `f` left, not the one `t` was given. Evaluating `g` has no
+    // effect, but it is still a read of memory.
+    let call = HirExpr::Call {
+        origin: None,
+        target: "f".into(),
+        args: vec![],
+        ty: int_ty(32, true),
+    };
+    let assign = |name: &str, rhs: HirExpr| HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.into()),
+        rhs,
+    };
+    let plus = |lhs: HirExpr, rhs: HirExpr| HirExpr::Binary {
+        op: HirBinaryOp::Add,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: int_ty(32, true),
+    };
+    let mut func = HirFunction {
+        name: "h".into(),
+        params: vec![],
+        locals: vec![local("t"), local("y"), local("g")],
+        return_type: int_ty(32, true),
+        body: vec![
+            assign("t", HirExpr::Var("g".into())),
+            assign("y", call),
+            assign(
+                "t",
+                plus(
+                    HirExpr::Var("t".into()),
+                    HirExpr::Const(1, int_ty(32, true)),
+                ),
+            ),
+            HirStmt::Return(
+                Some(plus(HirExpr::Var("t".into()), HirExpr::Var("y".into()))),
+                Default::default(),
+            ),
+        ],
+        ..Default::default()
+    };
+    let globals: HashSet<String> = ["g".to_string()].into_iter().collect();
+    apply_hir_presentation_with_globals(&mut func, &globals);
+    let position = |found: &dyn Fn(&HirStmt) -> bool| func.body.iter().position(|s| found(s));
+    let reads_g = position(&|stmt| match stmt {
+        HirStmt::Assign { rhs, .. } => expr_mentions_var(rhs, "g"),
+        HirStmt::Return(Some(expr), _) => expr_mentions_var(expr, "g"),
+        _ => false,
+    });
+    let calls_f = position(&|stmt| {
+        matches!(
+            stmt,
+            HirStmt::Assign {
+                rhs: HirExpr::Call { .. },
+                ..
+            }
+        )
+    });
+    assert!(
+        reads_g.zip(calls_f).is_some_and(|(read, call)| read < call),
+        "the read of `g` moved past the call: {:#?}",
+        func.body
+    );
+}
+
+// A read of a global is a memory read even though evaluating it has no
+// effect: presentation may not drop it, merge it, make it conditional or move
+// it past a store, any more than a `Load` (ADR 0011: same effects, same order).
+
+fn global_g() -> HashSet<String> {
+    ["g".to_string()].into_iter().collect()
+}
+
+fn reads_of_g(func: &HirFunction) -> usize {
+    count_uses_in_stmts(&func.body, "g")
+}
+
+fn assign(name: &str, rhs: HirExpr) -> HirStmt {
+    HirStmt::Assign {
+        origin: Default::default(),
+        lhs: HirLValue::Var(name.into()),
+        rhs,
+    }
 }
 
 // --- A value read before a loop must not move into a condition the loop
@@ -3336,6 +3437,244 @@ fn loop_clobber_assign(name: &str, rhs: HirExpr) -> HirStmt {
         lhs: HirLValue::Var(name.into()),
         rhs,
     }
+}
+
+fn ret(expr: HirExpr) -> HirStmt {
+    HirStmt::Return(Some(expr), Default::default())
+}
+
+fn g() -> HirExpr {
+    HirExpr::Var("g".into())
+}
+
+#[test]
+fn hir_presentation_keeps_an_unused_read_of_a_global() {
+    // `t = g; return 0;`: the assignment is dead, the read is not.
+    let mut func = HirFunction {
+        name: "f".into(),
+        locals: vec![local("t")],
+        return_type: int_ty(32, true),
+        body: vec![assign("t", g()), ret(const_i(0))],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut func, &global_g());
+    assert_eq!(reads_of_g(&func), 1, "{:#?}", func.body);
+}
+
+#[test]
+fn hir_presentation_keeps_a_global_seed_unconditional() {
+    // `x = g; if (c) { x = 1; } return x;` read `g` once, always. As
+    // `x = c ? 1 : g` it is read only when `c` is false.
+    let mut func = HirFunction {
+        name: "f".into(),
+        params: vec![param("c")],
+        locals: vec![local("x")],
+        return_type: int_ty(32, true),
+        body: vec![
+            assign("x", g()),
+            HirStmt::If {
+                origin: Default::default(),
+                cond: HirExpr::Var("c".into()),
+                then_body: vec![assign("x", const_i(1))],
+                else_body: vec![],
+            },
+            ret(HirExpr::Var("x".into())),
+        ],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut func, &global_g());
+    assert!(
+        matches!(&func.body[0], HirStmt::Assign { rhs: HirExpr::Var(name), .. } if name == "g"),
+        "{:#?}",
+        func.body
+    );
+}
+
+#[test]
+fn hir_presentation_does_not_merge_global_reads_into_one_switch() {
+    // `if (g == 1) .. else if (g == 2) .. else if (g == 3) ..` reads `g` once
+    // per untaken arm; `switch (g)` reads it once.
+    let arm = |value: i64, result: i64, rest: Vec<HirStmt>| HirStmt::If {
+        origin: Default::default(),
+        cond: eq_const("g", value),
+        then_body: vec![ret(const_i(result))],
+        else_body: rest,
+    };
+    let mut chain = HirFunction {
+        name: "f".into(),
+        return_type: int_ty(32, true),
+        body: vec![arm(
+            1,
+            10,
+            vec![arm(2, 20, vec![arm(3, 30, vec![ret(const_i(-1))])])],
+        )],
+        ..Default::default()
+    };
+    let mut control = chain.clone();
+    apply_hir_presentation_with_globals(&mut chain, &global_g());
+    assert!(!crate::midend::print_hir_function(&chain).contains("switch ("));
+    // The same chain on a variable that is not a global is a switch.
+    apply_hir_presentation_with_globals(&mut control, &HashSet::new());
+    assert!(crate::midend::print_hir_function(&control).contains("switch (g)"));
+
+    // `return g==5 ? 100 : g>5 ? (g==10 ? 200 : -1) : (g==1 ? 300 : -1)`.
+    let tree = select(
+        eq_const("g", 5),
+        const_i(100),
+        select(
+            gt_const("g", 5),
+            select(eq_const("g", 10), const_i(200), const_i(-1)),
+            select(eq_const("g", 1), const_i(300), const_i(-1)),
+        ),
+    );
+    let mut tree_func = HirFunction {
+        name: "f".into(),
+        return_type: int_ty(32, true),
+        body: vec![ret(tree)],
+        ..Default::default()
+    };
+    let mut control = tree_func.clone();
+    apply_hir_presentation_with_globals(&mut tree_func, &global_g());
+    assert!(!crate::midend::print_hir_function(&tree_func).contains("switch ("));
+    apply_hir_presentation_with_globals(&mut control, &HashSet::new());
+    assert!(crate::midend::print_hir_function(&control).contains("switch (g)"));
+}
+
+#[test]
+fn condition_normalization_keeps_every_read_of_a_global() {
+    let or_zero = |a: HirExpr, b: HirExpr| HirExpr::Binary {
+        op: HirBinaryOp::Eq,
+        lhs: Box::new(HirExpr::Binary {
+            op: HirBinaryOp::Or,
+            lhs: Box::new(a),
+            rhs: Box::new(b),
+            ty: int_ty(32, true),
+        }),
+        rhs: Box::new(const_i(0)),
+        ty: NirType::Bool,
+    };
+    // `(a | g) == 0` as `a == 0 && g == 0` reads `g` only when `a` is 0.
+    let mut expr = or_zero(HirExpr::Var("a".into()), g());
+    let before = expr.clone();
+    canonicalize_conditions_in_expr(&mut expr, &global_g());
+    assert!(expr == before, "{expr:?}");
+    let mut control = before.clone();
+    assert!(canonicalize_conditions_in_expr(
+        &mut control,
+        &HashSet::new()
+    ));
+
+    // `(g ? 5 : 5) == 5` as `1` reads `g` not at all.
+    let same_arms = HirExpr::Binary {
+        op: HirBinaryOp::Eq,
+        lhs: Box::new(select(g(), const_i(5), const_i(5))),
+        rhs: Box::new(const_i(5)),
+        ty: NirType::Bool,
+    };
+    let mut expr = same_arms.clone();
+    canonicalize_conditions_in_expr(&mut expr, &global_g());
+    assert!(expr == same_arms, "{expr:?}");
+    let mut control = same_arms;
+    assert!(canonicalize_conditions_in_expr(
+        &mut control,
+        &HashSet::new()
+    ));
+}
+
+#[test]
+fn goto_recovery_keeps_a_read_of_a_global_it_no_longer_branches_on() {
+    // `if (g) goto L; L: h(); return 0;`: the branch goes, the read of `g`
+    // stays.
+    let mut func = HirFunction {
+        name: "f".into(),
+        return_type: int_ty(32, true),
+        body: vec![
+            HirStmt::If {
+                origin: Default::default(),
+                cond: g(),
+                then_body: vec![HirStmt::Goto("L".into())],
+                else_body: vec![],
+            },
+            HirStmt::Label("L".into()),
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "h".into(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            ret(const_i(0)),
+        ],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut func, &global_g());
+    assert_eq!(reads_of_g(&func), 1, "{:#?}", func.body);
+}
+
+#[test]
+fn hir_presentation_keeps_a_load_before_a_store_to_a_global() {
+    // `t = *p; g = 5; return t;`: `p` may point at `g`.
+    let mut func = HirFunction {
+        name: "f".into(),
+        params: vec![param("p")],
+        locals: vec![local("t")],
+        return_type: int_ty(32, true),
+        body: vec![
+            assign(
+                "t",
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("p".into())),
+                    ty: int_ty(32, true),
+                },
+            ),
+            assign("g", const_i(5)),
+            ret(HirExpr::Var("t".into())),
+        ],
+        ..Default::default()
+    };
+    apply_hir_presentation_with_globals(&mut func, &global_g());
+    assert!(
+        matches!(
+            &func.body[0],
+            HirStmt::Assign {
+                rhs: HirExpr::Load { .. },
+                ..
+            }
+        ),
+        "the load moved past the store: {:#?}",
+        func.body
+    );
+}
+
+#[test]
+fn presentation_firewall_counts_reads_of_globals_as_loads() {
+    let before = HirFunction {
+        name: "f".into(),
+        locals: vec![local("x")],
+        return_type: int_ty(32, true),
+        body: vec![assign("x", g()), ret(HirExpr::Var("x".into()))],
+        ..Default::default()
+    };
+    let mut after = before.clone();
+    after.body[1] = ret(HirExpr::Binary {
+        op: HirBinaryOp::Add,
+        lhs: Box::new(HirExpr::Var("x".into())),
+        rhs: Box::new(g()),
+        ty: int_ty(32, true),
+    });
+    let violations =
+        super::invariants::check_hir_presentation_invariants(&before, &after, &global_g())
+            .unwrap_err();
+    assert!(
+        violations.iter().any(|v| v.code == "load_count_increased"),
+        "{violations:?}"
+    );
+    assert!(
+        super::invariants::check_hir_presentation_invariants(&before, &after, &HashSet::new())
+            .is_ok()
+    );
 }
 
 /// `t = <seed>; <loop>; return 0;`, polished with `globals`.

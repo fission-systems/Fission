@@ -959,7 +959,7 @@ pub(crate) fn render_hir_function_with_provenance(
         printable.body.clear();
         printable.locals.clear();
     }
-    let mut decls = collect_referenced_global_decls(&printable, options);
+    let (mut decls, address_spelling) = printed_global_decls(&printable, options);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -988,9 +988,10 @@ pub(crate) fn render_hir_function_with_provenance(
         && undefined_types.is_empty()
         && !include_stdio
     {
-        return super::printer::print_hir_function_with_provenance(
+        return super::printer::print_hir_function_with_address_spelling(
             &printable,
             Some(&options.global_names),
+            Some(&address_spelling),
             profile,
             definitions,
         );
@@ -1044,9 +1045,10 @@ pub(crate) fn render_hir_function_with_provenance(
     }
     rendered.push('\n');
     let prefix_lines = rendered.bytes().filter(|byte| *byte == b'\n').count();
-    let (code, mut mappings) = super::printer::print_hir_function_with_provenance(
+    let (code, mut mappings) = super::printer::print_hir_function_with_address_spelling(
         &printable,
         Some(&options.global_names),
+        Some(&address_spelling),
         profile,
         definitions,
     );
@@ -2838,7 +2840,8 @@ pub(crate) fn printed_globals(
     for (address, name) in &options.global_names {
         addresses.entry(name.as_str()).or_default().push(*address);
     }
-    collect_referenced_global_decls(hir, options)
+    printed_global_decls(hir, options)
+        .0
         .into_iter()
         .map(|(name, ty)| {
             let address = match addresses.get(name.as_str()).map(Vec::as_slice) {
@@ -2912,8 +2915,10 @@ pub(crate) fn printed_declared_callees(
         .collect()
 }
 
-/// The file-scope objects the C print declares for `hir`, with their types;
-/// the other output languages declare the same set.
+/// The file-scope objects `hir` references, with their types: what the Go and
+/// Rust prints declare. The C print declares these plus a `DAT_<hex>` for
+/// each constant-address access it names ([`printed_global_decls`]); the other
+/// languages print those accesses through the address.
 pub(super) fn referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
@@ -3082,6 +3087,26 @@ fn collect_candidate_global_var_names<'a>(
         visit_expr(initializer, &shadowed, &mut out);
     }
     out
+}
+
+/// The file-scope declarations `hir` prints with, and how it spells its
+/// constant addresses: the globals it references, plus a `DAT_<hex>` for each
+/// constant-address access the printer names
+/// ([`super::globals::address_names`]).
+pub(crate) fn printed_global_decls(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> (BTreeMap<String, NirType>, super::globals::AddressSpelling) {
+    let mut decls = collect_referenced_global_decls(hir, options);
+    let names = super::globals::address_names(hir, options, &decls);
+    for (name, ty) in names.values() {
+        decls.entry(name.clone()).or_insert_with(|| ty.clone());
+    }
+    let spelling = super::globals::AddressSpelling {
+        names,
+        hex: super::globals::address_constants(hir, options),
+    };
+    (decls, spelling)
 }
 
 fn collect_referenced_global_decls(
