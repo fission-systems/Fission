@@ -1,12 +1,21 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+</picture>
 
-**为智能体和脚本打造的二进制分析与反编译 CLI。**
+**为智能体和脚本打造的反编译器 CLI。**
+
+ELF、PE、Mach-O 到 C · 带版本的 JSON 契约与 MCP 服务器 · 输出经运行检查
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![在浏览器中试用](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
+[![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
+
+[**官网**](https://fission-systems.dev) · [**文档**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**博客**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions)
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · **简体中文**
 
@@ -18,8 +27,10 @@
 
 Fission 将 ELF、PE 和 Mach-O 二进制反编译为 C:机器码通过 Ghidra 的 Sleigh
 处理器规范进行 lift,之后的一切(IR、类型恢复、控制流结构化、C 输出)都由
-Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令行,并为智能体和
-脚本提供带版本的 JSON 契约;刻意不提供 GUI。
+Fission 自己的 Rust 代码完成。它的主要界面是 `fission_cli` 命令行,并为智能体和
+脚本提供带版本的 JSON 契约。刻意不提供原生桌面 GUI;
+[Fission Studio](https://studio.fission-systems.dev) 把同一引擎编译为 WebAssembly,
+在浏览器中运行。
 
 <p align="center">
   <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:列出函数,与源码并排反编译一个 switch,以 JSON 契约输出同一调用,再用 verify 在模拟器中检查结果" width="900" />
@@ -28,6 +39,32 @@ Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令
 其中每条命令和每行输出都来自当前 CLI 的真实运行,由脚本捕获后用 Remotion
 制作动画,没有重新输入或编辑。示例、捕获脚本和视频源码在
 [`docs/assets/demo/`](docs/assets/demo/)(另有 [MP4](docs/assets/demo/fission-demo.mp4) 版本)。
+
+## 亮点
+
+- **为智能体而建。** `--contract v1 --json` 返回一个 JSON 信封和带类型的退出码;
+  `fission_cli schema` 输出其 JSON Schema,`fission_cli skill` 输出编译进二进制的
+  使用指南,`fission_cli mcp` 是面向 Claude Code、Codex 等客户端的
+  [MCP 服务器](#claude-codecodex-及其他-mcp-客户端)。
+- **以运行来检查。** `fission_cli verify` 解释执行反编译出的函数,并在 Fission
+  自己的模拟器中用相同输入运行原始机器码,然后比较返回值、调用和存储。结果为
+  Equivalent 或 Diverged,并报告检查过的运行次数
+  ([原理](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html))。
+- **自有的 Rust 流水线。** Sleigh 处理器规范作为数据读取;lift 之后全部是
+  Fission 自己的代码。它从不运行 Ghidra。
+- **不止是反编译器。** 反汇编、交叉引用、调用图、补丁、脚本、模拟器沙箱、
+  调试器,以及支持撤销与重做的分析项目(名称、签名、笔记)。
+- **随处可用。** Linux、macOS、Windows、Android(Termux)以及浏览器。可通过
+  Homebrew、deb/rpm、Nix、Cargo 或安装脚本安装。
+- **公开评测。** 输出质量在 [FreshBench](https://bench.fission-systems.dev) 上评分,
+  这是一个没有任何反编译器针对其调优过的 C 项目语料库;正确性则另行通过运行来衡量。
+
+## 无需安装即可试用
+
+[Fission Studio](https://studio.fission-systems.dev) 是运行在浏览器中的同一引擎。
+拖入一个小型 ELF 或 PE 文件,或打开内置示例,即可看到函数列表、反编译出的 C
+以及 `verify` 的判定。文件只留在标签页中:不会上传任何内容,运行它的只有
+Fission 自己的模拟器。
 
 ## 安装
 
@@ -242,6 +279,11 @@ cargo build -p fission-cli --release
 cargo nextest run --workspace
 cargo fmt --all --check
 ```
+
+问题和想法请发到 [Discussions](https://github.com/fission-systems/Fission/discussions)。
+最有用的 [issue](https://github.com/fission-systems/Fission/issues) 是一个输出错误或
+难以阅读的二进制文件加上地址。关于 Fission 如何构建与检查的文章见
+[博客](https://fission-systems.dev/blog/)。
 
 感谢 [@cingxcong](https://github.com/cingxcong) 贡献 Android arm64(Termux)构建([#1458](https://github.com/fission-systems/Fission/pull/1458))。
 
