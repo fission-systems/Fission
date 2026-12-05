@@ -55,6 +55,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      # The Windows live debugger tests build their x86 targets with it.
+      - name: Install the i686 Windows target
+        if: runner.os == 'Windows'
+        run: rustup target add i686-pc-windows-msvc
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: fission-remote-${{ inputs.os }}

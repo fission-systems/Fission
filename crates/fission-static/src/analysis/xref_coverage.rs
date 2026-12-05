@@ -40,7 +40,10 @@ pub enum XrefCoverageUnit {
 pub enum XrefOmissionReason {
     SectionBytesUnavailable,
     InstructionDecodeFailed,
-    UndecodedExecutableTail,
+    /// The section was swept end to end, but some of its bytes matched no
+    /// instruction (data in code, such as an ARM literal pool, or bytes the
+    /// language cannot decode); see `undecoded_ranges`.
+    UndecodedExecutableRanges,
     MissingFunctionExtent,
     FunctionOverByteLimit,
     FunctionSizeUnrepresentable,
@@ -76,6 +79,20 @@ pub struct XrefLayerCoverage {
     pub unsupported_reason: Option<XrefUnsupportedReason>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub omissions: BTreeMap<XrefOmissionReason, usize>,
+    /// Disassembly layer: stretches of executable bytes the linear sweep
+    /// stepped over because no instruction decoded there, and their bytes.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub undecoded_ranges: usize,
+    #[serde(skip_serializing_if = "is_zero_u64")]
+    pub undecoded_bytes: u64,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
 }
 
 impl XrefLayerCoverage {
@@ -95,6 +112,8 @@ impl XrefLayerCoverage {
             records_emitted: 0,
             unsupported_reason: None,
             omissions: BTreeMap::new(),
+            undecoded_ranges: 0,
+            undecoded_bytes: 0,
         }
     }
 
@@ -114,6 +133,8 @@ impl XrefLayerCoverage {
             records_emitted: 0,
             unsupported_reason: None,
             omissions: BTreeMap::new(),
+            undecoded_ranges: 0,
+            undecoded_bytes: 0,
         }
     }
 

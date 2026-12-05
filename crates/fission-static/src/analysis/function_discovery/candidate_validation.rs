@@ -4,7 +4,7 @@ use fission_loader::LoadedBinary;
 use fission_sleigh::runtime::{DecodedFlowKind, PackedContextOverride, RuntimeSleighFrontend};
 
 use super::coverage_decode::DecodeCache;
-use super::targets::{is_target_no_return, normalize_target};
+use super::targets::normalize_target;
 use super::thumb::decode_context_for_address;
 
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +159,7 @@ pub(super) fn validate_subroutine_candidate_in_context(
                     let call_target = inst.call_target();
                     if let Some(target) = call_target {
                         let norm_target = normalize_target(binary, target);
-                        if is_target_no_return(binary, norm_target) {
+                        if decodes.is_no_return_target(binary, norm_target) {
                             did_terminate = true;
                             break;
                         }

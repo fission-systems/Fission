@@ -125,6 +125,10 @@ pub fn maybe_supervise() -> Option<i32> {
             None,
             start,
         )),
+        // `mcp` speaks JSON-RPC on stdout for as long as the client stays
+        // connected; wrapping it in one envelope would end the session. It
+        // sets the contract on each call it makes instead.
+        Parsed::Request(request) if command_name(&request.child_args) == "mcp" => None,
         Parsed::Request(request) => Some(supervise(request, start)),
     }
 }

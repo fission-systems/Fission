@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -73,7 +72,7 @@ impl PreprocessorState {
             depth,
         });
 
-        let source = fs::read_to_string(path)
+        let source = fission_core::resource_fs::read_to_string(path)
             .with_context(|| format!("read sleigh source {}", path.display()))?;
         let mut conditionals: Vec<ConditionalFrame> = Vec::new();
 

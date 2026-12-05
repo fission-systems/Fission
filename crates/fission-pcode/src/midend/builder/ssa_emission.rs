@@ -40,8 +40,11 @@ pub(super) struct SsaEmissionPlan {
     pub bindings: BTreeMap<SsaValueId, String>,
     pub storages: BTreeSet<SsaStorageKey>,
     pub copies: BTreeMap<(usize, usize), Vec<SsaOutOfSsaCopy>>,
-    operation_bindings: BTreeMap<SsaOpSite, String>,
+    pub(super) operation_bindings: BTreeMap<SsaOpSite, String>,
     entry_values: BTreeMap<(usize, SsaStorageKey), SsaValueId>,
+    /// Piece values of multi-piece writes whose assignment no read observes
+    /// (`ssa_dead_definition_pieces`); their piece assignments are not emitted.
+    pub dead_pieces: BTreeSet<SsaValueId>,
     conditional_edges: BTreeMap<usize, SsaConditionalCopies>,
     transported_phis: BTreeSet<SsaValueId>,
 }
@@ -424,12 +427,23 @@ impl<'a> PreviewBuilder<'a> {
                 bodies.push(probe.lower_block_stmts(block)?);
                 terminators.push(probe.lower_block_terminator(block.index as usize)?);
             }
+            let initialized = probe.ssa_emitted_bindings_are_initialized(&bodies, &terminators);
             Ok::<_, MlilPreviewError>(
-                probe.ssa_emitted_bindings_are_initialized(&bodies, &terminators),
+                initialized.then(|| probe.ssa_dead_definition_pieces(&bodies, &terminators)),
             )
         });
-        if !matches!(valid, Ok(true)) {
+        let Ok(Some(dead_pieces)) = valid else {
             return false;
+        };
+        self.ssa_emission.dead_pieces = dead_pieces;
+        // Blocks lowered while the plan was being prepared are cached with
+        // every piece; drop the dead ones there too.
+        let cached: Vec<usize> = self.lowered_block_stmts_cache.keys().copied().collect();
+        for block in cached {
+            let mut body = self.lowered_block_stmts_cache[&block].as_ref().clone();
+            self.strip_ssa_dead_pieces(&mut body);
+            self.lowered_block_stmts_cache
+                .insert(block, std::rc::Rc::new(body));
         }
         if super::debug::preview_builder_diag_enabled() {
             eprintln!(
@@ -571,7 +585,7 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
-    fn ssa_storage_is_return_piece(&self, storage: SsaStorageKey) -> bool {
+    pub(super) fn ssa_storage_is_return_piece(&self, storage: SsaStorageKey) -> bool {
         self.register_namer()
             .primary_return_registers()
             .iter()
@@ -1293,6 +1307,7 @@ impl<'a> PreviewBuilder<'a> {
             .size;
         pieces
             .iter()
+            .filter(|piece| !self.ssa_emission.dead_pieces.contains(&piece.value))
             .map(|piece| {
                 let value = &self.scalar_ssa.values[piece.value.0 as usize];
                 let shift = self.ssa_piece_shift(size, piece.byte_offset, value.storage.size);
