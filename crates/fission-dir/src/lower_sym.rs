@@ -52,7 +52,9 @@
 //!   expression outside the first one's arguments, and a call and a memory
 //!   read in one expression unless the read is in the call's arguments.
 //!   `__fission_*` pseudo-calls (an unresolved indirect transfer) stay
-//!   refused.
+//!   refused, and so does a call whose target is not a function's name (a
+//!   rendered expression, or a parameter or local holding a pointer): the
+//!   verifier compares targets as strings, which carry no pointer's value.
 //!
 //! # Semantics
 //!
@@ -459,6 +461,15 @@ impl SymEnv {
     }
 }
 
+/// A C identifier: `[A-Za-z_][A-Za-z0-9_]*`.
+fn is_plain_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn and(a: SymExpr, b: SymExpr) -> SymExpr {
     // No `new_and_bool`/short-circuit-aware helper on `SymExpr` for boolean
     // (size-1) conjunction specifically -- `Ite` is exact and simplifies
@@ -570,7 +581,7 @@ macro_rules! define_lower_sym {
                 LabelVisitKey, Leaf, LeafKind, LowerSymError, LoweredFunctionPaths, MemoryRead,
                 PATH_EXPLORE_BUDGET, SharedMemory, SymEnv, SymbolicExitKind, SymbolicPathLeaf,
                 CallValues, SymbolicCall, ExprEffects, and, checked_scalar_type,
-                checked_scalar_width, resize, sym_const,
+                checked_scalar_width, is_plain_identifier, resize, sym_const,
             };
             use crate::scalar_semantics::{Intrinsic, ShiftKind, shift_sym};
             use super::super::eval::is_signed;
@@ -936,6 +947,24 @@ macro_rules! define_lower_sym {
                 let refuse = |why: String| Err(LowerSymError::UnsupportedConstruct(why));
                 if target.starts_with("__fission_") {
                     return Err(pseudo_call(target));
+                }
+                // The verifier compares targets as strings, so a target is
+                // trusted only when its string names the callee: a function
+                // by name. A rendered expression (`((code *)p)`) or the name
+                // of a parameter or local is a function pointer whose value
+                // the string does not carry -- `fp = a; fp(b)` and
+                // `fp = b; fp(b)` would print the same target.
+                if !is_plain_identifier(target) {
+                    return refuse(format!(
+                        "lower_sym: call through '{target}' -- not a function name, so the \
+                         callee is not modelled"
+                    ));
+                }
+                if env.types.contains_key(target) || env.values.contains_key(target) {
+                    return refuse(format!(
+                        "lower_sym: call through '{target}', a parameter or local -- a function \
+                         pointer's value is not modelled"
+                    ));
                 }
                 if env.conditional.get() > 0 {
                     return refuse(format!(

@@ -683,3 +683,68 @@ fn memory_after_a_call_is_not_memory_before_it() {
         report.outcome
     );
 }
+
+/// A call through a function pointer held in a local: the target string is
+/// the same on both sides, but the pointer is not. `fp = a; return fp(b);`
+/// and `fp = b; return fp(b);` call different functions whenever `a != b`.
+#[test]
+fn a_call_through_a_pointer_variable_is_refused_not_proved() {
+    let pre = pre_fn(
+        &["pcVar1"],
+        vec![
+            pset("pcVar1", pv("a")),
+            pret(pcall("pcVar1", vec![pv("b")], i64_ty())),
+        ],
+    );
+    let hir = hir_fn(
+        &["pcVar1"],
+        vec![
+            hset("pcVar1", hv("b")),
+            hret(hcall("pcVar1", vec![hv("b")], i64_ty())),
+        ],
+    );
+    assert_refused(&check(&pre, &hir), "a pointer held in a local");
+
+    // A parameter, and a rendered pointer expression, are pointers too.
+    for (what, target) in [
+        ("a parameter", "a"),
+        ("a rendered expression", "((code *)a)"),
+        ("a dereference", "(*p)"),
+    ] {
+        let pre = pre_fn(&[], vec![pret(pcall(target, vec![pv("b")], i64_ty()))]);
+        let hir = hir_fn(&[], vec![hret(hcall(target, vec![hv("b")], i64_ty()))]);
+        assert_refused(&check(&pre, &hir), what);
+    }
+}
+
+/// Two calls with the same target and arguments are two calls, each with a
+/// value of its own: a callee is not assumed pure. `x = f(a); y = f(a);
+/// return x - y;` is not `f(a); f(a); return 0;`, as `f` may return a
+/// different value each time (a counter, `rand`, a read of what the first
+/// call wrote).
+#[test]
+fn the_same_call_twice_is_not_the_same_value_twice() {
+    let psub = |lhs: PreHirExpr, rhs: PreHirExpr| PreHirExpr::Binary {
+        op: PreHirBinaryOp::Sub,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: i64_ty(),
+    };
+    let pre = pre_fn(
+        &["x", "y"],
+        vec![
+            pset("x", pcall("f", vec![pv("a")], i64_ty())),
+            pset("y", pcall("f", vec![pv("a")], i64_ty())),
+            pret(psub(pv("x"), pv("y"))),
+        ],
+    );
+    let call = || HirStmt::Expr(hcall("f", vec![hv("a")], i64_ty()), Default::default());
+    let hir = hir_fn(&[], vec![call(), call(), hret(hconst(0))]);
+    let report = check(&pre, &hir);
+    match &report.outcome {
+        SymbolicOutcome::Inconclusive { reason } => {
+            assert!(reason.contains("callees"), "{reason}")
+        }
+        other => panic!("expected inconclusive, got {other:?}"),
+    }
+}

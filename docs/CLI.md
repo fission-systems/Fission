@@ -828,7 +828,10 @@ leaves open is `unsupported`: one under `?:` or the right operand of
 `&&`/`||`, two calls in one expression unless one is in the other's
 arguments, and a call and a memory read in one expression unless the read is
 in the call's arguments. So are the `__fission_*` pseudo-calls the lifter
-writes for an unresolved indirect transfer.
+writes for an unresolved indirect transfer, and a call through a function
+pointer (a target that is not a function's name, or names a parameter or
+local): targets are compared by name, and a name does not carry a pointer's
+value.
 
 These proofs compare PreHIR with HIR, not either with the machine: a
 `rax == 0` both sides write after a call returning `int`, where the machine
