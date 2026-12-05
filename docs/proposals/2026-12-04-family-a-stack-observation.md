@@ -72,8 +72,21 @@ and address materialization both use `local_4`. The post-call
 load is already `local_c` in the builder trace. The frame offsets
 attached by the CLI differ by 8 bytes. The first observed discrepancy
 is the builder's stack address resolution, before normalization.
-Confirm where the per-operation stack coordinate changes before
-repairing its provenance.
+The raw call subtracts 8 from RSP and stores the return address at
+that transient coordinate. `builder/entry_analysis.rs` accumulates
+that subtraction in the legacy entry-operation delta table. The
+separate frame-coordinate analysis already proves and undoes a
+return-address push for caller-clean ABIs, but the stack resolver
+prefers that table only when shared frame backing is present.
+The 8-byte shift is consistent with resolving the reload through the
+legacy table. Reuse the existing caller-clean proof for scalar-backed
+locals too, with a control for a call that really changes the caller
+stack. Keep return-address stores at their own transient coordinate.
+
+The `pass_local` store/reload trace and CFA-offset mismatch also
+reproduce on `1622f3170dcfdf90a6fe1b916ff036b4352a2af9` with
+quick-release CLI SHA-256
+`e8a118203c86b6dda573fe89c9db4b62a2a18fa463fef800295488180c5cfcc4`.
 
 **Process entry.** `_start` reads the word at the initial stack
 pointer before aligning it and calling `fixture_main`. The builder
