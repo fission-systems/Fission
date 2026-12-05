@@ -57,6 +57,22 @@
 //! So 64-bit `1 << 64` and `1 << 65` are 0, and 16-bit `0x0100 >> 1` with an
 //! 8-bit result is `0x80`.
 //!
+//! # Flag intrinsics (`__carry`, `__scarry`, `__sborrow`, `__popcount`) -- [`Intrinsic`]
+//!
+//! The p-code operations `INT_CARRY`, `INT_SCARRY`, `INT_SBORROW` and
+//! `POPCOUNT`, which the decompiler prints as calls. They are pure: no
+//! effect, nothing read but their operands. Both operands of a flag are taken
+//! at the **first** operand's width `w`: the second is converted to `w` like
+//! any operand (extended by its own signedness, truncated). Then:
+//!
+//! - `__carry(l, r)`: the unsigned sum `l + r` does not fit in `w` bits.
+//! - `__scarry(l, r)`: the signed sum does not fit in `w` bits.
+//! - `__sborrow(l, r)`: the signed difference `l - r` does not fit.
+//! - `__popcount(v)`: the number of set bits in `v`'s `w` bits.
+//!
+//! The 0/1 flag, or the count, is then converted to the call's type (a count
+//! wider than the type keeps its low bits).
+//!
 //! # Returns
 //!
 //! A `return e` yields `e`'s value at `e`'s own type. The symbolic tier
@@ -66,8 +82,9 @@
 //! # Not modelled (refused explicitly at the symbolic tier)
 //!
 //! `Div`/`Mod` (the concrete tier traps on a zero divisor; the solver's
-//! division is total), floats, pointers, aggregates, widths outside 1..=64,
-//! memory, calls and loops.
+//! division is total), floats, aggregates, widths outside 1..=64, stores,
+//! calls other than the intrinsics above, and loops. Pointers and memory
+//! reads only with a pointer width (see `lower_sym::SharedMemory`).
 
 use fission_solver::ast::SymExpr;
 
@@ -128,6 +145,110 @@ pub(crate) fn shift(kind: ShiftKind, value: u64, width: u32, count: u64) -> u64 
     out & m
 }
 
+/// A pure p-code operation the decompiler prints as a call (see the module
+/// docs), by the name it is printed with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Intrinsic {
+    Carry,
+    SCarry,
+    SBorrow,
+    Popcount,
+}
+
+impl Intrinsic {
+    /// The intrinsic a call target names, or `None` for a real call.
+    #[must_use]
+    pub(crate) fn from_target(target: &str) -> Option<Self> {
+        match target {
+            "__carry" => Some(Self::Carry),
+            "__scarry" => Some(Self::SCarry),
+            "__sborrow" => Some(Self::SBorrow),
+            "__popcount" => Some(Self::Popcount),
+            _ => None,
+        }
+    }
+
+    /// How many operands it takes.
+    #[must_use]
+    pub(crate) fn arity(self) -> usize {
+        match self {
+            Self::Carry | Self::SCarry | Self::SBorrow => 2,
+            Self::Popcount => 1,
+        }
+    }
+
+    /// The intrinsic on concrete bits: `l` and `r` are `bits`-bit patterns
+    /// (`r` ignored for `Popcount`). Returns the flag (0/1) or the count,
+    /// before conversion to the call's type.
+    #[must_use]
+    pub(crate) fn apply(self, l: u64, r: u64, bits: u32) -> u64 {
+        debug_assert!((1..=64).contains(&bits), "intrinsic width {bits}");
+        let m = mask(bits);
+        let (l, r) = (l & m, r & m);
+        let msb = |v: u64| (v >> (bits - 1)) & 1;
+        match self {
+            Self::Carry => u64::from(l.wrapping_add(r) & m < l),
+            Self::SCarry => {
+                let sum = l.wrapping_add(r) & m;
+                msb((l ^ sum) & (r ^ sum))
+            }
+            Self::SBorrow => {
+                let diff = l.wrapping_sub(r) & m;
+                msb((l ^ r) & (l ^ diff))
+            }
+            Self::Popcount => u64::from(l.count_ones()),
+        }
+    }
+
+    /// [`Intrinsic::apply`] on bit-vectors: `l` and `r` are `bits` wide
+    /// (`r` ignored for `Popcount`). A flag is 1 bit; a count is
+    /// `count_bits` wide, the count modulo `2^count_bits`.
+    #[must_use]
+    pub(crate) fn apply_sym(self, l: SymExpr, r: SymExpr, bits: u32, count_bits: u32) -> SymExpr {
+        let msb = |v: SymExpr| SymExpr::Extract {
+            expr: Box::new(v),
+            lsb: bits - 1,
+            size: 1,
+        };
+        match self {
+            // The sum wrapped iff it is below an operand.
+            Self::Carry => SymExpr::new_ult(SymExpr::new_add(l.clone(), r), l),
+            Self::SCarry => {
+                let sum = SymExpr::new_add(l.clone(), r.clone());
+                msb(SymExpr::new_and(
+                    SymExpr::new_xor(l, sum.clone()),
+                    SymExpr::new_xor(r, sum),
+                ))
+            }
+            Self::SBorrow => {
+                let diff = SymExpr::new_sub(l.clone(), r.clone());
+                msb(SymExpr::new_and(
+                    SymExpr::new_xor(l.clone(), r),
+                    SymExpr::new_xor(l, diff),
+                ))
+            }
+            Self::Popcount => {
+                let bit = |i: u32| {
+                    let b = SymExpr::Extract {
+                        expr: Box::new(l.clone()),
+                        lsb: i,
+                        size: 1,
+                    };
+                    if count_bits == 1 {
+                        b
+                    } else {
+                        SymExpr::Concat(
+                            Box::new(SymExpr::new_const(0, count_bits - 1)),
+                            Box::new(b),
+                        )
+                    }
+                };
+                (1..bits).fold(bit(0), |acc, i| SymExpr::new_add(acc, bit(i)))
+            }
+        }
+    }
+}
+
 /// The shift contract on bit-vectors: `value` is `width` bits wide (already
 /// brought to the shift width), `count` is `count_bits` wide and read as an
 /// unsigned value. Built so every node has SMT-LIB sorts (the solver refuses
@@ -186,7 +307,7 @@ pub(crate) fn shift_sym(
 
 #[cfg(test)]
 mod tests {
-    use super::{ShiftKind, mask, shift, shift_sym};
+    use super::{Intrinsic, ShiftKind, mask, shift, shift_sym};
     use fission_solver::ast::{SymExpr, SymNodeId};
     use std::collections::HashMap;
 
@@ -285,6 +406,106 @@ mod tests {
                                 got,
                                 shift(kind, v, w, cv),
                                 "{kind:?} w={w} cw={cw} v={v} c={cv}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The definitions, written independently: arbitrary precision against
+    /// the representable range.
+    fn intrinsic_reference(op: Intrinsic, l: u64, r: u64, bits: u32) -> u64 {
+        let as_signed = |v: u64| {
+            let v = v & mask(bits);
+            if v >> (bits - 1) & 1 == 1 {
+                i128::from(v) - (1i128 << bits)
+            } else {
+                i128::from(v)
+            }
+        };
+        let (min, max) = (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1);
+        let out = match op {
+            Intrinsic::Carry => {
+                u128::from(l & mask(bits)) + u128::from(r & mask(bits)) > u128::from(mask(bits))
+            }
+            Intrinsic::SCarry => !(min..=max).contains(&(as_signed(l) + as_signed(r))),
+            Intrinsic::SBorrow => !(min..=max).contains(&(as_signed(l) - as_signed(r))),
+            Intrinsic::Popcount => return u64::from((l & mask(bits)).count_ones()),
+        };
+        u64::from(out)
+    }
+
+    const INTRINSICS: [Intrinsic; 4] = [
+        Intrinsic::Carry,
+        Intrinsic::SCarry,
+        Intrinsic::SBorrow,
+        Intrinsic::Popcount,
+    ];
+
+    #[test]
+    fn concrete_intrinsics_match_the_arbitrary_precision_definition() {
+        for op in INTRINSICS {
+            for bits in 1u32..=6 {
+                for l in 0..=mask(bits) {
+                    for r in 0..=mask(bits) {
+                        assert_eq!(
+                            op.apply(l, r, bits),
+                            intrinsic_reference(op, l, r, bits),
+                            "{op:?} bits={bits} l={l} r={r}"
+                        );
+                    }
+                }
+            }
+            // The edges at 64 bits, where a u64 sum overflows.
+            let edges = [0, 1, 2, i64::MAX as u64, 1 << 63, u64::MAX - 1, u64::MAX];
+            for l in edges {
+                for r in edges {
+                    assert_eq!(
+                        op.apply(l, r, 64),
+                        intrinsic_reference(op, l, r, 64),
+                        "{op:?} bits=64 l={l:#x} r={r:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Exhaustive at small widths, every count width from 1 (the count
+    /// wraps) to wider than any count, through the witness evaluator.
+    #[test]
+    fn symbolic_intrinsics_match_concrete_intrinsics_exhaustively_at_small_widths() {
+        for op in INTRINSICS {
+            for bits in 1u32..=6 {
+                let count_widths: &[u32] = if op == Intrinsic::Popcount {
+                    &[1, 2, 3, 8]
+                } else {
+                    &[1]
+                };
+                for &count_bits in count_widths {
+                    let x = SymExpr::new_var("x", bits);
+                    let y = SymExpr::new_var("y", bits);
+                    let (SymExpr::Var { id: xi, .. }, SymExpr::Var { id: yi, .. }) = (&x, &y)
+                    else {
+                        unreachable!()
+                    };
+                    let (xi, yi): (SymNodeId, SymNodeId) = (*xi, *yi);
+                    let e = op.apply_sym(x.clone(), y.clone(), bits, count_bits);
+                    let out_bits = if op == Intrinsic::Popcount {
+                        count_bits
+                    } else {
+                        1
+                    };
+                    assert_eq!(e.get_bit_width(), out_bits, "{op:?} bits={bits}");
+                    for l in 0..=mask(bits) {
+                        for r in 0..=mask(bits) {
+                            let env = HashMap::from([(xi, l), (yi, r)]);
+                            let got = crate::symbolic::eval_sym_bv(&e, &env).expect("eval");
+                            assert_eq!(
+                                got,
+                                op.apply(l, r, bits) & mask(out_bits),
+                                "{op:?} bits={bits} count_bits={count_bits} l={l} r={r}"
                             );
                         }
                     }

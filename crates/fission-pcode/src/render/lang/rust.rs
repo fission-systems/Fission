@@ -796,7 +796,7 @@ impl<'a> RustEmitter<'a> {
         match expr {
             // A string literal the global recovery spelled as a name reads
             // as its address, as in the C print.
-            HirExpr::Var(name) if name.starts_with('"') => {
+            HirExpr::Var(name) if fission_midend_core::ir::is_string_literal_name(name) => {
                 self.expr(&HirExpr::AddressOfGlobal(name.clone()))
             }
             HirExpr::Var(name) => R::new(ident(name), self.env.of(expr), true),
@@ -1542,10 +1542,10 @@ pub(crate) fn ident(name: &str) -> String {
     }
 }
 
-/// A Rust byte-string literal for `bytes`, with the C terminator.
+/// A Rust byte-string literal for `bytes`, which carry their own terminator.
 fn rust_bytes(bytes: &[u8]) -> String {
     let mut out = String::from("b\"");
-    for byte in bytes.iter().copied().chain(std::iter::once(0)) {
+    for byte in bytes.iter().copied() {
         match byte {
             b'"' => out.push_str("\\\""),
             b'\\' => out.push_str("\\\\"),

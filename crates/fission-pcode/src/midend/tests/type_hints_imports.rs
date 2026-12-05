@@ -1838,6 +1838,127 @@ fn exact_arity_of_an_unnamed_internal_callee_recovers_a_passed_through_register(
     assert!(rendered.contains("sub_401100(param_1)"), "{rendered}");
 }
 
+/// `callee(rdata + offset, 0, 0)` on Win64, against an image whose read-only
+/// `.rdata` holds `rdata`, with `callee` an import of arity 3.
+fn render_import_call_with_rdata_pointer(callee: &str, rdata: &[u8], offset: u64) -> String {
+    use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    const RDATA: u64 = 0x140002000;
+    let target = 0x140001100_u64;
+    let rcx = reg(0x08, 8);
+    let rdx = reg(0x10, 8);
+    let r8 = reg(0x80, 8);
+    let copy = |seq_num, output: &Varnode, value: i64| PcodeOp {
+        seq_num,
+        opcode: PcodeOpcode::Copy,
+        address: 0x140001000 + u64::from(seq_num) * 4,
+        output: Some(output.clone()),
+        inputs: vec![cst(value, 8)],
+        asm_mnemonic: None,
+    };
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x140001000,
+            successors: vec![],
+            ops: vec![
+                copy(0, &rcx, (RDATA + offset) as i64),
+                copy(1, &rdx, 0),
+                copy(2, &r8, 0),
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x140001010,
+                    output: None,
+                    inputs: vec![cst(target as i64, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x140001018,
+                    output: None,
+                    inputs: vec![cst(0, 8)],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+    let binary =
+        LoadedBinaryBuilder::new("strings.dll".to_string(), DataBuffer::Heap(rdata.to_vec()))
+            .format("PE64")
+            .entry_point(0x140001000)
+            .image_base(0x140000000)
+            .is_64bit(true)
+            .add_section(SectionInfo {
+                name: ".rdata".to_string(),
+                virtual_address: RDATA,
+                virtual_size: rdata.len() as u64,
+                file_offset: 0,
+                file_size: rdata.len() as u64,
+                is_executable: false,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("test binary builds");
+    let context = exact_import_context(target, callee, 3);
+    render_mlil_preview_with_binary_and_context(
+        &func,
+        "caller",
+        0x140001000,
+        &preview_options_for(CallingConvention::WindowsX64),
+        Some(&binary),
+        Some(&context),
+        None,
+    )
+    .expect("preview render should succeed")
+}
+
+/// `3b 00 00 00` is `";"` and `L";"` alike; the bytes cannot choose. The
+/// prototype can: `GetEnvironmentVariableW` reads its first argument as a
+/// `LPCWSTR`, so what it receives is `L";"`.
+#[test]
+fn a_one_character_literal_a_prototype_reads_as_utf16_is_wide() {
+    let lone = b"\0\0;\0\0\0\0\0";
+    let code = render_import_call_with_rdata_pointer("GetEnvironmentVariableW", lone, 2);
+    assert!(code.contains("GetEnvironmentVariableW(L\";\""), "{code}");
+}
+
+/// Negative controls: the prototype is evidence for the width, never for
+/// bytes that are not there.
+#[test]
+fn a_prototype_does_not_widen_a_literal_its_bytes_or_its_type_rule_out() {
+    let lone = b"\0\0;\0\0\0\0\0";
+    // A narrow parameter (`LPCSTR`) reads the same bytes as `";"`.
+    let code = render_import_call_with_rdata_pointer("GetEnvironmentVariableA", lone, 2);
+    assert!(code.contains("GetEnvironmentVariableA(\";\""), "{code}");
+    assert!(!code.contains("L\""), "{code}");
+    // No prototype, no evidence: the narrow reading stands.
+    let code = render_import_call_with_rdata_pointer("three_args", lone, 2);
+    assert!(code.contains("three_args(\";\""), "{code}");
+    assert!(!code.contains("L\""), "{code}");
+    // `"p"` followed by `"abc"`: no zero code unit after `p`, so there is no
+    // UTF-16 string at that address for the prototype to name.
+    let code =
+        render_import_call_with_rdata_pointer("GetEnvironmentVariableW", b"\0\0p\0abc\0\0\0", 2);
+    assert!(code.contains("GetEnvironmentVariableW(\"p\""), "{code}");
+    assert!(!code.contains("L\""), "{code}");
+}
+
+/// `41 00 42 00 00 00` at an even address is `L"AB"` and also the byte
+/// strings `"A"` then `"B"`; the bytes cannot choose, and on Windows the
+/// UTF-16 reading is taken. The callee can choose: `GetEnvironmentVariableA`
+/// reads a `LPCSTR`, so what it receives is `"A"`.
+#[test]
+fn a_prototype_that_reads_bytes_gets_the_byte_string() {
+    let packed = b"\0\0A\0B\0\0\0";
+    let code = render_import_call_with_rdata_pointer("GetEnvironmentVariableA", packed, 2);
+    assert!(code.contains("GetEnvironmentVariableA(\"A\""), "{code}");
+    assert!(!code.contains("L\""), "{code}");
+    let code = render_import_call_with_rdata_pointer("GetEnvironmentVariableW", packed, 2);
+    assert!(code.contains("GetEnvironmentVariableW(L\"AB\""), "{code}");
+}
+
 /// One x86-32 instruction's p-code, as Rust-Sleigh lifts it, tagged with its
 /// address.
 fn x86_32_ops(

@@ -806,6 +806,20 @@ The `concrete` tier compares the pre-structuring tree with the printed one on
 boundary inputs, and `symbolic` asks the solver to prove them equivalent for
 loop-free bodies; neither consults the machine code.
 
+The symbolic tier reads memory but does not model writing it: a pointer is an
+integer of the binary's pointer width, and a body that reads through one
+(`*p`, `p[i]`, `p->f`) is proved for every memory contents, provided neither
+side stores, calls a function, or names a global, and every read HIR makes is one PreHIR
+makes on the same input. Such a proof is `conditionally_proven` under a
+`memory` assumption. A difference the solver finds there is `inconclusive`,
+not `diverged`: its memory model is looser than the machine's, so the
+difference may need contents no memory can hold.
+
+The flag intrinsics the lifter writes for condition codes (`__carry`,
+`__scarry`, `__sborrow`, `__popcount`) are not calls to either tier: both
+compute them exactly, from the same definition, with the second operand taken
+at the first one's width.
+
 `--seed N` chooses the ground-truth tier's initial states (arguments,
 registers, memory); run `n` of a seed is always the same state, so a
 divergence is replayable from its seed and run. JSON output echoes `seed` and
