@@ -62,14 +62,46 @@ Evidence: base classification by producer tag (scratch
 `jointags.py` over the tagged build), and in the anchor above both call
 results are written to `x0` and never read together.
 
+Why normalize, and not presentation (ADR 0011) or the builder:
+
+- **Not presentation.** A rename is effect-preserving and clone-only, so
+  ADR 0011 would allow it on the HIR tree. But the rename by itself changes
+  no statement: every line, cast and `goto` delta in section 5 comes from the
+  scratch pruning and copy folding that run *after* the split on the
+  structured body (`prune_unobservable_scratch`, `propagate_copies_in_runs`),
+  which only see a value as foldable once it has a name of its own. Render
+  may not import normalize (`scripts/check/owner_boundaries.sh`), so as a
+  presentation pass the split would rename and stop there. Doing it before
+  the PreHIR -> HIR boundary also puts the result in the tree `verify`'s
+  concrete tier evaluates on both sides.
+- **Not the builder.** The merged name has at least four producers (call
+  results 47.9%, the legacy register read/write path 14.7%, SSA emission
+  10.8%, untagged 6.0% of register-named line occurrences), and the call
+  result one merges on purpose so joins and epilogue/`CallInd` results share
+  a name. Splitting needs the reaching definitions of the finished structured
+  body, which the builder does not have while it emits statements. One split
+  downstream covers every producer: `multi_def` 150,947 -> 3,490 lines.
+
+Not renamed (no lossy cosmetics): the machine-control registers -- stack
+pointer (`.cspec` `<stackpointer>`), return target / link register, program
+counter (`.pspec` `<programcounter>`) -- keep their names and writes; a
+callee-saved register (`.cspec` `<unaffected>`) whose write reaches the
+function exit (a restore) keeps its name, since the caller sees that value.
+Without these two rules the split had turned ARM/AArch64 `lr =`/`pc =`
+writes and frame-pointer restores into temporaries that the scratch cleanup
+then erased (`lr =` 511 -> 12, `pc =` 3,433 -> 2 lines on the sample).
+
 ## 3. Generality / Invariant Proof
 
 Generalized rule:
 
 ```text
 For a local whose name is a register of the current language (from the SLEIGH
-register map), not a parameter, not address-taken, not named by va_start:
+register map), not a machine-control register (stack pointer, return target,
+program counter), not a parameter, not address-taken, not named by va_start:
   defs(v) = {entry} ∪ {statements that assign v}
+  If v is callee-saved, the function exit reads v, and every def reaching the
+  exit joins the entry web.
   For every use u of v, the reaching definitions R(u) are found on a
   statement-level CFG of the structured body.
   Union-find: all defs in R(u) belong to one web.
@@ -97,7 +129,9 @@ ISA-agnostic check ([ADR 0009](../adr/0009-isa-agnostic-semantic-rules.md)):
 Comparable coverage (base): `multi_def` repeats in 5,604 functions across 75
 programs at O0/O1/O2/O3/Os on aarch64, armv7, i686 and x86-64.
 
-- Synthetic invariant tests: `crates/fission-midend-normalize/src/recovery/variable_split/tests.rs` (11).
+- Synthetic invariant tests: `crates/fission-midend-normalize/src/recovery/variable_split/tests.rs` (13),
+  and `register_web_split_leaves_machine_control_registers_named` (AArch64
+  and ARM register sets from the checked-in specs).
 
 ## 4. Risk And Ownership Check
 
@@ -132,7 +166,7 @@ programs at O0/O1/O2/O3/Os on aarch64, armv7, i686 and x86-64.
 - [x] Targeted invariant tests:
   - Command: `cargo nextest run -p fission-midend-normalize variable_split`
     and `... run_copy_prop`
-  - Signal: 11 + 1 pass; each fails when its guard is removed (see PR body).
+  - Signal: 13 + 1 + 1 pass; each fails when its guard is removed (see PR body).
 - [x] Crate-level gate: `cargo nextest run -p fission-midend-normalize` and
   `-p fission-pcode` (results in PR body).
 - [x] Focused rows: the 103-program sample above, before/after

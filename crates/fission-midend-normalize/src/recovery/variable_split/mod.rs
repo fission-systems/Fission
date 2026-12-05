@@ -17,6 +17,12 @@
 //! register name; every other web gets a fresh temporary name of the same
 //! type.
 //!
+//! A register whose value the caller sees after the return (a callee-saved
+//! register, per the calling convention) is also read by the function exit:
+//! a write that reaches the exit -- the restore of a saved register -- joins
+//! the entry web and keeps the register's name, so it stays the machine
+//! state it is rather than a temporary nothing reads.
+//!
 //! Renaming the definitions and reads of disjoint webs is semantics-preserving
 //! for a local whose storage is touched only by assignments that name it.
 //! The pass therefore declines a name whose address is taken or that
@@ -63,10 +69,13 @@ struct Rename {
 /// Split every register-named temporary of `func` into its value webs.
 ///
 /// `is_storage_name` says whether a name is a hardware register's own name
-/// (the register model's data, not a list kept here).
+/// (the register model's data, not a list kept here). `is_live_at_exit` says
+/// whether the caller sees the register's value after the return (the
+/// calling convention's data).
 pub fn split_register_named_variable_webs(
     func: &mut PreHirFunction,
     is_storage_name: &dyn Fn(&str) -> bool,
+    is_live_at_exit: &dyn Fn(&str) -> bool,
 ) -> VariableSplitStats {
     let mut stats = VariableSplitStats::default();
     let params: HashSet<&str> = func.params.iter().map(|p| p.name.as_str()).collect();
@@ -105,7 +114,13 @@ pub fn split_register_named_variable_webs(
         .enumerate()
         .map(|(id, name)| (name.clone(), id as u32))
         .collect();
-    let Ok(graph) = build_stmt_cfg(&func.body, &tracked, NODE_BUDGET) else {
+    let live_at_exit: Vec<u32> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| is_live_at_exit(name))
+        .map(|(id, _)| id as u32)
+        .collect();
+    let Ok(graph) = build_stmt_cfg(&func.body, &tracked, &live_at_exit, NODE_BUDGET) else {
         stats.declined = true;
         return stats;
     };
@@ -148,7 +163,10 @@ pub fn split_register_named_variable_webs(
                     return stats;
                 }
                 let access = &graph.access[node as usize];
-                if access.uses.contains(&var) {
+                if node == graph.exit && access.uses.contains(&var) {
+                    // What the caller sees is the register's own value.
+                    union(&mut parent, 0, index);
+                } else if access.uses.contains(&var) {
                     match reached_by.get(&node) {
                         Some(&first) => union(&mut parent, first, index),
                         None => {
@@ -198,7 +216,8 @@ pub fn split_register_named_variable_webs(
             .locals
             .iter()
             .any(|local| &local.name == name && local.initializer.is_some());
-        for node in 0..node_count as NodeId {
+        // The exit node stands for no statement.
+        for node in 0..graph.exit {
             let access = &graph.access[node as usize];
             let uses = access.uses.contains(&var);
             let defines = access.def == Some(var);
@@ -247,7 +266,7 @@ pub fn split_register_named_variable_webs(
         names: &candidates,
     };
     renamer.body(&mut func.body);
-    debug_assert_eq!(renamer.next as usize, node_count);
+    debug_assert_eq!(renamer.next, graph.exit);
 
     let mut locals = Vec::with_capacity(func.locals.len() + stats.new_variables);
     for local in std::mem::take(&mut func.locals) {

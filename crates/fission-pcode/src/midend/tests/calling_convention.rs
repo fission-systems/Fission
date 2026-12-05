@@ -5984,3 +5984,43 @@ fn a_loop_counter_argument_is_read_through_its_loop_variable() {
         "the variable the call reads is the counter the loop increments:\n{code}"
     );
 }
+
+
+/// The register-web split renames value-holding registers only. The stack
+/// pointer, the return target and the program counter are machine state the
+/// output keeps under their own names (`lr = ...`, `x30 = ...`); the
+/// callee-saved set comes from the `.cspec` `<unaffected>` list.
+#[test]
+fn register_web_split_leaves_machine_control_registers_named() {
+    for (abi, value, saved, control) in [
+        (
+            CallingConvention::AArch64,
+            ["x0", "w0", "x9"],
+            ["x19", "x29"],
+            ["x30", "sp", "pc"],
+        ),
+        (
+            CallingConvention::Arm32,
+            ["r0", "r1", "r12"],
+            ["r4", "r11"],
+            ["lr", "sp", "pc"],
+        ),
+    ] {
+        let mut options = preview_options_for(abi);
+        options.pspec_programcounter = Some("pc".to_string());
+        let namer = crate::midend::cspec::RegisterNamer::from_options(&options);
+        let (names, callee_saved) =
+            crate::midend::orchestrate::register_web_split_names(&namer, &options);
+        for name in value {
+            assert!(names.contains(name), "{abi:?}: {name} holds values");
+            assert!(!callee_saved.contains(name), "{abi:?}: {name} is not callee-saved");
+        }
+        for name in saved {
+            assert!(names.contains(name), "{abi:?}: {name} holds values");
+            assert!(callee_saved.contains(name), "{abi:?}: {name} is callee-saved");
+        }
+        for name in control {
+            assert!(!names.contains(name), "{abi:?}: {name} is machine state");
+        }
+    }
+}

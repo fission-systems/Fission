@@ -11,7 +11,9 @@
 //!
 //! Node ids are handed out in one fixed pre-order walk (see
 //! [`stmt_node_count`]); the renaming walk in `mod.rs` repeats it to find each
-//! node's statement again.
+//! node's statement again. One more node follows the body's: the function
+//! exit, reached from every `return` and from the end of the body. It reads
+//! the names whose value the caller sees after the return.
 
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
@@ -30,6 +32,8 @@ pub(super) struct NodeAccess {
 pub(super) struct StmtCfg {
     pub succ: Vec<Vec<NodeId>>,
     pub access: Vec<NodeAccess>,
+    /// The function exit node; it follows every body node.
+    pub exit: NodeId,
 }
 
 /// Why no graph was built. Each is a shape this pass declines rather than a
@@ -102,6 +106,7 @@ struct Builder<'a> {
     frames: Vec<Frame>,
     labels: HashMap<String, Vec<NodeId>>,
     gotos: Vec<(NodeId, String)>,
+    returns: Vec<NodeId>,
     budget: usize,
     declined: Option<CfgDecline>,
 }
@@ -194,7 +199,8 @@ impl Builder<'_> {
                 if let Some(expr) = expr {
                     self.reads(expr, &mut access);
                 }
-                self.node(&preds, access);
+                let node = self.node(&preds, access);
+                self.returns.push(node);
                 Vec::new()
             }
             PreHirStmt::Label(name) => {
@@ -416,13 +422,15 @@ pub(super) fn expr_reads<'e>(expr: &'e PreHirExpr, out: &mut Vec<&'e str>) {
 }
 
 /// Build the graph, or say why this body is left alone. `tracked` maps each
-/// name whose accesses matter to a dense id.
+/// name whose accesses matter to a dense id; the exit node reads the ids in
+/// `live_at_exit`.
 pub(super) fn build_stmt_cfg(
     body: &[PreHirStmt],
     tracked: &HashMap<String, u32>,
+    live_at_exit: &[u32],
     node_budget: usize,
 ) -> Result<StmtCfg, CfgDecline> {
-    if body_node_count(body) + 1 > node_budget {
+    if body_node_count(body) + 2 > node_budget {
         return Err(CfgDecline::TooLarge);
     }
     let mut builder = Builder {
@@ -432,12 +440,21 @@ pub(super) fn build_stmt_cfg(
         frames: Vec::new(),
         labels: HashMap::default(),
         gotos: Vec::new(),
+        returns: Vec::new(),
         budget: node_budget,
         declined: None,
     };
     let entry = builder.node(&[], NodeAccess::default());
     debug_assert_eq!(entry, ENTRY);
-    builder.checked_body(body, vec![ENTRY]);
+    let mut falls_off = builder.checked_body(body, vec![ENTRY]);
+    falls_off.extend(std::mem::take(&mut builder.returns));
+    let exit = builder.node(
+        &falls_off,
+        NodeAccess {
+            uses: live_at_exit.to_vec(),
+            def: None,
+        },
+    );
     if let Some(declined) = builder.declined {
         return Err(declined);
     }
@@ -457,6 +474,7 @@ pub(super) fn build_stmt_cfg(
     Ok(StmtCfg {
         succ: builder.succ,
         access: builder.access,
+        exit,
     })
 }
 

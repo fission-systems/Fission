@@ -72,11 +72,17 @@ fn function(locals: Vec<PreHirBinding>, body: Vec<PreHirStmt>) -> PreHirFunction
 
 /// The register model's names, as the orchestrator passes them.
 fn is_register(name: &str) -> bool {
-    matches!(name, "rax" | "rcx" | "x0" | "eax")
+    matches!(name, "rax" | "rcx" | "x0" | "eax" | "rbx" | "x19")
+}
+
+/// The calling convention's callee-saved registers, as the orchestrator
+/// passes them.
+fn is_callee_saved(name: &str) -> bool {
+    matches!(name, "rbx" | "x19")
 }
 
 fn split(func: &mut PreHirFunction) -> VariableSplitStats {
-    split_register_named_variable_webs(func, &is_register)
+    split_register_named_variable_webs(func, &is_register, &is_callee_saved)
 }
 
 fn local_names(func: &PreHirFunction) -> Vec<&str> {
@@ -408,4 +414,48 @@ fn rename_all(stmts: &mut [PreHirStmt], old: &str, new: &str) {
             _ => {}
         }
     }
+}
+
+/// `local_8 = rbx; rbx = f(); g(rbx); rbx = local_8; return;` -- the
+/// callee-saved register is saved, reused for a call result and restored.
+/// The call result is a value of its own; the restore is what the caller
+/// sees after the return and keeps the register's name with the save.
+#[test]
+fn a_restore_of_a_callee_saved_register_keeps_its_name() {
+    let body = vec![
+        set("local_8", var("rbx")),
+        set("rbx", call("f", vec![])),
+        eval(call("g", vec![var("rbx")])),
+        set("rbx", var("local_8")),
+        PreHirStmt::Return(None, Default::default()),
+    ];
+    let mut func = function(
+        vec![
+            binding("rbx", NirBindingOrigin::TempPreserved),
+            binding("local_8", NirBindingOrigin::Temp),
+        ],
+        body,
+    );
+    split(&mut func);
+    assert_eq!(local_names(&func), vec!["xVar0", "rbx", "local_8"]);
+    assert_eq!(func.body[1], set("xVar0", call("f", vec![])));
+    assert_eq!(func.body[2], eval(call("g", vec![var("xVar0")])));
+    assert_eq!(func.body[3], set("rbx", var("local_8")));
+}
+
+/// A write reaching the exit on one path only still joins the entry value,
+/// which reaches it on the other: `if (p) { rbx = 1; } return;`.
+#[test]
+fn a_callee_saved_write_reaching_the_exit_on_one_path_keeps_the_name() {
+    let body = vec![PreHirStmt::If {
+        cond: var("param_1"),
+        then_body: Rc::new(vec![set("rbx", konst(1))]),
+        else_body: Rc::new(vec![]),
+        origin: Default::default(),
+    }];
+    let mut func = function(vec![binding("rbx", NirBindingOrigin::TempPreserved)], body);
+    let before = func.body.clone();
+    split(&mut func);
+    assert_eq!(local_names(&func), vec!["rbx"]);
+    assert_eq!(func.body, before);
 }
