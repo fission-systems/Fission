@@ -45,7 +45,7 @@ pub fn is_trivial_structuring_stmt(stmt: &PreHirStmt) -> bool {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             ..
-        } | PreHirStmt::Expr(_)
+        } | PreHirStmt::Expr(_, _)
     )
 }
 
@@ -68,6 +68,7 @@ pub fn fold_prefix_into_cond(prefix: &[PreHirStmt], cond: &PreHirExpr) -> Option
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = stmt
         else {
             return None;
@@ -319,6 +320,7 @@ mod tests {
             ty: u32_ty.clone(),
         };
         let prefix = [PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("t".to_string()),
             rhs: rhs.clone(),
         }];

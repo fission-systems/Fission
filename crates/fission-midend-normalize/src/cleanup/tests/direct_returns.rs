@@ -4,6 +4,7 @@ use super::*;
 fn collapse_trivial_assign_returns_skips_preserved_temp() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("uVar0".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
@@ -12,7 +13,10 @@ fn collapse_trivial_assign_returns_skips_preserved_temp() {
                 ty: int(32),
             },
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("uVar0".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("uVar0".to_string())),
+            Default::default(),
+        ),
     ];
 
     assert!(!collapse_trivial_assign_returns(
@@ -22,7 +26,7 @@ fn collapse_trivial_assign_returns_skips_preserved_temp() {
     assert!(matches!(stmts[0], PreHirStmt::Assign { .. }));
     assert!(matches!(
         stmts[1],
-        PreHirStmt::Return(Some(PreHirExpr::Var(_)))
+        PreHirStmt::Return(Some(PreHirExpr::Var(_)), _)
     ));
 }
 
@@ -32,10 +36,11 @@ fn collapse_trivial_assign_returns_folds_eax_const() {
     assert!(is_abi_return_register_name("eax"));
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("eax".to_string()),
             rhs: PreHirExpr::Const(7, int(32)),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string())), Default::default()),
     ];
     assert!(collapse_trivial_assign_returns(
         &mut stmts,
@@ -44,7 +49,7 @@ fn collapse_trivial_assign_returns_folds_eax_const() {
     assert_eq!(stmts.len(), 1);
     assert!(matches!(
         &stmts[0],
-        PreHirStmt::Return(Some(PreHirExpr::Const(7, _)))
+        PreHirStmt::Return(Some(PreHirExpr::Const(7, _)), _)
     ));
 }
 
@@ -52,10 +57,11 @@ fn collapse_trivial_assign_returns_folds_eax_const() {
 fn collapse_trivial_assign_returns_folds_eax_const_even_if_preserved() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("eax".to_string()),
             rhs: PreHirExpr::Const(7, int(32)),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("eax".to_string())), Default::default()),
     ];
     assert!(collapse_trivial_assign_returns(
         &mut stmts,
@@ -64,7 +70,7 @@ fn collapse_trivial_assign_returns_folds_eax_const_even_if_preserved() {
     assert_eq!(stmts.len(), 1);
     assert!(matches!(
         &stmts[0],
-        PreHirStmt::Return(Some(PreHirExpr::Const(7, _)))
+        PreHirStmt::Return(Some(PreHirExpr::Const(7, _)), _)
     ));
 }
 
@@ -74,6 +80,7 @@ fn collapse_trivial_assign_returns_folds_rax_param_add() {
     use fission_midend_prehir::{PreHirBinaryOp, PreHirExpr, PreHirLValue, PreHirStmt};
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("rax".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -91,7 +98,7 @@ fn collapse_trivial_assign_returns_folds_rax_param_add() {
                 },
             },
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_string())), Default::default()),
     ];
     assert!(collapse_trivial_assign_returns(
         &mut stmts,
@@ -99,10 +106,13 @@ fn collapse_trivial_assign_returns_folds_rax_param_add() {
     ));
     assert_eq!(stmts.len(), 1);
     match &stmts[0] {
-        PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            ..
-        })) => {}
+        PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                ..
+            }),
+            _,
+        ) => {}
         other => panic!("expected folded return add, got {other:?}"),
     }
 }

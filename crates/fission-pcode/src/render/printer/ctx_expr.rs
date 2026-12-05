@@ -148,7 +148,11 @@ pub(super) fn print_expr_prec_ctx(
             base, field_name, ..
         } => {
             let mut inner = print_expr_prec_ctx(base, 110, depth + 1, ctx);
-            if matches!(base.as_ref(), HirExpr::Cast { .. }) {
+            // A cast the printer elided (the variable is already declared
+            // with that type) leaves a bare name, which needs no parentheses.
+            if matches!(base.as_ref(), HirExpr::Cast { .. })
+                && !crate::render::globals::is_c_identifier(&inner)
+            {
                 inner = format!("({inner})");
             }
             let is_ptr = ctx.expr_is_pointer(base);
@@ -156,7 +160,7 @@ pub(super) fn print_expr_prec_ctx(
             (format!("{inner}{op}{field_name}"), 110)
         }
         HirExpr::AddressOfGlobal(name) => {
-            if name.starts_with('"') {
+            if fission_midend_core::ir::is_string_literal_name(name) {
                 (name.clone(), 120)
             } else {
                 (format!("&{name}"), 110)
@@ -394,7 +398,10 @@ pub(super) fn print_expr_prec_ctx(
         }
         HirExpr::AggregateCopy { src, size } => {
             let inner = print_expr_prec_ctx(src, 0, depth + 1, ctx);
-            (format!("*(fission_agg{} *)({inner})", size), 110)
+            (
+                format!("*({} *)({inner})", aggregate_type_name(*size, false)),
+                110,
+            )
         }
     };
     if prec < parent_prec {
@@ -443,7 +450,11 @@ pub(super) fn print_lvalue_ctx(lhs: &HirLValue, depth: usize, ctx: &PrintCtx<'_>
             base, field_name, ..
         } => {
             let mut inner = print_expr_prec_ctx(base, 110, depth + 1, ctx);
-            if matches!(base.as_ref(), HirExpr::Cast { .. }) {
+            // A cast the printer elided (the variable is already declared
+            // with that type) leaves a bare name, which needs no parentheses.
+            if matches!(base.as_ref(), HirExpr::Cast { .. })
+                && !crate::render::globals::is_c_identifier(&inner)
+            {
                 inner = format!("({inner})");
             }
             let is_ptr = ctx.expr_is_pointer(base);

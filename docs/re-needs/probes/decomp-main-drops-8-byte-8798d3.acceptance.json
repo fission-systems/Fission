@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x1001500",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "not_contains",
+      "value": "do {"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "struct_union.Os.x86_64",
+  "timeout_s": 120
+}

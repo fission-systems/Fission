@@ -34,18 +34,19 @@ pub use pcode::*;
 
 // Re-export midend surface (public names historically exported via `nir`).
 pub use midend::{
-    AdmissionClass, CallEdgeKind, CallEffectSummarySource, CallSummary, CallTargetProvenance,
-    CallTargetRef, CallingConvention, FormatFamily, HirExpr, HirFunction, HirStmt,
-    IndirectControlClassification, MlilPreviewError, MlilPreviewOptions, NirAdmissionFacts,
-    NirBindingOrigin, NirBlock, NirBuildStats, NirCallEffectSummary, NirCallParamRule,
-    NirCallPointerPointee, NirCallPrototypeSummary, NirDecompileOutput, NirFunction,
-    NirFunctionHints, NirFunctionType, NirHintStats, NirPointerTypeAlias, NirRenderOptions,
-    NirStackOffsetBase, NirStructFieldHint, NirStructTypeHint, NirTerminator, NirType,
-    NirTypeContext, NirValueId, PreHirExpr, PreHirFunction, PreHirStmt, PreviewBuildStats,
-    PreviewCallParamRule, PreviewFunctionHints, PreviewHintStats, PreviewTypeContext, PrintProfile,
-    ProcedureSummary, RecoveryMode, RegisterNamer, StackSlotId, StructuringBudgetClass,
-    StructuringEngineKind, StructuringFailureKind, StructuringOutcome, StructuringReasonFamily,
-    TargetProfile, WrapperClass, build_raw_hir, infer_entry_register_param_arity,
+    AdmissionClass, ArgumentTransfer, CallEdgeKind, CallEffectSummarySource, CallSummary,
+    CallTargetProvenance, CallTargetRef, CallingConvention, EntryRegisterParamUse, FormatFamily,
+    ForwardedArgumentSlots, HirExpr, HirFunction, HirStmt, IndirectControlClassification,
+    MlilPreviewError, MlilPreviewOptions, NirAdmissionFacts, NirBindingOrigin, NirBlock,
+    NirBuildStats, NirCallEffectSummary, NirCallParamRule, NirCallPointerPointee,
+    NirCallPrototypeSummary, NirDecompileOutput, NirFunction, NirFunctionHints, NirFunctionType,
+    NirHintStats, NirPointerTypeAlias, NirRenderOptions, NirStackOffsetBase, NirStructFieldHint,
+    NirStructTypeHint, NirTerminator, NirType, NirTypeContext, NirValueId, PreHirExpr,
+    PreHirFunction, PreHirStmt, PreviewBuildStats, PreviewCallParamRule, PreviewFunctionHints,
+    PreviewHintStats, PreviewTypeContext, PrintProfile, ProcedureSummary, RecoveryMode,
+    RegisterNamer, StackSlotId, StructuringBudgetClass, StructuringEngineKind,
+    StructuringFailureKind, StructuringOutcome, StructuringReasonFamily, TargetProfile,
+    WrapperClass, build_raw_hir, infer_entry_register_param_arity, infer_entry_register_param_use,
     nir_admission_facts_from_pcode, parse_call_target_address, print_prehir_function,
     render_contracted_wrapper_summary, render_mlil_preview,
     render_mlil_preview_with_binary_and_context, render_mlil_preview_with_context, render_nir,
@@ -57,6 +58,7 @@ pub use midend::{
 pub use pcode::optimizer::{PcodeOptimizer, PcodeOptimizerConfig};
 pub use render::{
     INFERRED_PROTOTYPE_MARKER, OutputLanguage, PrintedGlobal, RecoveredLineMapping,
-    RecoveredVariable, UnsupportedOutputLanguage, output_language_available, print_inferred_extern,
-    print_unknown_arity_extern, recovered_variables,
+    RecoveredVariable, UnsupportedOutputLanguage, aggregate_type_name, is_aggregate_type_name,
+    output_language_available, print_inferred_extern, print_unknown_arity_extern,
+    recovered_variables,
 };

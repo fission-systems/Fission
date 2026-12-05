@@ -9,13 +9,14 @@ use std::collections::BTreeMap;
 pub struct EmulatorMetrics {
     /// Guest instructions retired (same as `Emulator::inst_count` at end of run).
     pub instructions: u64,
-    /// Translation blocks compiled.
+    /// Always 0: blocks were compiled by a JIT the emulator no longer has.
+    /// Kept so the v1 JSON report keeps its shape.
     pub tbs_compiled: u64,
-    /// JIT cache hits (entry into already-compiled TB).
+    /// Block cache hits: a block run without decoding it again.
     pub tbs_cache_hits: u64,
-    /// Hard-chain transfers (when chain table had a host target).
+    /// Always 0 (JIT block chaining); kept for the v1 JSON report.
     pub hard_chains: u64,
-    /// Soft-chain transfers.
+    /// Always 0 (JIT block chaining); kept for the v1 JSON report.
     pub soft_chains: u64,
     /// CallOther dispatches by userop name.
     pub userops: BTreeMap<String, u64>,
@@ -25,7 +26,7 @@ pub struct EmulatorMetrics {
     /// `syscalls` remains keyed by the emulator's canonical x86-64 table.
     #[serde(default)]
     pub guest_syscalls: BTreeMap<u64, u64>,
-    /// Unimplemented P-Code opcodes observed at compile time (no-op lowered).
+    /// P-code opcodes the evaluator met and does not implement (run as no-ops).
     pub unimplemented_opcodes: BTreeMap<String, u64>,
     /// Missing libc / Win32 HLE procedures (name → count). Fake-success returns 0.
     #[serde(default)]
@@ -136,12 +137,9 @@ impl EmulatorMetrics {
             .collect::<Vec<_>>()
             .join(", ");
         format!(
-            "inst={} tbs_compiled={} cache_hits={} hard_chain={} soft_chain={} decode_err={} mem_fault={} unimplemented=[{}] hle_miss={} unk_sys={} exit={:?}",
+            "inst={} cache_hits={} decode_err={} mem_fault={} unimplemented=[{}] hle_miss={} unk_sys={} exit={:?}",
             self.instructions,
-            self.tbs_compiled,
             self.tbs_cache_hits,
-            self.hard_chains,
-            self.soft_chains,
             self.decode_errors,
             self.memory_faults,
             top,
@@ -220,87 +218,6 @@ impl EmulatorMetrics {
         self.check_hle_budget(max_hle_misses, max_unknown_syscalls)?;
         Ok(())
     }
-}
-
-/// Opcodes the JIT currently lowers (for coverage reports).
-pub fn jit_supported_opcodes() -> &'static [PcodeOpcode] {
-    use PcodeOpcode::*;
-    &[
-        Copy,
-        Load,
-        Store,
-        Branch,
-        CBranch,
-        BranchInd,
-        Call,
-        CallInd,
-        CallOther,
-        Return,
-        IntEqual,
-        IntNotEqual,
-        IntSLess,
-        IntSLessEqual,
-        IntLess,
-        IntLessEqual,
-        IntZExt,
-        IntSExt,
-        IntAdd,
-        IntSub,
-        IntCarry,
-        IntSCarry,
-        IntSBorrow,
-        Int2Comp,
-        IntNegate,
-        IntXor,
-        IntAnd,
-        IntOr,
-        IntLeft,
-        IntRight,
-        IntSRight,
-        IntMult,
-        IntDiv,
-        IntSDiv,
-        IntRem,
-        IntSRem,
-        BoolNegate,
-        BoolXor,
-        BoolAnd,
-        BoolOr,
-        FloatEqual,
-        FloatNotEqual,
-        FloatLess,
-        FloatLessEqual,
-        FloatNan,
-        FloatAdd,
-        FloatDiv,
-        FloatMult,
-        FloatSub,
-        FloatNeg,
-        FloatAbs,
-        FloatSqrt,
-        FloatInt2Float,
-        FloatFloat2Float,
-        FloatTrunc,
-        FloatCeil,
-        FloatFloor,
-        FloatRound,
-        MultiEqual,
-        Indirect,
-        Piece,
-        SubPiece,
-        Cast,
-        PtrAdd,
-        PtrSub,
-        SegmentOp,
-        PopCount,
-        LzCount,
-        Extract,
-        Insert,
-    ]
-}
-
-pub fn is_jit_supported(op: PcodeOpcode) -> bool {
-    jit_supported_opcodes().contains(&op)
 }
 
 /// Budget evaluation embedded in a sandbox metrics JSON report.
@@ -530,6 +447,49 @@ pub struct SandboxMetricsReport {
     /// The machine after a time-travel seek (`--ttd-seek`), when one ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttd_state: Option<MachineStateReport>,
+    /// Reasons the run's verdict may not be the program's. Absent when there
+    /// are none, so a clean run's report is unchanged. Same element shape as
+    /// the `--contract v1` envelope's `warnings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<ReportWarning>,
+}
+
+/// One reason a sandbox verdict may be wrong.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReportWarning {
+    /// Stable identifier, e.g. `hle_miss`.
+    pub code: String,
+    pub message: String,
+}
+
+impl ReportWarning {
+    /// Warning code for a run that called libc / Win32 functions the
+    /// emulator has no model for.
+    pub const HLE_MISS: &'static str = "hle_miss";
+
+    /// The warning for `metrics.hle_misses`, or `None` when nothing missed.
+    ///
+    /// An unmodelled function returns a synthetic 0 and the run carries on,
+    /// so the exit code and output after it can be the emulator's, not the
+    /// program's: a `memcmp` that answers 0 makes every compare "equal".
+    pub fn for_hle_misses(hle_misses: &BTreeMap<String, u64>) -> Option<Self> {
+        if hle_misses.is_empty() {
+            return None;
+        }
+        let calls = hle_misses
+            .iter()
+            .map(|(name, count)| format!("{name} x{count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(Self {
+            code: Self::HLE_MISS.into(),
+            message: format!(
+                "the guest called functions the emulator does not model ({calls}); each returned \
+                 a synthetic 0, so the exit code and output may not be what the program would \
+                 produce"
+            ),
+        })
+    }
 }
 
 /// The outcome of a symbolic exploration: how far it went, how many states
@@ -645,6 +605,9 @@ impl SandboxMetricsReport {
                 },
             }
         });
+        let warnings = ReportWarning::for_hle_misses(&metrics.hle_misses)
+            .into_iter()
+            .collect();
         Self {
             binary: binary.into(),
             format: format.into(),
@@ -657,6 +620,7 @@ impl SandboxMetricsReport {
             guest_output: None,
             symbolic: None,
             ttd_state: None,
+            warnings,
         }
     }
 

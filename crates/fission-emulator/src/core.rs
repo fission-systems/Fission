@@ -89,6 +89,10 @@ pub struct Emulator {
 
     /// USEROP id → name table extracted from the Sleigh compiled frontend.
     pub userop_map: BTreeMap<u32, String>,
+    /// The frontend userop table already merged into `userop_map`, by
+    /// address: every decode returns the same shared table, and walking it
+    /// per instruction cost more than the decode.
+    registered_userops: usize,
 
     /// Count of executed instructions.
     pub inst_count: u64,
@@ -108,14 +112,6 @@ pub struct Emulator {
     pub(crate) symbolic_stdin_bytes: usize,
     /// Aggregate count of bytes marked through [`Self::taint_range`] across this run.
     pub(crate) taint_marked_bytes: u64,
-    /// Force every block through the interpreter, never the JIT.
-    ///
-    /// Exists so the two engines can be run against each other on the same
-    /// binary: a fallback that is only ever reached by accident is a fallback
-    /// nobody has tested.
-    pub force_interpreter: bool,
-    /// Blocks the JIT declined, and the interpreter ran instead.
-    pub interpreted_blocks: u64,
     /// Dynamic-analysis watchers. See [`crate::observe`].
     ///
     /// Not `pub`: registering one has to be able to flush the block cache, so
@@ -161,7 +157,7 @@ pub struct Emulator {
     /// Unexplored conditional branches (used for TTD-based concolic exploration).
     pub sym_events: Vec<SymBranch>,
 
-    /// When true, JIT exits TBs without chaining so the outer loop can stop at a
+    /// When true, the run loop stops after the block so it can stop at a
     /// symbolic branch (concolic gate). Cleared when exploration resumes.
     pub sym_stop_requested: bool,
 
@@ -181,14 +177,8 @@ pub struct Emulator {
     /// The pure-Rust Symbolic Solver context
     pub solver: fission_solver::Solver,
 
-    /// Native JIT Compiler instance
-    pub jit: Option<crate::jit::JitCompiler>,
-
-    /// Native JIT Block Cache
-    pub jit_cache: crate::jit::cache::JitCache,
-
-    /// Soft TB-chaining depth (reset at outer run-loop entry).
-    pub chain_depth: u32,
+    /// Decoded blocks, by entry PC.
+    pub block_cache: crate::block_cache::BlockCache,
 
     /// When set, the run loop executes exactly one guest instruction (or one
     /// HLE dispatch) and returns. See [`Self::step_instruction`].
@@ -200,12 +190,12 @@ pub struct Emulator {
     /// A page the emulator owns inside the guest, for userops that have to
     /// return a *pointer* to something rather than a value. Mapped on first
     /// use so a run that never needs one never pays for it.
-    scratch: Option<(u64, u64)>,
+    pub(crate) scratch: Option<(u64, u64)>,
 
     /// Memory ranges the run loop stops on. See [`Self::set_watchpoint`].
     watchpoints: Vec<Watchpoint>,
     /// The access that tripped a watchpoint, waiting for the run loop to see
-    /// it. Set inside a compiled block, which cannot stop by itself.
+    /// it. Set inside a block, which runs to its end before the loop looks.
     watch_hit: Option<WatchHit>,
     /// The guest instruction currently executing, recorded while a watcher or
     /// taint sink needs its address. A watchpoint asks for provenance, while
@@ -217,7 +207,7 @@ pub struct Emulator {
 
     /// Addresses the run loop stops at, for a debugger front end.
     ///
-    /// Private because setting one has to flush the JIT cache: a block
+    /// Private because setting one has to flush the block cache: a block
     /// compiled before the breakpoint existed runs straight through it.
     /// Use [`Self::set_breakpoint`] / [`Self::clear_breakpoint`].
     breakpoints: std::collections::BTreeSet<u64>,
@@ -226,9 +216,15 @@ pub struct Emulator {
 
     /// Set by HLE/CallOther when guest requests process exit.
     pub halt_requested: bool,
-    /// A Linux HLE requested a task switch. The JIT consumes this at its
-    /// translation-block boundary so it cannot chain with the outgoing
-    /// task's register values.
+    /// Optional allowlist of decoded guest PCs for bounded single-function calls.
+    /// When set and non-empty, jumping or returning to a PC outside this set
+    /// stops execution before decoding/executing unmodeled memory.
+    /// [`Self::set_allowed_code_pcs`], hashed: it is tested once per block.
+    /// `None` when unset or empty, which allows everything.
+    allowed_code_pcs: Option<crate::block_cache::PcHashSet>,
+    /// A Linux HLE requested a task switch, taken at the next block
+    /// boundary so the block does not run on with the outgoing task's
+    /// register values.
     pub(crate) task_switch_requested: bool,
     /// The trampoline region, cached from the OS environment at construction.
     /// The run loop compares every PC against it, so it is a field and not a
@@ -246,13 +242,6 @@ pub struct Emulator {
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
-    /// P-code metadata referenced by compiled JIT call-outs.
-    ///
-    /// Append-only, and never touched while a block is running: a compiled
-    /// block names an entry by index, and callbacks read it back. Entries
-    /// include 128-bit/vector ops routed through the evaluator and taint-mode
-    /// outputs whose shadow needs rebuilding after lowering.
-    pub(crate) wide_ops: Vec<fission_pcode_ir::ir::PcodeOp>,
 
     /// Linux ELF process image metadata (stack/auxv/brk) when loaded via ELF loader.
     pub image_info: Option<crate::os::linux::image_info::ImageInfo>,
@@ -284,9 +273,9 @@ pub struct Emulator {
     pub clear_child_tid: u64,
     /// Linux guest thread id for the currently executing task.
     pub current_tid: u64,
-    /// Last CallOther/userop data result (consumed by JIT after `jit_call_other`).
+    /// Last CallOther/userop data result (read after [`Self::call_other`]).
     pub callother_result: u64,
-    /// First memory fault raised by a compiled JIT block, if any.
+    /// First memory fault raised while a block ran, if any.
     pub(crate) memory_fault: Option<String>,
     /// The guest-visible part of [`Self::memory_fault`]: a page fault, as
     /// opposed to a host-side failure with no guest meaning.
@@ -309,7 +298,10 @@ pub struct Emulator {
     known_code_revisions:
         std::collections::HashMap<(u64, u64, u64), crate::observe::CodeRevisionId>,
     /// Latest code revision translated/run at each block entry PC.
-    latest_block_revisions: std::collections::HashMap<u64, crate::observe::CodeRevisionId>,
+    /// Read and written once per block run (on every cache hit), so keyed
+    /// with the cheap guest-address hash: SipHash here was 12% of an
+    /// emulation-bound verify run.
+    latest_block_revisions: crate::block_cache::PcHashMap<u64, crate::observe::CodeRevisionId>,
     /// Code revision of the currently executing translation block.
     active_block_revision: Option<crate::observe::CodeRevisionId>,
     /// Instruction that began execution (`on_insn_attempt`) and awaits either
@@ -393,20 +385,24 @@ impl Emulator {
         let magic_range = os.magic_range();
 
         let register_map = if let Some(spec) = binary.load_spec() {
-            fission_sleigh::runtime::register_map_for_load_spec(spec).unwrap_or_default()
+            // A language with no compiled form has no table; a `.sla` that
+            // should exist but failed is an error, not an empty map that would
+            // leave every register unnamed.
+            fission_sleigh::runtime::try_register_map_for_load_spec(spec)?.unwrap_or_default()
         } else {
             std::collections::HashMap::new()
         };
 
         // Before the frontend is shared: the mode is a fact about this image
         // and this language, and it does not change during a run.
-        let decode_context =
-            fission_static::analysis::function_discovery::decode_context_for_address(
-                &binary,
-                &sleigh,
-                binary.entry_point,
-                None,
-            );
+        // The loader's rule, as static analysis applies it
+        // (`decode_context_for_address`): a stripped Cortex-M image is all
+        // Thumb and all even-addressed.
+        let decode_context = if binary.decodes_in_low_bit_mode(binary.entry_point) {
+            sleigh.low_bit_code_mode_override()
+        } else {
+            None
+        };
 
         let sleigh_arc = Arc::new(sleigh);
 
@@ -452,7 +448,7 @@ impl Emulator {
         // Prefer SLA `<userop_head>` (via packaged .sla) so CallOther names resolve
         // ("syscall", "cpuid", …). CompiledFrontend may ship without the table.
         let mut userop_map = if let Some(spec) = binary.load_spec() {
-            fission_sleigh::runtime::userop_map_for_load_spec(spec).unwrap_or_default()
+            fission_sleigh::runtime::try_userop_map_for_load_spec(spec)?.unwrap_or_default()
         } else {
             BTreeMap::new()
         };
@@ -495,7 +491,6 @@ impl Emulator {
         }
 
         let snapshot_registers = Self::snapshot_register_names(&register_map);
-        let nan_policy = arch.nan_policy;
 
         let mut emu = Self {
             state,
@@ -510,6 +505,7 @@ impl Emulator {
             snapshot_triggers: Vec::new(),
             trace: ExecutionTrace::disabled(),
             userop_map,
+            registered_userops: 0,
             inst_count: 0,
             max_inst: None,
             pcode_ops: 0,
@@ -517,8 +513,6 @@ impl Emulator {
             taint: crate::taint::TaintState::new(),
             symbolic_stdin_bytes: 0,
             taint_marked_bytes: 0,
-            force_interpreter: std::env::var_os("FISSION_EMU_INTERP").is_some(),
-            interpreted_blocks: 0,
             observers: Vec::new(),
             observe: crate::observe::ObserveMask::NONE,
             pcode_budget_pc: None,
@@ -536,12 +530,7 @@ impl Emulator {
             concolic_stop_on_branch: false,
             vfs: crate::os::vfs::SimVFS::new(),
             solver: fission_solver::Solver::new(),
-            jit: crate::jit::JitCompiler::new().ok().map(|mut jit| {
-                jit.nan_policy = nan_policy;
-                jit
-            }),
-            jit_cache: crate::jit::cache::JitCache::new(),
-            chain_depth: 0,
+            block_cache: crate::block_cache::BlockCache::new(),
             single_step: false,
             exit_code: None,
             scratch: None,
@@ -552,11 +541,11 @@ impl Emulator {
             breakpoints: std::collections::BTreeSet::new(),
             control_reconvergence_cache: std::collections::HashMap::new(),
             halt_requested: false,
+            allowed_code_pcs: None,
             task_switch_requested: false,
             magic_range,
             decode_context,
             cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
-            wide_ops: Vec::new(),
             image_info: None,
             pe_image_info: None,
             signals: crate::os::linux::signal::SignalState::default(),
@@ -576,7 +565,7 @@ impl Emulator {
             insn_checkpoint: Vec::new(),
             next_translation_revision: 1,
             known_code_revisions: std::collections::HashMap::new(),
-            latest_block_revisions: std::collections::HashMap::new(),
+            latest_block_revisions: Default::default(),
             active_block_revision: None,
             pending_attempted_insn: None,
             deadline: None,
@@ -589,18 +578,6 @@ impl Emulator {
         // images put theirs.
         let sp_init = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
-
-        let zero_upper_lanes = emu.arch.name.starts_with("AARCH64");
-        let vector_ids: std::collections::HashSet<u32> = emu
-            .userop_map
-            .iter()
-            .filter(|(_, name)| crate::arch::vector::is_known_vector_userop(name))
-            .map(|(&id, _)| id)
-            .collect();
-        if let Some(jit) = emu.jit.as_mut() {
-            jit.set_vector_userop_ids(vector_ids);
-            jit.set_zero_vector_upper_lanes(zero_upper_lanes);
-        }
 
         if emu.arch.name.starts_with("AARCH64") {
             crate::arch::aarch64::initialize_cpu_state(&mut emu)?;
@@ -719,7 +696,7 @@ impl Emulator {
     /// never moves, so a `bx` into the other instruction set kept decoding in
     /// the mode the image started in.
     ///
-    /// A mode change invalidates every compiled block, because the same
+    /// A mode change invalidates every cached block, because the same
     /// address decodes to different instructions in the two modes and the
     /// translation cache is keyed on the address alone. That is why the flush
     /// is conditional: `bx lr` is how every Thumb function returns, and it
@@ -746,7 +723,7 @@ impl Emulator {
             self.pc
         );
         self.decode_context = Some(wanted);
-        self.jit_cache.flush_all();
+        self.block_cache.flush_all();
     }
 
     /// The syscall number the guest asked for, in the registry's numbering.
@@ -835,6 +812,10 @@ impl Emulator {
     /// Deliver at most one pending unblocked signal. May rewrite PC or halt.
     pub fn process_pending_signals(&mut self) -> Result<bool> {
         use crate::os::linux::signal::DeliverResult;
+        // Checked between every two blocks; nearly always nothing is pending.
+        if self.signals.pending == 0 {
+            return Ok(true);
+        }
         match self.signals.take_delivery(self.pc) {
             DeliverResult::None => Ok(true),
             DeliverResult::Ignored { signo } => {
@@ -929,16 +910,38 @@ impl Emulator {
             mask.insn = true;
         }
         if mask != self.observe {
+            // The compare hook is read by the interpreter as it runs, not
+            // when a block is decoded, so turning it on or off leaves every
+            // decoded block valid. A fuzzer turns it on for one run in many.
+            let decoded_with =
+                |m: crate::observe::ObserveMask| crate::observe::ObserveMask { cmp: false, ..m };
+            let flush = decoded_with(mask) != decoded_with(self.observe);
             self.observe = mask;
-            self.jit_cache.flush_all();
+            if flush {
+                self.block_cache.flush_all();
+            }
         }
+    }
+
+    /// Remove the observers `remove` picks and hand them back, in
+    /// registration order; the rest stay registered.
+    pub fn remove_observers(
+        &mut self,
+        mut remove: impl FnMut(&dyn crate::observe::Observer) -> bool,
+    ) -> Vec<Box<dyn crate::observe::Observer>> {
+        let (removed, kept) = std::mem::take(&mut self.observers)
+            .into_iter()
+            .partition(|o| remove(o.as_ref()));
+        self.observers = kept;
+        self.recompute_observe_mask();
+        removed
     }
 
     /// Hand back everything registered, in registration order.
     ///
-    /// Observers are owned by the emulator while it runs -- the JIT reaches
-    /// them through a raw pointer -- so a caller reads its results out
-    /// afterwards rather than keeping a handle across the run.
+    /// Observers are owned by the emulator while it runs, so a caller reads
+    /// its results out afterwards rather than keeping a handle across the
+    /// run.
     pub fn take_observers(&mut self) -> Vec<Box<dyn crate::observe::Observer>> {
         let taken = std::mem::take(&mut self.observers);
         self.recompute_observe_mask();
@@ -948,6 +951,14 @@ impl Emulator {
     /// The registered observers, in registration order, without removing them.
     pub fn observers(&self) -> &[Box<dyn crate::observe::Observer>] {
         &self.observers
+    }
+
+    /// The registered observers, mutably: for an owner that keeps state in
+    /// its observer rather than behind a lock it shares with it. What each
+    /// observer is interested in was read when it was added
+    /// ([`Self::add_observer`]); changing that here has no effect.
+    pub fn observers_mut(&mut self) -> &mut [Box<dyn crate::observe::Observer>] {
+        &mut self.observers
     }
 
     pub fn observe_mask(&self) -> crate::observe::ObserveMask {
@@ -962,7 +973,7 @@ impl Emulator {
     pub fn set_shadow_mode(&mut self, mode: crate::observe::ShadowMode) {
         if mode != self.shadow_mode {
             self.shadow_mode = mode;
-            self.jit_cache.flush_all();
+            self.block_cache.flush_all();
         }
     }
 
@@ -1141,6 +1152,23 @@ impl Emulator {
         self.inst_count = self.inst_count.saturating_sub(1);
         self.pc = fault.pc;
         self.metrics.stop_pc = fault.pc;
+        // A load or store at an HLE import stub. A stub is a code trampoline
+        // the emulator dispatches calls on, never memory, so the program was
+        // reaching an imported *data* object (`optind`, `stdout`,
+        // `program_invocation_name`) whose GOT/IAT slot the HLE filled with a
+        // stub. That is a gap in the model, not a fault in the program: stop
+        // and name it, and deliver no signal the program would never get.
+        if fault.access != crate::pcode::page_map::AccessKind::Execute
+            && let Some(import) = self.os.resolve_stub(&self.binary, fault.addr)
+        {
+            self.metrics.exit_reason = Some("unmodelled_import_data".into());
+            self.last_fault = None;
+            return Err(anyhow::anyhow!(
+                "{message}: 0x{:x} is the HLE stub for the import `{import}`; the program \
+                 accessed it as data, and imported data objects are not modelled",
+                fault.addr
+            ));
+        }
         self.last_fault = Some(fault);
         if !self.os.delivers_fault_signals() {
             self.metrics.exit_reason = Some("memory_fault".into());
@@ -1316,14 +1344,6 @@ impl Emulator {
     }
 
     /// Propagate direct-data and active control provenance through this p-code operation.
-    pub(crate) fn apply_taint_to_op(
-        &mut self,
-        op: &fission_pcode_ir::ir::PcodeOp,
-        memory_address: Option<(u64, u64)>,
-    ) {
-        self.apply_taint_to_op_with_snapshot(op, memory_address, None);
-    }
-
     pub(crate) fn apply_taint_to_op_with_snapshot(
         &mut self,
         op: &fission_pcode_ir::ir::PcodeOp,
@@ -1527,9 +1547,9 @@ impl Emulator {
     pub(crate) fn resolve_code_revision(
         &mut self,
         entry_pc: u64,
-        insns: &[crate::jit::compiler::GuestInsn],
+        insns: &[crate::block::GuestInsn],
     ) -> crate::observe::CodeRevisionId {
-        let mapping_epoch = self.jit_cache.epoch();
+        let mapping_epoch = self.block_cache.epoch();
         let code_hash = self.hash_block_bytes(insns);
         let key = (entry_pc, mapping_epoch, code_hash);
         let rev = if let Some(&existing) = self.known_code_revisions.get(&key) {
@@ -1550,7 +1570,7 @@ impl Emulator {
         rev
     }
 
-    fn hash_block_bytes(&mut self, insns: &[crate::jit::compiler::GuestInsn]) -> u64 {
+    fn hash_block_bytes(&mut self, insns: &[crate::block::GuestInsn]) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let ram = self.state.ram_space();
         for insn in insns {
@@ -1585,22 +1605,34 @@ impl Emulator {
         }
     }
 
+    /// Set or clear the optional allowlist of guest code addresses permitted during a run.
+    pub fn set_allowed_code_pcs(&mut self, allowed: Option<Arc<std::collections::BTreeSet<u64>>>) {
+        self.allowed_code_pcs = allowed
+            .filter(|allowed| !allowed.is_empty())
+            .map(|allowed| allowed.iter().copied().collect());
+    }
+
     pub(crate) fn notify_block(&mut self, pc: u64) {
         if self.pending_attempted_insn.is_some() {
             let faulted = self.memory_fault.is_some();
             self.settle_pending_instruction(faulted);
         }
         let rev = self
-            .latest_block_revisions
-            .get(&pc)
-            .copied()
-            .or_else(|| self.jit_cache.block_revision(pc))
+            .active_block_revision
+            .filter(|rev| rev.entry_pc == pc)
+            .or_else(|| self.latest_block_revisions.get(&pc).copied())
+            .or_else(|| self.block_cache.block_revision(pc))
             .unwrap_or_else(|| {
-                crate::observe::CodeRevisionId::untracked(pc, self.jit_cache.epoch())
+                crate::observe::CodeRevisionId::untracked(pc, self.block_cache.epoch())
             });
         self.active_block_revision = Some(rev);
         for o in &mut self.observers {
             o.on_block_revision(rev);
+        }
+        if let Some(allowed) = &self.allowed_code_pcs
+            && !allowed.contains(&pc)
+        {
+            self.halt_requested = true;
         }
     }
 
@@ -1616,7 +1648,7 @@ impl Emulator {
             .active_block_revision
             .or_else(|| self.latest_block_revisions.get(&pc).copied())
             .unwrap_or_else(|| {
-                crate::observe::CodeRevisionId::untracked(pc, self.jit_cache.epoch())
+                crate::observe::CodeRevisionId::untracked(pc, self.block_cache.epoch())
             });
         self.pending_attempted_insn = Some((rev, pc, len));
         for o in &mut self.observers {
@@ -1993,8 +2025,8 @@ impl Emulator {
 
     /// Enable TTD recording with a given snapshot interval (N instructions per snapshot).
     ///
-    /// Enables memory/shadow delta tracing and disables hard TB chaining while
-    /// recording so snapshots land at outer-loop (segment) boundaries.
+    /// Enables memory/shadow delta tracing while recording; snapshots land at
+    /// block boundaries.
     pub fn with_ttd(mut self, interval: u64) -> Self {
         self.ttd_snapshot_interval = interval;
         if interval > 0 {
@@ -2062,7 +2094,8 @@ impl Emulator {
     /// paths that map or protect memory already do this; a front end writing
     /// through the debug backend needs the same.
     pub fn invalidate_translations(&mut self, address: u64, len: usize) {
-        self.jit_cache.invalidate_range(address, len.max(1) as u64);
+        self.block_cache
+            .invalidate_range(address, len.max(1) as u64);
     }
 
     // ── Stepping ────────────────────────────────────────────────────────────
@@ -2220,7 +2253,10 @@ impl Emulator {
     /// does.
     ///
     /// The stop is *after* the access, at the end of the translation block
-    /// containing it -- a compiled block cannot stop in its own middle. The
+    /// containing it. While a watchpoint is armed, blocks are cut after each
+    /// LOAD or STORE, so for those that is the access's own instruction; an
+    /// access through a varnode naming memory directly (a folded RIP-relative
+    /// COPY) can stop up to the end of its block. The
     /// reported [`WatchHit`] carries the exact address, size, value and the
     /// program counter of the instruction that did it, which is the part that
     /// answers "who wrote this".
@@ -2263,8 +2299,7 @@ impl Emulator {
 
     /// Whether a watchpoint has tripped and the run loop has yet to stop.
     ///
-    /// Read from the JIT's chaining gate: a block that tripped one must return
-    /// to the run loop rather than chain on for up to another thirty-two.
+    /// The run loop reads it after every block.
     #[inline]
     pub fn watch_pending(&self) -> bool {
         self.watch_hit.is_some()
@@ -2274,12 +2309,12 @@ impl Emulator {
 
     /// Stop the run loop whenever the program counter reaches `address`.
     ///
-    /// Flushes the JIT cache, because a block compiled before the breakpoint
+    /// Flushes the block cache, because a block decoded before the breakpoint
     /// existed contains the instruction at `address` in its middle and runs
     /// straight through it. QEMU does the same thing for the same reason.
     pub fn set_breakpoint(&mut self, address: u64) {
         if self.breakpoints.insert(address) {
-            self.jit_cache.flush_all();
+            self.block_cache.flush_all();
         }
     }
 
@@ -2289,15 +2324,20 @@ impl Emulator {
     pub fn clear_breakpoint(&mut self, address: u64) -> bool {
         let had = self.breakpoints.remove(&address);
         if had {
-            self.jit_cache.flush_all();
+            self.block_cache.flush_all();
         }
         had
+    }
+
+    /// Whether the run loop stops at `address`.
+    pub fn has_breakpoint(&self, address: u64) -> bool {
+        self.breakpoints.contains(&address)
     }
 
     pub fn clear_all_breakpoints(&mut self) {
         if !self.breakpoints.is_empty() {
             self.breakpoints.clear();
-            self.jit_cache.flush_all();
+            self.block_cache.flush_all();
         }
     }
 
@@ -2308,8 +2348,7 @@ impl Emulator {
 
     /// Whether the run loop would stop at `address`.
     ///
-    /// Also read from the JIT's chaining gate, which is why it is `pub` and
-    /// takes `&self`.
+    /// `pub` and `&self` so a debugger front end can ask too.
     #[inline]
     pub fn is_breakpoint(&self, address: u64) -> bool {
         !self.breakpoints.is_empty() && self.breakpoints.contains(&address)
@@ -2324,12 +2363,7 @@ impl Emulator {
         let names = std::mem::take(&mut self.snapshot_registers);
         let mut state = RegisterState::at(self.pc);
         for name in &names {
-            let Some(&(space, offset, size)) = self
-                .register_map
-                .iter()
-                .find(|(known, _)| known.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v)
-            else {
+            let Ok((space, offset, size)) = self.register_location(name) else {
                 continue;
             };
             let Ok(bytes) = self.state.read_space(space, offset, size as usize) else {
@@ -2622,13 +2656,28 @@ impl Emulator {
         }
         self.ttd_last_snapshot_inst = self.inst_count;
         let regs = self.register_state();
-        let deltas: Vec<fission_ttd::MemoryDelta> = self
+        let (deltas, shadow_deltas) = self.take_traced_writes();
+        self.ttd
+            .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
+        tracing::trace!(
+            "TTD: recorded step {} at PC=0x{:X}",
+            self.inst_count,
+            self.pc
+        );
+    }
+
+    /// The memory and shadow writes traced since the last snapshot, as the
+    /// deltas a snapshot records; the trace is emptied.
+    fn take_traced_writes(
+        &mut self,
+    ) -> (Vec<fission_ttd::MemoryDelta>, Vec<fission_ttd::ShadowDelta>) {
+        let deltas = self
             .state
             .trace_mem_writes
             .iter()
             .map(|(addr, old, new)| fission_ttd::MemoryDelta::new(*addr, old.clone(), new.clone()))
             .collect();
-        let shadow_deltas: Vec<fission_ttd::ShadowDelta> = self
+        let shadow_deltas = self
             .state
             .trace_shadow_writes
             .iter()
@@ -2641,24 +2690,40 @@ impl Emulator {
                 },
             )
             .collect();
-        self.ttd
-            .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
         self.state.trace_mem_writes.clear();
         self.state.trace_mem_reads.clear();
         self.state.trace_shadow_writes.clear();
-        tracing::trace!(
-            "TTD: recorded step {} at PC=0x{:X}",
-            self.inst_count,
-            self.pc
-        );
+        (deltas, shadow_deltas)
+    }
+
+    /// Commit a change made to the machine by hand -- a debugger writing a
+    /// register or memory -- to the recorded timeline.
+    ///
+    /// [`Self::ttd_discard_future`] alone is not enough: a seek back restores
+    /// the nearest snapshot at or before the target and re-executes from it,
+    /// and that snapshot was taken before the change. A debugger that set
+    /// up a call (arguments, stack, program counter) and stepped once found
+    /// `back-step` replaying from the unchanged launch state -- another
+    /// program counter, another stack. This records the changed machine at
+    /// the current step (see `TTDRecorder::record_change_at`), so the replay
+    /// starts from what actually ran. Does nothing when not recording.
+    pub fn ttd_commit_hand_change(&mut self) {
+        if !self.ttd.is_recording() {
+            return;
+        }
+        let regs = self.register_state();
+        let (deltas, shadow_deltas) = self.take_traced_writes();
+        self.ttd
+            .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.ttd_last_snapshot_inst = self.inst_count;
     }
 
     /// Seek the TTD timeline to a given instruction step index.
     ///
     /// 1. Restore the nearest snapshot at or before `target_step` (registers +
     ///    forward memory/shadow deltas recorded with that snapshot).
-    /// 2. If still short of `target_step`, **recompute** by running JIT with
-    ///    chaining disabled and `max_inst` set to the remaining steps.
+    /// 2. If still short of `target_step`, **recompute** by running with
+    ///    `max_inst` set to the remaining steps.
     pub fn ttd_seek(&mut self, target_step: u64) -> Result<()> {
         // Forward with no recorded future to replay -- none was recorded yet,
         // or it was discarded because the machine was changed by hand
@@ -2758,13 +2823,39 @@ impl Emulator {
 
     // ── Register I/O ─────────────────────────────────────────────────────────
 
-    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
-        let (space_id, offset, size) = self
-            .register_map
+    /// Where the register called `name` lives, ignoring ASCII case.
+    ///
+    /// The map holds every register the language names -- hundreds on
+    /// x86-64 -- and a case-insensitive scan of all of them cost ~10k host
+    /// instructions per access, more than interpreting a guest instruction.
+    /// Callers name registers in the map's own case or in its upper case
+    /// (`arch` tables say `rsp`, Sleigh says `RSP`), so both are looked up
+    /// directly first; the scan stays for anything else.
+    fn register_location(&self, name: &str) -> Result<(u64, u64, u32)> {
+        if let Some(v) = self.register_map.get(name) {
+            return Ok(*v);
+        }
+        let mut upper = [0u8; 32];
+        if name.len() <= upper.len() {
+            let upper = &mut upper[..name.len()];
+            upper.copy_from_slice(name.as_bytes());
+            upper.make_ascii_uppercase();
+            if let Some(v) = std::str::from_utf8(upper)
+                .ok()
+                .and_then(|u| self.register_map.get(u))
+            {
+                return Ok(*v);
+            }
+        }
+        self.register_map
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))
+    }
+
+    pub fn read_register_u64(&mut self, name: &str) -> Result<u64> {
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(
@@ -2783,12 +2874,7 @@ impl Emulator {
     }
 
     pub fn write_register_u64(&mut self, name: &str, mut val: u64) -> Result<()> {
-        let (space_id, offset, size) = self
-            .register_map
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| *v)
-            .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
+        let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
             anyhow::bail!(
@@ -2836,8 +2922,16 @@ impl Emulator {
     /// stack-return architecture the stack pointer is at the return-address
     /// slot, with stack arguments above it, and on a link-register one the
     /// address goes in that register.
+    ///
+    /// `return_to` must fit this guest's pointer: written truncated, the
+    /// callee would return somewhere else than the caller is waiting at.
     pub fn set_call_frame(&mut self, args: &[u64], return_to: u64) -> Result<()> {
         let width = usize::from(self.arch.pointer_size).min(8);
+        if width < 8 && return_to >> (width * 8) != 0 {
+            anyhow::bail!(
+                "return address 0x{return_to:x} does not fit this guest's {width}-byte pointer"
+            );
+        }
         // Register names are `'static`, so they outlive this borrow of `arch`.
         let regs: Vec<&'static str> = self.arch.cc.arg_regs().to_vec();
         let sp = self.read_register_u64(self.arch.sp_reg)?;
@@ -2906,13 +3000,10 @@ impl Emulator {
 
     /// Collect a multi-instruction TB starting at `self.pc`.
     ///
-    /// `pub(crate)`, not private: the interpreter path takes the same
-    /// `GuestInsn` sequence, so both engines run what one decode produced
-    /// rather than each deciding for itself where a block ends.
-    pub(crate) fn collect_translation_block(
-        &mut self,
-    ) -> Result<Vec<crate::jit::compiler::GuestInsn>> {
-        use crate::jit::compiler::GuestInsn;
+    /// `pub(crate)`: the single-step and budget-tail paths run slices of the
+    /// same `GuestInsn` sequence rather than deciding where a block ends.
+    pub(crate) fn collect_translation_block(&mut self) -> Result<Vec<crate::block::GuestInsn>> {
+        use crate::block::GuestInsn;
         use fission_pcode_ir::ir::PcodeOpcode;
 
         let mut out = Vec::new();
@@ -2924,8 +3015,9 @@ impl Emulator {
             if (cur & !0xFFF) != page {
                 break;
             }
-            // Stop before an already-compiled TB so soft chaining can re-enter it.
-            if !out.is_empty() && self.jit_cache.lookup(cur).is_some() {
+            // Stop before an already-cached block rather than decode its
+            // instructions a second time into this one.
+            if !out.is_empty() && self.block_cache.lookup(cur).is_some() {
                 break;
             }
             // And before a breakpoint, so the program counter lands exactly on
@@ -2949,14 +3041,11 @@ impl Emulator {
                 .decode_and_lift_with_context_override(&bytes_vec, cur, self.decode_context)
                 .map_err(|e| anyhow::anyhow!("Decode/lift failed at 0x{:X}: {:#}", cur, e))?;
 
-            for (id, name) in details.userops.iter() {
-                if !self.userop_map.contains_key(id) {
-                    self.userop_map.insert(*id, name.clone());
-                    if crate::arch::vector::is_known_vector_userop(name)
-                        && let Some(jit) = self.jit.as_mut()
-                    {
-                        jit.add_vector_userop_id(*id);
-                    }
+            let table = std::sync::Arc::as_ptr(&details.userops) as usize;
+            if table != self.registered_userops {
+                self.registered_userops = table;
+                for (id, name) in details.userops.iter() {
+                    self.userop_map.entry(*id).or_insert_with(|| name.clone());
                 }
             }
 
@@ -2982,8 +3071,8 @@ impl Emulator {
             });
 
             // With a watchpoint armed, end the block after any instruction
-            // that touches memory. A compiled block cannot stop in its own
-            // middle, so the stop would otherwise land wherever the block
+            // that touches memory. A block runs to its end before the loop
+            // looks, so the stop would otherwise land wherever the block
             // happened to end: measured over 300 hits on the fixture, 209 of
             // them stopped between one and seven instructions past the
             // access. Ending here makes the block boundary *be* the
@@ -3028,8 +3117,6 @@ impl Emulator {
             self.snapshot_triggers.retain(|&addr| addr != self.pc);
         }
 
-        tracing::debug!("Executing PC=0x{:X}", self.pc);
-
         // A debugger's step is one instruction. Both paths below run a whole
         // translation block -- that is the point of them -- so a step takes
         // the collected block and interprets only its first instruction.
@@ -3063,36 +3150,23 @@ impl Emulator {
             }
         }
 
-        // ─── Multi-instruction TB path ────────────────────────────────────────
+        // ─── Translation block path ───────────────────────────────────────────
         //
-        //   1. Cache hit  → run host TB (counts insns + soft-chains internally).
-        //   2. Cache miss → collect TB → compile → insert → run.
-        //   3. Compile fail, or no JIT at all → interpret the block.
+        //   1. Cache hit  → interpret the decoded block.
+        //   2. Cache miss → decode the block, cache it, interpret it.
 
-        if !self.force_interpreter {
-            if let Some(block) = self.jit_cache.lookup(self.pc) {
-                tracing::debug!(
-                    "JIT: cache hit TB@0x{:X} ({} guest insns)",
-                    self.pc,
-                    block.guest_insns
-                );
-                if let Some(rev) = self.jit_cache.block_revision(self.pc) {
-                    self.latest_block_revisions.insert(self.pc, rev);
-                    self.active_block_revision = Some(rev);
-                }
-                self.metrics.tbs_cache_hits += 1;
-                let func: extern "C" fn(*mut Emulator) -> u64 =
-                    unsafe { std::mem::transmute(block.host_func_ptr) };
-                // inst_count is advanced inside the TB via jit_count_insn.
-                let next_pc = func(self as *mut _);
-                self.pc = next_pc;
-                let faulted = self.memory_fault.is_some();
-                self.finish_block_observation(faulted);
-                if let Some(error) = self.memory_fault.take() {
-                    return self.memory_fault_after_block(error);
-                }
+        if let Some(block) = self.block_cache.lookup(self.pc) {
+            if block.self_loop && self.skip_self_loop() {
                 return Ok(!self.halt_requested);
             }
+            self.metrics.tbs_cache_hits += 1;
+            // The cached block's revision is the one this execution reports;
+            // `notify_block` takes it from here. Not written back into
+            // `latest_block_revisions` on every hit: that insert cost 7% of an
+            // emulation-bound run, and the map only answers for blocks run
+            // without a cached revision.
+            self.active_block_revision = self.block_cache.block_revision(self.pc);
+            return self.run_prepared_interpreted(&block);
         }
 
         let insns = self.collect_translation_block().map_err(|e| {
@@ -3104,30 +3178,7 @@ impl Emulator {
             e
         })?;
 
-        // Telemetry: count opcodes the JIT will no-op.
-        for insn in &insns {
-            for op in &insn.ops {
-                if !crate::metrics::is_jit_supported(op.opcode) {
-                    self.metrics.note_unimplemented(op.opcode);
-                }
-            }
-        }
-
         let start_pc = insns[0].pc;
-        let total_bytes: usize = insns.iter().map(|i| i.len as usize).sum();
-        let guest_insns = insns.len() as u32;
-        let mut pages = Vec::new();
-        for insn in &insns {
-            let p = insn.pc & !0xFFF;
-            if !pages.contains(&p) {
-                pages.push(p);
-            }
-        }
-        let fallthrough = {
-            let last = insns.last().unwrap();
-            last.pc.wrapping_add(last.len as u64)
-        };
-
         let code_revision = if !self.observers.is_empty() {
             let shape: Vec<(u64, u32)> = insns.iter().map(|i| (i.pc, i.len)).collect();
             let rev = self.resolve_code_revision(start_pc, &insns);
@@ -3137,85 +3188,54 @@ impl Emulator {
             None
         };
 
-        // Interpret when asked to, when there is no JIT for this host, or when
-        // the JIT declines this particular block. Compiling is the fast path,
-        // not the only one.
-        if self.force_interpreter || self.jit.is_none() {
-            self.active_block_revision = code_revision;
-            return self.run_block_interpreted(&insns);
-        }
-
-        let observe = self.observe;
-        let shadow = self.shadow_mode;
-        let jit = self.jit.as_mut().expect("checked above");
-        jit.observe = observe;
-        jit.shadow = shadow;
-
-        let reg_sp = self.state.register_space();
-        let uniq_sp = self.state.unique_space();
-        let func_ptr = match jit.compile_translation_block(
-            &insns,
-            reg_sp,
-            uniq_sp,
-            self.state.enforce_page_faults,
-            &mut self.wide_ops,
-        ) {
-            Ok(ptr) => ptr,
-            Err(e) => {
-                // Not fatal any more. An opcode Cranelift cannot lower is a
-                // slower block, not a dead run.
-                tracing::debug!(
-                    "JIT declined TB@0x{start_pc:X} ({guest_insns} insns): {e:#} -- interpreting"
-                );
-                self.active_block_revision = code_revision;
-                return self.run_block_interpreted(&insns);
-            }
-        };
-        // An opcode the compiler lowered to nothing is a wrong answer waiting
-        // to happen, and until now the only trace of it was a `tracing::warn`
-        // nobody reads. Drain it where the run can report it.
-        if !jit.unimplemented_ops.is_empty() {
-            let found = std::mem::take(&mut jit.unimplemented_ops);
-            for (op, n) in found {
-                *self.metrics.unimplemented_opcodes.entry(op).or_insert(0) += n;
-            }
-        }
-        self.metrics.tbs_compiled += 1;
-
-        let block = std::sync::Arc::new(crate::jit::cache::JitBlock {
-            guest_pc: start_pc,
-            host_func_ptr: func_ptr,
-            block_size: total_bytes,
-            guest_insns,
-            next_pc: Some(fallthrough),
-            pages,
-            abs_exit_targets: Vec::new(),
-        });
-        // SAFETY: `func_ptr` was just returned by `compile_translation_block`:
-        // finalized code in `self.jit`'s module, which outlives the cache entry
-        // and never frees code memory, compiled with the callback signature.
-        unsafe { self.jit_cache.insert(start_pc, block.clone()) };
+        self.active_block_revision = code_revision;
+        let block = std::sync::Arc::new(crate::interp::PreparedBlock::new(
+            insns,
+            self.state.register_space(),
+            self.state.unique_space(),
+        )?);
+        self.block_cache.insert(start_pc, block.clone());
         if let Some(rev) = code_revision {
-            self.jit_cache.set_block_revision(start_pc, rev);
-            self.active_block_revision = Some(rev);
+            self.block_cache.set_block_revision(start_pc, rev);
         }
+        self.run_prepared_interpreted(&block)
+    }
 
-        tracing::debug!(
-            "JIT: compiled TB@0x{:X} ({} insns, {} bytes)",
-            start_pc,
-            guest_insns,
-            total_bytes
-        );
-        let func: extern "C" fn(*mut Emulator) -> u64 =
-            unsafe { std::mem::transmute(block.host_func_ptr) };
-        let next_pc = func(self as *mut _);
-        self.pc = next_pc;
-        let faulted = self.memory_fault.is_some();
-        self.finish_block_observation(faulted);
-        if let Some(error) = self.memory_fault.take() {
-            return self.memory_fault_after_block(error);
+    /// Spend the instruction budget on a block that branches to itself and
+    /// does nothing else, at once instead of one iteration per pass of the
+    /// run loop.
+    ///
+    /// Each iteration leaves the machine as it found it except for the
+    /// instruction, p-code-op and block-cache-hit counts, so adding those up
+    /// front is the same run. It stops short of the budget by what the run
+    /// loop's budget tail takes (`MAX_TB_INSNS - 1` instructions), which
+    /// then runs as it always did. Declined whenever anything could see or
+    /// end an iteration in between: no budget, a deadline, a breakpoint at
+    /// the block, block or instruction observers, a TTD recording, or a
+    /// pending signal. Returns whether it skipped anything.
+    fn skip_self_loop(&mut self) -> bool {
+        let Some(limit) = self.max_inst else {
+            return false;
+        };
+        let tail = MAX_TB_INSNS as u64 - 1;
+        let remaining = limit.saturating_sub(self.inst_count);
+        if remaining <= tail
+            || self.deadline.is_some()
+            || self.observe.block
+            || self.observe.insn
+            || self.is_breakpoint(self.pc)
+            || (self.ttd_snapshot_interval > 0 && self.ttd.is_recording())
+            || self.signals.pending != 0
+            || self.pc_override.is_some()
+            || self.sym_stop_requested
+        {
+            return false;
         }
-        Ok(!self.halt_requested)
+        let skipped = remaining - tail;
+        self.inst_count += skipped;
+        self.pcode_ops = self.pcode_ops.saturating_add(skipped);
+        self.metrics.tbs_cache_hits = self.metrics.tbs_cache_hits.saturating_add(skipped);
+        true
     }
 
     /// A block stopped on a memory fault a callback recorded.
@@ -3231,8 +3251,18 @@ impl Emulator {
 
     /// Interpret one block and settle `pc`, matching `run_instruction`'s
     /// contract: `Ok(false)` means the run should stop.
-    fn run_block_interpreted(&mut self, insns: &[crate::jit::compiler::GuestInsn]) -> Result<bool> {
+    fn run_block_interpreted(&mut self, insns: &[crate::block::GuestInsn]) -> Result<bool> {
+        let block = crate::interp::PreparedBlock::new(
+            insns.to_vec(),
+            self.state.register_space(),
+            self.state.unique_space(),
+        )?;
+        self.run_prepared_interpreted(&block)
+    }
+
+    fn run_prepared_interpreted(&mut self, block: &crate::interp::PreparedBlock) -> Result<bool> {
         use crate::interp::InterpExit;
+        let insns = &block.insns[..];
         if !self.observers.is_empty() && !insns.is_empty() {
             let entry_pc = insns[0].pc;
             if self
@@ -3245,13 +3275,11 @@ impl Emulator {
                 self.active_block_revision = Some(rev);
             }
         }
-        self.interpreted_blocks = self.interpreted_blocks.saturating_add(1);
-        let exit = match self.interpret_translation_block(insns) {
+        let exit = match self.interpret_prepared_block(block) {
             Ok(exit) => exit,
             Err(error) => {
                 self.finish_block_observation(true);
-                // The evaluator's own access failed. Name the instruction,
-                // as the JIT's callbacks do.
+                // The evaluator's own access failed. Name the instruction.
                 let pc = self.current_instruction_pc();
                 if self.memory_fault.is_none() {
                     if let Some(fault) = GuestFault::from_error(pc, &error) {
@@ -3276,11 +3304,10 @@ impl Emulator {
                 Ok(!self.halt_requested)
             }
             InterpExit::Halt => {
-                // Leave `pc` where a compiled block would have left it: past
-                // the whole block, not at the instruction that halted. Which
-                // of the two is more *useful* is arguable -- the halting
-                // instruction says more -- but the two engines have to answer
-                // the same, and this is the answer the JIT has always given.
+                // Leave `pc` past the whole block, not at the instruction that
+                // halted. Which is more *useful* is arguable -- the halting
+                // instruction says more -- but it is the answer the emulator
+                // has always given, and callers read it.
                 if let Some(last) = insns.last() {
                     self.pc = last.pc.wrapping_add(u64::from(last.len));
                 }
@@ -3319,7 +3346,6 @@ impl Emulator {
         self.halt_requested = false;
         self.memory_fault = None;
         self.memory_fault_guest = None;
-        self.chain_depth = 0;
         self.pcode_budget_pc = None;
         self.watch_hit = None;
         let mut started = false;
@@ -3342,6 +3368,12 @@ impl Emulator {
                 if self.pc == target {
                     break RunOutcome::Returned;
                 }
+            }
+            if let Some(allowed) = &self.allowed_code_pcs
+                && !allowed.contains(&self.pc)
+            {
+                self.halt_requested = true;
+                break RunOutcome::Halted;
             }
             if self.halt_requested {
                 break RunOutcome::Halted;
@@ -3369,7 +3401,7 @@ impl Emulator {
                     tracing::warn!("Instruction limit ({}) reached. Halting.", limit);
                     break RunOutcome::HitBudget;
                 }
-                // The p-code fuse (`jit_count_pcode`) only ends the *block* it
+                // The p-code fuse (`pcode_budget`) only ends the *block* it
                 // fires in, and every later block then exits at its own first
                 // op and returns its fall-through -- so the run walks forward
                 // through memory until it decodes something that is not code
@@ -3390,7 +3422,7 @@ impl Emulator {
                     anyhow::bail!(
                         "p-code budget ({}) exhausted in the block at 0x{:X} after \
                          {} guest instructions -- one instruction is looping",
-                        crate::jit::callbacks::pcode_budget(limit),
+                        crate::interp::pcode_budget(limit),
                         at,
                         self.inst_count
                     );
@@ -3448,11 +3480,11 @@ impl Emulator {
             }
 
             if !self.run_instruction()? {
-                // `run_instruction`'s JIT path returns `Ok(!self.halt_requested)`
+                // `run_instruction` returns `Ok(!self.halt_requested)`
                 // (see its doc), so `Ok(false)` means EITHER a genuine
                 // execution failure OR a clean halt set *during* this call --
-                // a `syscall(exit_group)` inline in the compiled block reaches
-                // `halt_requested` through `jit_call_other`/`jit_hle_trap`,
+                // a `syscall(exit_group)` inline in the block reaches
+                // `halt_requested` through `call_other`,
                 // which this same iteration never otherwise checks before
                 // breaking. Misreading that as `LoopExit` (the pre-existing
                 // behaviour) mislabels every statically linked binary's
@@ -3495,7 +3527,7 @@ impl Emulator {
             if self.ttd_snapshot_interval > 0
                 && self.ttd.is_recording()
                 && self.inst_count > 0
-                // `inst_count` advances per instruction inside a compiled block
+                // `inst_count` advances per instruction inside a block
                 // but this runs between blocks, so ask whether a boundary was
                 // crossed since the last snapshot, not whether the count sits
                 // exactly on one.
@@ -3664,4 +3696,132 @@ pub enum RunOutcome {
     /// A watched memory range was accessed. Details in
     /// [`Emulator::last_watch_hit`].
     HitWatchpoint(WatchHit),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture_emulator() -> Emulator {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata/x64_static_printf_malloc.elf");
+        let binary = LoadedBinary::from_file(&path).expect("load test ELF");
+        let mut state = MachineState::new();
+        let info = crate::os::linux::loader::load_elf(&mut state, &binary).expect("ELF");
+        let load_spec = binary.load_spec().expect("load spec").clone();
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .expect("frontend")
+            .into_iter()
+            .next()
+            .expect("sleigh");
+        let arch = crate::arch::ArchInfo::from_language_id(
+            load_spec.pair.language_id.as_str(),
+            Some(&binary),
+        )
+        .expect("arch");
+        let mut emu = Emulator::new(
+            state,
+            binary,
+            sleigh,
+            arch,
+            Box::new(crate::os::LinuxEnv::new()),
+        )
+        .expect("emu")
+        .with_max_inst(Some(1000));
+        emu.apply_linux_image(info).expect("image");
+        emu
+    }
+
+    /// Counts translation-block entries, so a test can tell how far a run got.
+    struct BlockCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl crate::observe::Observer for BlockCounter {
+        fn interest(&self) -> crate::observe::ObserveMask {
+            crate::observe::ObserveMask::block()
+        }
+        fn on_block(&mut self, _pc: u64) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    /// The allowlist is checked where a block is entered (`notify_block`), not
+    /// only at the top of the run loop, so a run over cached blocks stops at
+    /// the first stray block entry. (Written when compiled blocks chained to
+    /// each other without returning to the loop; kept as the regression.)
+    #[test]
+    fn allowed_code_pcs_stops_a_chained_run_at_the_first_stray_block() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut emu = fixture_emulator().with_max_inst(Some(5000));
+        let entry = emu.pc;
+        let blocks = Arc::new(AtomicUsize::new(0));
+        emu.add_observer(Box::new(BlockCounter(Arc::clone(&blocks))));
+
+        // Prime the cache with no allowlist.
+        let primed = emu.run_until_pc(0).expect("unrestricted run");
+        let unrestricted_blocks = blocks.swap(0, Ordering::Relaxed);
+        assert!(
+            unrestricted_blocks > 4,
+            "fixture must chain several blocks ({primed:?}, {unrestricted_blocks})"
+        );
+
+        emu.pc = entry;
+        emu.inst_count = 0;
+        emu.halt_requested = false;
+        emu.exit_code = None;
+        emu.exit_signal = None;
+        emu.set_allowed_code_pcs(Some(Arc::new(std::collections::BTreeSet::from([entry]))));
+        let outcome = emu.run_until_pc(0).expect("restricted run");
+        assert_eq!(outcome, RunOutcome::Halted);
+        // The entry block, then at most the first stray block (its entry is
+        // what `notify_block` reports before it halts the chain).
+        let restricted_blocks = blocks.load(Ordering::Relaxed);
+        assert!(
+            restricted_blocks <= 2,
+            "chaining must stop at the first stray block, entered {restricted_blocks} blocks"
+        );
+    }
+
+    #[test]
+    fn allowed_code_pcs_halts_before_executing_stray_pc() {
+        let mut emu = fixture_emulator();
+
+        let stray_pc = 0x1u64;
+        let allowed = Arc::new(std::collections::BTreeSet::from([emu.pc]));
+        emu.set_allowed_code_pcs(Some(allowed));
+        emu.pc = stray_pc;
+
+        let outcome = emu.run_until_pc(0).expect("run");
+        assert_eq!(outcome, RunOutcome::Halted);
+        assert_eq!(emu.inst_count, 0);
+        assert_eq!(emu.metrics.tbs_compiled, 0);
+        assert_eq!(emu.pc, stray_pc);
+    }
+
+    /// The hardcoded fallback names are used only when the `.sla` userop table is empty, so a
+    /// spec change that moves a userop id would leave them wrong without failing anything else.
+    #[test]
+    fn x86_fallback_userops_match_the_compiled_sla_table() {
+        for fixture in ["linux_x86_32_abi.elf", "x64_static_printf_malloc.elf"] {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("testdata")
+                .join(fixture);
+            let binary = LoadedBinary::from_file(&path).expect("load fixture");
+            let spec = binary.load_spec().expect("load spec").clone();
+            let table = fission_sleigh::runtime::userop_map_for_load_spec(&spec)
+                .unwrap_or_else(|| panic!("{fixture}: userop table"));
+            for (id, name) in X86_FALLBACK_USEROPS {
+                assert_eq!(
+                    table.get(id).map(String::as_str),
+                    Some(*name),
+                    "{fixture}: userop {id} drifted from X86_FALLBACK_USEROPS"
+                );
+            }
+        }
+    }
 }

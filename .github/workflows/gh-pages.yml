@@ -27,9 +27,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # the same pinned versions the docs check in ci.yml builds with, so the
+      # published site never picks up an unreviewed release
       - name: Install MkDocs and Material Theme
         run: |
-          pip install mkdocs-material
+          pip install -r scripts/ci/doc-check-requirements.txt
 
       - name: Deploy to GitHub Pages
         run: mkdocs gh-deploy --force

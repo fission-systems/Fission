@@ -4,11 +4,13 @@ use super::*;
 fn inline_single_use_temps_does_not_cross_label_boundary() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Const(0, int(32)),
         },
         PreHirStmt::Label("loop_head".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("xVar0".to_string()),
             then_body: vec![PreHirStmt::Goto("loop_head".to_string())].into(),
             else_body: Vec::new().into(),
@@ -29,10 +31,12 @@ fn inline_single_use_temps_does_not_cross_label_boundary() {
 fn inline_single_use_temps_keeps_same_linear_segment_inline() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Const(1, int(32)),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar1".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -60,10 +64,12 @@ fn inline_pure_copy_into_multi_use_predicate() {
     };
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("iVar36".to_string()),
             rhs: PreHirExpr::Var("param_18".to_string()),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::LogicalOr,
                 lhs: Box::new(PreHirExpr::Binary {
@@ -113,10 +119,12 @@ fn collapse_temp_self_square_into_inplace() {
     };
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar23".to_string()),
             rhs: PreHirExpr::Var("param_10".to_string()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar23".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Mul,
@@ -126,6 +134,7 @@ fn collapse_temp_self_square_into_inplace() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("param_10".to_string()),
             rhs: PreHirExpr::Var("xVar23".to_string()),
         },
@@ -145,6 +154,7 @@ fn collapse_temp_self_square_into_inplace() {
                     rhs,
                     ..
                 },
+            ..
         } => {
             assert_eq!(dst, "param_10");
             assert!(matches!(lhs.as_ref(), PreHirExpr::Var(n) if n == "param_10"));
@@ -158,6 +168,7 @@ fn collapse_temp_self_square_into_inplace() {
 fn inline_single_use_temps_preserves_rhs_across_dependency_redefinition() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Mul,
@@ -167,10 +178,12 @@ fn inline_single_use_temps_preserves_rhs_across_dependency_redefinition() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("address_reg".to_string()),
             rhs: PreHirExpr::Var("base".to_string()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("address_reg".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -194,6 +207,7 @@ fn inline_single_use_temps_preserves_rhs_across_dependency_redefinition() {
 fn copy_used_in_an_if_arm(value: PreHirExpr, arm_prefix: Vec<PreHirStmt>) -> Vec<PreHirStmt> {
     let mut arm = arm_prefix;
     arm.push(PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("rax".to_string()),
         rhs: PreHirExpr::Call {
             origin: None,
@@ -204,10 +218,12 @@ fn copy_used_in_an_if_arm(value: PreHirExpr, arm_prefix: Vec<PreHirStmt>) -> Vec
     });
     vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: value,
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("rax".to_string()),
             then_body: arm.into(),
             else_body: Vec::new().into(),
@@ -236,6 +252,7 @@ fn argument_of_f(stmts: &[PreHirStmt]) -> PreHirExpr {
 #[test]
 fn a_copy_is_not_inlined_into_an_if_arm_past_a_write_to_its_source() {
     let zero_rax = || PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("rax".to_string()),
         rhs: PreHirExpr::Const(0, int(64)),
     };
@@ -267,6 +284,7 @@ fn a_load_is_not_inlined_into_an_if_arm_past_a_store() {
         ty: int(64),
     };
     let store = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(PreHirExpr::Var("q".to_string())),
             ty: int(64),
@@ -291,6 +309,7 @@ fn a_load_is_not_inlined_into_an_if_arm_past_a_store() {
 fn inline_single_use_temps_inlines_flag_intrinsic_into_predicate() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Call {
                 origin: None,
@@ -303,6 +322,7 @@ fn inline_single_use_temps_inlines_flag_intrinsic_into_predicate() {
             },
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("xVar0".to_string()),
             then_body: Vec::new().into(),
             else_body: Vec::new().into(),
@@ -327,8 +347,10 @@ fn inline_loop_condition_trailing_temps_substitutes_condition_chain() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![PreHirStmt::DoWhile {
+            origin: Default::default(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("sum".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -338,6 +360,7 @@ fn inline_loop_condition_trailing_temps_substitutes_condition_chain() {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar38".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Sub,
@@ -347,6 +370,7 @@ fn inline_loop_condition_trailing_temps_substitutes_condition_chain() {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar39".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
@@ -367,7 +391,7 @@ fn inline_loop_condition_trailing_temps_substitutes_condition_chain() {
     };
 
     assert!(inline_loop_condition_trailing_temps(&mut func,));
-    let PreHirStmt::DoWhile { body, cond } = &func.body[0] else {
+    let PreHirStmt::DoWhile { body, cond, .. } = &func.body[0] else {
         panic!("expected do-while");
     };
     assert_eq!(body.len(), 1);
@@ -403,13 +427,16 @@ fn inline_loop_header_temp_promotes_single_use_load_into_condition() {
     let mut func = PreHirFunction {
         name: "test_loop_header_temp".to_string(),
         body: vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, int(32)),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar90".to_string()),
                     rhs: load.clone(),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("xVar90".to_string())),
@@ -419,7 +446,10 @@ fn inline_loop_header_temp_promotes_single_use_load_into_condition() {
                     then_body: vec![PreHirStmt::Break].into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Expr(PreHirExpr::Var("body_value".to_string())),
+                PreHirStmt::Expr(
+                    PreHirExpr::Var("body_value".to_string()),
+                    Default::default(),
+                ),
             ]
             .into(),
         }],
@@ -427,7 +457,7 @@ fn inline_loop_header_temp_promotes_single_use_load_into_condition() {
     };
 
     assert!(inline_loop_condition_trailing_temps(&mut func));
-    let PreHirStmt::While { cond, body } = &func.body[0] else {
+    let PreHirStmt::While { cond, body, .. } = &func.body[0] else {
         panic!("expected while");
     };
     assert_eq!(body.len(), 1);
@@ -453,13 +483,16 @@ fn inline_loop_header_temp_resolves_pcode_assignment_chain() {
     let mut func = PreHirFunction {
         name: "test_loop_header_chain".to_string(),
         body: vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, int(32)),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("iVar55".to_string()),
                     rhs: PreHirExpr::Var("index".to_string()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("iVar55".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Shl,
@@ -469,10 +502,12 @@ fn inline_loop_header_temp_resolves_pcode_assignment_chain() {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar86".to_string()),
                     rhs: PreHirExpr::Const(300192, int(64)),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar86".to_string()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Binary {
@@ -485,10 +520,12 @@ fn inline_loop_header_temp_resolves_pcode_assignment_chain() {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar90".to_string()),
                     rhs: PreHirExpr::Var("xVar86".to_string()),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("xVar90".to_string())),
@@ -498,7 +535,10 @@ fn inline_loop_header_temp_resolves_pcode_assignment_chain() {
                     then_body: vec![PreHirStmt::Break].into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Expr(PreHirExpr::Var("body_value".to_string())),
+                PreHirStmt::Expr(
+                    PreHirExpr::Var("body_value".to_string()),
+                    Default::default(),
+                ),
             ]
             .into(),
         }],
@@ -506,7 +546,7 @@ fn inline_loop_header_temp_resolves_pcode_assignment_chain() {
     };
 
     assert!(inline_loop_condition_trailing_temps(&mut func));
-    let PreHirStmt::While { cond, body } = &func.body[0] else {
+    let PreHirStmt::While { cond, body, .. } = &func.body[0] else {
         panic!("expected while");
     };
     assert_eq!(body.len(), 1);
@@ -528,9 +568,11 @@ fn inline_loop_header_temp_keeps_value_read_after_guard() {
     let mut func = PreHirFunction {
         name: "test_loop_header_live_temp".to_string(),
         body: vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, int(32)),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar90".to_string()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("table_entry".to_string())),
@@ -538,11 +580,12 @@ fn inline_loop_header_temp_keeps_value_read_after_guard() {
                     },
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("xVar90".to_string()),
                     then_body: vec![PreHirStmt::Break].into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Expr(PreHirExpr::Var("xVar90".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("xVar90".to_string()), Default::default()),
             ]
             .into(),
         }],
@@ -550,7 +593,7 @@ fn inline_loop_header_temp_keeps_value_read_after_guard() {
     };
 
     assert!(!inline_loop_condition_trailing_temps(&mut func));
-    let PreHirStmt::While { cond, body } = &func.body[0] else {
+    let PreHirStmt::While { cond, body, .. } = &func.body[0] else {
         panic!("expected while");
     };
     assert!(matches!(cond, PreHirExpr::Const(1, _)));
@@ -562,9 +605,11 @@ fn inline_loop_header_temp_keeps_side_effecting_call() {
     let mut func = PreHirFunction {
         name: "test_loop_header_call".to_string(),
         body: vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, int(32)),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar90".to_string()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -574,6 +619,7 @@ fn inline_loop_header_temp_keeps_side_effecting_call() {
                     },
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("xVar90".to_string()),
                     then_body: vec![PreHirStmt::Break].into(),
                     else_body: Vec::new().into(),
@@ -585,7 +631,7 @@ fn inline_loop_header_temp_keeps_side_effecting_call() {
     };
 
     assert!(!inline_loop_condition_trailing_temps(&mut func));
-    let PreHirStmt::While { cond, body } = &func.body[0] else {
+    let PreHirStmt::While { cond, body, .. } = &func.body[0] else {
         panic!("expected while");
     };
     assert!(matches!(cond, PreHirExpr::Const(1, _)));
@@ -596,6 +642,7 @@ fn inline_loop_header_temp_keeps_side_effecting_call() {
 fn inline_single_use_temps_keeps_unknown_call_out_of_predicate() {
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Call {
                 origin: None,
@@ -605,6 +652,7 @@ fn inline_single_use_temps_keeps_unknown_call_out_of_predicate() {
             },
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("xVar0".to_string()),
             then_body: Vec::new().into(),
             else_body: Vec::new().into(),
@@ -626,6 +674,7 @@ fn inline_single_use_temps_keeps_unknown_call_out_of_predicate() {
 fn inline_single_use_temps_does_not_inline_into_a_statement_that_redefines_the_temp() {
     let var = |n: &str| PreHirExpr::Var(n.to_string());
     let assign = |n: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(n.to_string()),
         rhs,
     };
@@ -642,18 +691,23 @@ fn inline_single_use_temps_does_not_inline_into_a_statement_that_redefines_the_t
     let mut stmts = vec![
         assign("xVar0", PreHirExpr::Const(531_584, int(64))),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("c"),
             then_body: vec![
                 assign("t", load(plus("xVar0", 1))),
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: var("t"),
                     body: vec![
-                        PreHirStmt::Expr(PreHirExpr::Call {
-                            origin: None,
-                            target: "f".to_string(),
-                            args: vec![var("xVar0")],
-                            ty: int(32),
-                        }),
+                        PreHirStmt::Expr(
+                            PreHirExpr::Call {
+                                origin: None,
+                                target: "f".to_string(),
+                                args: vec![var("xVar0")],
+                                ty: int(32),
+                            },
+                            Default::default(),
+                        ),
                         assign("xVar0", plus("xVar0", 2)),
                         assign("t", load(plus("xVar0", 1))),
                     ]
@@ -670,7 +724,7 @@ fn inline_single_use_temps_does_not_inline_into_a_statement_that_redefines_the_t
     assert!(
         matches!(
             &stmts[0],
-            PreHirStmt::Assign { lhs: PreHirLValue::Var(name), rhs: PreHirExpr::Const(531_584, _) }
+            PreHirStmt::Assign { lhs: PreHirLValue::Var(name), rhs: PreHirExpr::Const(531_584, _), .. }
                 if name == "xVar0"
         ),
         "the definition must stay: the loop reads and redefines xVar0\n{stmts:#?}"
@@ -688,6 +742,7 @@ fn inline_single_use_temps_does_not_inline_into_a_statement_that_redefines_the_t
 fn collapse_adjacent_pure_copy_into_if_keeps_a_copy_the_if_redefines() {
     let var = |n: &str| PreHirExpr::Var(n.to_string());
     let next = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("xVar0".to_string()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -698,20 +753,26 @@ fn collapse_adjacent_pure_copy_into_if_keeps_a_copy_the_if_redefines() {
     };
     let mut stmts = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("xVar0".to_string()),
             rhs: PreHirExpr::Const(7, int(64)),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("c"),
             then_body: vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: var("k"),
                 body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Call {
-                        origin: None,
-                        target: "f".to_string(),
-                        args: vec![var("xVar0")],
-                        ty: int(32),
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            origin: None,
+                            target: "f".to_string(),
+                            args: vec![var("xVar0")],
+                            ty: int(32),
+                        },
+                        Default::default(),
+                    ),
                     next,
                 ]
                 .into(),

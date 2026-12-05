@@ -405,6 +405,7 @@ impl ReachingWalk {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 let id = self.cursor;
                 self.cursor += 1;
@@ -480,7 +481,7 @@ impl ReachingWalk {
                 union_into(&mut out, &Some(self.all_defs.clone()));
                 out
             }
-            PreHirStmt::Goto(_) | PreHirStmt::Return(_) => None,
+            PreHirStmt::Goto(_) | PreHirStmt::Return(_, _) => None,
             PreHirStmt::Break => {
                 if let Some(frame) = self.frames.last_mut() {
                     union_into(&mut frame.breaks, &state);
@@ -493,7 +494,9 @@ impl ReachingWalk {
                 }
                 None
             }
-            PreHirStmt::Assign { .. } | PreHirStmt::Expr(_) | PreHirStmt::VaStart { .. } => state,
+            PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _) | PreHirStmt::VaStart { .. } => {
+                state
+            }
         }
     }
 
@@ -555,6 +558,7 @@ fn collect_defs_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => {
             let seed = match seed_for_rhs(rhs) {
                 Some(source) => DefSeed::Copy {

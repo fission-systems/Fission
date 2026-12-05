@@ -5,7 +5,7 @@ use super::*;
 
 pub(crate) fn print_stmt(stmt: &HirStmt) -> String {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             format!(
                 "{} = {};",
                 print_lvalue(lhs, 0),
@@ -20,7 +20,7 @@ pub(crate) fn print_stmt(stmt: &HirStmt) -> String {
             print_expr(expr_fallback(va_list, 0)),
             last_named_param
         ),
-        HirStmt::Expr(expr) => format!("{};", print_expr(expr_fallback(expr, 0))),
+        HirStmt::Expr(expr, _) => format!("{};", print_expr(expr_fallback(expr, 0))),
         HirStmt::Label(label) => format!("{}:", label),
         HirStmt::Goto(label) if label == crate::render::SWITCH_FALLTHROUGH_SENTINEL => {
             "/* fallthrough */".to_string()
@@ -32,8 +32,8 @@ pub(crate) fn print_stmt(stmt: &HirStmt) -> String {
         HirStmt::While { .. } => "while (...) { ... }".to_string(),
         HirStmt::DoWhile { .. } => "do { ... } while (...);".to_string(),
         HirStmt::For { .. } => "for (...) { ... }".to_string(),
-        HirStmt::Return(Some(expr)) => format!("return {};", print_expr(expr_fallback(expr, 0))),
-        HirStmt::Return(None) => "return;".to_string(),
+        HirStmt::Return(Some(expr), _) => format!("return {};", print_expr(expr_fallback(expr, 0))),
+        HirStmt::Return(None, _) => "return;".to_string(),
         HirStmt::Break => "break;".to_string(),
         HirStmt::Continue => "continue;".to_string(),
     }
@@ -54,8 +54,8 @@ pub(super) fn print_stmt_with_indent(
     match stmt {
         HirStmt::Assign { .. }
         | HirStmt::VaStart { .. }
-        | HirStmt::Expr(_)
-        | HirStmt::Return(_)
+        | HirStmt::Expr(_, _)
+        | HirStmt::Return(_, _)
         | HirStmt::Break
         | HirStmt::Continue
         | HirStmt::Goto(_) => {
@@ -80,6 +80,7 @@ pub(super) fn print_stmt_with_indent(
             expr,
             cases,
             default,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str(&format!("switch ({}) {{\n", print_expr(expr)));
@@ -117,7 +118,7 @@ pub(super) fn print_stmt_with_indent(
                 }
                 if !matches!(
                     case.body.last(),
-                    Some(HirStmt::Break | HirStmt::Return(_) | HirStmt::Goto(_))
+                    Some(HirStmt::Break | HirStmt::Return(_, _) | HirStmt::Goto(_))
                 ) {
                     out.push_str(&pad);
                     out.push_str("        break;\n");
@@ -131,7 +132,7 @@ pub(super) fn print_stmt_with_indent(
                 }
                 if !matches!(
                     default.last(),
-                    Some(HirStmt::Break | HirStmt::Return(_) | HirStmt::Goto(_))
+                    Some(HirStmt::Break | HirStmt::Return(_, _) | HirStmt::Goto(_))
                 ) {
                     out.push_str(&pad);
                     out.push_str("        break;\n");
@@ -144,6 +145,7 @@ pub(super) fn print_stmt_with_indent(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str(&format!("if ({}) {{\n", print_expr_prec(cond, 0, 0)));
@@ -163,7 +165,7 @@ pub(super) fn print_stmt_with_indent(
                 out.push_str("}\n");
             }
         }
-        HirStmt::While { cond, body } => {
+        HirStmt::While { cond, body, .. } => {
             out.push_str(&pad);
             out.push_str(&format!("while ({}) {{\n", print_expr_prec(cond, 0, 0)));
             for stmt in body {
@@ -172,7 +174,7 @@ pub(super) fn print_stmt_with_indent(
             out.push_str(&pad);
             out.push_str("}\n");
         }
-        HirStmt::DoWhile { body, cond } => {
+        HirStmt::DoWhile { body, cond, .. } => {
             out.push_str(&pad);
             out.push_str("do {\n");
             for stmt in body {
@@ -186,6 +188,7 @@ pub(super) fn print_stmt_with_indent(
             cond,
             update,
             body,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str("for (");
@@ -256,7 +259,11 @@ pub(super) fn print_lvalue(lhs: &HirLValue, depth: usize) -> String {
             base, field_name, ..
         } => {
             let mut inner = print_expr_prec(base, 110, depth + 1);
-            if matches!(base.as_ref(), HirExpr::Cast { .. }) {
+            // A cast the printer elided (the variable is already declared
+            // with that type) leaves a bare name, which needs no parentheses.
+            if matches!(base.as_ref(), HirExpr::Cast { .. })
+                && !crate::render::globals::is_c_identifier(&inner)
+            {
                 inner = format!("({inner})");
             }
             let is_ptr = matches!(expr_type(base), NirType::Ptr(_));
@@ -277,7 +284,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
     let (text, prec) = match expr {
         HirExpr::AddressOfLocal(name) => (format!("&{name}"), 110),
         HirExpr::AddressOfGlobal(name) => {
-            if name.starts_with('"') {
+            if fission_midend_core::ir::is_string_literal_name(name) {
                 (name.clone(), 120)
             } else {
                 (format!("&{name}"), 110)
@@ -464,7 +471,11 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
             base, field_name, ..
         } => {
             let mut inner = print_expr_prec(base, 110, depth + 1);
-            if matches!(base.as_ref(), HirExpr::Cast { .. }) {
+            // A cast the printer elided (the variable is already declared
+            // with that type) leaves a bare name, which needs no parentheses.
+            if matches!(base.as_ref(), HirExpr::Cast { .. })
+                && !crate::render::globals::is_c_identifier(&inner)
+            {
                 inner = format!("({inner})");
             }
             let is_ptr = matches!(expr_type(base), NirType::Ptr(_));
@@ -473,7 +484,10 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         }
         HirExpr::AggregateCopy { src, size } => {
             let inner = print_expr_prec(src, 0, depth + 1);
-            (format!("*(fission_agg{} *)({inner})", size), 110)
+            (
+                format!("*({} *)({inner})", aggregate_type_name(*size, false)),
+                110,
+            )
         }
     };
 

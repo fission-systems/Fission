@@ -12,14 +12,14 @@
 //!
 //! The consequence is [`ObserveMask`]: the union of what every registered
 //! observer wants, read once per block by the compiler. Changing it has to
-//! flush the block cache ([`crate::jit::cache::JitCache::flush_all`]), because
+//! flush the block cache ([`crate::block_cache::BlockCache::flush_all`]), because
 //! blocks compiled earlier carry the older decision.
 //!
 //! # What an observer is handed
 //!
 //! Plain values, never the emulator. A callback that could reach back into
-//! `Emulator` would alias the `&mut` the callback was reached through, and the
-//! hook sites are inside the JIT's own callbacks where that borrow is live.
+//! `Emulator` would alias the `&mut` the callback was reached through, which
+//! is live at every hook site.
 //! Anything an observer needs is read at the hook site and passed in --
 //! syscall arguments, for instance, are pulled from the ABI's registers by the
 //! syscall hook rather than by the observer.
@@ -43,6 +43,14 @@ pub struct ObserveMask {
     pub mem: bool,
     /// Called on each indirect call and indirect jump, with its target.
     pub indirect: bool,
+    /// Called on each integer comparison p-code op (`INT_EQUAL`,
+    /// `INT_NOTEQUAL`, `INT_LESS`, `INT_SLESS`, `INT_LESSEQUAL`,
+    /// `INT_SLESSEQUAL`, `INT_SBORROW`) up to eight bytes wide, with both
+    /// operands: what a fuzzer's input-to-state stage looks for in its input.
+    /// At the p-code level, so one hook serves every ISA: x86's `CMP` sets
+    /// `CF` with `INT_LESS` of the original operands, a MIPS `BEQ` is an
+    /// `INT_EQUAL`.
+    pub cmp: bool,
 }
 
 impl ObserveMask {
@@ -51,7 +59,15 @@ impl ObserveMask {
         insn: false,
         mem: false,
         indirect: false,
+        cmp: false,
     };
+
+    pub fn cmp() -> Self {
+        Self {
+            cmp: true,
+            ..Self::NONE
+        }
+    }
 
     pub fn block() -> Self {
         Self {
@@ -68,7 +84,7 @@ impl ObserveMask {
     }
 
     pub fn any(&self) -> bool {
-        self.block || self.insn || self.mem || self.indirect
+        self.block || self.insn || self.mem || self.indirect || self.cmp
     }
 
     pub fn union(self, other: Self) -> Self {
@@ -77,20 +93,19 @@ impl ObserveMask {
             insn: self.insn || other.insn,
             mem: self.mem || other.mem,
             indirect: self.indirect || other.indirect,
+            cmp: self.cmp || other.cmp,
         }
     }
 }
 
 /// What the per-byte shadow layer carries, if anything.
 ///
-/// The shadow callbacks (`jit_shadow_copy`/`_load`/`_store`/`_binop`/`_unop`)
-/// were emitted into every compiled block unconditionally, so every arithmetic
-/// op in every run paid a host call that almost always looked up two empty
-/// shadow bytes and returned. Same decision as [`ObserveMask`], same place to
-/// make it: at translation, so a run that wants none carries none.
+/// Shadow propagation after every op used to be unconditional, so every
+/// arithmetic op in every run paid a lookup of two empty shadow bytes. Same
+/// decision as [`ObserveMask`]: a run that wants none pays for none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShadowMode {
-    /// No shadow at all. Compiled blocks carry no shadow callbacks.
+    /// No shadow at all.
     #[default]
     Off,
     /// Per-byte labels, unioned when values combine. No solver: a label says
@@ -246,6 +261,11 @@ pub trait Observer: Send {
 
     fn on_mem(&mut self, _addr: u64, _size: u32, _write: bool, _value: u64) {}
 
+    /// An integer comparison of `size` bytes at `pc` is about to run on `a`
+    /// and `b` (its first and second operands, zero-extended). See
+    /// [`ObserveMask::cmp`].
+    fn on_cmp(&mut self, _pc: u64, _size: u32, _a: u64, _b: u64) {}
+
     fn on_indirect_transfer(&mut self, _transfer: &IndirectTransfer) {}
 
     /// A guest syscall, with the ABI's argument registers already read.
@@ -299,6 +319,13 @@ pub trait Observer: Send {
     fn on_hle_complete(&mut self, _event_id: u64, _task_id: u64, _outcome: &CallOutcome) {}
 
     fn as_any(&self) -> &dyn std::any::Any;
+
+    /// The observer as `Any`, mutably, for an owner that keeps its state in
+    /// the observer and reads it back through
+    /// [`crate::core::Emulator::observers_mut`]. `None` unless implemented.
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
 }
 
 /// Observation of translated, entered-block, attempted, faulted, and retired code.
@@ -525,7 +552,7 @@ impl Coverage {
         let mut out = self.entered_block_instruction_pcs();
         for (&pc, &entries) in &self.blocks {
             if entries > 0
-                && self.latest_revision_by_pc.get(&pc).is_none()
+                && !self.latest_revision_by_pc.contains_key(&pc)
                 && let Some(insns) = self.block_insns.get(&pc)
             {
                 out.extend(insns.iter().map(|(ipc, _)| *ipc));
@@ -548,7 +575,7 @@ impl Coverage {
         }
         for (&pc, &entries) in &self.blocks {
             if entries > 0
-                && self.latest_revision_by_pc.get(&pc).is_none()
+                && !self.latest_revision_by_pc.contains_key(&pc)
                 && let Some(insns) = self.block_insns.get(&pc)
             {
                 for &(ipc, len) in insns {
@@ -976,7 +1003,7 @@ impl std::fmt::Display for SyscallArg {
 /// What the run attempted in modeled guest state, in order.
 ///
 /// Needs no compiled-code instrumentation at all: syscalls and HLE stubs are
-/// dispatched by the OS layer, outside the JIT.
+/// dispatched by the OS layer, outside block execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BehaviorEvent {
     Syscall {

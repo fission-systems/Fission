@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "sandbox",
+    "{{BIN}}",
+    "--json",
+    "--",
+    "27"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "not_contains",
+      "value": "modeled_guest"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "recursion.O2.x86_64",
+  "timeout_s": 120
+}

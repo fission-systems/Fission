@@ -1,6 +1,6 @@
 [package]
 name = "fission-cli"
-version = "0.5.0"
+version = "0.7.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission CLI and entrypoint"
@@ -28,14 +28,21 @@ path = "src/lib.rs"
 # "Debugger support is not compiled into this build" -- breakpoints,
 # watchpoints, stepping, sessions and machine scripting all shipped in
 # nothing. Measured cost of including it: 19.44 MB -> 19.82 MB, 2%.
-default = ["allocator-mimalloc", "debugger"]
-debugger = ["dep:fission-dynamic", "dep:windows-sys", "fission-script/emulator"]
+default = ["allocator-mimalloc", "debugger", "script"]
+debugger = ["script", "dep:fission-dynamic", "dep:windows-sys", "fission-script/emulator"]
+# The `script` command's Rhai host. Off in builds that embed the library
+# without a command line (the wasm module).
+script = ["dep:fission-script"]
 windows_native_debugger = ["debugger", "fission-dynamic/windows_native_debugger"]
 allocator-mimalloc = ["dep:mimalloc"]
 allocator-jemallocator = ["dep:jemallocator"]
 # Opt-in error reporting to Sentry. Nothing is sent unless FISSION_SENTRY=1
 # and SENTRY_DSN are set at run time (see src/telemetry.rs).
 sentry = ["dep:sentry"]
+# `fission_cli fuzz` (docs/proposals/2026-12-04-fission-fuzz.md). Off by
+# default until its binary-size cost is decided; without it the subcommand
+# still parses and says it is not compiled in.
+fuzz = ["dep:fission-fuzz"]
 
 [dependencies]
 unicode-width = "0.2"
@@ -44,7 +51,7 @@ fission-core = { path = "../fission-core" }
 # session integrations (see docs/TELEMETRY.md for what an event can carry).
 sentry = { version = "0.49.6", default-features = false, features = ["panic", "backtrace", "ureq", "rustls"], optional = true }
 fission-analysis-protocol = { path = "../fission-analysis-protocol" }
-fission-script = { path = "../fission-script" }
+fission-script = { path = "../fission-script", optional = true }
 fission-project = { path = "../fission-project" }
 fission-loader = { path = "../fission-loader" }
 fission-analysis-db = { path = "../fission-analysis-db" }
@@ -56,6 +63,7 @@ fission-decompiler = { path = "../fission-decompiler" }
 fission-sleigh = { path = "../fission-sleigh" }
 
 fission-emulator = { path = "../fission-emulator" }
+fission-fuzz = { path = "../fission-fuzz", optional = true }
 fission-dir = { path = "../fission-dir" }
 fission-quotient = { path = "../fission-quotient" }
 fission-dynamic = { path = "../fission-dynamic", optional = true, features = ["interactive_runtime"] }
@@ -92,9 +100,8 @@ windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation
 
 # `cargo binstall` downloads the release archive instead of compiling. The
 # archives hold only `fission_cli` (the worker binaries are not shipped), so
-# binstall installs that one. Resources are not a binstall concept: unpack
-# `fission-resources.tar.gz` into `~/.cargo/share/fission`, as for
-# `cargo install` (README, docs/DISTRIBUTION.md).
+# binstall installs that one. It needs nothing else: the resources the default
+# pipeline reads are compiled in (ADR 0022).
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/fission-{ target }{ archive-suffix }"
 bin-dir = "fission-{ target }/bin/{ bin }{ binary-ext }"

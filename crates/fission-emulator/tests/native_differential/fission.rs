@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
+use fission_emulator::block::GuestInsn;
 use fission_emulator::core::Emulator;
 use fission_emulator::interp::InterpExit;
-use fission_emulator::jit::compiler::GuestInsn;
 use fission_emulator::os::BareMetalEnv;
 use fission_emulator::pcode::page_map::prot;
 use fission_loader::loader::LoadedBinary;
@@ -74,7 +74,6 @@ impl FissionMachine {
             Box::new(BareMetalEnv::new()),
         )
         .expect("emulator");
-        emu.force_interpreter = true;
         emu.state
             .page_map
             .map_region(buf_addr, BUF_LEN as u64, prot::RW, true);
@@ -113,16 +112,21 @@ impl FissionMachine {
     }
 
     pub fn lift(&self, bytes: &[u8], pc: u64) -> Option<Lifted> {
+        self.try_lift(bytes, pc).ok()
+    }
+
+    /// [`Self::lift`], with the reason when it does not lift.
+    pub fn try_lift(&self, bytes: &[u8], pc: u64) -> Result<Lifted, String> {
         let (decoded, ops, len, _) = self
             .emu
             .sleigh
             .decode_instruction_and_lift_with_context_override(bytes, pc, None)
-            .ok()?;
-        let len = usize::try_from(len).ok()?;
+            .map_err(|e| e.to_string())?;
+        let len = usize::try_from(len).map_err(|e| e.to_string())?;
         if len == 0 || len > bytes.len() {
-            return None;
+            return Err(format!("length {len} outside 1..={}", bytes.len()));
         }
-        Some(Lifted {
+        Ok(Lifted {
             mnemonic: decoded.mnemonic.to_ascii_uppercase(),
             text: format!("{} {}", decoded.mnemonic, decoded.operands_text)
                 .trim()

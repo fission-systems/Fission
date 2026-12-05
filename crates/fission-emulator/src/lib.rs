@@ -1,14 +1,23 @@
+// Guest bytes are untrusted, and the emulator handles them in safe Rust only:
+// since the JIT was removed there is no compiled code, no executable memory
+// and no raw-pointer callback left to need `unsafe`.
+#![cfg_attr(not(test), forbid(unsafe_code))]
+
 pub mod arch;
+pub mod block;
+pub mod block_cache;
 mod control_flow;
 pub mod core;
+pub mod float_ops;
 pub mod interp;
-pub mod jit;
 pub mod loader;
 pub mod metrics;
 pub mod observe;
 pub mod os;
 pub mod pcode;
+mod shadow_ops;
 pub mod snapshot;
+pub mod softfloat;
 pub mod srd;
 pub mod sym;
 pub mod taint;
@@ -23,7 +32,8 @@ pub use arch::{ArchInfo, Endianness};
 pub use core::{Emulator, RunOutcome};
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,
-    MemoryReadReport, SandboxMetricsReport, SolvedInputReport, SymbolicExploreReport,
+    MemoryReadReport, ReportWarning, SandboxMetricsReport, SolvedInputReport,
+    SymbolicExploreReport,
 };
 pub use observe::{
     BehaviorArgPolicy, BehaviorEvent, BehaviorLog, CallOutcome, CallStatus, CodeRevisionId,

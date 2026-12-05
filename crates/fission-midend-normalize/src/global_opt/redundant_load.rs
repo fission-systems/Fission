@@ -17,6 +17,7 @@ use crate::prelude::*;
 #[derive(Debug, Clone)]
 struct CachedLoad {
     desc: MemoryAccessDescriptor,
+    var_desc: Option<MemoryAccessDescriptor>,
     ty: NirType,
     var: String,
     referenced_vars: crate::HashSet<String>,
@@ -50,7 +51,7 @@ fn rle_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             rewrite_loads_in_expr(rhs, alias_ctx, cache, &mut changed);
             if expr_has_call(rhs) {
                 cache.clear();
@@ -90,13 +91,25 @@ fn rle_stmt(
                     cache.retain(|entry| {
                         entry.var != *name && !entry.referenced_vars.contains(name.as_str())
                     });
+                    let store_desc = alias_ctx.describe_var_access(name);
+                    if let Some(ref store_desc) = store_desc {
+                        invalidate_load_cache(cache, alias_ctx, store_desc);
+                    }
                     if let PreHirExpr::Load { ptr, ty } = &*rhs {
                         let desc = alias_ctx.describe_load(ptr.as_ref(), ty);
                         let mut referenced_vars = crate::HashSet::default();
                         collect_expr_vars(ptr.as_ref(), &mut referenced_vars);
                         // `p = *(p + 8)` reads through the old `p`; assigning
                         // to `p` invalidates the pointer expression before use.
-                        if desc.is_rle_cacheable() && !referenced_vars.contains(name.as_str()) {
+                        // Similarly, if `name`'s own frame slot aliases the load,
+                        // storing the result into `name` mutates that slot.
+                        let dst_aliases_load = store_desc
+                            .as_ref()
+                            .is_some_and(|s| alias_ctx.alias(s, &desc) != AliasResult::NoAlias);
+                        if desc.is_rle_cacheable()
+                            && !referenced_vars.contains(name.as_str())
+                            && !dst_aliases_load
+                        {
                             cache.retain(|entry| {
                                 !(entry.ty == *ty
                                     && alias_ctx.alias(&desc, &entry.desc)
@@ -104,6 +117,7 @@ fn rle_stmt(
                             });
                             cache.push(CachedLoad {
                                 desc,
+                                var_desc: store_desc,
                                 ty: ty.clone(),
                                 var: name.clone(),
                                 referenced_vars,
@@ -119,19 +133,20 @@ fn rle_stmt(
                 cache.clear();
             }
         }
-        PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => {
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => {
             rewrite_loads_in_expr(e, alias_ctx, cache, &mut changed);
             if expr_has_call(e) {
                 cache.clear();
             }
         }
-        PreHirStmt::Return(None) => {
+        PreHirStmt::Return(None, _) => {
             cache.clear();
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rewrite_loads_in_expr(cond, alias_ctx, cache, &mut changed);
             if expr_has_call(cond) {
@@ -155,7 +170,7 @@ fn rle_stmt(
             }
             cache.clear();
         }
-        PreHirStmt::While { cond: _, body } => {
+        PreHirStmt::While { cond: _, body, .. } => {
             // The condition is evaluated again after every iteration of the
             // body, so a value cached before the loop is not the value it
             // reads the second time round. It is left as it is.
@@ -186,6 +201,7 @@ fn rle_stmt(
             cond: _,
             update,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 if rle_stmt(s, alias_ctx, cache) {
@@ -215,6 +231,7 @@ fn rle_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             rewrite_loads_in_expr(expr, alias_ctx, cache, &mut changed);
             for case in cases.iter_mut() {
@@ -258,7 +275,13 @@ fn invalidate_load_cache(
     alias_ctx: &AliasAnalysisContext,
     store_desc: &MemoryAccessDescriptor,
 ) {
-    cache.retain(|entry| alias_ctx.alias(store_desc, &entry.desc) == AliasResult::NoAlias);
+    cache.retain(|entry| {
+        alias_ctx.alias(store_desc, &entry.desc) == AliasResult::NoAlias
+            && entry
+                .var_desc
+                .as_ref()
+                .is_none_or(|vd| alias_ctx.alias(store_desc, vd) == AliasResult::NoAlias)
+    });
 }
 
 fn expr_has_call(expr: &PreHirExpr) -> bool {
@@ -386,6 +409,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("slot".into())),
@@ -394,11 +418,13 @@ mod tests {
                 },
                 // v is reassigned with a different value
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v".into()),
                     rhs: PreHirExpr::Const(99, u32_ty()),
                 },
                 // Subsequent load of slot must NOT be replaced with v
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("w".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("slot".into())),
@@ -452,6 +478,7 @@ mod tests {
 
     fn store_slot(value: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::AddressOfLocal("local_10".into())),
                 ty: u32_ty(),
@@ -462,6 +489,7 @@ mod tests {
 
     fn cache_v() -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("v".into()),
             rhs: load_slot(),
         }
@@ -487,6 +515,7 @@ mod tests {
         let mut func = loop_fixture(vec![
             cache_v(),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: lt_ten(load_slot()),
                 body: std::rc::Rc::new(vec![store_slot(PreHirExpr::Const(5, u32_ty()))]),
             },
@@ -502,9 +531,11 @@ mod tests {
     #[test]
     fn a_for_update_sees_the_stores_of_the_body() {
         let mut func = loop_fixture(vec![PreHirStmt::For {
+            origin: Default::default(),
             init: Some(Box::new(cache_v())),
             cond: Some(lt_ten(PreHirExpr::Var("v".into()))),
             update: Some(Box::new(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("v".into()),
                 rhs: load_slot(),
             })),
@@ -531,10 +562,12 @@ mod tests {
         let mut func = loop_fixture(vec![
             cache_v(),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: lt_ten(PreHirExpr::Var("v".into())),
                 body: std::rc::Rc::new(vec![store_slot(PreHirExpr::Const(5, u32_ty()))]),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("v".into()),
                 rhs: load_slot(),
             },
@@ -553,6 +586,7 @@ mod tests {
         let mut func = loop_fixture(vec![
             cache_v(),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("w".into()),
                 rhs: load_slot(),
             },
@@ -583,16 +617,18 @@ mod tests {
         };
         let mut func = loop_fixture(vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_10".into()),
                 rhs: next(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("w".into()),
                 rhs: next(),
             },
         ]);
         apply_redundant_load_elimination(&mut func);
-        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+        let PreHirStmt::Assign { rhs, origin, .. } = &func.body[1] else {
             panic!()
         };
         assert!(matches!(rhs, PreHirExpr::Load { .. }), "{rhs:?}");
@@ -607,10 +643,12 @@ mod tests {
         };
         let mut func = loop_fixture(vec![
             PreHirStmt::Assign {
+                origin: *origin,
                 lhs: PreHirLValue::Var("w1".into()),
                 rhs: slot_next(),
             },
             PreHirStmt::Assign {
+                origin: *origin,
                 lhs: PreHirLValue::Var("w".into()),
                 rhs: slot_next(),
             },
@@ -629,6 +667,7 @@ mod tests {
             offset: 4,
         };
         let load_plus_4 = |dst: &str| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.into()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(local_20_plus_4()),
@@ -641,6 +680,7 @@ mod tests {
             let mut func = loop_fixture(vec![
                 load_plus_4("w1"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::AddressOfLocal("local_20".into())),
                         field_name: format!("field_{offset}"),
@@ -675,6 +715,7 @@ mod tests {
             let mut func = loop_fixture(vec![
                 load_plus_4("w1"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Index {
                         base: Box::new(PreHirExpr::AddressOfLocal("local_20".into())),
                         index: Box::new(index.clone()),
@@ -697,5 +738,357 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn u64_ty() -> NirType {
+        NirType::Int {
+            bits: 64,
+            signed: false,
+        }
+    }
+
+    fn local_binding(name: &str, ty: NirType, origin: Option<NirBindingOrigin>) -> PreHirBinding {
+        PreHirBinding {
+            name: name.into(),
+            ty,
+            surface_type_name: None,
+            origin,
+            initializer: None,
+        }
+    }
+
+    fn addr_local_plus(name: &str, offset: i64) -> PreHirExpr {
+        let base = PreHirExpr::AddressOfLocal(name.into());
+        if offset == 0 {
+            base
+        } else {
+            PreHirExpr::PtrOffset {
+                base: Box::new(base),
+                offset,
+            }
+        }
+    }
+
+    /// Issue #1573: `local_10` spans `[-0x10, -0x8)` and `local_c` spans `[-0xc, -0x8)`.
+    /// Caching `*(&local_10 + 4)` reads `[-0xc, -0x8)`; a direct store `local_c = 99`
+    /// must invalidate that cached load even though the binding names differ.
+    #[test]
+    fn overlapping_named_local_store_invalidates_cached_frame_load() {
+        let load_hi = || PreHirExpr::Load {
+            ptr: Box::new(addr_local_plus("local_10", 4)),
+            ty: u32_ty(),
+        };
+        let mut func = PreHirFunction {
+            name: "rle_overlap_local_c".into(),
+            is_64bit: true,
+            locals: vec![
+                local_binding(
+                    "local_10",
+                    u64_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0x10)),
+                ),
+                local_binding(
+                    "local_c",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0xc)),
+                ),
+                local_binding("v1", u32_ty(), None),
+                local_binding("v2", u32_ty(), None),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v1".into()),
+                    rhs: load_hi(),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_c".into()),
+                    rhs: PreHirExpr::Const(99, u32_ty()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v2".into()),
+                    rhs: load_hi(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert!(!apply_redundant_load_elimination(&mut func));
+        let PreHirStmt::Assign { rhs, .. } = &func.body[2] else {
+            panic!()
+        };
+        assert!(
+            matches!(rhs, PreHirExpr::Load { .. }),
+            "store to overlapping local_c must invalidate cached *(&local_10 + 4): {rhs:?}"
+        );
+    }
+
+    #[test]
+    fn overlapping_named_local_store_invalidates_partial_and_unknown_width_and_preserves_disjoint()
+    {
+        // Case 1: wider store (`local_10` u64 @ [-0x10, -0x8)) invalidates `*(&local_c)` (u32 @ [-0xc, -0x8)).
+        let mut func_wider = PreHirFunction {
+            name: "rle_wider_store".into(),
+            is_64bit: true,
+            locals: vec![
+                local_binding(
+                    "local_10",
+                    u64_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0x10)),
+                ),
+                local_binding(
+                    "local_c",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0xc)),
+                ),
+                local_binding("v1", u32_ty(), None),
+                local_binding("v2", u32_ty(), None),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v1".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_c", 0)),
+                        ty: u32_ty(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_10".into()),
+                    rhs: PreHirExpr::Const(0x1122_3344_5566_7788, u64_ty()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v2".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_c", 0)),
+                        ty: u32_ty(),
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(!apply_redundant_load_elimination(&mut func_wider));
+        assert!(matches!(
+            &func_wider.body[2],
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Load { .. },
+                ..
+            }
+        ));
+
+        // Case 2: narrower store (`local_c` u32 @ [-0xc, -0x8)) invalidates `*(&local_10)` (u64 @ [-0x10, -0x8)).
+        let mut func_narrower = PreHirFunction {
+            name: "rle_narrower_store".into(),
+            is_64bit: true,
+            locals: vec![
+                local_binding(
+                    "local_10",
+                    u64_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0x10)),
+                ),
+                local_binding(
+                    "local_c",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0xc)),
+                ),
+                local_binding("v1", u64_ty(), None),
+                local_binding("v2", u64_ty(), None),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v1".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_10", 0)),
+                        ty: u64_ty(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_c".into()),
+                    rhs: PreHirExpr::Const(55, u32_ty()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v2".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_10", 0)),
+                        ty: u64_ty(),
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(!apply_redundant_load_elimination(&mut func_narrower));
+        assert!(matches!(
+            &func_narrower.body[2],
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Load { .. },
+                ..
+            }
+        ));
+
+        // Case 3: unknown-width stack local store conservatively invalidates cached frame load.
+        let mut func_unknown = PreHirFunction {
+            name: "rle_unknown_width_store".into(),
+            is_64bit: true,
+            locals: vec![
+                local_binding(
+                    "local_10",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0x10)),
+                ),
+                local_binding(
+                    "local_unk",
+                    NirType::Unknown,
+                    Some(NirBindingOrigin::StackOffset(-0x20)),
+                ),
+                local_binding("v1", u32_ty(), None),
+                local_binding("v2", u32_ty(), None),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v1".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_10", 0)),
+                        ty: u32_ty(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_unk".into()),
+                    rhs: PreHirExpr::Const(1, NirType::Unknown),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v2".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_10", 0)),
+                        ty: u32_ty(),
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(!apply_redundant_load_elimination(&mut func_unknown));
+        assert!(matches!(
+            &func_unknown.body[2],
+            PreHirStmt::Assign {
+                rhs: PreHirExpr::Load { .. },
+                ..
+            }
+        ));
+
+        // Case 4 (positive control): disjoint stack local store preserves cached load.
+        let mut func_disjoint = PreHirFunction {
+            name: "rle_disjoint_store".into(),
+            is_64bit: true,
+            locals: vec![
+                local_binding(
+                    "local_10",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0x10)),
+                ),
+                local_binding(
+                    "local_c",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0xc)),
+                ),
+                local_binding("v1", u32_ty(), None),
+                local_binding("v2", u32_ty(), None),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v1".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_10", 0)),
+                        ty: u32_ty(),
+                    },
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_c".into()),
+                    rhs: PreHirExpr::Const(99, u32_ty()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("v2".into()),
+                    rhs: PreHirExpr::Load {
+                        ptr: Box::new(addr_local_plus("local_10", 0)),
+                        ty: u32_ty(),
+                    },
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(apply_redundant_load_elimination(&mut func_disjoint));
+        let PreHirStmt::Assign { rhs, .. } = &func_disjoint.body[2] else {
+            panic!()
+        };
+        assert!(
+            matches!(rhs, PreHirExpr::Var(v) if v == "v1"),
+            "disjoint store to local_c should preserve cached *(&local_10): {rhs:?}"
+        );
+    }
+
+    #[test]
+    fn deref_store_to_stack_backed_cache_var_invalidates_cached_load() {
+        let load_20 = || PreHirExpr::Load {
+            ptr: Box::new(addr_local_plus("local_20", 0)),
+            ty: u32_ty(),
+        };
+        let mut func = PreHirFunction {
+            name: "rle_deref_var_slot".into(),
+            is_64bit: true,
+            locals: vec![
+                local_binding(
+                    "local_10",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0x10)),
+                ),
+                local_binding(
+                    "local_20",
+                    u32_ty(),
+                    Some(NirBindingOrigin::StackOffset(-0x20)),
+                ),
+                local_binding("w", u32_ty(), None),
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("local_10".into()),
+                    rhs: load_20(),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Deref {
+                        ptr: Box::new(addr_local_plus("local_10", 0)),
+                        ty: u32_ty(),
+                    },
+                    rhs: PreHirExpr::Const(99, u32_ty()),
+                },
+                PreHirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: PreHirLValue::Var("w".into()),
+                    rhs: load_20(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert!(!apply_redundant_load_elimination(&mut func));
+        let PreHirStmt::Assign { rhs, .. } = &func.body[2] else {
+            panic!()
+        };
+        assert!(
+            matches!(rhs, PreHirExpr::Load { .. }),
+            "mutating local_10's stack slot via *(&local_10) must invalidate cached entry: {rhs:?}"
+        );
     }
 }

@@ -22,11 +22,11 @@ Canonical subcommands (the source of truth is `CANONICAL_SUBCOMMANDS` in
 | Batch | `inventory {program-metadata, function-facts, preview-candidates}` | `fission-static`, `fission-analysis-db` |
 | Dynamic | `sandbox`, `call`, `debug` (+ `debug session`), `verify` | `fission-emulator`, `fission-dynamic`, `fission-dir` |
 | Runtime evidence | `evidence {import, explain}` | `fission-analysis-kernel`, `fission-evidence` |
-| Experimental | `quotient` | `fission-quotient` (RFC #1093) |
+| Experimental | `quotient`, `fuzz` (feature `fuzz`) | `fission-quotient` (RFC #1093), `fission-fuzz` (`docs/proposals/2026-12-04-fission-fuzz.md`) |
 | Scripting | `script {check, run}` | `fission-script` |
 | Environment and contract | `resources status`, `languages`, `schema`, `skill` | `fission-core`, `fission-sleigh` |
 
-Global flags: `--resource-root`, `--signature-path`, `--language`, `--base`,
+Global flags: `--resource-root`, `--signature-path`, `--library-path`, `--language`, `--base`,
 `--entry`, `--arch`, `--db`, `--no-db`, `--contract`, `--fail-on-partial`.
 A global flag a command cannot honor must warn (`ignored_option_warnings`,
 `raw_load_warnings`), never be dropped silently; so must a per-command flag the
@@ -34,14 +34,14 @@ command parses and does not read (`--compiler-id`, `--profile`, `--format`,
 `--engine`).
 
 The [CLI reference](../../docs/CLI.md) documents each command and its JSON.
-A new subcommand must be added to its summary table: `tests/docs_command_drift_cli.rs`
+A new subcommand must be added to its summary table: `tests/integration/docs_command_drift_cli.rs`
 compares the table with `fission_cli --help`, and `src/cli/skill.rs` checks
 every documented `fission_cli` line against the parser. What the CLI does not
 expose, and why, is in [CLI_SURFACE_AUDIT.md](../../docs/CLI_SURFACE_AUDIT.md).
 
 Legacy flat invocations are still supported as deprecated compatibility shims. They must normalize into the same internal execution path instead of creating a second behavior path.
 
-**Resource bundle:** the global **`--resource-root`** flag is intentional. It must only prime `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parse (see `args/mod.rs`), not duplicate path logic in CLI. Prefer `docs/CLI.md` § *Runtime resource bundle* for operator-facing documentation.
+**Resource bundle:** the global **`--resource-root`** flag is intentional. It must only prime `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parse (see `args/mod.rs`), not duplicate path logic in CLI. Prefer `docs/CLI.md` § *Runtime resources* for operator-facing documentation.
 
 ## Ownership boundaries
 

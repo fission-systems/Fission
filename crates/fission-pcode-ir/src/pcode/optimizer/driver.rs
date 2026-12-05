@@ -12,7 +12,7 @@ use super::passes::{
     LoopHeaderTempCoalescer, SubvariableFlowOptimizer,
 };
 use super::rules::OptimizationRules;
-use crate::pcode::{IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode};
+use crate::pcode::{IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode, Varnode};
 
 /// Configuration for Pcode optimization
 #[derive(Debug, Clone)]
@@ -56,6 +56,9 @@ pub struct PcodeOptimizer {
     /// Version-scoped userop contracts consulted by dead-code elimination. `None` keeps every
     /// `CallOther` a conservative barrier.
     intrinsics: Option<(IntrinsicRegistry, IntrinsicScope)>,
+    /// Storage locations live on function exit (for example, ABI return registers
+    /// whose reads are implicit on `RETURN`).
+    live_out_varnodes: Vec<Varnode>,
 }
 
 impl PcodeOptimizer {
@@ -71,7 +74,32 @@ impl PcodeOptimizer {
             loop_header_temp_coalescer: LoopHeaderTempCoalescer::new(),
             subvariable_flow: SubvariableFlowOptimizer::new(),
             intrinsics: None,
+            live_out_varnodes: Vec::new(),
         }
+    }
+
+    /// Preserve `varnodes` as live-out storage at function exits (`RETURN` and tail branches).
+    #[must_use]
+    pub fn with_live_out_varnodes(mut self, varnodes: Vec<Varnode>) -> Self {
+        self.live_out_varnodes = varnodes;
+        self
+    }
+
+    /// Mark compiler-spec byte ranges in register space live on function exit.
+    #[must_use]
+    pub fn with_register_live_out_ranges(self, ranges: &[(u64, u32)]) -> Self {
+        self.with_live_out_varnodes(
+            ranges
+                .iter()
+                .map(|&(offset, size)| Varnode {
+                    space_id: crate::space::REGISTER_SPACE_ID,
+                    offset,
+                    size,
+                    is_constant: false,
+                    constant_val: 0,
+                })
+                .collect(),
+        )
     }
 
     /// Let dead-code elimination consult `registry` for `CallOther` ops.
@@ -97,7 +125,8 @@ impl PcodeOptimizer {
             self.modified = false;
 
             // Build def-use chains and compute NZ masks
-            self.def_use_tracker.build(func);
+            self.def_use_tracker
+                .build_with_live_outs(func, &self.live_out_varnodes);
 
             // Pass 1: Constant folding & algebraic simplification
             if self.config.enable_constant_folding || self.config.enable_algebraic_simplification {
@@ -105,7 +134,8 @@ impl PcodeOptimizer {
             }
 
             // Pass 2: Single-use COPY/CAST propagation
-            self.def_use_tracker.build(func);
+            self.def_use_tracker
+                .build_with_live_outs(func, &self.live_out_varnodes);
             if self.config.enable_copy_propagation {
                 if self.copy_propagator.eliminate(func, &self.def_use_tracker) {
                     self.modified = true;
@@ -113,7 +143,8 @@ impl PcodeOptimizer {
             }
 
             // Pass 3: Loop-header temp coalescing for MULTIEQUAL forwarding
-            self.def_use_tracker.build(func);
+            self.def_use_tracker
+                .build_with_live_outs(func, &self.live_out_varnodes);
             if self.config.enable_loop_header_temp_coalescing {
                 if self
                     .loop_header_temp_coalescer
@@ -137,7 +168,8 @@ impl PcodeOptimizer {
 
             // Pass 6: Subvariable Flow Filtering
             if self.config.enable_subvariable_flow {
-                self.def_use_tracker.build(func);
+                self.def_use_tracker
+                    .build_with_live_outs(func, &self.live_out_varnodes);
                 if self.subvariable_flow.eliminate(func, &self.def_use_tracker) {
                     self.modified = true;
                 }
@@ -145,12 +177,13 @@ impl PcodeOptimizer {
 
             // Pass 7: Dead code elimination
             if self.config.enable_dead_code_elimination {
-                self.dead_code_eliminator.eliminate_with_intrinsics(
+                self.dead_code_eliminator.eliminate_with_context(
                     func,
                     &mut self.modified,
                     self.intrinsics
                         .as_ref()
                         .map(|(registry, scope)| (registry, scope)),
+                    &self.live_out_varnodes,
                 );
             }
 

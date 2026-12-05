@@ -26,7 +26,7 @@ and Results, `JsonTypeEntry` reads Kind, Target and Fields. Position, Flags and
 TypeParams are in the JSON and are not read by anything.
 
 Usage:
-    python3 scripts/pack_golang_typeinfo.py [--dir utils/signatures/typeinfo/golang]
+    python3 scripts/pack_golang_typeinfo.py [--dir crates/fission-resources/data/signatures/typeinfo/golang]
 """
 from __future__ import annotations
 

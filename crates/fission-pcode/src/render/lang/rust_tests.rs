@@ -32,11 +32,12 @@ fn call(target: &str) -> HirExpr {
 }
 
 fn run(target: &str) -> HirStmt {
-    HirStmt::Expr(call(target))
+    HirStmt::Expr(call(target), Default::default())
 }
 
 fn assign(name: &str, rhs: HirExpr) -> HirStmt {
     HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Var(name.into()),
         rhs,
     }
@@ -150,13 +151,14 @@ fn the_rust_backend_is_selected_by_the_render_options() {
 fn a_forward_goto_leaves_a_labeled_block_that_ends_at_its_label() {
     let text = rust(vec![
         HirStmt::If {
+            origin: Default::default(),
             cond: var("n"),
             then_body: vec![HirStmt::Goto("out".into())],
             else_body: vec![],
         },
         run("work"),
         HirStmt::Label("out".into()),
-        HirStmt::Return(Some(c32(0))),
+        HirStmt::Return(Some(c32(0)), Default::default()),
     ]);
     assert!(
         flat(&text).contains("'g_out: { if n != 0 { break 'g_out; } work(); } return 0i32;"),
@@ -170,11 +172,12 @@ fn a_backward_goto_restarts_a_loop_that_begins_at_its_label() {
         HirStmt::Label("again".into()),
         run("work"),
         HirStmt::If {
+            origin: Default::default(),
             cond: var("n"),
             then_body: vec![HirStmt::Goto("again".into())],
             else_body: vec![],
         },
-        HirStmt::Return(Some(c32(0))),
+        HirStmt::Return(Some(c32(0)), Default::default()),
     ]);
     assert!(
         flat(&text).contains(
@@ -191,11 +194,13 @@ fn crossing_forward_blocks_are_widened_to_nest() {
     // it, so it is widened to start where `a`'s does.
     let text = rust(vec![
         HirStmt::If {
+            origin: Default::default(),
             cond: var("n"),
             then_body: vec![HirStmt::Goto("a".into())],
             else_body: vec![],
         },
         HirStmt::If {
+            origin: Default::default(),
             cond: var("x"),
             then_body: vec![HirStmt::Goto("b".into())],
             else_body: vec![],
@@ -204,7 +209,7 @@ fn crossing_forward_blocks_are_widened_to_nest() {
         run("one"),
         HirStmt::Label("b".into()),
         run("two"),
-        HirStmt::Return(Some(c32(0))),
+        HirStmt::Return(Some(c32(0)), Default::default()),
     ]);
     let flat = flat(&text);
     assert!(
@@ -221,10 +226,11 @@ fn a_jump_into_a_loop_falls_back_to_a_state_machine() {
     let body = vec![
         HirStmt::Goto("inside".into()),
         HirStmt::While {
+            origin: Default::default(),
             cond: var("n"),
             body: vec![run("work"), HirStmt::Label("inside".into()), run("more")],
         },
-        HirStmt::Return(Some(c32(1))),
+        HirStmt::Return(Some(c32(1)), Default::default()),
     ];
     let text = rust(body);
     assert!(text.contains("let mut fission_state: u32 = 0;"), "{text}");
@@ -240,6 +246,7 @@ fn a_backward_jump_into_an_earlier_block_is_a_state_machine_too() {
     // if (n) { top: work(); } ... goto top;
     let text = rust(vec![
         HirStmt::If {
+            origin: Default::default(),
             cond: var("n"),
             then_body: vec![HirStmt::Label("top".into()), run("work")],
             else_body: vec![],
@@ -253,8 +260,10 @@ fn a_backward_jump_into_an_earlier_block_is_a_state_machine_too() {
 #[test]
 fn loops_and_switches_are_labeled_and_every_jump_names_its_target() {
     let text = rust(vec![HirStmt::While {
+        origin: Default::default(),
         cond: var("n"),
         body: vec![HirStmt::Switch {
+            origin: Default::default(),
             expr: var("x"),
             cases: vec![HirSwitchCase {
                 values: vec![1],
@@ -275,8 +284,10 @@ fn loops_and_switches_are_labeled_and_every_jump_names_its_target() {
 #[test]
 fn a_continue_in_a_do_while_still_tests_the_condition() {
     let text = rust(vec![HirStmt::DoWhile {
+        origin: Default::default(),
         body: vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: var("x"),
                 then_body: vec![HirStmt::Continue],
                 else_body: vec![],
@@ -296,6 +307,7 @@ fn a_continue_in_a_do_while_still_tests_the_condition() {
 #[test]
 fn switch_fall_through_is_a_cascade_of_labeled_blocks() {
     let text = rust(vec![HirStmt::Switch {
+        origin: Default::default(),
         expr: var("n"),
         cases: vec![
             HirSwitchCase {
@@ -345,6 +357,7 @@ fn integer_arithmetic_wraps_and_over_wide_shifts_follow_p_code() {
 fn memory_is_read_and_written_unaligned_at_the_access_width() {
     // *(ushort *)(p + n) = (ushort)*(p + 1)   with p a ushort*: stride 2.
     let text = rust(vec![HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Deref {
             ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false))),
             ty: int(16, false),
@@ -382,6 +395,7 @@ fn calls_keep_their_count_and_order_against_the_c_print() {
     let body = vec![
         assign("x", call("first")),
         HirStmt::If {
+            origin: Default::default(),
             cond: var("n"),
             then_body: vec![HirStmt::Goto("skip".into())],
             else_body: vec![],
@@ -389,10 +403,11 @@ fn calls_keep_their_count_and_order_against_the_c_print() {
         run("second"),
         HirStmt::Label("skip".into()),
         HirStmt::DoWhile {
+            origin: Default::default(),
             body: vec![run("third")],
             cond: call("fourth"),
         },
-        HirStmt::Return(Some(call("fifth"))),
+        HirStmt::Return(Some(call("fifth")), Default::default()),
     ];
     let names = ["first", "second", "third", "fourth", "fifth"];
     let c_calls = calls_in_order(&c(body.clone()), &names);
@@ -400,11 +415,39 @@ fn calls_keep_their_count_and_order_against_the_c_print() {
     assert_eq!(calls_in_order(&rust(body), &names), c_calls);
 }
 
+/// A UTF-16 literal is its code units in memory: Rust spells the bytes, the
+/// C print keeps the `L` that says the characters are two bytes wide.
+#[test]
+fn utf16_string_literals_keep_their_width() {
+    let body = || {
+        vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "GetEnvironmentVariableW".into(),
+                args: vec![HirExpr::AddressOfGlobal("L\"p\u{e9}\"".into())],
+                ty: int(32, true),
+            },
+            Default::default(),
+        )]
+    };
+    let text = rust(body());
+    assert!(
+        text.contains("b\"p\\0\\xe9\\0\\0\\0\".as_ptr().cast_mut()"),
+        "{text}"
+    );
+    let text = c(body());
+    assert!(text.contains("GetEnvironmentVariableW(L\"p"), "{text}");
+    assert!(
+        text.contains("GetEnvironmentVariableW(const wchar_t *)"),
+        "{text}"
+    );
+}
+
 #[test]
 fn externs_are_declared_in_an_unsafe_extern_block() {
     let text = rust(vec![
         assign("g_total", call("helper")),
-        HirStmt::Return(Some(var("x"))),
+        HirStmt::Return(Some(var("x")), Default::default()),
     ]);
     assert!(text.contains("unsafe extern \"C\" {"), "{text}");
     assert!(text.contains("    static mut g_total: u64;"), "{text}");

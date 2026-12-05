@@ -55,13 +55,13 @@ impl DefUseMap {
 
     fn count_stmt(&mut self, stmt: &PreHirStmt) {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 self.count_lvalue(lhs);
                 self.count_expr(rhs);
             }
             PreHirStmt::VaStart { va_list, .. } => self.count_expr(va_list),
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => self.count_expr(expr),
-            PreHirStmt::Return(None)
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => self.count_expr(expr),
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue
             | PreHirStmt::Label(_)
@@ -75,6 +75,7 @@ impl DefUseMap {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 self.count_expr(cond);
                 for s in then_body.iter() {
@@ -84,13 +85,13 @@ impl DefUseMap {
                     self.count_stmt(s);
                 }
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 self.count_expr(cond);
                 for s in body.iter() {
                     self.count_stmt(s);
                 }
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 for s in body.iter() {
                     self.count_stmt(s);
                 }
@@ -101,6 +102,7 @@ impl DefUseMap {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init {
                     self.count_stmt(i);
@@ -119,6 +121,7 @@ impl DefUseMap {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 self.count_expr(expr);
                 for case in cases {
@@ -138,7 +141,11 @@ impl DefUseMap {
             // The defined name is a write site — not an rvalue use, so it
             // belongs in `def_count` rather than `use_count`.
             PreHirLValue::Var(name) => {
-                *self.def_count.entry(name.clone()).or_insert(0) += 1;
+                if let Some(count) = self.def_count.get_mut(name.as_str()) {
+                    *count += 1;
+                } else {
+                    self.def_count.insert(name.clone(), 1);
+                }
             }
             PreHirLValue::Deref { ptr, .. } => self.count_expr(ptr),
             PreHirLValue::Index { base, index, .. } => {
@@ -154,7 +161,11 @@ impl DefUseMap {
             PreHirExpr::Var(name)
             | PreHirExpr::AddressOfGlobal(name)
             | PreHirExpr::AddressOfLocal(name) => {
-                *self.use_count.entry(name.clone()).or_default() += 1;
+                if let Some(count) = self.use_count.get_mut(name.as_str()) {
+                    *count += 1;
+                } else {
+                    self.use_count.insert(name.clone(), 1);
+                }
             }
             PreHirExpr::Const(_, _) => {}
             PreHirExpr::Cast { expr, .. }
@@ -439,6 +450,7 @@ impl DefinitionDependencyMap {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 let dependencies = self.dependencies.entry(name.clone()).or_default();
                 collect_expr_vars(rhs, dependencies);
@@ -468,8 +480,8 @@ impl DefinitionDependencyMap {
                 }
             }
             PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::VaStart { .. }
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
@@ -662,13 +674,13 @@ pub fn collect_address_taken_locals(stmts: &[PreHirStmt]) -> HashSet<String> {
     fn walk_stmts(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
         for stmt in stmts {
             match stmt {
-                PreHirStmt::Assign { lhs, rhs } => {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
                     walk_lvalue(lhs, out);
                     walk_expr(rhs, out);
                 }
                 PreHirStmt::VaStart { va_list: expr, .. }
-                | PreHirStmt::Expr(expr)
-                | PreHirStmt::Return(Some(expr)) => walk_expr(expr, out),
+                | PreHirStmt::Expr(expr, _)
+                | PreHirStmt::Return(Some(expr), _) => walk_expr(expr, out),
                 PreHirStmt::Block(body)
                 | PreHirStmt::While { body, .. }
                 | PreHirStmt::DoWhile { body, .. } => walk_stmts(body, out),
@@ -676,6 +688,7 @@ pub fn collect_address_taken_locals(stmts: &[PreHirStmt]) -> HashSet<String> {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     walk_expr(cond, out);
                     walk_stmts(then_body, out);
@@ -686,6 +699,7 @@ pub fn collect_address_taken_locals(stmts: &[PreHirStmt]) -> HashSet<String> {
                     cond,
                     update,
                     body,
+                    ..
                 } => {
                     if let Some(init) = init {
                         walk_stmts(std::slice::from_ref(init.as_ref()), out);
@@ -702,6 +716,7 @@ pub fn collect_address_taken_locals(stmts: &[PreHirStmt]) -> HashSet<String> {
                     expr,
                     cases,
                     default,
+                    ..
                 } => {
                     walk_expr(expr, out);
                     for case in cases {
@@ -803,20 +818,20 @@ fn collect_address_contributors_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 collect_address_contributors_lvalue(proof, lhs, out);
                 collect_address_contributors_expr(proof, rhs, out);
             }
             PreHirStmt::VaStart { va_list, .. } => {
                 collect_address_contributors_expr(proof, va_list, out);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_address_contributors_expr(proof, expr, out);
             }
             PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
                 collect_address_contributors_stmts(proof, body, out);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_address_contributors_stmts(proof, body, out);
                 collect_address_contributors_expr(proof, cond, out);
             }
@@ -824,6 +839,7 @@ fn collect_address_contributors_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_address_contributors_expr(proof, cond, out);
                 collect_address_contributors_stmts(proof, then_body, out);
@@ -834,6 +850,7 @@ fn collect_address_contributors_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_address_contributors_stmts(
@@ -858,6 +875,7 @@ fn collect_address_contributors_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_address_contributors_expr(proof, expr, out);
                 for case in cases {
@@ -865,7 +883,7 @@ fn collect_address_contributors_stmts(
                 }
                 collect_address_contributors_stmts(proof, default, out);
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -1009,13 +1027,13 @@ pub fn constant_folding_pass(stmts: &mut Vec<PreHirStmt>) -> bool {
 fn fold_stmt(stmt: &mut PreHirStmt) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             fold_lvalue(lhs);
             changed |= fold_expr(rhs);
         }
         PreHirStmt::VaStart { va_list, .. } => changed |= fold_expr(va_list),
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => changed |= fold_expr(expr),
-        PreHirStmt::Return(None)
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => changed |= fold_expr(expr),
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
@@ -1027,16 +1045,17 @@ fn fold_stmt(stmt: &mut PreHirStmt) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= fold_expr(cond);
             changed |= constant_folding_pass(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body));
             changed |= constant_folding_pass(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body));
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             changed |= fold_expr(cond);
             changed |= constant_folding_pass(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body));
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             changed |= constant_folding_pass(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body));
             changed |= fold_expr(cond);
         }
@@ -1045,6 +1064,7 @@ fn fold_stmt(stmt: &mut PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= fold_stmt(i);
@@ -1061,6 +1081,7 @@ fn fold_stmt(stmt: &mut PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= fold_expr(expr);
             for case in cases.iter_mut() {
@@ -1581,6 +1602,7 @@ fn remove_dead_in_stmts(
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = stmt
         {
             if temp_names.contains(name.as_str()) {
@@ -1716,10 +1738,10 @@ fn collect_temp_like_assignment_names(stmts: &[PreHirStmt], names: &mut crate::H
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1744,12 +1766,14 @@ pub fn can_skip_stmt_for_var(stmt: &PreHirStmt, name: &str) -> bool {
 /// Count all occurrences of `name` in a statement (both reads and the LHS).
 fn count_any_mention_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             count_mention_lhs(lhs, name) + count_mention_expr(rhs, name)
         }
         PreHirStmt::VaStart { va_list, .. } => count_mention_expr(va_list, name),
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => count_mention_expr(expr, name),
-        PreHirStmt::Return(None)
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            count_mention_expr(expr, name)
+        }
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
@@ -1762,6 +1786,7 @@ fn count_any_mention_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_mention_expr(cond, name)
                 + then_body
@@ -1773,14 +1798,14 @@ fn count_any_mention_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
                     .map(|s| count_any_mention_in_stmt(s, name))
                     .sum::<usize>()
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             count_mention_expr(cond, name)
                 + body
                     .iter()
                     .map(|s| count_any_mention_in_stmt(s, name))
                     .sum::<usize>()
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             body.iter()
                 .map(|s| count_any_mention_in_stmt(s, name))
                 .sum::<usize>()
@@ -1791,6 +1816,7 @@ fn count_any_mention_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             let mut total = 0;
             if let Some(i) = init {
@@ -1812,6 +1838,7 @@ fn count_any_mention_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             count_mention_expr(expr, name)
                 + cases
@@ -1877,6 +1904,7 @@ mod tests {
 
     fn assign_dead_temp(name: &str, value: i64) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(
                 value,
@@ -1923,14 +1951,17 @@ mod tests {
         };
         let body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("base_alias".into()),
                 rhs: PreHirExpr::Var("base_param".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor".into()),
                 rhs: PreHirExpr::Var("index".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -1940,6 +1971,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("value".into()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("cursor".into())),
@@ -1976,14 +2008,17 @@ mod tests {
         };
         let body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor".into()),
                 rhs: PreHirExpr::Var("buffer_param".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor_word".into()),
                 rhs: PreHirExpr::Var("cursor".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor_word".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -1996,6 +2031,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor".into()),
                 rhs: PreHirExpr::Var("cursor_word".into()),
             },
@@ -2029,6 +2065,7 @@ mod tests {
         }));
         let var = |name: &str| PreHirExpr::Var(name.into());
         let assign = |lhs: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.into()),
             rhs,
         };
@@ -2096,10 +2133,12 @@ mod tests {
         }));
         let body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor".into()),
                 rhs: PreHirExpr::Var("head".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("copy".into()),
                 rhs: PreHirExpr::Cast {
                     expr: Box::new(PreHirExpr::Var("cursor".into())),
@@ -2107,6 +2146,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("advanced".into()),
                 rhs: PreHirExpr::PtrOffset {
                     base: Box::new(PreHirExpr::Var("copy".into())),
@@ -2136,6 +2176,7 @@ mod tests {
     #[test]
     fn identity_roots_do_not_forward_an_alias_across_redefinition() {
         let copy = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cursor".into()),
             rhs: PreHirExpr::Var("head".into()),
         };
@@ -2157,6 +2198,7 @@ mod tests {
             },
         ] {
             let redefine = PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cursor".into()),
                 rhs: replacement,
             };
@@ -2166,6 +2208,7 @@ mod tests {
             ] {
                 let mut body = defs;
                 body.push(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("saved".into()),
                     rhs: PreHirExpr::Var("cursor".into()),
                 });
@@ -2190,6 +2233,7 @@ mod tests {
     #[test]
     fn identity_roots_require_the_same_source_across_copy_definitions() {
         let copy = |destination: &str, source: &str| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(destination.into()),
             rhs: PreHirExpr::Var(source.into()),
         };
@@ -2245,6 +2289,7 @@ mod tests {
             .collect::<HashSet<_>>();
         for alternative in ["left", "right"] {
             let body = vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("selected".into()),
                 rhs: PreHirExpr::Select {
                     cond: Box::new(PreHirExpr::Var("condition".into())),
@@ -2259,6 +2304,7 @@ mod tests {
             assert!(!reached.contains("right"));
         }
         let copy = |a: &str, b: &str| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(a.into()),
             rhs: PreHirExpr::Var(b.into()),
         };
@@ -2290,10 +2336,12 @@ mod tests {
         };
         let body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("base_alias".into()),
                 rhs: PreHirExpr::Var("base_param".into()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("loaded_value".into()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(add("base_alias", "index")),
@@ -2301,10 +2349,12 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("accumulator".into()),
                 rhs: add("accumulator", "loaded_value"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("result".into()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(add("base_alias", "accumulator")),
@@ -2603,6 +2653,7 @@ fn stabilize_repeated_pure_exprs_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed += stabilize_repeated_pure_exprs_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
@@ -2626,6 +2677,7 @@ fn stabilize_repeated_pure_exprs_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 for case in cases.iter_mut() {
                     changed += stabilize_repeated_pure_exprs_in_stmts(
@@ -2647,7 +2699,7 @@ fn stabilize_repeated_pure_exprs_in_stmts(
                     changed += 1;
                 }
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 if let Some((temp_stmt, stabilized_expr)) =
                     stabilize_expr_with_temp(expr, locals, next_temp_id)
                 {
@@ -2690,7 +2742,7 @@ fn stabilize_repeated_pure_exprs_in_stmts(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue
             | PreHirStmt::Label(_)
@@ -2725,6 +2777,7 @@ fn stabilize_expr_with_temp(
     normalize_expr(&mut stabilized_expr);
     Some((
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(temp_name),
             rhs: temp_rhs,
         },

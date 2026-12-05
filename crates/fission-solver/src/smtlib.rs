@@ -20,9 +20,15 @@
 //!   refused: SMT-LIB has no such term, so there is nothing to compare with.
 //! * Shift amounts of a different width than the value and floats are refused
 //!   rather than approximated.
+//!
+//! [`parse_script`] reads this fragment back, so a printed query can be
+//! solved again from its file.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+
+mod read;
+pub use read::{parse_script, ReadError, Script};
 
 use crate::ast::{Sort, SymExpr};
 use crate::validate::{validate_assertions, ValidationError};
@@ -536,5 +542,244 @@ mod tests {
         let float = SymExpr::FAdd(Box::new(wide.clone()), Box::new(wide));
         let eq = SymExpr::Eq(Box::new(float), Box::new(SymExpr::new_const(0, 8)));
         assert!(script(&[eq]).is_err(), "float arithmetic");
+    }
+
+    fn var(id: u32, sort: Sort) -> SymExpr {
+        SymExpr::Var {
+            id,
+            name: format!("v{id}"),
+            sort,
+        }
+    }
+
+    fn arr(domain: u32, range: u32) -> Sort {
+        Sort::Array {
+            domain: Box::new(Sort::BitVector(domain)),
+            range: Box::new(Sort::BitVector(range)),
+        }
+    }
+
+    fn bx(e: SymExpr) -> Box<SymExpr> {
+        Box::new(e)
+    }
+
+    /// Every operator under its SMT-LIB 2 name (the QF_BV logic's), with the
+    /// width the printer reports for it.
+    #[test]
+    fn every_operator_prints_under_its_smtlib_name() {
+        let (x, y, n) = (
+            var(1, Sort::BitVector(8)),
+            var(2, Sort::BitVector(8)),
+            var(3, Sort::BitVector(4)),
+        );
+        let two = |f: fn(Box<SymExpr>, Box<SymExpr>) -> SymExpr| f(bx(x.clone()), bx(y.clone()));
+        let cases: Vec<(SymExpr, &str, u32)> = vec![
+            (two(SymExpr::Sub), "(bvsub v1 v2)", 8),
+            (two(SymExpr::Mul), "(bvmul v1 v2)", 8),
+            (two(SymExpr::Udiv), "(bvudiv v1 v2)", 8),
+            (two(SymExpr::Urem), "(bvurem v1 v2)", 8),
+            (two(SymExpr::Sdiv), "(bvsdiv v1 v2)", 8),
+            (two(SymExpr::Srem), "(bvsrem v1 v2)", 8),
+            (two(SymExpr::Smod), "(bvsmod v1 v2)", 8),
+            (two(SymExpr::And), "(bvand v1 v2)", 8),
+            (two(SymExpr::Or), "(bvor v1 v2)", 8),
+            (two(SymExpr::Xor), "(bvxor v1 v2)", 8),
+            (two(SymExpr::Shl), "(bvshl v1 v2)", 8),
+            (two(SymExpr::Lshr), "(bvlshr v1 v2)", 8),
+            (two(SymExpr::Ashr), "(bvashr v1 v2)", 8),
+            (two(SymExpr::Eq), "(ite (= v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Neq), "(bvnot (ite (= v1 v2) #b1 #b0))", 1),
+            (two(SymExpr::Ule), "(ite (bvule v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Slt), "(ite (bvslt v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Sle), "(ite (bvsle v1 v2) #b1 #b0)", 1),
+            (two(SymExpr::Sgt), "(ite (bvsgt v1 v2) #b1 #b0)", 1),
+            (
+                SymExpr::Extract {
+                    expr: bx(x.clone()),
+                    lsb: 4,
+                    size: 4,
+                },
+                "((_ extract 7 4) v1)",
+                4,
+            ),
+            (
+                SymExpr::Extract {
+                    expr: bx(x.clone()),
+                    lsb: 0,
+                    size: 8,
+                },
+                "((_ extract 7 0) v1)",
+                8,
+            ),
+            (
+                SymExpr::Concat(bx(x.clone()), bx(n.clone())),
+                "(concat v1 v3)",
+                12,
+            ),
+            (
+                SymExpr::Const {
+                    val: 0x1ff,
+                    size: 8,
+                },
+                "(_ bv255 8)",
+                8,
+            ),
+            (
+                SymExpr::Const {
+                    val: u64::MAX,
+                    size: 64,
+                },
+                "(_ bv18446744073709551615 64)",
+                64,
+            ),
+            (
+                SymExpr::Ite {
+                    cond: bx(var(4, Sort::BitVector(1))),
+                    t: bx(x.clone()),
+                    f: bx(n.clone()),
+                },
+                "(ite (= v4 #b1) v1 ((_ zero_extend 4) v3))",
+                8,
+            ),
+        ];
+        for (expr, text, width) in cases {
+            assert_eq!(
+                Printer::default().bitvector(&expr),
+                Ok((text.to_string(), width)),
+                "{expr:?}"
+            );
+        }
+    }
+
+    /// A signed operation reads the top bit as the sign, so operands of two
+    /// widths are refused instead of zero-extended.
+    #[test]
+    fn signed_operations_and_shifts_refuse_mixed_widths() {
+        let (x, n) = (var(1, Sort::BitVector(8)), var(3, Sort::BitVector(4)));
+        let err = |e: SymExpr| Printer::default().bitvector(&e).unwrap_err().0;
+        assert_eq!(
+            err(SymExpr::Sdiv(bx(x.clone()), bx(n.clone()))),
+            "bvsdiv of 8 and 4 bits"
+        );
+        assert_eq!(
+            err(SymExpr::Shl(bx(x.clone()), bx(n.clone()))),
+            "bvshl of a 8-bit value by a 4-bit amount"
+        );
+        assert_eq!(
+            err(SymExpr::Slt(bx(x.clone()), bx(n.clone()))),
+            "bvslt of 8 and 4 bits"
+        );
+        assert_eq!(
+            err(SymExpr::Extract {
+                expr: bx(x.clone()),
+                lsb: 5,
+                size: 4
+            }),
+            "extract [8:5] from 8 bits"
+        );
+        let f = SymExpr::new_float_var("f", 32);
+        assert_eq!(err(SymExpr::FEq(bx(f.clone()), bx(f))), "FEq");
+    }
+
+    #[test]
+    fn arrays_print_as_select_store_and_ite() {
+        let (x, y, n) = (
+            var(1, Sort::BitVector(8)),
+            var(2, Sort::BitVector(8)),
+            var(3, Sort::BitVector(4)),
+        );
+        let (mem, other) = (var(10, arr(8, 8)), var(11, arr(8, 8)));
+        let mut p = Printer::default();
+        let store = SymExpr::ArrayStore {
+            array: bx(mem.clone()),
+            index: bx(x.clone()),
+            value: bx(y.clone()),
+        };
+        let read = SymExpr::ArraySelect {
+            array: bx(store),
+            index: bx(x.clone()),
+        };
+        assert_eq!(
+            p.bitvector(&read),
+            Ok(("(select (store v10 v1 v2) v1)".to_string(), 8))
+        );
+        let chosen = SymExpr::Ite {
+            cond: bx(var(4, Sort::BitVector(1))),
+            t: bx(mem.clone()),
+            f: bx(other.clone()),
+        };
+        let read = SymExpr::ArraySelect {
+            array: bx(chosen),
+            index: bx(x.clone()),
+        };
+        assert_eq!(
+            p.bitvector(&read),
+            Ok(("(select (ite (= v4 #b1) v10 v11) v1)".to_string(), 8))
+        );
+        assert_eq!(p.declared_arrays.len(), 2);
+
+        let array_err = |e: &SymExpr| Printer::default().array(e).unwrap_err().0;
+        let bad_store = SymExpr::ArrayStore {
+            array: bx(mem.clone()),
+            index: bx(n.clone()),
+            value: bx(y.clone()),
+        };
+        assert_eq!(
+            array_err(&bad_store),
+            "a store of 8 bits at a 4-bit index into an array from 8 to 8 bits"
+        );
+        let bad_value = SymExpr::ArrayStore {
+            array: bx(mem.clone()),
+            index: bx(x.clone()),
+            value: bx(n.clone()),
+        };
+        assert!(array_err(&bad_value).starts_with("a store of 4 bits"));
+        let mixed = SymExpr::Ite {
+            cond: bx(var(4, Sort::BitVector(1))),
+            t: bx(mem.clone()),
+            f: bx(var(12, arr(4, 8))),
+        };
+        assert_eq!(array_err(&mixed), "an ite of two array sorts");
+        assert_eq!(
+            array_err(&SymExpr::new_const(0, 8)),
+            "Const used as an array"
+        );
+        let wide_cond = SymExpr::Ite {
+            cond: bx(x.clone()),
+            t: bx(mem.clone()),
+            f: bx(other),
+        };
+        assert_eq!(array_err(&wide_cond), "a 8-bit condition");
+    }
+
+    /// One symbol, one declaration: a second use at another sort is refused.
+    #[test]
+    fn a_symbol_keeps_the_sort_it_was_declared_with() {
+        let mut p = Printer::default();
+        p.bitvector(&var(20, Sort::BitVector(8))).unwrap();
+        assert_eq!(
+            p.bitvector(&var(20, Sort::BitVector(8))),
+            Ok(("v20".to_string(), 8))
+        );
+        assert_eq!(
+            p.bitvector(&var(20, Sort::BitVector(4))).unwrap_err().0,
+            "symbol v20 declared with conflicting widths: 8 vs 4"
+        );
+        assert_eq!(
+            p.array(&var(20, arr(8, 8))).unwrap_err().0,
+            "symbol v20 collides between bitvector and array declarations"
+        );
+
+        let mut p = Printer::default();
+        p.array(&var(21, arr(8, 8))).unwrap();
+        assert!(p.array(&var(21, arr(8, 8))).is_ok());
+        assert_eq!(
+            p.array(&var(21, arr(4, 8))).unwrap_err().0,
+            "array symbol v21 declared with conflicting sorts: (8, 8) vs (4, 8)"
+        );
+        assert_eq!(
+            p.bitvector(&var(21, Sort::BitVector(8))).unwrap_err().0,
+            "symbol v21 collides between bitvector and array declarations"
+        );
     }
 }

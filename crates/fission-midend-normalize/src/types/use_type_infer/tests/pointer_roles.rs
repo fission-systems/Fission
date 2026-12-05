@@ -20,6 +20,7 @@ fn aggregate_store_value_promotes_binding_without_scalar_or_address_role() {
     let mut func = make_func(
         vec![make_typed_binding("out", pointer, NirBindingOrigin::Temp)],
         vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("out".to_owned())),
                 ty: aggregate.clone(),
@@ -44,6 +45,7 @@ fn float_mul_promotes_int_operands_and_uint_pointer_base() {
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("a".to_owned()),
             rhs: PreHirExpr::Index {
                 base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -52,6 +54,7 @@ fn float_mul_promotes_int_operands_and_uint_pointer_base() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("prod".to_owned()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Mul,
@@ -110,14 +113,17 @@ fn float_deref_store_refines_pointer_alias_chain() {
     let uint_ptr = NirType::Ptr(Box::new(uint_ty.clone()));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("param_home".to_owned()),
             rhs: PreHirExpr::Var("out".to_owned()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("store_ptr".to_owned()),
             rhs: PreHirExpr::Var("param_home".to_owned()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("store_ptr".to_owned())),
                 ty: uint_ty,
@@ -164,6 +170,7 @@ fn float_deref_store_refines_pointer_alias_chain() {
 #[test]
 fn infers_ptr_from_load() {
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("x".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -201,6 +208,7 @@ fn pointer_result_does_not_promote_known_integer_offset_param() {
     };
     let ptr_ty = NirType::Ptr(Box::new(u32_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("end".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -244,10 +252,12 @@ fn transitive_address_evidence_blocks_stale_scalar_copy_constraint() {
     let ptr_ty = NirType::Ptr(Box::new(u8_ty.clone()));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("alias".to_owned()),
             rhs: PreHirExpr::Var("input".to_owned()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cursor".to_owned()),
             rhs: PreHirExpr::Cast {
                 ty: ptr_ty.clone(),
@@ -255,6 +265,7 @@ fn transitive_address_evidence_blocks_stale_scalar_copy_constraint() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("value".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("cursor".to_owned())),
@@ -294,6 +305,7 @@ fn scalar_only_local_pointer_constraint_converges_once() {
     let byte_ptr_ty = NirType::Ptr(Box::new(u8_ty));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("p".to_owned()),
             rhs: PreHirExpr::Cast {
                 ty: byte_ptr_ty.clone(),
@@ -301,6 +313,7 @@ fn scalar_only_local_pointer_constraint_converges_once() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("sum".to_owned()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -340,6 +353,7 @@ fn pointer_defined_local_with_scalar_address_arithmetic_stays_pointer() {
     let byte_ptr_ty = NirType::Ptr(Box::new(u8_ty));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cursor_base".to_owned()),
             rhs: PreHirExpr::PtrOffset {
                 base: Box::new(PreHirExpr::Var("input".to_owned())),
@@ -347,6 +361,7 @@ fn pointer_defined_local_with_scalar_address_arithmetic_stays_pointer() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("end".to_owned()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -397,7 +412,10 @@ fn exact_scalar_return_constraint_demotes_non_address_pointer_local() {
         signed: false,
     };
     let byte_ptr_ty = NirType::Ptr(Box::new(u8_ty));
-    let body = vec![PreHirStmt::Return(Some(PreHirExpr::Var("acc".to_owned())))];
+    let body = vec![PreHirStmt::Return(
+        Some(PreHirExpr::Var("acc".to_owned())),
+        Default::default(),
+    )];
     let mut func = make_func(
         vec![make_typed_binding(
             "acc",
@@ -417,6 +435,7 @@ fn exact_scalar_return_constraint_demotes_non_address_pointer_local() {
 #[test]
 fn infers_ptr_from_deref_store() {
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(PreHirExpr::Var("p".to_owned())),
             ty: NirType::Int {
@@ -445,15 +464,18 @@ fn infers_ptr_from_deref_store() {
 
 #[test]
 fn call_target_use_promotes_binding_to_pointer() {
-    let body = vec![PreHirStmt::Return(Some(PreHirExpr::Call {
-        origin: None,
-        target: "((code *)param_1)".to_owned(),
-        args: vec![
-            PreHirExpr::Var("param_2".to_owned()),
-            PreHirExpr::Var("param_3".to_owned()),
-        ],
-        ty: NirType::Unknown,
-    }))];
+    let body = vec![PreHirStmt::Return(
+        Some(PreHirExpr::Call {
+            origin: None,
+            target: "((code *)param_1)".to_owned(),
+            args: vec![
+                PreHirExpr::Var("param_2".to_owned()),
+                PreHirExpr::Var("param_3".to_owned()),
+            ],
+            ty: NirType::Unknown,
+        }),
+        Default::default(),
+    )];
     let mut func = make_func(
         vec![
             make_typed_binding(

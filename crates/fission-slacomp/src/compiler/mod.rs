@@ -1,0 +1,9 @@
+pub(crate) mod consistency;
+pub(crate) mod encode;
+pub(crate) mod local_collisions;
+pub(crate) mod pcodecompile_actions;
+pub(crate) mod slacompmain;
+pub(crate) mod slgh_compile;
+pub(crate) mod slghparse;
+pub(crate) mod slghscan;
+pub use slgh_compile::SleighCompile;

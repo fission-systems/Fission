@@ -32,6 +32,7 @@ use types::*;
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
 pub(super) use calls::call_argument_type;
 pub(crate) use plain::{print_expr, print_stmt};
+pub use types::{aggregate_type_name, is_aggregate_type_name};
 pub(crate) use types::{print_type, surface_type_definition_source, type_byte_size};
 
 struct LineTrace<'a> {
@@ -60,6 +61,38 @@ impl LineTrace<'_> {
             call_site: None,
         });
     }
+    /// The statement about to be printed on the next line was lowered from
+    /// these instructions (`StmtOrigin`): an assignment's store or copy, the
+    /// branch a condition tests, the return a `return` leaves through.
+    fn origins(&self, addresses: &[u64], out: &str) {
+        if addresses.is_empty() {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        let delta = out[state.0..].bytes().filter(|byte| *byte == b'\n').count();
+        state.0 = out.len();
+        state.1 += delta;
+        let line_number = state.1 + 1;
+        let mut fresh: Vec<u64> = Vec::new();
+        for &address in addresses {
+            let known = fresh.contains(&address)
+                || state.2.iter().any(|mapping| {
+                    mapping.line_number == line_number && mapping.addresses.contains(&address)
+                });
+            if !known {
+                fresh.push(address);
+            }
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        state.2.push(super::RecoveredLineMapping {
+            line_number,
+            addresses: fresh,
+            defined_variables: Vec::new(),
+            call_site: None,
+        });
+    }
     fn call(&self, expr: &HirExpr, out: &str) {
         fn collect(
             expr: &HirExpr,
@@ -71,6 +104,8 @@ impl LineTrace<'_> {
                 return;
             }
             match expr {
+                HirExpr::Call { target, .. }
+                    if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT => {}
                 HirExpr::Call { origin, args, .. } => {
                     sites.push(*origin);
                     for arg in args {
@@ -122,6 +157,49 @@ impl LineTrace<'_> {
             defined_variables: Vec::new(),
             call_site: Some(*site),
         });
+    }
+}
+
+/// Instruction addresses of the calls in `expr`: a line that prints a call
+/// was produced, in part, by its CALL instruction.
+fn call_instruction_addresses(expr: &HirExpr, out: &mut Vec<u64>, depth: usize) {
+    if depth > MAX_PRINT_EXPR_DEPTH {
+        return;
+    }
+    let mut walk = |child: &HirExpr| call_instruction_addresses(child, out, depth + 1);
+    match expr {
+        HirExpr::Call { origin, args, .. } => {
+            args.iter().for_each(walk);
+            if let Some(origin) = origin {
+                out.push(origin.instruction_address);
+            }
+        }
+        HirExpr::Cast { expr, .. } | HirExpr::Unary { expr, .. } => walk(expr),
+        HirExpr::Load { ptr, .. } => walk(ptr),
+        HirExpr::PtrOffset { base, .. } | HirExpr::FieldAccess { base, .. } => walk(base),
+        HirExpr::Binary { lhs, rhs, .. } => {
+            walk(lhs);
+            walk(rhs);
+        }
+        HirExpr::Index { base, index, .. } => {
+            walk(base);
+            walk(index);
+        }
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            walk(cond);
+            walk(then_expr);
+            walk(else_expr);
+        }
+        HirExpr::AggregateCopy { src, .. } => walk(src),
+        HirExpr::Var(_)
+        | HirExpr::AddressOfGlobal(_)
+        | HirExpr::AddressOfLocal(_)
+        | HirExpr::Const(..) => {}
     }
 }
 
@@ -343,7 +421,7 @@ impl<'a> PrintCtx<'a> {
     /// The bare `*p` and `p[i]` spellings only work when the declared type
     /// already says what the access needs; otherwise the deref has to name the
     /// type it is reading. The disagreement that matters is about
-    /// aggregate-ness, not about spelling: `LPRECT` and `fission_agg16 *` are
+    /// aggregate-ness, not about spelling: `LPRECT` and `struct s16 *` are
     /// both pointers to a 16-byte aggregate, and treating the different text
     /// as a mismatch strips a recovered type off every Windows typedef.
     ///
@@ -625,11 +703,14 @@ pub fn render_contracted_wrapper_summary(
         return_type: NirType::Unknown,
         ..HirFunction::default()
     };
-    hir.body = vec![HirStmt::Return(Some(HirExpr::Call {
-        origin: None,
-        target,
-        args: Vec::new(),
-        ty: NirType::Unknown,
-    }))];
+    hir.body = vec![HirStmt::Return(
+        Some(HirExpr::Call {
+            origin: None,
+            target,
+            args: Vec::new(),
+            ty: NirType::Unknown,
+        }),
+        Default::default(),
+    )];
     print_hir_function(&hir)
 }

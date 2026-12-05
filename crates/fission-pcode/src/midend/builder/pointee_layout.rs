@@ -14,7 +14,7 @@
 //! This recovers *shape*, not *name*. It yields "four bytes at 0, eight at 8",
 //! never `Node`. What it buys is that two pointers into the same shape stop
 //! being printed as different types -- `list_sum` currently declares one of
-//! them `fission_agg16 *` and the other `int *` for the same source `Node *`.
+//! them `struct s16 *` and the other `int *` for the same source `Node *`.
 //!
 //! **Deliberately abstract: one walk, no execution, no solver.** Cost is
 //! constant per op against a median 556 ops per function, so roughly 0.2ms

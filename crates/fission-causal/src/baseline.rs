@@ -17,7 +17,7 @@ use anyhow::Result;
 use fission_emulator::observe::ShadowMode;
 use serde::Serialize;
 
-use crate::machine::{Engine, Program, Run};
+use crate::machine::{Program, Run};
 use crate::trace::{Access, Trace};
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -72,7 +72,7 @@ fn read_sets(program: &Program, run: &mut Run, accesses: &[Access]) -> Vec<u32> 
 
 /// Run (on either engine) to just before `step`, by breakpoint on that step's pc
 /// and its occurrence count in the recorded trace.
-fn run_jit_to(run: &mut Run, trace: &Trace, step: u64) -> Result<bool> {
+fn run_to(run: &mut Run, trace: &Trace, step: u64) -> Result<bool> {
     let Some(target) = trace.step(step) else {
         return Ok(false);
     };
@@ -104,20 +104,18 @@ fn run_jit_to(run: &mut Run, trace: &Trace, step: u64) -> Result<bool> {
 /// Run the incident again with every input byte as its own taint source and
 /// report which sources reach the sink criterion.
 ///
-/// Interpreter throughout: it retires exactly the requested number of
-/// instructions, which the criterion steps need. (Since #1111 the two
-/// engines' taint agree through memory, and a store through a tainted
-/// pointer no longer panics the interpreter, so P1's JIT fallback is gone.)
+/// The interpreter retires exactly the requested number of instructions,
+/// which the criterion steps need.
 pub fn dynamic_taint(program: &Program, trace: &Trace) -> Result<TaintResult> {
-    dynamic_taint_on(program, trace, true)
+    dynamic_taint_on(program, trace)
 }
 
-fn dynamic_taint_on(program: &Program, trace: &Trace, interpreter: bool) -> Result<TaintResult> {
-    let mut run = program.fresh(Engine::Interpreter)?;
+fn dynamic_taint_on(program: &Program, trace: &Trace) -> Result<TaintResult> {
+    let mut run = program.fresh()?;
     run.emu.set_shadow_mode(ShadowMode::Taint);
     let mut criteria = taint_criteria(trace);
     let mut result = TaintResult {
-        engine: if interpreter { "interpreter" } else { "jit" }.into(),
+        engine: "interpreter".into(),
         ..TaintResult::default()
     };
     let mut sets: Vec<u32> = Vec::new();
@@ -149,11 +147,10 @@ fn dynamic_taint_on(program: &Program, trace: &Trace, interpreter: bool) -> Resu
             continue;
         }
         if is_criterion {
-            run.emu.force_interpreter = interpreter;
             // An exit criterion is read just before the last instruction
             // (the exit itself writes no memory).
             let at = step.min(trace.steps.len().saturating_sub(1) as u64);
-            if !run_jit_to(&mut run, trace, at)? {
+            if !run_to(&mut run, trace, at)? {
                 break;
             }
         } else if !run.run_to_step(step)? {

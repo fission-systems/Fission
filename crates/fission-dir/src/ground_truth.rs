@@ -48,6 +48,22 @@ const MAX_SAMPLE_WITNESSES: usize = 8;
 /// Maximum synthetic unmapped addresses sampled per interpreter run.
 const MAX_INTERP_SYNTHETIC_SAMPLES: usize = 16;
 
+/// Runs a synthetic suite attempts before it stops because every one of them
+/// ran a step budget out.
+///
+/// A run that exhausts the emulator's or the interpreter's budget is Unknown
+/// and costs the whole budget, so a function that never finishes (an entry
+/// point that calls `exit`, a loop over a sampled count) spends the suite's
+/// entire CPU on runs that cannot say anything. The first runs are the ones
+/// most likely to finish -- the uniform and edge runs fix every word to 0, 1,
+/// -1 or a small count -- so when those and the drawn runs after them all ran
+/// out, the suite stops and reports the runs it did not attempt
+/// ([`GroundTruthDenominators::budget_stopped_runs`]). Four times
+/// [`crate::initial_state::EDGE_RUNS`]: 48 drawn runs on top of the edge
+/// runs, so an input that finishes one drawn run in sixteen is still seen
+/// with probability above 95%.
+pub const BUDGET_STOP_RUNS: usize = 4 * crate::initial_state::EDGE_RUNS as usize;
+
 /// What the comparison needs from outside the two trees and the emulator.
 #[derive(Debug, Clone, Default)]
 pub struct Grounding {
@@ -286,6 +302,11 @@ pub struct GroundTruthDenominators {
     /// implies (a callee-saved register changed across the return).
     pub abi_violation_runs: usize,
     pub prehir_skipped_runs: usize,
+    /// Planned runs never attempted because every run attempted before them
+    /// exhausted a step budget ([`BUDGET_STOP_RUNS`]). Zero unless the suite
+    /// stopped early; then `attempted_runs + budget_stopped_runs ==
+    /// planned_runs` and nothing was checked.
+    pub budget_stopped_runs: usize,
 }
 
 impl GroundTruthDenominators {
@@ -329,6 +350,20 @@ impl GroundTruthDenominators {
                 "attempted {} > planned {}",
                 self.attempted_runs, self.planned_runs
             ));
+        }
+        if self.budget_stopped_runs > 0 {
+            if self.attempted_runs + self.budget_stopped_runs != self.planned_runs {
+                return Some(format!(
+                    "attempted {} + budget-stopped {} != planned {}",
+                    self.attempted_runs, self.budget_stopped_runs, self.planned_runs
+                ));
+            }
+            if self.checked_runs > 0 || self.unknown_runs != self.attempted_runs {
+                return Some(format!(
+                    "stopped on budgets with {} checked and {} unknown of {} attempted",
+                    self.checked_runs, self.unknown_runs, self.attempted_runs
+                ));
+            }
         }
         None
     }
@@ -902,9 +937,18 @@ fn run_ground_truth_suite(
     let mut first_emulator_error: Option<String> = None;
 
     let strict_native = matches!(suite, RunSuiteKind::NativeCase(_));
+    // Runs that ended Unknown because a step budget ran out on either side.
+    let mut budget_unknown_runs = 0usize;
 
     for run_idx in 0..planned_runs {
         if divergences.len() >= MAX_REPORTED_DIVERGENCES {
+            break;
+        }
+        if !strict_native
+            && denominators.attempted_runs >= BUDGET_STOP_RUNS
+            && budget_unknown_runs == denominators.attempted_runs
+        {
+            denominators.budget_stopped_runs = planned_runs - run_idx;
             break;
         }
         denominators.attempted_runs += 1;
@@ -1062,9 +1106,9 @@ fn run_ground_truth_suite(
 
         let interp_synthetic_reads = RefCell::new(Vec::<u64>::new());
         let initial_mem_map: HashMap<u64, u8> = image_slice.iter().copied().collect();
-        let (prehir_r, hir_r) = {
+        let eval_tree_side = |baseline_src: &EmulatorHarness, is_prehir: bool| {
             let backing = |addr: u64| -> Option<u8> {
-                if let Some(byte) = harness.baseline_byte(addr) {
+                if let Some(byte) = baseline_src.baseline_byte(addr) {
                     return Some(byte);
                 }
                 if let Some(&byte) = initial_mem_map.get(&addr) {
@@ -1100,40 +1144,53 @@ fn run_ground_truth_suite(
             let call_writes_ref: Option<&dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>> = call_writes_fn
                 .as_ref()
                 .map(|f| f as &dyn Fn(usize, &[u64]) -> Vec<(u64, u8)>);
-            let world = World {
-                image: image_slice,
-                bound: &bound,
-                backing: Some(&backing),
-                globals: Some(&grounding.globals),
-                global_types: Some(&grounding.global_types),
-                call_return: call_return_ref,
-                no_return_sites: Some(&no_return_sites),
-                local_addresses: Some(&hir_locals),
-                call_writes: call_writes_ref,
-                undefined_frame: Some(&below_entry),
-            };
-            let prehir_r = match &prehir_locals {
-                Ok(locals) => run_prehir(
-                    &prehir.body,
-                    &prehir.params,
-                    &prehir.locals,
-                    &prehir_args,
+            if is_prehir {
+                match &prehir_locals {
+                    Ok(locals) => run_prehir(
+                        &prehir.body,
+                        &prehir.params,
+                        &prehir.locals,
+                        &prehir_args,
+                        &World {
+                            image: image_slice,
+                            bound: &bound,
+                            backing: Some(&backing),
+                            globals: Some(&grounding.globals),
+                            global_types: Some(&grounding.global_types),
+                            call_return: call_return_ref,
+                            no_return_sites: Some(&no_return_sites),
+                            local_addresses: Some(locals),
+                            call_writes: call_writes_ref,
+                            undefined_frame: Some(&below_entry),
+                        },
+                    ),
+                    Err(reason) => Err(anyhow::anyhow!("prehir: {reason}")),
+                }
+            } else {
+                run_hir(
+                    &hir.body,
+                    &hir.params,
+                    &hir.locals,
+                    &args,
                     &World {
-                        local_addresses: Some(locals),
-                        ..world
+                        image: image_slice,
+                        bound: &bound,
+                        backing: Some(&backing),
+                        globals: Some(&grounding.globals),
+                        global_types: Some(&grounding.global_types),
+                        call_return: call_return_ref,
+                        no_return_sites: Some(&no_return_sites),
+                        local_addresses: Some(&hir_locals),
+                        call_writes: call_writes_ref,
+                        undefined_frame: Some(&below_entry),
                     },
-                ),
-                Err(reason) => Err(anyhow::anyhow!("prehir: {reason}")),
-            };
-            (
-                prehir_r,
-                run_hir(&hir.body, &hir.params, &hir.locals, &args, &world),
-            )
+                )
+            }
         };
-        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
-        if hir_r.is_ok() && prehir_r.is_err() {
-            denominators.prehir_skipped_runs += 1;
-        }
+
+        let hir_r = eval_tree_side(harness, false);
+        // `interp_synthetic_reads` is shared with the PreHIR evaluation below,
+        // so `interp_used_synthetic` is read only after PreHIR has run.
 
         let hir_term = match &hir_r {
             Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
@@ -1142,16 +1199,9 @@ fn run_ground_truth_suite(
             Ok(_) => TerminationKind::Returned,
             Err(err) => classify_interp_err(err),
         };
-        let prehir_term = Some(match &prehir_r {
-            Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
-                run.calls.last().and_then(|c| c.site).unwrap_or_default(),
-            ),
-            Ok(_) => TerminationKind::Returned,
-            Err(err) => classify_interp_err(err),
-        });
 
         // Unsupported interpreter constructs cannot meaningfully compare against
-        // machine execution; record denominator & sample cleanly.
+        // machine execution; record denominator & sample cleanly without evaluating PreHIR or the emulator.
         if let TerminationKind::Unsupported(msg) = &hir_term {
             let detail_msg = format!("hir: {msg}");
             first_interpreter_error.get_or_insert_with(|| detail_msg.clone());
@@ -1181,11 +1231,55 @@ fn run_ground_truth_suite(
                         "skipped before run".to_string(),
                     ),
                     hir_termination: hir_term,
-                    prehir_termination: prehir_term,
+                    prehir_termination: None,
                     machine_return: None,
                     hir_return: None,
-                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: None,
                     detail: Some(detail_msg),
+                },
+            );
+            continue;
+        }
+
+        // If HIR hit the step budget, `unknown_termination_reason` classifies this
+        // run as `Unknown` regardless of machine outcome, so skip PreHIR and the emulator.
+        if !strict_native && hir_term == TerminationKind::HitBudget {
+            let msg = "the tree did not finish within the interpreter budget (machine=Skipped); a \
+                 budget is not a termination difference"
+                .to_string();
+            denominators.unknown_runs += 1;
+            budget_unknown_runs += 1;
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
+                    },
+                    args,
+                    stub_summary: StubSummary {
+                        calls_intercepted: 0,
+                        call_sites: Vec::new(),
+                        clobbers_enabled: false,
+                    },
+                    frame_audit: None,
+                    memory_audit: None,
+                    machine_termination: TerminationKind::Unsupported(
+                        "skipped: hir hit budget".to_string(),
+                    ),
+                    hir_termination: hir_term,
+                    prehir_termination: None,
+                    machine_return: None,
+                    hir_return: None,
+                    prehir_return: None,
+                    detail: Some(msg),
                 },
             );
             continue;
@@ -1227,6 +1321,11 @@ fn run_ground_truth_suite(
                 if treat_as_fault {
                     if let Some(msg) = unknown_termination_reason(&m_term, &hir_term) {
                         denominators.unknown_runs += 1;
+                        if m_term == TerminationKind::HitBudget
+                            || hir_term == TerminationKind::HitBudget
+                        {
+                            budget_unknown_runs += 1;
+                        }
                         first_unknown.get_or_insert_with(|| msg.clone());
                         push_witness_bounded(
                             &mut witnesses,
@@ -1251,7 +1350,7 @@ fn run_ground_truth_suite(
                                 memory_audit: None,
                                 machine_termination: m_term,
                                 hir_termination: hir_term,
-                                prehir_termination: prehir_term,
+                                prehir_termination: None,
                                 machine_return: None,
                                 hir_return: None,
                                 prehir_return: None,
@@ -1260,6 +1359,18 @@ fn run_ground_truth_suite(
                         );
                         continue;
                     }
+                    let prehir_r = eval_tree_side(harness, true);
+                    let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
+                    if hir_r.is_ok() && prehir_r.is_err() {
+                        denominators.prehir_skipped_runs += 1;
+                    }
+                    let prehir_term = Some(match &prehir_r {
+                        Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
+                            run.calls.last().and_then(|c| c.site).unwrap_or_default(),
+                        ),
+                        Ok(_) => TerminationKind::Returned,
+                        Err(err) => classify_interp_err(err),
+                    });
                     denominators.checked_runs += 1;
                     denominators.asymmetric_fault_runs += 1;
                     let detail = format!(
@@ -1335,10 +1446,10 @@ fn run_ground_truth_suite(
                         memory_audit: None,
                         machine_termination: m_term,
                         hir_termination: hir_term,
-                        prehir_termination: prehir_term,
+                        prehir_termination: None,
                         machine_return: None,
                         hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                        prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                        prehir_return: None,
                         detail: Some(msg),
                     },
                 );
@@ -1378,10 +1489,10 @@ fn run_ground_truth_suite(
                         memory_audit: Some(machine.memory_audit),
                         machine_termination: TerminationKind::LeftDecodedCode(*pc),
                         hir_termination: hir_term,
-                        prehir_termination: prehir_term,
+                        prehir_termination: None,
                         machine_return: None,
                         hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                        prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                        prehir_return: None,
                         detail: Some(msg),
                     },
                 );
@@ -1428,10 +1539,10 @@ fn run_ground_truth_suite(
                     memory_audit: Some(machine.memory_audit),
                     machine_termination: machine_term,
                     hir_termination: hir_term,
-                    prehir_termination: prehir_term,
+                    prehir_termination: None,
                     machine_return: None,
                     hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: None,
                     detail: Some(msg),
                 },
             );
@@ -1443,6 +1554,10 @@ fn run_ground_truth_suite(
         // does not model the machine's trap.
         if let Some(msg) = unknown_termination_reason(&machine_term, &hir_term) {
             denominators.unknown_runs += 1;
+            if machine_term == TerminationKind::HitBudget || hir_term == TerminationKind::HitBudget
+            {
+                budget_unknown_runs += 1;
+            }
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
                 &mut witnesses,
@@ -1463,15 +1578,29 @@ fn run_ground_truth_suite(
                     memory_audit: Some(machine.memory_audit),
                     machine_termination: machine_term,
                     hir_termination: hir_term,
-                    prehir_termination: prehir_term,
+                    prehir_termination: None,
                     machine_return: machine_ret.map(|raw| norm(raw as i64)),
                     hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: None,
                     detail: Some(msg),
                 },
             );
             continue;
         }
+
+        let prehir_r = eval_tree_side(harness, true);
+        // Either evaluator may have read synthetic memory.
+        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
+        if hir_r.is_ok() && prehir_r.is_err() {
+            denominators.prehir_skipped_runs += 1;
+        }
+        let prehir_term = Some(match &prehir_r {
+            Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
+                run.calls.last().and_then(|c| c.site).unwrap_or_default(),
+            ),
+            Ok(_) => TerminationKind::Returned,
+            Err(err) => classify_interp_err(err),
+        });
 
         // Handle non-normal machine termination (`ProcessExited`, `Fault`).
         if machine_term.is_trap_or_fault() {
@@ -2018,6 +2147,18 @@ fn run_ground_truth_suite(
             ),
         });
     }
+    if denominators.budget_stopped_runs > 0 {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::PathBudget,
+            description: format!(
+                "stopped after {} run(s) that all exhausted a step budget; {} of {} planned \
+                 run(s) were not attempted",
+                denominators.attempted_runs,
+                denominators.budget_stopped_runs,
+                denominators.planned_runs
+            ),
+        });
+    }
     debug_assert_eq!(
         denominators.consistency_error(),
         None,
@@ -2029,9 +2170,18 @@ fn run_ground_truth_suite(
     } else if !suspects.is_empty() {
         VerifyOutcome::Suspect(suspects)
     } else if denominators.checked_runs == 0 && denominators.unknown_runs > 0 {
+        let stopped = if denominators.budget_stopped_runs > 0 {
+            format!(
+                "; stopped early, {} of {} planned runs not attempted after every run \
+                 exhausted a step budget",
+                denominators.budget_stopped_runs, denominators.planned_runs
+            )
+        } else {
+            String::new()
+        };
         VerifyOutcome::Inconclusive {
             reason: format!(
-                "both sides read state nothing defined, or frame exclusion was unjustified, in {} runs; first: {}",
+                "both sides read state nothing defined, or frame exclusion was unjustified, in {} runs; first: {}{stopped}",
                 denominators.unknown_runs,
                 first_unknown.unwrap_or_default()
             ),
@@ -2844,6 +2994,33 @@ mod tests {
             ..ok
         };
         assert!(missing.consistency_error().is_some());
+    }
+
+    #[test]
+    fn a_budget_stop_must_account_for_every_planned_run() {
+        let stopped = GroundTruthDenominators {
+            planned_runs: 256,
+            attempted_runs: 64,
+            unknown_runs: 64,
+            budget_stopped_runs: 192,
+            ..GroundTruthDenominators::default()
+        };
+        assert_eq!(stopped.consistency_error(), None);
+        // Runs neither attempted nor reported as stopped.
+        let lost = GroundTruthDenominators {
+            budget_stopped_runs: 100,
+            ..stopped
+        };
+        assert!(lost.consistency_error().is_some());
+        // A stop is only for suites where nothing was checked.
+        let checked = GroundTruthDenominators {
+            checked_runs: 1,
+            agreed_runs: 1,
+            synthetic_model_runs: 1,
+            unknown_runs: 63,
+            ..stopped
+        };
+        assert!(checked.consistency_error().is_some());
     }
 
     #[test]

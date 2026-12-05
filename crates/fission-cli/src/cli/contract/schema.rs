@@ -10,12 +10,14 @@ use crate::cli::args::{CANONICAL_SUBCOMMANDS, SchemaArgs};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 
-/// Commands the contract covers (everything except `schema` itself).
+/// Commands the contract covers: everything except `schema` and `skill`,
+/// which print their own documents, and `mcp`, whose stdout is a JSON-RPC
+/// stream.
 pub(super) fn contract_commands() -> Vec<&'static str> {
     CANONICAL_SUBCOMMANDS
         .iter()
         .copied()
-        .filter(|name| !matches!(*name, "schema" | "skill"))
+        .filter(|name| !matches!(*name, "schema" | "skill" | "mcp"))
         .collect()
 }
 
@@ -44,6 +46,7 @@ fn payload_schema_text(command: &str) -> Option<&'static str> {
         "db" => include_str!("../../../../../docs/schemas/cli-db-data.v1.schema.json"),
         "verify" => include_str!("../../../../../docs/schemas/cli-verify-data.v1.schema.json"),
         "debug" => include_str!("../../../../../docs/schemas/cli-debug-data.v1.schema.json"),
+        "hex" => include_str!("../../../../../docs/schemas/cli-hex-data.v1.schema.json"),
         _ => return None,
     };
     Some(text)

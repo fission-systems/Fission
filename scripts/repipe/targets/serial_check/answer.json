@@ -5,7 +5,8 @@
   "rejects": [
     "FSN-4D2B-0000-0000",
     "",
-    "FSN-0FFF-0000-0000"
+    "FSN-0FFF-0000-0000",
+    "XYZ-4D2B-BA55-3480"
   ],
   "success_text": "license accepted",
   "note": "any AAAA >= 0x1000 with BBBB = rotl16(AAAA,5)^0x1f3c and CCCC = (AAAA+BBBB)*7 mod 2^16"

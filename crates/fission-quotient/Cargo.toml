@@ -1,6 +1,6 @@
 [package]
 name = "fission-quotient"
-version = "0.5.0"
+version = "0.7.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Experimental white-box behavioural quotients of P-code slices (WBCQ, RFC #1093)"

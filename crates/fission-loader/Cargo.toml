@@ -1,6 +1,6 @@
 [package]
 name = "fission-loader"
-version = "0.5.0"
+version = "0.7.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Binary format loader and parser for Fission"
@@ -19,7 +19,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tracing = "0.1"
 regex = "1.12"
-blake3 = "1.5"
+fission-util = { path = "../fission-util" }
 rkyv = { version = "0.8", features = ["bytecheck"] }
 rustc-demangle = "0.1"
 cpp_demangle = "0.4"

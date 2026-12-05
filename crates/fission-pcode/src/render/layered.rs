@@ -10,19 +10,22 @@ use super::layer::{PrintProfile, RecoveredLineMapping};
 use super::presentation::apply_hir_presentation_with_globals;
 use super::printer::has_unknown_arity_declaration;
 use super::printer::{
-    call_argument_type, print_inferred_extern, print_unknown_arity_extern,
-    surface_type_definition_source,
+    aggregate_type_name, call_argument_type, is_aggregate_type_name, print_inferred_extern,
+    print_unknown_arity_extern, surface_type_definition_source,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
     NirFunctionType, NirType, expr_type, print_hir_function, print_hir_function_with_global_names,
     print_hir_function_with_profile, print_type,
 };
-use fission_midend_core::ir::{NirCallPrototypeSummary, NirTypeContext, sanitize_c_identifier};
+use fission_midend_core::ir::{
+    NirCallPrototypeSummary, NirTypeContext, StructField, sanitize_c_identifier,
+};
 use fission_signatures::{
     ApiSignature, SIGNATURE_RESOURCES, canonical_variadic_runtime_symbol,
     is_known_variadic_runtime_symbol, runtime_api_parameter_surface_type,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) fn render_hir_function_with_global_decls(
@@ -57,18 +60,20 @@ pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) 
     // Presentation must know which names are file-scope, or its
     // dead-assignment pass deletes stores to globals -- the write is the
     // observable effect even when this function never reads it back.
-    let mut global_names = options
-        .global_names
-        .values()
-        .filter(|name| is_c_identifier(name))
-        .cloned()
-        .collect::<HashSet<_>>();
-    // A symbol name this function also declares as a param or local is that
-    // binding, not the global it shadows.
-    global_names.retain(|name| {
-        !hir.params.iter().any(|binding| binding.name == *name)
-            && !hir.locals.iter().any(|binding| binding.name == *name)
-    });
+    // Scan the function AST first so we touch `options.global_names` in at
+    // most a single filtered pass instead of cloning every symbol in the binary.
+    let candidates = collect_candidate_global_var_names(hir, false);
+    let mut global_names = HashSet::new();
+    if !candidates.is_empty() && !options.global_names.is_empty() {
+        for name in options.global_names.values() {
+            if candidates.contains(name.as_str()) {
+                global_names.insert(name.clone());
+                if global_names.len() == candidates.len() {
+                    break;
+                }
+            }
+        }
+    }
     // A global the binary carries no symbol for still prints under its address
     // (`tmp_1a004`, `DAT_1a004`), and it is no less a global for being
     // unnamed. Added after the shadowing filter, not before: the builder
@@ -133,6 +138,7 @@ mod layered_tests {
             }],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("value".into()),
                     rhs: HirExpr::Call {
                         origin: None,
@@ -141,7 +147,7 @@ mod layered_tests {
                         ty,
                     },
                 },
-                HirStmt::Return(Some(HirExpr::Var("value".into()))),
+                HirStmt::Return(Some(HirExpr::Var("value".into())), Default::default()),
             ],
             ..HirFunction::default()
         };
@@ -177,13 +183,16 @@ mod layered_tests {
         let symbol = sanitize_c_identifier("external.part.0");
         let hir = HirFunction {
             name: "caller".to_string(),
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                // Call-target recovery can reuse the C-safe address map.
-                target: symbol.clone(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    // Call-target recovery can reuse the C-safe address map.
+                    target: symbol.clone(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -206,12 +215,15 @@ mod layered_tests {
                 bits: 64,
                 signed: false,
             },
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "__fission_branchind".to_string(),
-                args: vec![HirExpr::Var("callee".to_string())],
-                ty: NirType::Unknown,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "__fission_branchind".to_string(),
+                    args: vec![HirExpr::Var("callee".to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -260,12 +272,16 @@ mod layered_tests {
                 initializer: None,
             }],
             body: vec![
-                HirStmt::Expr(call("conflicting", vec![])),
+                HirStmt::Expr(call("conflicting", vec![]), Default::default()),
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: call("conflicting", vec![HirExpr::Const(1, int.clone())]),
                     body: vec![HirStmt::Break],
                 },
-                HirStmt::Return(Some(call("sub_1234", vec![HirExpr::Var("value".into())]))),
+                HirStmt::Return(
+                    Some(call("sub_1234", vec![HirExpr::Var("value".into())])),
+                    Default::default(),
+                ),
             ],
             ..HirFunction::default()
         };
@@ -290,12 +306,15 @@ mod layered_tests {
         };
         let hir = HirFunction {
             name: "caller".into(),
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "take_string".into(),
-                args: vec![HirExpr::Const(address, int.clone())],
-                ty: int,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "take_string".into(),
+                    args: vec![HirExpr::Const(address, int.clone())],
+                    ty: int,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let options = MlilPreviewOptions {
@@ -325,17 +344,20 @@ mod layered_tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "take_pointer".into(),
-                args: vec![HirExpr::Binary {
-                    op: super::super::HirBinaryOp::Add,
-                    lhs: Box::new(HirExpr::Var("p".into())),
-                    rhs: Box::new(HirExpr::Const(1, int.clone())),
-                    ty: int.clone(),
-                }],
-                ty: int,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "take_pointer".into(),
+                    args: vec![HirExpr::Binary {
+                        op: super::super::HirBinaryOp::Add,
+                        lhs: Box::new(HirExpr::Var("p".into())),
+                        rhs: Box::new(HirExpr::Const(1, int.clone())),
+                        ty: int.clone(),
+                    }],
+                    ty: int,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let output = render_hir_function_with_global_decls(&hir, &MlilPreviewOptions::default());
@@ -398,6 +420,7 @@ mod layered_tests {
             }],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Index {
                         base: Box::new(HirExpr::PtrOffset {
                             base: Box::new(call("array_base")),
@@ -412,6 +435,7 @@ mod layered_tests {
                     },
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::FieldAccess {
                         base: Box::new(call("field_base")),
                         field_name: "member".into(),
@@ -494,15 +518,18 @@ mod layered_tests {
         let hir = HirFunction {
             name: "report_values".to_string(),
             params,
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "fprintf".to_string(),
-                args,
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: true,
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "fprintf".to_string(),
+                    args,
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
                 },
-            })],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -573,6 +600,7 @@ mod layered_tests {
             surface_return_type_name: Some("FILE*".into()),
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("rax".into()),
                     rhs: HirExpr::Call {
                         origin: None,
@@ -582,42 +610,46 @@ mod layered_tests {
                     },
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("saved".into()),
                     rhs: HirExpr::Var("rax".into()),
                 },
-                HirStmt::Expr(HirExpr::Call {
-                    origin: None,
-                    target: "setvbuf".into(),
-                    args: vec![
-                        HirExpr::Var("rax".into()),
-                        HirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 32,
-                                signed: true,
-                            },
-                        ),
-                        HirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 32,
-                                signed: true,
-                            },
-                        ),
-                        HirExpr::Const(
-                            4096,
-                            NirType::Int {
-                                bits: 64,
-                                signed: false,
-                            },
-                        ),
-                    ],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                HirStmt::Expr(
+                    HirExpr::Call {
+                        origin: None,
+                        target: "setvbuf".into(),
+                        args: vec![
+                            HirExpr::Var("rax".into()),
+                            HirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            ),
+                            HirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            ),
+                            HirExpr::Const(
+                                4096,
+                                NirType::Int {
+                                    bits: 64,
+                                    signed: false,
+                                },
+                            ),
+                        ],
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
-                HirStmt::Return(Some(HirExpr::Var("saved".into()))),
+                    Default::default(),
+                ),
+                HirStmt::Return(Some(HirExpr::Var("saved".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -674,7 +706,10 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".into())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".into())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let options = MlilPreviewOptions::default();
@@ -722,10 +757,14 @@ mod layered_tests {
                 signed: false,
             },
             body: vec![HirStmt::For {
+                origin: Default::default(),
                 init: None,
                 cond: None,
                 update: None,
-                body: vec![HirStmt::Return(Some(HirExpr::Var("tmp_14001040".into())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Var("tmp_14001040".into())),
+                    Default::default(),
+                )],
             }],
             ..Default::default()
         };
@@ -778,20 +817,23 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
         let rendered = render_hir_function_with_global_decls(&func, &MlilPreviewOptions::default());
-        assert!(rendered.contains("typedef fission_agg8 tm;"), "{rendered}");
+        assert!(rendered.contains("typedef struct s8 tm;"), "{rendered}");
         assert!(
-            rendered.contains("undefined first;\n    undefined second;"),
+            rendered.contains("undefined4 first;\n    undefined4 second;"),
             "{rendered}"
         );
         assert!(!rendered.contains("_pad_1[3]"), "{rendered}");
@@ -831,18 +873,21 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
         let rendered = render_hir_function_with_global_decls(&func, &MlilPreviewOptions::default());
-        assert!(rendered.contains("typedef fission_agg8 tm;"), "{rendered}");
+        assert!(rendered.contains("typedef struct s8 tm;"), "{rendered}");
         assert!(!rendered.contains("typedef int tm;"), "{rendered}");
     }
 
@@ -861,13 +906,16 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let mut options = MlilPreviewOptions::default();
@@ -911,7 +959,7 @@ pub(crate) fn render_hir_function_with_provenance(
         printable.body.clear();
         printable.locals.clear();
     }
-    let decls = collect_referenced_global_decls(&printable, options);
+    let mut decls = collect_referenced_global_decls(&printable, options);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -920,6 +968,7 @@ pub(crate) fn render_hir_function_with_provenance(
         .locals
         .retain(|binding| !decls.contains_key(&binding.name));
     let aggregate_typedefs = collect_referenced_aggregate_typedefs(&printable, decls.values());
+    adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
     // A call to a name this unit does not define needs a declaration for the
     // result to compile as a project rather than as one loose function.
     let undefined_types = collect_undefined_surface_types(&printable, options);
@@ -950,8 +999,20 @@ pub(crate) fn render_hir_function_with_provenance(
     if include_stdio {
         rendered.push_str("#include <stdio.h>\n");
     }
-    for (size, fields) in aggregate_typedefs {
-        rendered.push_str(&render_aggregate_typedef(size, &fields));
+    let abi = TargetCLayout::from_options(options);
+    let mut emitted_agg_layouts: HashMap<u32, EmittedAggregate> = HashMap::new();
+    let mut defined_undefined: HashSet<u32> = HashSet::new();
+    for (size, layout) in &aggregate_typedefs {
+        let (typedef_src, emitted) = render_aggregate_typedef_with_layout(
+            *size,
+            &layout.fields,
+            abi,
+            &emitted_agg_layouts,
+            &mut defined_undefined,
+        );
+        rendered.push_str(&typedef_src);
+        rendered.push_str(&render_copied_aggregate_alias(*size, layout));
+        emitted_agg_layouts.insert(*size, emitted);
     }
     for (name, ty) in decls {
         rendered.push_str(&format!(
@@ -1000,7 +1061,7 @@ pub(crate) fn render_hir_function_with_provenance(
 /// The printer keeps a `surface_type_name` only when the recovered type can
 /// define it (see `surface_type_definition_source`), so every name reaching
 /// here has an exact definition available: `typedef unsigned long long HWND;`,
-/// `typedef fission_agg16 *LPRECT;`. Emitting them makes the unit compile
+/// `typedef struct s16 *LPRECT;`. Emitting them makes the unit compile
 /// without the name meaning anything the recovered type did not already say --
 /// same width, same stride, same arithmetic. Names the aggregate typedefs or C
 /// itself already provide are left alone.
@@ -1034,7 +1095,7 @@ fn collect_undefined_surface_types(
             continue;
         };
         // Anything the prelude or an aggregate typedef already provides.
-        if base.starts_with("fission_agg") || KNOWN_C_TYPE_NAMES.contains(&base) {
+        if is_aggregate_type_name(base) || KNOWN_C_TYPE_NAMES.contains(&base) {
             continue;
         }
         if options.function_type_aliases.contains_key(base) {
@@ -1269,7 +1330,7 @@ fn collect_called_externs_from_stmts<'a>(
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     HirLValue::Var(_) => {}
                     HirLValue::Deref { ptr: base, .. } | HirLValue::FieldAccess { base, .. } => {
@@ -1283,10 +1344,10 @@ fn collect_called_externs_from_stmts<'a>(
                 collect_called_externs_from_expr(rhs, calls);
             }
             HirStmt::VaStart { va_list: expr, .. }
-            | HirStmt::Expr(expr)
-            | HirStmt::Return(Some(expr)) => collect_called_externs_from_expr(expr, calls),
+            | HirStmt::Expr(expr, _)
+            | HirStmt::Return(Some(expr), _) => collect_called_externs_from_expr(expr, calls),
             HirStmt::Block(body) => collect_called_externs_from_stmts(body, calls),
-            HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
                 collect_called_externs_from_expr(cond, calls);
                 collect_called_externs_from_stmts(body, calls);
             }
@@ -1294,6 +1355,7 @@ fn collect_called_externs_from_stmts<'a>(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_called_externs_from_expr(cond, calls);
                 collect_called_externs_from_stmts(then_body, calls);
@@ -1304,6 +1366,7 @@ fn collect_called_externs_from_stmts<'a>(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 for stmt in [init, update].into_iter().flatten() {
                     collect_called_externs_from_stmts(std::slice::from_ref(stmt.as_ref()), calls);
@@ -1317,6 +1380,7 @@ fn collect_called_externs_from_stmts<'a>(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_called_externs_from_expr(expr, calls);
                 for case in cases {
@@ -1326,7 +1390,7 @@ fn collect_called_externs_from_stmts<'a>(
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -1482,14 +1546,221 @@ fn render_called_extern(
     print_inferred_extern(&return_type, target, &params)
 }
 
+/// One recovered aggregate size in a function: the fields every reference
+/// contributed, and whether a whole-object copy (`AggregateCopy`) names it.
+#[derive(Debug, Default, Clone)]
+struct AggregateLayout {
+    fields: BTreeMap<u32, (String, NirType)>,
+    copied: bool,
+}
+
+/// size -> layout. A function has one layout per aggregate size: every
+/// reference of that size contributes its fields to it.
+type AggregateLayouts = BTreeMap<u32, AggregateLayout>;
+
+/// Give every field-less aggregate the function's merged layout of its size.
+///
+/// The declarations below define one type per aggregate size, merging the
+/// fields of every reference. A reference that recovered no fields of its own
+/// is still that one type, so it has to be spelled the same: `struct s84`,
+/// not `undefined84`. Without this, two spellings would name one object and an
+/// assignment between them would stop type-checking. Types only: no
+/// expression, statement or effect changes.
+fn adopt_function_aggregate_layouts(
+    hir: &mut HirFunction,
+    global_decls: &mut BTreeMap<String, NirType>,
+    layouts: &AggregateLayouts,
+) {
+    if !layouts.values().any(|layout| !layout.fields.is_empty()) {
+        return;
+    }
+    adopt_aggregate_layout_in_type(&mut hir.return_type, layouts);
+    for binding in hir.params.iter_mut().chain(hir.locals.iter_mut()) {
+        adopt_aggregate_layout_in_type(&mut binding.ty, layouts);
+        if let Some(initializer) = binding.initializer.as_mut() {
+            adopt_aggregate_layout_in_expr(initializer, layouts);
+        }
+    }
+    for ty in global_decls.values_mut() {
+        adopt_aggregate_layout_in_type(ty, layouts);
+    }
+    adopt_aggregate_layout_in_stmts(&mut hir.body, layouts);
+}
+
+fn adopt_aggregate_layout_in_type(ty: &mut NirType, layouts: &AggregateLayouts) {
+    match ty {
+        NirType::Ptr(inner) => adopt_aggregate_layout_in_type(inner, layouts),
+        NirType::Aggregate { size, fields } if fields.is_empty() => {
+            if let Some(layout) = layouts.get(size) {
+                fields.extend(
+                    layout
+                        .fields
+                        .iter()
+                        .map(|(offset, (name, field_ty))| StructField {
+                            offset: *offset,
+                            ty: field_ty.clone(),
+                            name: name.clone(),
+                        }),
+                );
+            }
+        }
+        NirType::Aggregate { .. }
+        | NirType::Unknown
+        | NirType::Bool
+        | NirType::Int { .. }
+        | NirType::Float { .. } => {}
+    }
+}
+
+fn adopt_aggregate_layout_in_stmts(stmts: &mut [HirStmt], layouts: &AggregateLayouts) {
+    for stmt in stmts {
+        adopt_aggregate_layout_in_stmt(stmt, layouts);
+    }
+}
+
+fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts) {
+    match stmt {
+        HirStmt::Assign { lhs, rhs, .. } => {
+            adopt_aggregate_layout_in_lvalue(lhs, layouts);
+            adopt_aggregate_layout_in_expr(rhs, layouts);
+        }
+        HirStmt::Expr(expr, _)
+        | HirStmt::VaStart { va_list: expr, .. }
+        | HirStmt::Return(Some(expr), _) => adopt_aggregate_layout_in_expr(expr, layouts),
+        HirStmt::Block(body) => adopt_aggregate_layout_in_stmts(body, layouts),
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
+            adopt_aggregate_layout_in_expr(cond, layouts);
+            adopt_aggregate_layout_in_stmts(body, layouts);
+        }
+        HirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            adopt_aggregate_layout_in_expr(cond, layouts);
+            adopt_aggregate_layout_in_stmts(then_body, layouts);
+            adopt_aggregate_layout_in_stmts(else_body, layouts);
+        }
+        HirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            if let Some(init) = init {
+                adopt_aggregate_layout_in_stmt(init, layouts);
+            }
+            if let Some(cond) = cond {
+                adopt_aggregate_layout_in_expr(cond, layouts);
+            }
+            if let Some(update) = update {
+                adopt_aggregate_layout_in_stmt(update, layouts);
+            }
+            adopt_aggregate_layout_in_stmts(body, layouts);
+        }
+        HirStmt::Switch {
+            expr,
+            cases,
+            default,
+            ..
+        } => {
+            adopt_aggregate_layout_in_expr(expr, layouts);
+            for case in cases {
+                adopt_aggregate_layout_in_stmts(&mut case.body, layouts);
+            }
+            adopt_aggregate_layout_in_stmts(default, layouts);
+        }
+        HirStmt::Label(_)
+        | HirStmt::Goto(_)
+        | HirStmt::Return(None, _)
+        | HirStmt::Break
+        | HirStmt::Continue => {}
+    }
+}
+
+fn adopt_aggregate_layout_in_lvalue(lhs: &mut HirLValue, layouts: &AggregateLayouts) {
+    match lhs {
+        HirLValue::Var(_) => {}
+        HirLValue::Deref { ptr, ty } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(ptr, layouts);
+        }
+        HirLValue::Index {
+            base,
+            index,
+            elem_ty,
+        } => {
+            adopt_aggregate_layout_in_type(elem_ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+            adopt_aggregate_layout_in_expr(index, layouts);
+        }
+        HirLValue::FieldAccess { base, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+        }
+    }
+}
+
+fn adopt_aggregate_layout_in_expr(expr: &mut HirExpr, layouts: &AggregateLayouts) {
+    match expr {
+        HirExpr::Var(_) | HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => {}
+        HirExpr::Const(_, ty) => adopt_aggregate_layout_in_type(ty, layouts),
+        HirExpr::Cast { ty, expr }
+        | HirExpr::Unary { ty, expr, .. }
+        | HirExpr::Load { ty, ptr: expr } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(expr, layouts);
+        }
+        HirExpr::Binary { lhs, rhs, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(lhs, layouts);
+            adopt_aggregate_layout_in_expr(rhs, layouts);
+        }
+        HirExpr::Call { args, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            for arg in args {
+                adopt_aggregate_layout_in_expr(arg, layouts);
+            }
+        }
+        HirExpr::PtrOffset { base, .. } => adopt_aggregate_layout_in_expr(base, layouts),
+        HirExpr::Index {
+            base,
+            index,
+            elem_ty,
+        } => {
+            adopt_aggregate_layout_in_type(elem_ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+            adopt_aggregate_layout_in_expr(index, layouts);
+        }
+        HirExpr::AggregateCopy { src, .. } => adopt_aggregate_layout_in_expr(src, layouts),
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ty,
+        } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(cond, layouts);
+            adopt_aggregate_layout_in_expr(then_expr, layouts);
+            adopt_aggregate_layout_in_expr(else_expr, layouts);
+        }
+        HirExpr::FieldAccess { base, ty, .. } => {
+            adopt_aggregate_layout_in_type(ty, layouts);
+            adopt_aggregate_layout_in_expr(base, layouts);
+        }
+    }
+}
+
 /// size → (offset → (field_name, field_ty)). Fields are merged across all
 /// references so `Index`/`FieldAccess` recovery can emit named members that
 /// compile (not just `unsigned char bytes[N]` placeholders).
 fn collect_referenced_aggregate_typedefs<'a>(
     hir: &'a HirFunction,
     global_decl_types: impl IntoIterator<Item = &'a NirType>,
-) -> BTreeMap<u32, BTreeMap<u32, (String, NirType)>> {
-    let mut aggs: BTreeMap<u32, BTreeMap<u32, (String, NirType)>> = BTreeMap::new();
+) -> AggregateLayouts {
+    let mut aggs: AggregateLayouts = BTreeMap::new();
     collect_aggregate_typedefs_from_type(&hir.return_type, &mut aggs);
     for binding in hir.params.iter().chain(hir.locals.iter()) {
         collect_aggregate_typedefs_from_type(&binding.ty, &mut aggs);
@@ -1509,22 +1780,20 @@ fn collect_referenced_aggregate_typedefs<'a>(
 }
 
 fn merge_aggregate_fields(
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
+    aggs: &mut AggregateLayouts,
     size: u32,
     fields: &[(u32, String, NirType)],
 ) {
     let entry = aggs.entry(size).or_default();
     for (offset, name, ty) in fields {
         entry
+            .fields
             .entry(*offset)
             .or_insert_with(|| (name.clone(), ty.clone()));
     }
 }
 
-fn collect_aggregate_typedefs_from_type(
-    ty: &NirType,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_type(ty: &NirType, aggs: &mut AggregateLayouts) {
     match ty {
         NirType::Ptr(inner) => collect_aggregate_typedefs_from_type(inner, aggs),
         NirType::Aggregate { size, fields } => {
@@ -1533,36 +1802,35 @@ fn collect_aggregate_typedefs_from_type(
                 .map(|f| (f.offset, f.name.clone(), f.ty.clone()))
                 .collect();
             merge_aggregate_fields(aggs, *size, &mapped);
+            for f in fields {
+                if !field_would_be_self_referential(*size, &f.ty) {
+                    collect_aggregate_typedefs_from_type(&f.ty, aggs);
+                }
+            }
         }
         NirType::Unknown | NirType::Bool | NirType::Int { .. } | NirType::Float { .. } => {}
     }
 }
 
-fn collect_aggregate_typedefs_from_stmts(
-    stmts: &[HirStmt],
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_stmts(stmts: &[HirStmt], aggs: &mut AggregateLayouts) {
     for stmt in stmts {
         collect_aggregate_typedefs_from_stmt(stmt, aggs);
     }
 }
 
-fn collect_aggregate_typedefs_from_stmt(
-    stmt: &HirStmt,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayouts) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             collect_aggregate_typedefs_from_lvalue(lhs, aggs);
             collect_aggregate_typedefs_from_expr(rhs, aggs);
         }
         HirStmt::VaStart { va_list, .. }
-        | HirStmt::Expr(va_list)
-        | HirStmt::Return(Some(va_list)) => {
+        | HirStmt::Expr(va_list, _)
+        | HirStmt::Return(Some(va_list), _) => {
             collect_aggregate_typedefs_from_expr(va_list, aggs);
         }
         HirStmt::Block(body) => collect_aggregate_typedefs_from_stmts(body, aggs),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
             collect_aggregate_typedefs_from_expr(cond, aggs);
             collect_aggregate_typedefs_from_stmts(body, aggs);
         }
@@ -1570,6 +1838,7 @@ fn collect_aggregate_typedefs_from_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_aggregate_typedefs_from_expr(cond, aggs);
             collect_aggregate_typedefs_from_stmts(then_body, aggs);
@@ -1580,6 +1849,7 @@ fn collect_aggregate_typedefs_from_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_aggregate_typedefs_from_stmt(init, aggs);
@@ -1596,6 +1866,7 @@ fn collect_aggregate_typedefs_from_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             collect_aggregate_typedefs_from_expr(expr, aggs);
             for case in cases {
@@ -1605,16 +1876,13 @@ fn collect_aggregate_typedefs_from_stmt(
         }
         HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(None)
+        | HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue => {}
     }
 }
 
-fn collect_aggregate_typedefs_from_lvalue(
-    lhs: &HirLValue,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_lvalue(lhs: &HirLValue, aggs: &mut AggregateLayouts) {
     match lhs {
         HirLValue::Var(_) => {}
         HirLValue::Deref { ptr, ty } => {
@@ -1643,10 +1911,7 @@ fn collect_aggregate_typedefs_from_lvalue(
     }
 }
 
-fn collect_aggregate_typedefs_from_expr(
-    expr: &HirExpr,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
-) {
+fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateLayouts) {
     match expr {
         HirExpr::Var(_)
         | HirExpr::AddressOfGlobal(_)
@@ -1680,7 +1945,7 @@ fn collect_aggregate_typedefs_from_expr(
             collect_aggregate_typedefs_from_expr(index, aggs);
         }
         HirExpr::AggregateCopy { src, size } => {
-            merge_aggregate_fields(aggs, *size, &[]);
+            aggs.entry(*size).or_default().copied = true;
             collect_aggregate_typedefs_from_expr(src, aggs);
         }
         HirExpr::Select {
@@ -1714,7 +1979,7 @@ fn collect_field_access_into_aggregate(
     field_name: &str,
     offset: u32,
     field_ty: &NirType,
-    aggs: &mut BTreeMap<u32, BTreeMap<u32, (String, NirType)>>,
+    aggs: &mut AggregateLayouts,
 ) {
     let size = match base {
         HirExpr::Index {
@@ -1743,94 +2008,669 @@ fn collect_field_access_into_aggregate(
     }
 }
 
-fn nir_type_byte_size(ty: &NirType) -> Option<u32> {
-    match ty {
-        NirType::Bool => Some(1),
-        NirType::Int { bits, .. } | NirType::Float { bits } if *bits > 0 && bits % 8 == 0 => {
-            Some(bits / 8)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CTypeLayout {
+    size: u32,
+    align: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TargetCLayout {
+    pointer_size: u32,
+    scalar_64_align: u32,
+    /// x87 80-bit `long double` as the target's C compiler lays it out, when
+    /// the target has one: 16 bytes aligned to 16 on x86-64 SysV, 12 bytes
+    /// aligned to 4 on i386.
+    long_double: Option<CTypeLayout>,
+}
+
+impl TargetCLayout {
+    fn for_pointer_size(pointer_size: u32) -> Self {
+        let ptr = if pointer_size == 4 { 4 } else { 8 };
+        // Keep 8-byte scalars at 8-byte alignment conservatively so 4-mod-8
+        // placements on 32-bit targets get explicit packed protection across
+        // both SysV i386 (align 4) and ARM32/Win32/LP64 (align 8).
+        Self {
+            pointer_size: ptr,
+            scalar_64_align: 8,
+            long_double: Some(if ptr == 4 {
+                CTypeLayout { size: 12, align: 4 }
+            } else {
+                CTypeLayout {
+                    size: 16,
+                    align: 16,
+                }
+            }),
         }
-        NirType::Ptr(_) => Some(8),
-        NirType::Aggregate { size, .. } => Some(*size),
+    }
+
+    fn from_options(options: &MlilPreviewOptions) -> Self {
+        Self::for_pointer_size(options.pointer_size)
+    }
+}
+
+struct ResolvedField {
+    offset: u32,
+    name: String,
+    c_type: String,
+    layout: CTypeLayout,
+    is_byte_array: bool,
+}
+
+fn align_up(value: u32, align: u32) -> Option<u32> {
+    if align <= 1 {
+        return Some(value);
+    }
+    let rem = value % align;
+    if rem == 0 {
+        Some(value)
+    } else {
+        value.checked_add(align - rem)
+    }
+}
+
+fn c_member_type_and_layout(
+    ty: &NirType,
+    inferred_unknown_width: u32,
+    abi: TargetCLayout,
+    known_agg_layouts: &HashMap<u32, EmittedAggregate>,
+) -> Option<(String, CTypeLayout, bool)> {
+    match ty {
+        NirType::Bool => Some(("bool".to_string(), CTypeLayout { size: 1, align: 1 }, false)),
+        NirType::Int { bits, signed } => match (*bits, *signed) {
+            (8, false) => Some((
+                "uchar".to_string(),
+                CTypeLayout { size: 1, align: 1 },
+                false,
+            )),
+            (8, true) => Some(("char".to_string(), CTypeLayout { size: 1, align: 1 }, false)),
+            (16, false) => Some((
+                "ushort".to_string(),
+                CTypeLayout { size: 2, align: 2 },
+                false,
+            )),
+            (16, true) => Some((
+                "short".to_string(),
+                CTypeLayout { size: 2, align: 2 },
+                false,
+            )),
+            (32, false) => Some(("uint".to_string(), CTypeLayout { size: 4, align: 4 }, false)),
+            (32, true) => Some(("int".to_string(), CTypeLayout { size: 4, align: 4 }, false)),
+            (64, false) => Some((
+                "unsigned long long".to_string(),
+                CTypeLayout {
+                    size: 8,
+                    align: abi.scalar_64_align,
+                },
+                false,
+            )),
+            (64, true) => Some((
+                "long long".to_string(),
+                CTypeLayout {
+                    size: 8,
+                    align: abi.scalar_64_align,
+                },
+                false,
+            )),
+            (128, false) if abi.pointer_size == 8 => Some((
+                "unsigned __int128".to_string(),
+                CTypeLayout {
+                    size: 16,
+                    align: 16,
+                },
+                false,
+            )),
+            (128, true) if abi.pointer_size == 8 => Some((
+                "__int128".to_string(),
+                CTypeLayout {
+                    size: 16,
+                    align: 16,
+                },
+                false,
+            )),
+            (bits, _) if bits > 0 && bits % 8 == 0 => Some((
+                "unsigned char".to_string(),
+                CTypeLayout {
+                    size: bits / 8,
+                    align: 1,
+                },
+                true,
+            )),
+            _ => None,
+        },
+        NirType::Float { bits } => match *bits {
+            32 => Some((
+                "float".to_string(),
+                CTypeLayout { size: 4, align: 4 },
+                false,
+            )),
+            64 => Some((
+                "double".to_string(),
+                CTypeLayout {
+                    size: 8,
+                    align: abi.scalar_64_align,
+                },
+                false,
+            )),
+            // An x87 80-bit value is the target's `long double`, so reading the
+            // member as a scalar (`return s->value;`) compiles. Its size and
+            // alignment vary by ABI; when the recovered extent cannot hold the
+            // ABI's `long double`, keep the storage extent as bytes instead.
+            80 if abi
+                .long_double
+                .is_some_and(|ld| inferred_unknown_width >= ld.size) =>
+            {
+                abi.long_double
+                    .map(|ld| ("long double".to_string(), ld, false))
+            }
+            bits if bits > 0 && bits % 8 == 0 => Some((
+                "unsigned char".to_string(),
+                CTypeLayout {
+                    size: bits / 8,
+                    align: 1,
+                },
+                true,
+            )),
+            _ => None,
+        },
+        NirType::Ptr(_) => Some((
+            print_type(ty),
+            CTypeLayout {
+                size: abi.pointer_size,
+                align: abi.pointer_size,
+            },
+            false,
+        )),
+        NirType::Aggregate {
+            size,
+            fields: agg_fields,
+        } if *size > 0 => {
+            let known = known_agg_layouts.get(size).copied();
+            let layout = known.map_or(
+                CTypeLayout {
+                    size: *size,
+                    align: 1,
+                },
+                |emitted| emitted.layout,
+            );
+            let named = known.map_or_else(|| !agg_fields.is_empty(), |emitted| emitted.named);
+            Some((aggregate_type_name(*size, named), layout, false))
+        }
+        NirType::Unknown => match inferred_unknown_width {
+            1 => Some((
+                "undefined1".to_string(),
+                CTypeLayout { size: 1, align: 1 },
+                false,
+            )),
+            2 => Some((
+                "undefined2".to_string(),
+                CTypeLayout { size: 2, align: 2 },
+                false,
+            )),
+            4 => Some((
+                "undefined4".to_string(),
+                CTypeLayout { size: 4, align: 4 },
+                false,
+            )),
+            8 => Some((
+                "undefined8".to_string(),
+                CTypeLayout {
+                    size: 8,
+                    align: abi.scalar_64_align,
+                },
+                false,
+            )),
+            // Widths the prelude has no integer for keep the `undefinedN`
+            // spelling: a byte array would not convert to a scalar.
+            n if n > 0 => Some((
+                format!("undefined{n}"),
+                CTypeLayout { size: n, align: 1 },
+                false,
+            )),
+            _ => None,
+        },
         _ => None,
     }
 }
 
-/// Whether a member of `field_ty` would make `fission_agg{size}` contain itself.
+/// Whether a member of `field_ty` would make `struct s{size}` contain itself.
 ///
 /// Aggregates are named by their byte size, so a field whose own type is an
 /// aggregate of the same size is spelled with the name of the struct being
-/// defined -- `struct fission_agg16 { fission_agg16 field_0; }`. That type has
+/// defined -- `struct s16 { struct s16 field_0; }`. That type has
 /// no finite size and no compiler accepts it, which takes the whole
 /// translation unit with it.
 fn field_would_be_self_referential(size: u32, field_ty: &NirType) -> bool {
     matches!(field_ty, NirType::Aggregate { size: inner, .. } if *inner == size)
 }
 
-fn render_aggregate_typedef(size: u32, fields: &BTreeMap<u32, (String, NirType)>) -> String {
-    let fields: BTreeMap<u32, (String, NirType)> = fields
+fn sanitize_member_name(raw: &str, offset: u32, used: &mut HashSet<String>) -> String {
+    let base = if !raw.is_empty()
+        && raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && raw
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    {
+        raw.to_string()
+    } else {
+        format!("field_{offset:x}")
+    };
+    let candidate = if used.contains(&base) {
+        format!("{base}_{offset:x}")
+    } else {
+        base
+    };
+    let mut unique = candidate.clone();
+    let mut suffix = 2u32;
+    while used.contains(&unique) {
+        unique = format!("{candidate}_{suffix}");
+        suffix = suffix.saturating_add(1);
+    }
+    used.insert(unique.clone());
+    unique
+}
+
+/// Names for the padding a view of an aggregate adds. Every view of an
+/// overlap union is an anonymous struct, whose members share one scope, so the
+/// views get different prefixes; a name a recovered field already holds is
+/// never reused, and the recovered field keeps its own name.
+struct PadNamer {
+    taken: HashSet<String>,
+    prefix: String,
+}
+
+impl PadNamer {
+    fn new(taken: &HashSet<String>, prefix: impl Into<String>) -> Self {
+        Self {
+            taken: taken.clone(),
+            prefix: prefix.into(),
+        }
+    }
+
+    fn pad(&mut self, cursor: u32) -> String {
+        unique_synthetic_name(&format!("{}{cursor}", self.prefix), &mut self.taken)
+    }
+}
+
+fn unique_synthetic_name(base: &str, taken: &mut HashSet<String>) -> String {
+    let mut name = base.to_string();
+    let mut suffix = 2u32;
+    while taken.contains(&name) {
+        name = format!("{base}_{suffix}");
+        suffix = suffix.saturating_add(1);
+    }
+    taken.insert(name.clone());
+    name
+}
+
+fn format_member_decl(member: &ResolvedField, indent: &str) -> String {
+    if member.is_byte_array {
+        format!(
+            "{indent}unsigned char {}[{}];\n",
+            member.name, member.layout.size
+        )
+    } else {
+        format!("{indent}{} {};\n", member.c_type, member.name)
+    }
+}
+
+fn try_natural_struct_layout(
+    members: &[&ResolvedField],
+    total_size: u32,
+    pad_to_total_size: bool,
+    indent: &str,
+    pads: &mut PadNamer,
+) -> Option<(String, CTypeLayout)> {
+    let mut body = String::new();
+    let mut cursor = 0u32;
+    let mut max_align = 1u32;
+    for member in members {
+        if member.offset < cursor {
+            return None;
+        }
+        if member.offset > cursor {
+            let gap = member.offset - cursor;
+            let pad = pads.pad(cursor);
+            body.push_str(&format!("{indent}unsigned char {pad}[{gap}];\n"));
+            cursor = member.offset;
+        }
+        let placed = align_up(cursor, member.layout.align)?;
+        if placed != member.offset {
+            return None;
+        }
+        max_align = max_align.max(member.layout.align);
+        body.push_str(&format_member_decl(member, indent));
+        cursor = member.offset.checked_add(member.layout.size)?;
+    }
+    if pad_to_total_size && cursor < total_size {
+        let pad = pads.pad(cursor);
+        body.push_str(&format!(
+            "{indent}unsigned char {pad}[{}];\n",
+            total_size - cursor
+        ));
+        cursor = total_size;
+    }
+    let aligned_end = align_up(cursor, max_align)?;
+    if pad_to_total_size {
+        if aligned_end != total_size {
+            return None;
+        }
+    } else if aligned_end > total_size || total_size % max_align != 0 {
+        return None;
+    }
+    Some((
+        body,
+        CTypeLayout {
+            size: aligned_end,
+            align: max_align,
+        },
+    ))
+}
+
+fn render_packed_struct_body(
+    members: &[&ResolvedField],
+    pad_to_total_size: Option<u32>,
+    indent: &str,
+    pads: &mut PadNamer,
+) -> String {
+    let mut body = String::new();
+    let mut cursor = 0u32;
+    for member in members {
+        if member.offset > cursor {
+            let pad = pads.pad(cursor);
+            body.push_str(&format!(
+                "{indent}unsigned char {pad}[{}];\n",
+                member.offset - cursor
+            ));
+            cursor = member.offset;
+        }
+        body.push_str(&format_member_decl(member, indent));
+        cursor = cursor.max(member.offset.saturating_add(member.layout.size));
+    }
+    if let Some(total_size) = pad_to_total_size
+        && cursor < total_size
+    {
+        let pad = pads.pad(cursor);
+        body.push_str(&format!(
+            "{indent}unsigned char {pad}[{}];\n",
+            total_size - cursor
+        ));
+    }
+    body
+}
+
+/// What a function's declarations say about an aggregate size once emitted:
+/// its C layout, and whether it is `struct sN` (fields) or `undefinedN`.
+#[derive(Debug, Clone, Copy)]
+struct EmittedAggregate {
+    layout: CTypeLayout,
+    named: bool,
+}
+
+/// The layout of the size-only definition [`render_size_only_aggregate`]
+/// emits (or the prelude supplies) for `size` bytes.
+fn size_only_emitted(size: u32, abi: TargetCLayout) -> EmittedAggregate {
+    let align = match size {
+        1 | 2 | 4 => size,
+        8 => abi.scalar_64_align,
+        _ => 1,
+    };
+    EmittedAggregate {
+        layout: CTypeLayout { size, align },
+        named: false,
+    }
+}
+
+/// Renders the definition of one aggregate size, preceded by the definitions
+/// of every `undefinedN` its members name that nothing has defined yet.
+/// `defined` holds the widths already defined in this output.
+fn render_aggregate_typedef_with_layout(
+    size: u32,
+    fields: &BTreeMap<u32, (String, NirType)>,
+    abi: TargetCLayout,
+    known_agg_layouts: &HashMap<u32, EmittedAggregate>,
+    defined: &mut HashSet<u32>,
+) -> (String, EmittedAggregate) {
+    let mut defs = String::new();
+    let (src, emitted) =
+        render_aggregate_body_with_layout(size, fields, abi, known_agg_layouts, defined, &mut defs);
+    defs.push_str(&src);
+    (defs, emitted)
+}
+
+fn render_aggregate_body_with_layout(
+    size: u32,
+    fields: &BTreeMap<u32, (String, NirType)>,
+    abi: TargetCLayout,
+    known_agg_layouts: &HashMap<u32, EmittedAggregate>,
+    defined: &mut HashSet<u32>,
+    defs: &mut String,
+) -> (String, EmittedAggregate) {
+    let filtered: BTreeMap<u32, (String, NirType)> = fields
         .iter()
         .filter(|(_, (_, ty))| !field_would_be_self_referential(size, ty))
         .map(|(offset, member)| (*offset, member.clone()))
         .collect();
-    let fields = &fields;
-    if fields.is_empty() {
-        if size == 16 {
-            // The empty aggregate is only an opaque 16-byte storage fallback,
-            // not a recovered C struct. A scalar bit-vector keeps integer
-            // p-code operators well-typed while the attributes preserve the
-            // byte alignment and aliasing expected of opaque memory storage.
-            return "typedef unsigned __int128 fission_agg16 __attribute__((aligned(1), may_alias));\n"
-                .to_string();
+    let mut used_names = HashSet::new();
+    let mut resolved = Vec::with_capacity(filtered.len());
+    let mut omitted = Vec::new();
+    let mut iter = filtered.iter().peekable();
+    while let Some((&offset, (raw_name, ty))) = iter.next() {
+        let next_offset = iter.peek().map(|&(&next_off, _)| next_off);
+        let inferred_width = if offset < size {
+            next_offset
+                .unwrap_or(size)
+                .min(size)
+                .saturating_sub(offset)
+                .max(1)
+        } else {
+            0
+        };
+        let fname = sanitize_member_name(raw_name, offset, &mut used_names);
+        let Some((c_type, layout, is_byte_array)) =
+            c_member_type_and_layout(ty, inferred_width, abi, known_agg_layouts)
+        else {
+            omitted.push((fname, offset));
+            continue;
+        };
+        let fits = offset < size
+            && offset
+                .checked_add(layout.size)
+                .is_some_and(|end| end <= size);
+        if !fits {
+            omitted.push((fname, offset));
+            continue;
         }
-        return format!(
-            "typedef struct fission_agg{size} {{ unsigned char bytes[{size}]; }} fission_agg{size};\n"
+        resolved.push(ResolvedField {
+            offset,
+            name: fname,
+            c_type,
+            layout,
+            is_byte_array,
+        });
+    }
+
+    // `undefinedN` members of a width the prelude has no integer for need a
+    // definition of their own; each width is defined once per output.
+    for field in &resolved {
+        if let Some(width) = field
+            .c_type
+            .strip_prefix("undefined")
+            .and_then(|w| w.parse::<u32>().ok())
+            && defined.insert(width)
+        {
+            defs.push_str(&render_size_only_aggregate(width));
+        }
+    }
+
+    let omitted_comment = if omitted.is_empty() {
+        String::new()
+    } else {
+        let items = omitted
+            .iter()
+            .map(|(name, off)| format!("{name}@0x{off:x}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("    /* omitted out-of-bounds members: {items} */\n")
+    };
+
+    if resolved.is_empty() {
+        // Nothing but the size survived (an omitted member is out of bounds,
+        // so it cannot name anything in the layout either).
+        let src = if defined.insert(size) {
+            render_size_only_aggregate(size)
+        } else {
+            String::new()
+        };
+        return (src, size_only_emitted(size, abi));
+    }
+
+    let refs: Vec<&ResolvedField> = resolved.iter().collect();
+    let has_overlap = refs
+        .windows(2)
+        .any(|pair| pair[0].offset + pair[0].layout.size > pair[1].offset);
+
+    if !has_overlap {
+        let mut pads = PadNamer::new(&used_names, "_pad_");
+        if let Some((members, layout)) =
+            try_natural_struct_layout(&refs, size, true, "    ", &mut pads)
+        {
+            return (
+                format!(
+                    "{} {{\n{omitted_comment}{members}}};\n",
+                    aggregate_type_name(size, true)
+                ),
+                EmittedAggregate {
+                    layout,
+                    named: true,
+                },
+            );
+        }
+        let mut pads = PadNamer::new(&used_names, "_pad_");
+        let members = render_packed_struct_body(&refs, Some(size), "    ", &mut pads);
+        return (
+            format!("struct __attribute__((packed)) s{size} {{\n{omitted_comment}{members}}};\n"),
+            EmittedAggregate {
+                layout: CTypeLayout { size, align: 1 },
+                named: true,
+            },
         );
     }
-    let mut members = String::new();
-    let mut cursor = 0u32;
-    let mut field_iter = fields.iter().peekable();
-    while let Some((offset, (name, ty))) = field_iter.next() {
-        if *offset > cursor {
-            members.push_str(&format!(
-                "    unsigned char _pad_{cursor}[{}];\n",
-                offset - cursor
-            ));
-            cursor = *offset;
-        } else if *offset < cursor {
-            // Overlapping/out-of-order residual — still emit the named field.
-        }
-        let fty = print_type(ty);
-        // Sanitize field names that might not be valid C identifiers.
-        let fname = if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            && name
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+
+    // Partition overlapping members greedily into non-overlapping C struct views
+    // inside a size-pinned anonymous union so sizeof/offsetof match every field.
+    let mut layers: Vec<(u32, Vec<&ResolvedField>)> = Vec::new();
+    for field in refs {
+        let field_end = field.offset + field.layout.size;
+        if let Some((layer_end, layer_fields)) = layers
+            .iter_mut()
+            .find(|(layer_end, _)| *layer_end <= field.offset)
         {
-            name.clone()
+            *layer_end = field_end;
+            layer_fields.push(field);
         } else {
-            format!("field_{offset:x}")
-        };
-        members.push_str(&format!("    {fty} {fname};\n"));
-        // `undefined` is emitted as a 32-bit C typedef, but its NirType is
-        // Unknown and therefore has no intrinsic width. Use the next known
-        // field offset (or the aggregate end) so the declaration's C layout
-        // agrees with the recovered offsets instead of packing every unknown
-        // field as one byte.
-        let next_offset = field_iter.peek().map(|(offset, _)| **offset);
-        let inferred_size = next_offset.unwrap_or(size).saturating_sub(*offset).max(1);
-        let fsize = nir_type_byte_size(ty).unwrap_or(inferred_size);
-        // An offset recovered below the aggregate's base is a wrapped `u32`;
-        // adding a size to it must not trap.
-        cursor = cursor.max(offset.wrapping_add(fsize));
+            layers.push((field_end, vec![field]));
+        }
     }
-    if cursor < size {
-        members.push_str(&format!(
-            "    unsigned char _pad_{cursor}[{}];\n",
-            size - cursor
-        ));
+
+    let mut union_members = String::new();
+    let mut union_align = 1u32;
+    for (layer_index, (_, layer_fields)) in layers.into_iter().enumerate() {
+        let prefix = format!("_pad_{layer_index}_");
+        if let Some((body, layer_layout)) = try_natural_struct_layout(
+            &layer_fields,
+            size,
+            false,
+            "            ",
+            &mut PadNamer::new(&used_names, prefix.clone()),
+        ) {
+            union_align = union_align.max(layer_layout.align);
+            union_members.push_str("        struct {\n");
+            union_members.push_str(&body);
+            union_members.push_str("        };\n");
+        } else {
+            let body = render_packed_struct_body(
+                &layer_fields,
+                None,
+                "            ",
+                &mut PadNamer::new(&used_names, prefix),
+            );
+            union_members.push_str("        struct __attribute__((packed)) {\n");
+            union_members.push_str(&body);
+            union_members.push_str("        };\n");
+        }
     }
-    format!("typedef struct fission_agg{size} {{\n{members}}} fission_agg{size};\n")
+    // The storage view only pins sizeof; a recovered `_storage` member keeps
+    // its name (and its use sites), so the view takes another one.
+    let storage = unique_synthetic_name("_storage", &mut used_names);
+    union_members.push_str(&format!("        unsigned char {storage}[{size}];\n"));
+
+    (
+        format!(
+            "{} {{\n{omitted_comment}    union {{\n{union_members}    }};\n}};\n",
+            aggregate_type_name(size, true)
+        ),
+        EmittedAggregate {
+            layout: CTypeLayout {
+                size,
+                align: union_align,
+            },
+            named: true,
+        },
+    )
+}
+
+#[cfg(test)]
+fn render_aggregate_typedef(size: u32, fields: &BTreeMap<u32, (String, NirType)>) -> String {
+    render_aggregate_typedef_with_layout(
+        size,
+        fields,
+        TargetCLayout::for_pointer_size(8),
+        &HashMap::new(),
+        &mut HashSet::new(),
+    )
+    .0
+}
+
+/// The definition of `undefinedN`: `size` bytes of which nothing but the size
+/// was recovered.
+///
+/// `undefined1`..`undefined8` are the prelude's unsigned integers of that
+/// width, and a scalar of the right width is all a size-only aggregate says,
+/// so they need no definition here. Sixteen bytes stay a scalar bit-vector too
+/// (`unsigned __int128`), which keeps integer p-code operators on them
+/// well-typed; the attributes keep the byte alignment and aliasing of opaque
+/// memory. Any other size is a byte buffer wrapped in a struct, so that it can
+/// still be assigned and copied as one value.
+fn render_size_only_aggregate(size: u32) -> String {
+    let name = aggregate_type_name(size, false);
+    match size {
+        1 | 2 | 4 | 8 => String::new(),
+        16 => format!("typedef unsigned __int128 {name} __attribute__((aligned(1), may_alias));\n"),
+        _ => format!(
+            "typedef struct {name} {{ unsigned char bytes[{}]; }} {name};\n",
+            size.max(1)
+        ),
+    }
+}
+
+/// `typedef struct sN undefinedN;` when a whole-object copy names a size the
+/// function also recovered fields for.
+///
+/// A copy carries only its size, so it is spelled `*(undefinedN *)`. Here
+/// that size is the same object as `struct sN`, as it always was when both
+/// were one size-named type; the alias keeps them one type. The prelude
+/// widths 1, 2, 4 and 8 already name integers and cannot be redefined.
+fn render_copied_aggregate_alias(size: u32, layout: &AggregateLayout) -> String {
+    if !layout.copied || layout.fields.is_empty() || matches!(size, 1 | 2 | 4 | 8) {
+        return String::new();
+    }
+    format!(
+        "typedef {} {};\n",
+        aggregate_type_name(size, true),
+        aggregate_type_name(size, false)
+    )
 }
 
 /// The names in a function that denote file-scope storage, as presentation
@@ -2019,8 +2859,10 @@ pub(crate) fn printed_string_literals<'s>(
         .into_iter()
         .map(|(name, address)| PrintedGlobal {
             name: name.clone(),
+            // One character of the literal: a byte, or a UTF-16 code unit.
             ty: NirType::Int {
-                bits: 8,
+                bits: fission_midend_core::ir::string_literal_width(name)
+                    .map_or(8, |width| width.unit_bits()),
                 signed: false,
             },
             address: *address,
@@ -2056,21 +2898,201 @@ pub(super) fn referenced_global_decls(
     collect_referenced_global_decls(hir, options)
 }
 
+fn collect_candidate_global_var_names<'a>(
+    hir: &'a HirFunction,
+    exclude_fn_name: bool,
+) -> FxHashSet<&'a str> {
+    let mut shadowed = FxHashSet::with_capacity_and_hasher(
+        usize::from(exclude_fn_name) + hir.params.len() + hir.locals.len(),
+        Default::default(),
+    );
+    if exclude_fn_name {
+        shadowed.insert(hir.name.as_str());
+    }
+    for binding in &hir.params {
+        shadowed.insert(binding.name.as_str());
+    }
+    for binding in &hir.locals {
+        shadowed.insert(binding.name.as_str());
+    }
+
+    let mut out = FxHashSet::default();
+    fn visit_expr<'a>(
+        expr: &'a HirExpr,
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        match expr {
+            HirExpr::Var(name) | HirExpr::AddressOfGlobal(name) | HirExpr::AddressOfLocal(name) => {
+                if is_c_identifier(name) && !shadowed.contains(name.as_str()) {
+                    out.insert(name.as_str());
+                }
+            }
+            HirExpr::Const(_, _) => {}
+            HirExpr::Cast { expr, .. }
+            | HirExpr::Unary { expr, .. }
+            | HirExpr::Load { ptr: expr, .. }
+            | HirExpr::PtrOffset { base: expr, .. }
+            | HirExpr::AggregateCopy { src: expr, .. }
+            | HirExpr::FieldAccess { base: expr, .. } => visit_expr(expr, shadowed, out),
+            HirExpr::Binary { lhs, rhs, .. }
+            | HirExpr::Index {
+                base: lhs,
+                index: rhs,
+                ..
+            } => {
+                visit_expr(lhs, shadowed, out);
+                visit_expr(rhs, shadowed, out);
+            }
+            HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                visit_expr(cond, shadowed, out);
+                visit_expr(then_expr, shadowed, out);
+                visit_expr(else_expr, shadowed, out);
+            }
+            HirExpr::Call { args, .. } => {
+                for arg in args {
+                    visit_expr(arg, shadowed, out);
+                }
+            }
+        }
+    }
+    fn visit_lvalue<'a>(
+        lvalue: &'a HirLValue,
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        match lvalue {
+            HirLValue::Var(name) => {
+                if is_c_identifier(name) && !shadowed.contains(name.as_str()) {
+                    out.insert(name.as_str());
+                }
+            }
+            HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
+                visit_expr(ptr, shadowed, out);
+            }
+            HirLValue::Index { base, index, .. } => {
+                visit_expr(base, shadowed, out);
+                visit_expr(index, shadowed, out);
+            }
+        }
+    }
+    fn visit_stmts<'a>(
+        stmts: &'a [HirStmt],
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        for stmt in stmts {
+            match stmt {
+                HirStmt::Assign { lhs, rhs, .. } => {
+                    visit_lvalue(lhs, shadowed, out);
+                    visit_expr(rhs, shadowed, out);
+                }
+                HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
+                    visit_expr(expr, shadowed, out);
+                }
+                HirStmt::VaStart { va_list, .. } => visit_expr(va_list, shadowed, out),
+                HirStmt::Block(body) => visit_stmts(body, shadowed, out),
+                HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+                    visit_expr(cond, shadowed, out);
+                    visit_stmts(body, shadowed, out);
+                }
+                HirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    visit_expr(expr, shadowed, out);
+                    for case in cases {
+                        visit_stmts(&case.body, shadowed, out);
+                    }
+                    visit_stmts(default, shadowed, out);
+                }
+                HirStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    visit_expr(cond, shadowed, out);
+                    visit_stmts(then_body, shadowed, out);
+                    visit_stmts(else_body, shadowed, out);
+                }
+                HirStmt::For {
+                    init,
+                    cond,
+                    update,
+                    body,
+                    ..
+                } => {
+                    if let Some(init) = init.as_deref() {
+                        visit_stmts(std::slice::from_ref(init), shadowed, out);
+                    }
+                    if let Some(cond) = cond.as_ref() {
+                        visit_expr(cond, shadowed, out);
+                    }
+                    if let Some(update) = update.as_deref() {
+                        visit_stmts(std::slice::from_ref(update), shadowed, out);
+                    }
+                    visit_stmts(body, shadowed, out);
+                }
+                HirStmt::Return(None, _)
+                | HirStmt::Label(_)
+                | HirStmt::Goto(_)
+                | HirStmt::Break
+                | HirStmt::Continue => {}
+            }
+        }
+    }
+
+    visit_stmts(&hir.body, &shadowed, &mut out);
+    for initializer in hir
+        .locals
+        .iter()
+        .filter_map(|binding| binding.initializer.as_ref())
+    {
+        visit_expr(initializer, &shadowed, &mut out);
+    }
+    out
+}
+
 fn collect_referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
 ) -> BTreeMap<String, NirType> {
-    let mut global_names = options
-        .global_names
-        .values()
-        .filter(|name| is_c_identifier(name))
-        .filter(|name| {
-            name.as_str() != hir.name
-                && !hir.params.iter().any(|binding| binding.name == **name)
-                && !hir.locals.iter().any(|binding| binding.name == **name)
-        })
-        .cloned()
-        .collect::<HashSet<_>>();
+    let candidates = collect_candidate_global_var_names(hir, true);
+    let mut global_names = HashSet::new();
+    let mut global_decl_types = HashMap::new();
+    if !candidates.is_empty() && !options.global_names.is_empty() {
+        // Two file-scope statics in different translation units may share a
+        // name, and the emitted C has one declaration for the name -- so the
+        // highest-addressed entry with a valid type wins deterministically,
+        // matching ascending address-order insertion without sorting every
+        // global in the binary.
+        let mut best_type_addr: FxHashMap<&str, u64> = FxHashMap::default();
+        for (&addr, name) in &options.global_names {
+            if !candidates.contains(name.as_str()) {
+                continue;
+            }
+            if !global_names.contains(name.as_str()) {
+                global_names.insert(name.clone());
+            }
+            if let Some(size) = options.global_sizes.get(&addr)
+                && let Some(ty) = global_decl_type_from_size(*size)
+                && best_type_addr
+                    .get(name.as_str())
+                    .is_none_or(|&prev| addr > prev)
+            {
+                best_type_addr.insert(name.as_str(), addr);
+                global_decl_types.insert(name.clone(), ty);
+            }
+        }
+    }
     // Direct rust-sleigh RAM outputs in stripped binaries have no symbol and
     // therefore use their mapped address as the stable name. They are still
     // file-scope objects and need the same declaration treatment as named
@@ -2080,26 +3102,6 @@ fn collect_referenced_global_decls(
         return BTreeMap::new();
     }
 
-    // Two file-scope statics in different translation units may share a
-    // name, and the emitted C has one declaration for the name -- so one
-    // entry wins. `options.global_names` is a `HashMap<u64, _>`, whose
-    // iteration order changes from process to process, so collecting
-    // straight into a name-keyed map let the winner change run to run:
-    // `gzip` has `bitbuf` at 0xe13c0 sized 2 and at 0xe1670 sized 8, and six
-    // of its functions alternated between `ushort bitbuf` and
-    // `ulonglong bitbuf` across runs of one unchanged binary.
-    //
-    // Visiting in address order makes the choice stable. It is still a
-    // choice between two real globals, but it is the same one every time.
-    let global_decl_types = super::globals::globals_in_address_order(&options.global_names)
-        .filter_map(|(addr, name)| {
-            options
-                .global_sizes
-                .get(&addr)
-                .and_then(|size| global_decl_type_from_size(*size))
-                .map(|ty| (name.clone(), ty))
-        })
-        .collect::<HashMap<_, _>>();
     let binding_types = hir
         .params
         .iter()
@@ -2141,7 +3143,7 @@ fn collect_global_decls_from_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 collect_global_decls_from_lvalue(
                     lhs,
                     Some(infer_global_decl_expr_type(rhs, binding_types)),
@@ -2158,7 +3160,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 collect_global_decls_from_expr(
                     expr,
                     global_names,
@@ -2185,7 +3187,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 collect_global_decls_from_expr(
                     cond,
                     global_names,
@@ -2201,7 +3203,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 collect_global_decls_from_stmts(
                     body,
                     global_names,
@@ -2221,6 +3223,7 @@ fn collect_global_decls_from_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_global_decls_from_expr(
                     expr,
@@ -2250,6 +3253,7 @@ fn collect_global_decls_from_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_global_decls_from_expr(
                     cond,
@@ -2278,6 +3282,7 @@ fn collect_global_decls_from_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_global_decls_from_stmts(
@@ -2314,7 +3319,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::Return(None)
+            HirStmt::Return(None, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
             | HirStmt::Break
@@ -2613,6 +3618,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("tmp_2000".to_string()),
                 rhs: HirExpr::Const(1, int32),
             }],
@@ -2654,6 +3660,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("tmp_2000".to_string()),
                 rhs: HirExpr::Const(1, int32),
             }],
@@ -2708,6 +3715,7 @@ mod global_decl_tests {
             }],
             return_type: NirType::Unknown,
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("math_sink".to_string()),
                 rhs: HirExpr::Var("param_1".to_string()),
             }],
@@ -2744,10 +3752,13 @@ mod global_decl_tests {
                     offset: 8,
                 }),
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("slot_8".to_string())),
-                ty: u32_ty,
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("slot_8".to_string())),
+                    ty: u32_ty,
+                }),
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let globals = printed_globals(&hir, &options);
@@ -2811,6 +3822,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("uVar1".to_string()),
                     rhs: HirExpr::Const(
                         0x2000,
@@ -2821,6 +3833,7 @@ mod global_decl_tests {
                     ),
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Deref {
                         ptr: Box::new(HirExpr::Var("uVar1".to_string())),
                         ty: NirType::Int {
@@ -2839,6 +3852,157 @@ mod global_decl_tests {
         let rendered = render_hir_function_with_global_decls(&hir, &options);
 
         assert!(rendered.starts_with("uint math_sink;\n\n"), "{rendered}");
+        assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
+        assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
+    }
+
+    /// A function whose `uVar1` may point at the global at 0x2000, or at
+    /// `param_2`, depending on the path that reached each statement.
+    fn global_alias_function(body: Vec<HirStmt>) -> HirFunction {
+        let uint = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let binding = |name: &str, ty: NirType, origin| NirBinding {
+            name: name.to_string(),
+            ty,
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+        HirFunction {
+            name: "store_through_label".to_string(),
+            int_param_offsets: Vec::new(),
+            params: vec![
+                binding("param_1", uint.clone(), NirBindingOrigin::ParamIndex(0)),
+                binding(
+                    "param_2",
+                    NirType::Ptr(Box::new(uint.clone())),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            locals: vec![binding(
+                "uVar1",
+                NirType::Ptr(Box::new(uint)),
+                NirBindingOrigin::TempPreserved,
+            )],
+            return_type: NirType::Unknown,
+            body,
+            ..HirFunction::default()
+        }
+    }
+
+    fn assign_var(name: &str, rhs: HirExpr) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    fn point_at_global() -> HirStmt {
+        assign_var(
+            "uVar1",
+            HirExpr::Const(
+                0x2000,
+                NirType::Ptr(Box::new(NirType::Int {
+                    bits: 32,
+                    signed: false,
+                })),
+            ),
+        )
+    }
+
+    fn store_through_alias() -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::Var("uVar1".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+            rhs: HirExpr::Var("param_1".to_string()),
+        }
+    }
+
+    fn goto_if_param_1(label: &str) -> HirStmt {
+        HirStmt::If {
+            cond: HirExpr::Var("param_1".to_string()),
+            then_body: vec![HirStmt::Goto(label.to_string())],
+            else_body: Vec::new(),
+            origin: Default::default(),
+        }
+    }
+
+    fn render_after_global_recovery(mut hir: HirFunction) -> String {
+        let options = preview_options_with_global("math_sink");
+        crate::render::recover_global_symbol_accesses(&mut hir, &options);
+        render_hir_function_with_global_decls(&hir, &options)
+    }
+
+    /// A goto reaches `L` while `uVar1` still holds `param_2`, so the store
+    /// after `L` cannot be renamed to the global that only the fall-through
+    /// path assigned.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_at_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            point_at_global(),
+            HirStmt::Label("L".to_string()),
+            store_through_alias(),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// The goto after the loop enters its body at `L` with `uVar1` holding
+    /// `param_2`, and the back edge carries that value to the store at the top
+    /// of the body, although the body never assigns `uVar1`.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_in_a_loop_entered_by_goto() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            point_at_global(),
+            HirStmt::While {
+                cond: HirExpr::Var("param_1".to_string()),
+                body: vec![
+                    store_through_alias(),
+                    HirStmt::Label("L".to_string()),
+                    assign_var(
+                        "param_1",
+                        HirExpr::Binary {
+                            op: fission_midend_core::HirBinaryOp::Sub,
+                            lhs: Box::new(HirExpr::Var("param_1".to_string())),
+                            rhs: Box::new(HirExpr::Const(1, NirType::Unknown)),
+                            ty: NirType::Unknown,
+                        },
+                    ),
+                ],
+                origin: Default::default(),
+            },
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            HirStmt::Goto("L".to_string()),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// Control: an alias made after the label holds on every path to the
+    /// store, so the store still names the global.
+    #[test]
+    fn recover_global_symbol_accesses_keeps_aliases_assigned_after_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            HirStmt::Label("L".to_string()),
+            point_at_global(),
+            store_through_alias(),
+        ]));
+
         assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
         assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
     }
@@ -2871,6 +4035,7 @@ mod global_decl_tests {
                     }],
                     return_type: NirType::Unknown,
                     body: vec![HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Deref {
                             ptr: Box::new(HirExpr::Const(
                                 0x2800,
@@ -2917,6 +4082,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("ptr".to_string()),
                     rhs: HirExpr::Const(
                         0x2000,
@@ -2927,6 +4093,7 @@ mod global_decl_tests {
                     ),
                 },
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: HirExpr::Binary {
                         op: fission_midend_core::HirBinaryOp::Lt,
                         lhs: Box::new(HirExpr::Var("ptr".to_string())),
@@ -2934,13 +4101,17 @@ mod global_decl_tests {
                         ty: NirType::Bool,
                     },
                     body: vec![
-                        HirStmt::Expr(HirExpr::Call {
-                            origin: None,
-                            target: "process".to_string(),
-                            args: vec![HirExpr::Var("ptr".to_string())],
-                            ty: NirType::Unknown,
-                        }),
+                        HirStmt::Expr(
+                            HirExpr::Call {
+                                origin: None,
+                                target: "process".to_string(),
+                                args: vec![HirExpr::Var("ptr".to_string())],
+                                ty: NirType::Unknown,
+                            },
+                            Default::default(),
+                        ),
                         HirStmt::Assign {
+                            origin: Default::default(),
                             lhs: HirLValue::Var("ptr".to_string()),
                             rhs: HirExpr::Binary {
                                 op: fission_midend_core::HirBinaryOp::Add,
@@ -2969,7 +4140,10 @@ mod global_decl_tests {
             name: "string_user".to_string(),
             int_param_offsets: Vec::new(),
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Expr(HirExpr::Var("\"hello\"".to_string()))],
+            body: vec![HirStmt::Expr(
+                HirExpr::Var("\"hello\"".to_string()),
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let rendered =
@@ -2994,7 +4168,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..HirFunction::default()
         };
         let rendered =
@@ -3002,11 +4176,11 @@ mod global_decl_tests {
 
         assert!(
             rendered.starts_with(
-                "typedef unsigned __int128 fission_agg16 __attribute__((aligned(1), may_alias));\n\n"
+                "typedef unsigned __int128 undefined16 __attribute__((aligned(1), may_alias));\n\n"
             ),
             "{rendered}"
         );
-        assert!(rendered.contains("fission_agg16 * param_1"), "{rendered}");
+        assert!(rendered.contains("undefined16 * param_1"), "{rendered}");
     }
 
     /// A field recovered below the aggregate's base carries a wrapped `u32`
@@ -3035,7 +4209,9 @@ mod global_decl_tests {
             ),
         );
         let typedef = render_aggregate_typedef(16, &fields);
-        assert!(typedef.contains("below_base"));
+        assert!(typedef.contains("int a;"), "{typedef}");
+        assert!(typedef.contains("below_base@0xfffffff8"), "{typedef}");
+        assert!(!typedef.contains("_pad_429"), "{typedef}");
     }
 
     #[test]
@@ -3058,35 +4234,38 @@ mod global_decl_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::FieldAccess {
-                base: Box::new(HirExpr::Index {
-                    base: Box::new(HirExpr::Var("param_1".to_string())),
-                    index: Box::new(HirExpr::Const(
-                        0,
-                        NirType::Int {
-                            bits: 64,
-                            signed: false,
-                        },
-                    )),
-                    elem_ty: NirType::Aggregate {
-                        size: 8,
-                        fields: vec![StructField {
-                            offset: 0,
-                            name: "field_0".to_string(),
-                            ty: NirType::Int {
-                                bits: 32,
+            body: vec![HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Index {
+                        base: Box::new(HirExpr::Var("param_1".to_string())),
+                        index: Box::new(HirExpr::Const(
+                            0,
+                            NirType::Int {
+                                bits: 64,
                                 signed: false,
                             },
-                        }],
+                        )),
+                        elem_ty: NirType::Aggregate {
+                            size: 8,
+                            fields: vec![StructField {
+                                offset: 0,
+                                name: "field_0".to_string(),
+                                ty: NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            }],
+                        },
+                    }),
+                    field_name: "field_0".to_string(),
+                    offset: 0,
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
                     },
                 }),
-                field_name: "field_0".to_string(),
-                offset: 0,
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            }))],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let rendered =
@@ -3100,6 +4279,307 @@ mod global_decl_tests {
             !rendered.contains("unsigned char bytes[8]"),
             "named-field aggregates should not use bytes-only placeholder:\n{rendered}"
         );
+    }
+
+    fn aggregate_test_binding(name: &str, ty: NirType, origin: NirBindingOrigin) -> NirBinding {
+        NirBinding {
+            name: name.to_string(),
+            ty,
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        }
+    }
+
+    fn fielded_aggregate(size: u32) -> NirType {
+        use crate::midend::StructField;
+        NirType::Aggregate {
+            size,
+            fields: vec![StructField {
+                offset: 8,
+                name: "field_8".to_string(),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            }],
+        }
+    }
+
+    fn fieldless_aggregate(size: u32) -> NirType {
+        NirType::Aggregate {
+            size,
+            fields: Vec::new(),
+        }
+    }
+
+    /// Two references to one 24-byte object, one of which recovered no
+    /// fields, are one type in the declarations; they must be one spelling in
+    /// the code too, or `q = p` assigns between two pointer types.
+    #[test]
+    fn fieldless_reference_takes_the_recovered_struct_of_its_size() {
+        let hir = HirFunction {
+            name: "same_object".to_string(),
+            params: vec![aggregate_test_binding(
+                "p",
+                NirType::Ptr(Box::new(fielded_aggregate(24))),
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            locals: vec![aggregate_test_binding(
+                "q",
+                NirType::Ptr(Box::new(fieldless_aggregate(24))),
+                NirBindingOrigin::StackOffset(-8),
+            )],
+            return_type: NirType::Unknown,
+            body: vec![
+                HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Var("q".to_string()),
+                    rhs: HirExpr::Var("p".to_string()),
+                },
+                HirStmt::Return(None, Default::default()),
+            ],
+            ..HirFunction::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+
+        assert!(
+            rendered.starts_with(concat!(
+                "struct s24 {\n",
+                "    unsigned char _pad_0[8];\n",
+                "    unsigned long long field_8;\n",
+                "    unsigned char _pad_16[8];\n",
+                "};\n"
+            )),
+            "{rendered}"
+        );
+        assert!(rendered.contains("struct s24 * p"), "{rendered}");
+        assert!(rendered.contains("struct s24 * q"), "{rendered}");
+        assert!(!rendered.contains("undefined24"), "{rendered}");
+        assert!(!rendered.contains("fission_agg"), "{rendered}");
+    }
+
+    /// A whole-object copy carries only its size. When that size is a struct
+    /// the function recovered, the copy's spelling is made the same type.
+    #[test]
+    fn copy_of_a_recovered_struct_size_aliases_the_struct() {
+        let hir = HirFunction {
+            name: "copies".to_string(),
+            params: vec![
+                aggregate_test_binding(
+                    "dst",
+                    NirType::Ptr(Box::new(fielded_aggregate(24))),
+                    NirBindingOrigin::ParamIndex(0),
+                ),
+                aggregate_test_binding(
+                    "src",
+                    NirType::Ptr(Box::new(fielded_aggregate(24))),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            return_type: NirType::Unknown,
+            body: vec![
+                HirStmt::Assign {
+                    origin: Default::default(),
+                    lhs: HirLValue::Deref {
+                        ptr: Box::new(HirExpr::Var("dst".to_string())),
+                        ty: fieldless_aggregate(24),
+                    },
+                    rhs: HirExpr::AggregateCopy {
+                        src: Box::new(HirExpr::Var("src".to_string())),
+                        size: 24,
+                    },
+                },
+                HirStmt::Return(None, Default::default()),
+            ],
+            ..HirFunction::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+
+        let definition = rendered.find("struct s24 {").expect("struct definition");
+        let alias = rendered
+            .find("typedef struct s24 undefined24;\n")
+            .expect("copy alias");
+        assert!(definition < alias, "{rendered}");
+        assert!(rendered.contains("*(undefined24 *)(src)"), "{rendered}");
+        assert!(
+            !rendered.contains("unsigned char bytes[24]"),
+            "the copy is the recovered struct, not a second byte buffer:\n{rendered}"
+        );
+    }
+
+    /// Only the size is known: the declaration says so and nothing more.
+    #[test]
+    fn size_only_aggregates_are_declared_as_undefined_bytes() {
+        let hir = HirFunction {
+            name: "frame_user".to_string(),
+            locals: vec![
+                aggregate_test_binding(
+                    "stack_frame",
+                    fieldless_aggregate(232),
+                    NirBindingOrigin::StackOffset(-232),
+                ),
+                aggregate_test_binding(
+                    "word",
+                    fieldless_aggregate(4),
+                    NirBindingOrigin::StackOffset(-240),
+                ),
+            ],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Return(None, Default::default())],
+            ..HirFunction::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+
+        assert!(
+            rendered.contains(
+                "typedef struct undefined232 { unsigned char bytes[232]; } undefined232;\n"
+            ),
+            "{rendered}"
+        );
+        assert!(rendered.contains("undefined232 stack_frame;"), "{rendered}");
+        // Four bytes is the prelude's `undefined4`: no second definition.
+        assert!(
+            !rendered.contains("typedef struct undefined4"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("undefined4 word;"), "{rendered}");
+        assert!(!rendered.contains("struct s232"), "{rendered}");
+    }
+
+    #[test]
+    fn nested_fieldless_aggregate_uses_the_recovered_layout_for_its_size() {
+        let nested = NirType::Aggregate {
+            size: 4,
+            fields: Vec::new(),
+        };
+        let recovered = NirType::Aggregate {
+            size: 4,
+            fields: vec![StructField {
+                offset: 0,
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+                name: "value".into(),
+            }],
+        };
+        let outer = NirType::Aggregate {
+            size: 8,
+            fields: vec![StructField {
+                offset: 0,
+                ty: nested,
+                name: "inner".into(),
+            }],
+        };
+        let hir = HirFunction {
+            name: "nested_aggregate".into(),
+            params: vec![aggregate_test_binding(
+                "p",
+                NirType::Ptr(Box::new(outer)),
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            locals: vec![aggregate_test_binding(
+                "recovered",
+                recovered,
+                NirBindingOrigin::StackOffset(-4),
+            )],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Return(None, Default::default())],
+            ..HirFunction::default()
+        };
+
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+        assert!(
+            rendered.contains("struct s4 {\n    uint value;\n};"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("struct s4 inner;"), "{rendered}");
+        assert!(!rendered.contains("undefined4 inner;"), "{rendered}");
+    }
+
+    fn field_read_through_cast(param_ty: NirType) -> String {
+        let hir = HirFunction {
+            name: "reads_field".to_string(),
+            params: vec![aggregate_test_binding(
+                "p",
+                param_ty,
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            return_type: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            body: vec![HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Cast {
+                        ty: NirType::Ptr(Box::new(fielded_aggregate(24))),
+                        expr: Box::new(HirExpr::Var("p".to_string())),
+                    }),
+                    field_name: "field_8".to_string(),
+                    offset: 8,
+                    ty: NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                }),
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        };
+        // The shipped surface: the HIR profile, which elides identity casts.
+        render_hir_function_with_profile(
+            &hir,
+            &preview_options_with_global("unused"),
+            PrintProfile::Hir,
+        )
+    }
+
+    /// A field-less reference adopts the struct of its size, so the cast to
+    /// that struct becomes redundant and is elided; the bare name it leaves
+    /// needs no parentheses.
+    #[test]
+    fn elided_cast_to_the_declared_struct_leaves_a_bare_member_access() {
+        let rendered = field_read_through_cast(NirType::Ptr(Box::new(fieldless_aggregate(24))));
+        assert!(rendered.contains("struct s24 * p"), "{rendered}");
+        assert!(rendered.contains("return p->field_8;"), "{rendered}");
+        assert!(!rendered.contains("(p)->"), "{rendered}");
+    }
+
+    #[test]
+    fn cast_from_a_scalar_pointer_to_a_struct_keeps_its_parentheses() {
+        let rendered = field_read_through_cast(NirType::Ptr(Box::new(NirType::Int {
+            bits: 32,
+            signed: false,
+        })));
+        assert!(rendered.contains("uint * p"), "{rendered}");
+        assert!(
+            rendered.contains("((struct s24 *)p)->field_8"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn aggregate_type_names_say_what_was_recovered() {
+        assert_eq!(aggregate_type_name(84, true), "struct s84");
+        assert_eq!(aggregate_type_name(84, false), "undefined84");
+        for name in ["struct s84", "s84", "undefined84", "struct  s8"] {
+            assert!(is_aggregate_type_name(name), "{name}");
+        }
+        for name in [
+            "s",
+            "struct sx",
+            "undefined",
+            "Node",
+            "size_t",
+            "s16_variant_2",
+        ] {
+            assert!(!is_aggregate_type_name(name), "{name}");
+        }
     }
 
     #[test]
@@ -3119,6 +4599,7 @@ mod global_decl_tests {
             }],
             return_type: NirType::Unknown,
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("xVar30".to_string()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -3137,12 +4618,12 @@ mod global_decl_tests {
 
         assert!(
             rendered.starts_with(
-                "typedef unsigned __int128 fission_agg16 __attribute__((aligned(1), may_alias));\n"
+                "typedef unsigned __int128 undefined16 __attribute__((aligned(1), may_alias));\n"
             ),
             "{rendered}"
         );
         assert!(
-            rendered.contains("extern fission_agg16 __pcodeop_294(void);"),
+            rendered.contains("extern undefined16 __pcodeop_294(void);"),
             "{rendered}"
         );
         assert!(rendered.contains("xVar30 = __pcodeop_294();"), "{rendered}");
@@ -3165,10 +4646,12 @@ mod global_decl_tests {
         };
         let ptr_u32 = NirType::Ptr(Box::new(u32_ty.clone()));
         let assign_global = |name: &str| HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var(name.into()),
             rhs: HirExpr::Const(0x2000, u64_ty.clone()),
         };
         let deref_store = |name: &str, val: i64| HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Deref {
                 ptr: Box::new(HirExpr::Var(name.into())),
                 ty: u32_ty.clone(),
@@ -3214,10 +4697,12 @@ mod global_decl_tests {
                 // Pre-loop alias invalidated because loop body reassigns p_loop.
                 assign_global("p_loop"),
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: HirExpr::Var("cond".into()),
                     body: vec![
                         deref_store("p_loop", 2),
                         HirStmt::Assign {
+                            origin: Default::default(),
                             lhs: HirLValue::Var("p_loop".into()),
                             rhs: HirExpr::Const(0x3000, u64_ty.clone()),
                         },
@@ -3227,11 +4712,13 @@ mod global_decl_tests {
                 // Pre-switch alias invalidated when a case reassigns p_sw.
                 assign_global("p_sw"),
                 HirStmt::Switch {
+                    origin: Default::default(),
                     expr: HirExpr::Var("cond".into()),
                     cases: vec![HirSwitchCase {
                         values: vec![0],
                         body: vec![
                             HirStmt::Assign {
+                                origin: Default::default(),
                                 lhs: HirLValue::Var("p_sw".into()),
                                 rhs: HirExpr::Const(0x4000, u64_ty),
                             },
@@ -3278,5 +4765,738 @@ mod global_decl_tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn aggregate_typedef_respects_natural_alignment_packing_and_tail_padding() {
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let void_ptr = NirType::Ptr(Box::new(NirType::Unknown));
+
+        // Naturally aligned structs remain unpacked.
+        let mut aligned = BTreeMap::new();
+        aligned.insert(0, ("tag".to_string(), u8_ty.clone()));
+        aligned.insert(4, ("val".to_string(), u32_ty.clone()));
+        let (aligned_c, aligned_layout) = render_aggregate_typedef_with_layout(
+            8,
+            &aligned,
+            TargetCLayout::for_pointer_size(8),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(!aligned_c.contains("packed"), "{aligned_c}");
+        assert!(aligned_c.contains("_pad_1[3]"), "{aligned_c}");
+        assert_eq!(aligned_layout.layout, CTypeLayout { size: 8, align: 4 });
+
+        let mut ptr_struct = BTreeMap::new();
+        ptr_struct.insert(0, ("ptr".to_string(), void_ptr));
+        ptr_struct.insert(8, ("len".to_string(), u32_ty.clone()));
+        let (ptr_c, ptr_layout) = render_aggregate_typedef_with_layout(
+            16,
+            &ptr_struct,
+            TargetCLayout::for_pointer_size(8),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(!ptr_c.contains("packed"), "{ptr_c}");
+        assert!(ptr_c.contains("_pad_12[4]"), "{ptr_c}");
+        assert_eq!(ptr_layout.layout, CTypeLayout { size: 16, align: 8 });
+
+        // Unaligned member (#1507 witness 1): packed so sizeof=5, offsetof(field_1)=1.
+        let mut unaligned = BTreeMap::new();
+        unaligned.insert(0, ("field_0".to_string(), u8_ty.clone()));
+        unaligned.insert(1, ("field_1".to_string(), u32_ty.clone()));
+        let (unaligned_c, unaligned_layout) = render_aggregate_typedef_with_layout(
+            5,
+            &unaligned,
+            TargetCLayout::for_pointer_size(8),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(
+            unaligned_c.contains("struct __attribute__((packed)) s5"),
+            "{unaligned_c}"
+        );
+        assert!(!unaligned_c.contains("_pad_"), "{unaligned_c}");
+        assert_eq!(unaligned_layout.layout, CTypeLayout { size: 5, align: 1 });
+
+        // Tail padding suppression: size=5 with uint@0, uchar@4 would be 8 if unpacked.
+        let mut tail = BTreeMap::new();
+        tail.insert(0, ("a".to_string(), u32_ty));
+        tail.insert(4, ("b".to_string(), u8_ty));
+        let (tail_c, tail_layout) = render_aggregate_typedef_with_layout(
+            5,
+            &tail,
+            TargetCLayout::for_pointer_size(8),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(tail_c.contains("__attribute__((packed))"), "{tail_c}");
+        assert_eq!(tail_layout.layout, CTypeLayout { size: 5, align: 1 });
+    }
+
+    #[test]
+    fn aggregate_typedef_models_overlapping_fields_with_union_views() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+
+        // #1507 witness 2: uint@0 overlaps uint@2 inside size=8.
+        let mut overlap = BTreeMap::new();
+        overlap.insert(0, ("field_0".to_string(), u32_ty.clone()));
+        overlap.insert(2, ("field_2".to_string(), u32_ty.clone()));
+        let (overlap_c, overlap_layout) = render_aggregate_typedef_with_layout(
+            8,
+            &overlap,
+            TargetCLayout::for_pointer_size(8),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(overlap_c.contains("union {"), "{overlap_c}");
+        assert!(
+            overlap_c.contains("unsigned char _storage[8];"),
+            "{overlap_c}"
+        );
+        assert!(
+            overlap_c.contains("struct __attribute__((packed)) {"),
+            "{overlap_c}"
+        );
+        assert_eq!(overlap_layout.layout, CTypeLayout { size: 8, align: 4 });
+
+        // Odd-sized overlap (size=5): both views must stay packed so sizeof == 5.
+        let mut odd_overlap = BTreeMap::new();
+        odd_overlap.insert(0, ("a".to_string(), u32_ty.clone()));
+        odd_overlap.insert(1, ("b".to_string(), u32_ty));
+        let (odd_c, odd_layout) = render_aggregate_typedef_with_layout(
+            5,
+            &odd_overlap,
+            TargetCLayout::for_pointer_size(8),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(odd_c.contains("union {"), "{odd_c}");
+        assert!(odd_c.contains("unsigned char _storage[5];"), "{odd_c}");
+        assert_eq!(odd_layout.layout, CTypeLayout { size: 5, align: 1 });
+    }
+
+    #[test]
+    fn aggregate_typedef_collects_nested_and_respects_pointer_width() {
+        use crate::midend::StructField;
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let void_ptr = NirType::Ptr(Box::new(NirType::Unknown));
+
+        let inner_packed = NirType::Aggregate {
+            size: 5,
+            fields: vec![
+                StructField {
+                    offset: 0,
+                    name: "tag".into(),
+                    ty: u8_ty.clone(),
+                },
+                StructField {
+                    offset: 1,
+                    name: "val".into(),
+                    ty: u32_ty.clone(),
+                },
+            ],
+        };
+        let inner_aligned = NirType::Aggregate {
+            size: 8,
+            fields: vec![
+                StructField {
+                    offset: 0,
+                    name: "lo".into(),
+                    ty: u32_ty.clone(),
+                },
+                StructField {
+                    offset: 4,
+                    name: "hi".into(),
+                    ty: u32_ty.clone(),
+                },
+            ],
+        };
+        let outer = NirType::Aggregate {
+            size: 16,
+            fields: vec![
+                StructField {
+                    offset: 1,
+                    name: "nested_packed".into(),
+                    ty: inner_packed,
+                },
+                StructField {
+                    offset: 8,
+                    name: "nested_aligned".into(),
+                    ty: inner_aligned,
+                },
+            ],
+        };
+
+        let hir = HirFunction {
+            name: "uses_nested".into(),
+            params: vec![NirBinding {
+                name: "p".into(),
+                ty: NirType::Ptr(Box::new(outer)),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Return(None, Default::default())],
+            ..Default::default()
+        };
+        let rendered = render_hir_function_with_global_decls(&hir, &MlilPreviewOptions::default());
+        let pos5 = rendered
+            .find("struct __attribute__((packed)) s5")
+            .expect("nested struct s5 emitted");
+        let pos8 = rendered
+            .find("struct s8 {")
+            .expect("nested struct s8 emitted");
+        let pos16 = rendered
+            .find("struct s16 {")
+            .expect("outer struct s16 emitted");
+        assert!(pos5 < pos8 && pos8 < pos16, "{rendered}");
+        assert!(rendered.contains("struct s5 nested_packed;"), "{rendered}");
+        assert!(rendered.contains("struct s8 nested_aligned;"), "{rendered}");
+
+        // 32-bit vs 64-bit pointer width changes layout & overlap detection.
+        let mut ptr_and_int = BTreeMap::new();
+        ptr_and_int.insert(0, ("ptr".to_string(), void_ptr));
+        ptr_and_int.insert(4, ("count".to_string(), u32_ty));
+        let (c_32, layout_32) = render_aggregate_typedef_with_layout(
+            8,
+            &ptr_and_int,
+            TargetCLayout::for_pointer_size(4),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(!c_32.contains("union {"), "{c_32}");
+        assert!(!c_32.contains("packed"), "{c_32}");
+        assert_eq!(layout_32.layout, CTypeLayout { size: 8, align: 4 });
+
+        let (c_64, layout_64) = render_aggregate_typedef_with_layout(
+            8,
+            &ptr_and_int,
+            TargetCLayout::for_pointer_size(8),
+            &HashMap::new(),
+            &mut HashSet::new(),
+        );
+        assert!(c_64.contains("union {"), "{c_64}");
+        assert_eq!(layout_64.layout, CTypeLayout { size: 8, align: 8 });
+    }
+
+    /// Compile `source` as C11 with the compiler the oracle test above uses.
+    /// `None` when no C compiler is installed.
+    fn c11_diagnostics(tag: &str, source: &str) -> Option<Result<(), String>> {
+        std::process::Command::new("cc")
+            .arg("--version")
+            .output()
+            .ok()
+            .filter(|out| out.status.success())?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "fission_agg_{tag}_{}_{stamp}.c",
+            std::process::id()
+        ));
+        std::fs::write(&path, source).expect("write C probe");
+        let out = std::process::Command::new("cc")
+            .args(["-std=c11", "-fsyntax-only", "-Wall", "-Wextra", "-Werror"])
+            .arg(&path)
+            .output()
+            .expect("invoke cc");
+        let _ = std::fs::remove_file(&path);
+        Some(if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).into_owned())
+        })
+    }
+
+    const C_PRELUDE: &str = "typedef unsigned char uchar;\ntypedef unsigned short ushort;\ntypedef unsigned int uint;\n";
+
+    fn render_for_test(size: u32, fields: Vec<(u32, &str, NirType)>, abi: TargetCLayout) -> String {
+        let map: BTreeMap<u32, (String, NirType)> = fields
+            .into_iter()
+            .map(|(offset, name, ty)| (offset, (name.to_string(), ty)))
+            .collect();
+        render_aggregate_typedef_with_layout(size, &map, abi, &HashMap::new(), &mut HashSet::new())
+            .0
+    }
+
+    fn uint_ty(bits: u32) -> NirType {
+        NirType::Int {
+            bits,
+            signed: false,
+        }
+    }
+
+    #[test]
+    fn overlap_union_views_do_not_redeclare_pad_members() {
+        let abi = TargetCLayout::for_pointer_size(8);
+        let cases = [
+            // A uint at 2 and a uint at 4: both views start with a gap.
+            render_for_test(8, vec![(2, "a", uint_ty(32)), (4, "b", uint_ty(32))], abi),
+            // u64@0 + u32@4 + u16@6: the second and third views start with a gap.
+            render_for_test(
+                8,
+                vec![
+                    (0, "a", uint_ty(64)),
+                    (4, "b", uint_ty(32)),
+                    (6, "c", uint_ty(16)),
+                ],
+                abi,
+            ),
+        ];
+        for typedef in &cases {
+            let mut names: Vec<&str> = typedef
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.starts_with('}'))
+                .filter_map(|line| line.strip_suffix(';'))
+                .filter_map(|decl| decl.rsplit(' ').next())
+                .map(|name| name.split('[').next().unwrap_or(name))
+                .collect();
+            let total = names.len();
+            names.sort_unstable();
+            names.dedup();
+            assert_eq!(names.len(), total, "duplicate member in:\n{typedef}");
+            assert!(typedef.contains("_pad_1_0"), "{typedef}");
+            if let Some(result) = c11_diagnostics(
+                "pads",
+                &format!("{C_PRELUDE}{typedef}\nint main(void) {{ return 0; }}\n"),
+            ) {
+                assert!(result.is_ok(), "{}\n{typedef}", result.unwrap_err());
+            }
+        }
+    }
+
+    #[test]
+    fn x87_extended_field_is_a_long_double_when_the_abi_has_one() {
+        let ext = NirType::Float { bits: 80 };
+        let typedef = render_for_test(
+            16,
+            vec![(0, "value", ext.clone())],
+            TargetCLayout::for_pointer_size(8),
+        );
+        assert!(typedef.contains("long double value;"), "{typedef}");
+        assert!(!typedef.contains("unsigned char value["), "{typedef}");
+        if let Some(result) = c11_diagnostics(
+            "ldouble",
+            &format!("{typedef}\nlong double get(struct s16 *s) {{ return s->value; }}\n"),
+        ) {
+            assert!(result.is_ok(), "{}\n{typedef}", result.unwrap_err());
+        }
+        // i386: `long double` is 12 bytes.
+        let typedef32 = render_for_test(
+            12,
+            vec![(0, "value", ext.clone())],
+            TargetCLayout::for_pointer_size(4),
+        );
+        assert!(typedef32.contains("long double value;"), "{typedef32}");
+        // A recovered extent too small for the ABI's `long double` stays bytes.
+        let tight = render_for_test(
+            10,
+            vec![(0, "value", ext)],
+            TargetCLayout::for_pointer_size(8),
+        );
+        assert!(tight.contains("unsigned char value[10];"), "{tight}");
+    }
+
+    #[test]
+    fn unknown_fields_of_any_width_keep_the_undefined_spelling() {
+        let abi = TargetCLayout::for_pointer_size(8);
+        for width in [3u32, 5, 6, 7, 12] {
+            let typedef = render_for_test(width, vec![(0, "u", NirType::Unknown)], abi);
+            assert!(
+                typedef.contains(&format!("undefined{width} u;")),
+                "{typedef}"
+            );
+            assert!(!typedef.contains("unsigned char u["), "{typedef}");
+        }
+    }
+
+    /// Every `undefinedN` a member names has a definition in the output, and
+    /// a width shared by several aggregates or by an aggregate of that size is
+    /// defined once. Compiled with the CLI prelude's `undefined1..8`.
+    #[test]
+    fn undefined_members_of_odd_widths_are_defined_once_and_compile() {
+        const PRELUDE: &str = "typedef unsigned char uchar;\ntypedef unsigned char undefined1;\ntypedef unsigned short undefined2;\ntypedef unsigned int undefined4;\ntypedef unsigned long long undefined8;\n";
+        let abi = TargetCLayout::for_pointer_size(8);
+        let unknown = |bytes: u32| -> BTreeMap<u32, (String, NirType)> {
+            BTreeMap::from([
+                (0, ("u".to_string(), NirType::Unknown)),
+                (bytes, ("t".to_string(), uint_ty(8))),
+            ])
+        };
+        let mut aggs = BTreeMap::new();
+        // 3, 5, 6, 7 and >8 byte unknown members, each followed by a byte, so
+        // the unknown member's width is its extent.
+        for width in [3u32, 5, 6, 7, 12] {
+            aggs.insert(
+                width + 1,
+                AggregateLayout {
+                    fields: unknown(width),
+                    copied: false,
+                },
+            );
+        }
+        // A size-only aggregate of a width a member also names.
+        aggs.insert(
+            12,
+            AggregateLayout {
+                fields: BTreeMap::new(),
+                copied: false,
+            },
+        );
+        let mut emitted = HashMap::new();
+        let mut defined = HashSet::new();
+        let mut out = String::new();
+        for (size, layout) in &aggs {
+            let (src, e) = render_aggregate_typedef_with_layout(
+                *size,
+                &layout.fields,
+                abi,
+                &emitted,
+                &mut defined,
+            );
+            out.push_str(&src);
+            emitted.insert(*size, e);
+        }
+        for width in [3u32, 5, 6, 7, 12] {
+            let def = format!("typedef struct undefined{width} {{");
+            assert_eq!(out.matches(&def).count(), 1, "{out}");
+            assert!(out.contains(&format!("undefined{width} u;")), "{out}");
+        }
+        if let Some(result) = c11_diagnostics(
+            "undefined_widths",
+            &format!("{PRELUDE}{out}\nint main(void) {{ return 0; }}\n"),
+        ) {
+            assert!(result.is_ok(), "{}\n{out}", result.unwrap_err());
+        }
+    }
+
+    #[test]
+    fn storage_named_member_is_only_renamed_on_a_real_collision() {
+        let abi = TargetCLayout::for_pointer_size(8);
+        // No overlap, so no `_storage` view exists and the member keeps its name.
+        let plain = render_for_test(4, vec![(0, "_storage", uint_ty(32))], abi);
+        assert!(plain.contains("uint _storage;"), "{plain}");
+        assert!(!plain.contains("_storage_"), "{plain}");
+        if let Some(result) = c11_diagnostics(
+            "storage",
+            &format!("{C_PRELUDE}{plain}\nuint get(struct s4 *s) {{ return s->_storage; }}\n"),
+        ) {
+            assert!(result.is_ok(), "{}\n{plain}", result.unwrap_err());
+        }
+        // With an overlap the recovered member still keeps its spelling; the
+        // size-pinning view is the one that moves.
+        let overlap = render_for_test(
+            8,
+            vec![(0, "_storage", uint_ty(32)), (2, "b", uint_ty(32))],
+            abi,
+        );
+        assert!(overlap.contains("uint _storage;"), "{overlap}");
+        assert!(
+            overlap.contains("unsigned char _storage_2[8];"),
+            "{overlap}"
+        );
+        if let Some(result) = c11_diagnostics(
+            "storage2",
+            &format!("{C_PRELUDE}{overlap}\nuint get(struct s8 *s) {{ return s->_storage; }}\n"),
+        ) {
+            assert!(result.is_ok(), "{}\n{overlap}", result.unwrap_err());
+        }
+    }
+
+    #[test]
+    fn emitted_aggregate_typedefs_pass_c11_compiler_sizeof_offsetof_and_stride_oracle() {
+        let cc_ok = std::process::Command::new("cc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !cc_ok {
+            return;
+        }
+
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let void_ptr = NirType::Ptr(Box::new(NirType::Unknown));
+        let host_ptr_bytes = u32::try_from(std::mem::size_of::<usize>()).unwrap();
+        let host_abi = TargetCLayout::for_pointer_size(host_ptr_bytes);
+        let mut known_layouts = HashMap::new();
+        let mut defined = HashSet::new();
+
+        // 1. Packed unaligned size=5 (#1507 witness 1)
+        let mut f5 = BTreeMap::new();
+        f5.insert(0, ("field_0".into(), u8_ty.clone()));
+        f5.insert(1, ("field_1".into(), u32_ty.clone()));
+        let (c_agg5, l5) =
+            render_aggregate_typedef_with_layout(5, &f5, host_abi, &known_layouts, &mut defined);
+        known_layouts.insert(5, l5);
+
+        // 2. Naturally aligned size=6
+        let mut f6 = BTreeMap::new();
+        f6.insert(0, ("a".into(), u8_ty.clone()));
+        f6.insert(
+            2,
+            (
+                "b".into(),
+                NirType::Int {
+                    bits: 16,
+                    signed: false,
+                },
+            ),
+        );
+        f6.insert(5, ("c".into(), u8_ty.clone()));
+        let (c_agg6, l6) =
+            render_aggregate_typedef_with_layout(6, &f6, host_abi, &known_layouts, &mut defined);
+        known_layouts.insert(6, l6);
+
+        // 3. Tail-padded size=9 (uint@0 + uchar@4 + size=9 -> packed)
+        let mut f9 = BTreeMap::new();
+        f9.insert(0, ("head".into(), u32_ty.clone()));
+        f9.insert(4, ("flag".into(), u8_ty.clone()));
+        let (c_agg9, l9) =
+            render_aggregate_typedef_with_layout(9, &f9, host_abi, &known_layouts, &mut defined);
+        known_layouts.insert(9, l9);
+
+        // 4. Overlapping size=8 (#1507 witness 2)
+        let mut f8 = BTreeMap::new();
+        f8.insert(0, ("field_0".into(), u32_ty.clone()));
+        f8.insert(2, ("field_2".into(), u32_ty.clone()));
+        let (c_agg8, l8) =
+            render_aggregate_typedef_with_layout(8, &f8, host_abi, &known_layouts, &mut defined);
+        known_layouts.insert(8, l8);
+
+        // 5. Odd-sized overlap size=7
+        let mut f7 = BTreeMap::new();
+        f7.insert(0, ("a".into(), u32_ty.clone()));
+        f7.insert(1, ("b".into(), u32_ty.clone()));
+        let (c_agg7, l7) =
+            render_aggregate_typedef_with_layout(7, &f7, host_abi, &known_layouts, &mut defined);
+        known_layouts.insert(7, l7);
+
+        // 6. Nested aggregate size=16 containing packed struct s5@1 + overlapping struct s8@8
+        let mut f16 = BTreeMap::new();
+        f16.insert(
+            1,
+            (
+                "nested_5".into(),
+                NirType::Aggregate {
+                    size: 5,
+                    fields: vec![
+                        StructField {
+                            offset: 0,
+                            name: "field_0".into(),
+                            ty: u8_ty.clone(),
+                        },
+                        StructField {
+                            offset: 1,
+                            name: "field_1".into(),
+                            ty: u32_ty.clone(),
+                        },
+                    ],
+                },
+            ),
+        );
+        f16.insert(
+            8,
+            (
+                "nested_8".into(),
+                NirType::Aggregate {
+                    size: 8,
+                    fields: vec![
+                        StructField {
+                            offset: 0,
+                            name: "field_0".into(),
+                            ty: u32_ty.clone(),
+                        },
+                        StructField {
+                            offset: 2,
+                            name: "field_2".into(),
+                            ty: u32_ty.clone(),
+                        },
+                    ],
+                },
+            ),
+        );
+        let (c_agg16, l16) =
+            render_aggregate_typedef_with_layout(16, &f16, host_abi, &known_layouts, &mut defined);
+        known_layouts.insert(16, l16);
+
+        // 7. Pointer-width layout matching host C ABI (size distinct from 5, 6, 7, 8, 9, 16)
+        let ptr_agg_size = host_ptr_bytes + 16;
+        let mut f_ptr = BTreeMap::new();
+        f_ptr.insert(0, ("ptr".into(), void_ptr));
+        f_ptr.insert(host_ptr_bytes, ("tag".into(), u32_ty));
+        let (c_agg_ptr, _) = render_aggregate_typedef_with_layout(
+            ptr_agg_size,
+            &f_ptr,
+            host_abi,
+            &known_layouts,
+            &mut defined,
+        );
+
+        let c_source = format!(
+            "\
+#include <stdint.h>
+#include <stddef.h>
+#include <string.h>
+typedef unsigned char uchar;
+typedef unsigned short ushort;
+typedef unsigned int uint;
+{c_agg5}
+{c_agg6}
+{c_agg9}
+{c_agg8}
+{c_agg7}
+{c_agg16}
+{c_agg_ptr}
+_Static_assert(sizeof(struct s5) == 5, \"agg5 size\");
+_Static_assert(offsetof(struct s5, field_0) == 0, \"agg5 f0\");
+_Static_assert(offsetof(struct s5, field_1) == 1, \"agg5 f1\");
+_Static_assert(sizeof(struct s6) == 6, \"agg6 size\");
+_Static_assert(offsetof(struct s6, b) == 2, \"agg6 b\");
+_Static_assert(offsetof(struct s6, c) == 5, \"agg6 c\");
+_Static_assert(sizeof(struct s9) == 9, \"agg9 size\");
+_Static_assert(offsetof(struct s9, head) == 0, \"agg9 head\");
+_Static_assert(offsetof(struct s9, flag) == 4, \"agg9 flag\");
+_Static_assert(sizeof(struct s8) == 8, \"agg8 size\");
+_Static_assert(offsetof(struct s8, field_0) == 0, \"agg8 f0\");
+_Static_assert(offsetof(struct s8, field_2) == 2, \"agg8 f2\");
+_Static_assert(sizeof(struct s7) == 7, \"agg7 size\");
+_Static_assert(offsetof(struct s7, a) == 0, \"agg7 a\");
+_Static_assert(offsetof(struct s7, b) == 1, \"agg7 b\");
+_Static_assert(sizeof(struct s16) == 16, \"agg16 size\");
+_Static_assert(offsetof(struct s16, nested_5) == 1, \"agg16 n5\");
+_Static_assert(offsetof(struct s16, nested_8) == 8, \"agg16 n8\");
+_Static_assert(sizeof(struct s{ptr_agg_size}) == {ptr_agg_size}, \"ptr size\");
+_Static_assert(offsetof(struct s{ptr_agg_size}, tag) == {host_ptr_bytes}, \"ptr tag\");
+
+int main(void) {{
+    /* Array stride & sentinel-byte check on packed struct s5 */
+    unsigned char buf[16];
+    memset(buf, 0xAA, sizeof(buf));
+    struct s5 arr[2];
+    arr[0].field_0 = 0x11;
+    arr[0].field_1 = 0x22334455u;
+    arr[1].field_0 = 0x66;
+    arr[1].field_1 = 0x778899AAu;
+    memcpy(buf + 1, arr, sizeof(arr));
+    if (buf[0] != 0xAA || buf[1 + sizeof(arr)] != 0xAA) return 1;
+    if (buf[1] != 0x11 || buf[6] != 0x66) return 2;
+
+    /* Overlapping view byte-level coherence in struct s8 */
+    struct s8 ov;
+    memset(&ov, 0, sizeof(ov));
+    ov.field_0 = 0x44332211u;
+    ov.field_2 = 0x88776655u;
+    unsigned char raw[8];
+    memcpy(raw, &ov, sizeof(raw));
+    if (raw[0] != 0x11 || raw[1] != 0x22 || raw[2] != 0x55 || raw[3] != 0x66 || raw[4] != 0x77 || raw[5] != 0x88) {{
+        return 3;
+    }}
+    return 0;
+}}
+"
+        );
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let pid = std::process::id();
+        let tmp_dir = std::env::temp_dir();
+        let c_path = tmp_dir.join(format!("fission_agg_oracle_{pid}_{stamp}.c"));
+        let bin_path = tmp_dir.join(format!("fission_agg_oracle_{pid}_{stamp}.out"));
+        std::fs::write(&c_path, &c_source).expect("write C probe");
+
+        let compile = std::process::Command::new("cc")
+            .args(["-std=c11", "-Wall", "-Wextra", "-Werror"])
+            .arg(&c_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .expect("invoke cc");
+        let _ = std::fs::remove_file(&c_path);
+        assert!(
+            compile.status.success(),
+            "C11 oracle failed to compile:\nstderr:\n{}\nsource:\n{}",
+            String::from_utf8_lossy(&compile.stderr),
+            c_source
+        );
+
+        let run = std::process::Command::new(&bin_path)
+            .output()
+            .expect("execute C probe");
+        let _ = std::fs::remove_file(&bin_path);
+        assert!(
+            run.status.success(),
+            "C11 oracle exited with {:?}: {}",
+            run.status.code(),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    #[test]
+    fn on_demand_global_decls_selects_highest_addressed_type_and_ignores_shadowed() {
+        let mut options = MlilPreviewOptions::default();
+        options.global_names.insert(0x1000, "bitbuf".into());
+        options.global_names.insert(0x2000, "bitbuf".into());
+        options.global_names.insert(0x3000, "caller".into());
+        options.global_names.insert(0x4000, "unused_global".into());
+        options.global_sizes.insert(0x1000, 2);
+        options.global_sizes.insert(0x2000, 8);
+        options.global_sizes.insert(0x3000, 4);
+        options.global_sizes.insert(0x4000, 4);
+
+        let hir = HirFunction {
+            name: "caller".into(),
+            locals: vec![NirBinding {
+                name: "slot".into(),
+                ty: NirType::Unknown,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: Some(HirExpr::AddressOfGlobal("bitbuf".into())),
+            }],
+            body: vec![HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("out".into()),
+                rhs: HirExpr::Var("caller".into()),
+            }],
+            ..HirFunction::default()
+        };
+
+        let decls = collect_referenced_global_decls(&hir, &options);
+        assert_eq!(decls.len(), 1);
+        assert_eq!(
+            decls.get("bitbuf"),
+            Some(&NirType::Int {
+                bits: 64,
+                signed: false
+            })
+        );
     }
 }

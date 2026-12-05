@@ -58,20 +58,100 @@ use use_promotions::{
     promote_store_value_only_unsigned_params, promote_unknown_call_return_type,
 };
 
-type TypeStateSignature = (NirType, Vec<(String, NirType)>, Vec<(String, NirType)>);
+struct TypeStateHasher(u64, u64);
 
-fn type_state_signature(func: &PreHirFunction) -> TypeStateSignature {
-    (
-        func.return_type.clone(),
-        func.params
-            .iter()
-            .map(|binding| (binding.name.clone(), binding.ty.clone()))
-            .collect(),
-        func.locals
-            .iter()
-            .map(|binding| (binding.name.clone(), binding.ty.clone()))
-            .collect(),
-    )
+impl TypeStateHasher {
+    #[inline]
+    fn new() -> Self {
+        Self(0xcbf29ce484222325, 0x9e3779b97f4a7c15)
+    }
+
+    #[inline]
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0 ^ v).wrapping_mul(0x100000001b3);
+        self.0 ^= self.0 >> 33;
+        self.1 = (self.1 ^ v).wrapping_mul(0x517cc1b727220a95);
+        self.1 = self.1.rotate_left(17) ^ self.0;
+    }
+
+    #[inline]
+    fn write_str(&mut self, s: &str) {
+        self.write_u64(s.len() as u64);
+        for chunk in s.as_bytes().chunks(8) {
+            let mut word = 0u64;
+            for (i, &b) in chunk.iter().enumerate() {
+                word |= u64::from(b) << (i * 8);
+            }
+            self.write_u64(word);
+        }
+    }
+
+    fn write_nir_type(&mut self, ty: &NirType) {
+        match ty {
+            NirType::Unknown => self.write_u64(0),
+            NirType::Bool => self.write_u64(1),
+            NirType::Int { bits, signed } => {
+                self.write_u64(2);
+                self.write_u64(u64::from(*bits));
+                self.write_u64(u64::from(*signed));
+            }
+            NirType::Ptr(pointee) => {
+                self.write_u64(3);
+                self.write_nir_type(pointee);
+            }
+            NirType::Aggregate { size, fields } => {
+                self.write_u64(4);
+                self.write_u64(u64::from(*size));
+                self.write_u64(fields.len() as u64);
+                for field in fields {
+                    self.write_u64(u64::from(field.offset));
+                    self.write_nir_type(&field.ty);
+                    self.write_str(&field.name);
+                }
+            }
+            NirType::Float { bits } => {
+                self.write_u64(5);
+                self.write_u64(u64::from(*bits));
+            }
+        }
+    }
+}
+
+fn type_state_fingerprint(func: &PreHirFunction) -> (u64, u64) {
+    let mut h = TypeStateHasher::new();
+    h.write_nir_type(&func.return_type);
+    h.write_u64(func.params.len() as u64);
+    for binding in &func.params {
+        h.write_str(&binding.name);
+        h.write_nir_type(&binding.ty);
+    }
+    h.write_u64(func.locals.len() as u64);
+    for binding in &func.locals {
+        h.write_str(&binding.name);
+        h.write_nir_type(&binding.ty);
+    }
+    (h.0, h.1)
+}
+
+fn propagate_address_use_to_offset_bases(
+    body: &[PreHirStmt],
+    roles: &mut HashMap<String, BindingUseRole>,
+) {
+    let mut temps = Vec::new();
+    super::type_infer::collect_offset_temp_bases(body, &mut temps);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (temp, base) in &temps {
+            if roles.get(temp).is_some_and(|role| role.address_use) {
+                let base_role = roles.entry(base.clone()).or_default();
+                if !base_role.address_use {
+                    base_role.address_use = true;
+                    changed = true;
+                }
+            }
+        }
+    }
 }
 
 /// Apply the use-driven backward type inference pass.
@@ -79,7 +159,7 @@ fn type_state_signature(func: &PreHirFunction) -> TypeStateSignature {
 /// Iterates to convergence (typically 1–2 rounds).  Returns `true` if any
 /// binding type changed.
 pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
-    let before = type_state_signature(func);
+    let before_fp = type_state_fingerprint(func);
     let dependencies = DefinitionDependencyMap::build(&func.body);
     // `func.body`'s shape (as opposed to binding types) never changes across
     // this function's rounds below -- every sub-pass in the loop only
@@ -91,30 +171,52 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
     // copy) turns up to 8 full-body walks per call into 1.
     let mut roles = HashMap::<String, BindingUseRole>::default();
     collect_binding_use_roles(&func.body, &mut roles);
+    // A temporary formed as `t = (T *)(x +/- k)` that is dereferenced makes `x`
+    // the address base (same fact `pointer_roles` derives for the def-driven
+    // overrides), so `x` is not mistaken for a scalar-only local here.
+    propagate_address_use_to_offset_bases(&func.body, &mut roles);
+    let flow_graph = super::type_flow::TypeFlowGraph::build(func);
     // A Var RHS has no expression type, but a proven operation-local COPY
     // still defines a pointer. Do not erase that value's type merely because
     // a null check or the reused carrier's scalar fact supplies a scalar use.
-    for name in super::type_flow::pointer_copy_value_definitions(func) {
+    for name in super::type_flow::pointer_copy_value_definitions_with_graph(func, &flow_graph) {
         let role = roles.entry(name).or_default();
         role.pointer_value_definition = true;
         role.non_pointer_value_definition = false;
     }
     let scalar_induction = super::type_infer::scalar_induction_evidence(func);
     let mut flow_changed = false;
+    let mut any_round_changed = false;
+    let mut prev_pointer_roots: Option<crate::HashSet<String>> = None;
+    let mut cached_address_contributors: Option<HashMap<String, NirType>> = None;
     // Iterate to convergence (alias chains may require multiple rounds).
     for _ in 0..4 {
-        let current_flow_changed = super::type_flow::apply_type_flow_pass(func);
+        let current_flow_changed =
+            super::type_flow::apply_type_flow_pass_with_graph(func, &flow_graph);
         flow_changed |= current_flow_changed;
         let mut constraints: HashMap<String, Vec<UseConstraint>> = HashMap::default();
         let known_binding_types = collect_known_binding_types(func);
-        let pointer_roots = func
+        let pointer_roots: crate::HashSet<String> = func
             .params
             .iter()
             .filter_map(|binding| {
                 matches!(binding.ty, NirType::Ptr(_)).then_some(binding.name.clone())
             })
             .collect();
-        let address_contributors = dependencies.address_contributors(&func.body, &pointer_roots);
+        let address_contributors: &HashMap<String, NirType> =
+            if prev_pointer_roots.as_ref() == Some(&pointer_roots) {
+                cached_address_contributors
+                    .as_ref()
+                    .expect("cached address contributors present")
+            } else {
+                let computed = if pointer_roots.is_empty() {
+                    HashMap::default()
+                } else {
+                    dependencies.address_contributors(&func.body, &pointer_roots)
+                };
+                prev_pointer_roots = Some(pointer_roots);
+                &*cached_address_contributors.insert(computed)
+            };
         collect_constraints(
             &func.body,
             &func.return_type,
@@ -141,7 +243,7 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
                         binding,
                         constraint,
                         &roles,
-                        &address_contributors,
+                        address_contributors,
                     ) {
                         continue;
                     }
@@ -163,9 +265,75 @@ pub fn apply_use_driven_type_infer_pass(func: &mut PreHirFunction) -> bool {
             &scalar_induction,
         );
         round_changed |= narrow_byte_index_accumulators(func);
+        any_round_changed |= round_changed;
         if !round_changed {
             break;
         }
     }
-    flow_changed || type_state_signature(func) != before
+    flow_changed || (any_round_changed && type_state_fingerprint(func) != before_fp)
+}
+
+#[cfg(test)]
+mod use_type_infer_perf_tests {
+    use super::*;
+
+    #[test]
+    fn type_flow_graph_reuse_matches_standalone_pass_and_copy_defs() {
+        let mk_func = || PreHirFunction {
+            name: "copy_flow".to_string(),
+            params: vec![PreHirBinding {
+                name: "p0".to_string(),
+                ty: NirType::Ptr(Box::new(NirType::Int {
+                    bits: 32,
+                    signed: false,
+                })),
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::ParamIndex(0)),
+                initializer: None,
+            }],
+            locals: vec![
+                PreHirBinding {
+                    name: "v1".to_string(),
+                    ty: NirType::Unknown,
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: None,
+                },
+                PreHirBinding {
+                    name: "v2".to_string(),
+                    ty: NirType::Unknown,
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::Temp),
+                    initializer: None,
+                },
+            ],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("v1".to_string()),
+                    rhs: PreHirExpr::Var("p0".to_string()),
+                    origin: StmtOrigin::NONE,
+                },
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("v2".to_string()),
+                    rhs: PreHirExpr::Var("v1".to_string()),
+                    origin: StmtOrigin::NONE,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut f_standalone = mk_func();
+        let mut f_graph = mk_func();
+        let graph = super::super::type_flow::TypeFlowGraph::build(&f_graph);
+
+        assert_eq!(
+            super::super::type_flow::pointer_copy_value_definitions(&f_standalone),
+            super::super::type_flow::pointer_copy_value_definitions_with_graph(&f_graph, &graph),
+        );
+        assert_eq!(
+            super::super::type_flow::apply_type_flow_pass(&mut f_standalone),
+            super::super::type_flow::apply_type_flow_pass_with_graph(&mut f_graph, &graph),
+        );
+        assert_eq!(f_standalone, f_graph);
+    }
 }

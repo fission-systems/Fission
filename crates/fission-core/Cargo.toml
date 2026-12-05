@@ -1,6 +1,6 @@
 [package]
 name = "fission-core"
-version = "0.5.0"
+version = "0.7.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission core utilities"
@@ -16,6 +16,8 @@ thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 fission-util = { path = "../fission-util" }
+fission-resources = { path = "../fission-resources" }
+fission-sleigh-specs = { path = "../fission-sleigh/specs" }
 tracing = "0.1"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 

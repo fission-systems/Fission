@@ -38,20 +38,26 @@ fn pointer_dereference_renames_generic_param() {
         name: "sum".into(),
         params: vec![param("param_1", ptr_ty())],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(HirExpr::Load {
-            ptr: Box::new(HirExpr::Var("param_1".into())),
-            ty: int_ty(32, true),
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("param_1".into())),
+                ty: int_ty(32, true),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
     assert!(apply_semantic_naming(&mut func));
     assert_eq!(func.params[0].name, "ptr");
     assert_eq!(
         func.body,
-        vec![HirStmt::Return(Some(HirExpr::Load {
-            ptr: Box::new(HirExpr::Var("ptr".into())),
-            ty: int_ty(32, true),
-        }))]
+        vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("ptr".into())),
+                ty: int_ty(32, true),
+            }),
+            Default::default()
+        )]
     );
 }
 
@@ -62,14 +68,20 @@ fn equal_score_pointer_names_use_original_name_as_stable_tie_break() {
         locals: vec![local("uVar2", ptr_ty()), local("uVar1", ptr_ty())],
         return_type: NirType::Unknown,
         body: vec![
-            HirStmt::Expr(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("uVar2".into())),
-                ty: int_ty(32, true),
-            }),
-            HirStmt::Expr(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("uVar1".into())),
-                ty: int_ty(32, true),
-            }),
+            HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("uVar2".into())),
+                    ty: int_ty(32, true),
+                },
+                Default::default(),
+            ),
+            HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("uVar1".into())),
+                    ty: int_ty(32, true),
+                },
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -91,7 +103,9 @@ fn loop_counter_gets_short_letter_name() {
         locals: vec![local("uVar1", int_ty(32, true))],
         return_type: NirType::Unknown,
         body: vec![HirStmt::For {
+            origin: Default::default(),
             init: Some(Box::new(HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar1".into()),
                 rhs: HirExpr::Const(0, int_ty(32, true)),
             })),
@@ -102,6 +116,7 @@ fn loop_counter_gets_short_letter_name() {
                 ty: NirType::Bool,
             }),
             update: Some(Box::new(HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar1".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -131,7 +146,9 @@ fn semantic_naming_does_not_duplicate_an_existing_binding_name() {
         ],
         return_type: NirType::Unknown,
         body: vec![HirStmt::For {
+            origin: Default::default(),
             init: Some(Box::new(HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar1".into()),
                 rhs: HirExpr::Const(0, int_ty(32, true)),
             })),
@@ -142,6 +159,7 @@ fn semantic_naming_does_not_duplicate_an_existing_binding_name() {
                 ty: NirType::Bool,
             }),
             update: Some(Box::new(HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar1".into()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -150,7 +168,7 @@ fn semantic_naming_does_not_duplicate_an_existing_binding_name() {
                     ty: int_ty(32, true),
                 },
             })),
-            body: vec![HirStmt::Expr(HirExpr::Var("i".into()))],
+            body: vec![HirStmt::Expr(HirExpr::Var("i".into()), Default::default())],
         }],
         ..Default::default()
     };
@@ -175,14 +193,20 @@ fn semantic_naming_does_not_rename_a_pointer_local_to_a_parameter_name() {
         locals: vec![local("xVar1", ptr_ty()), local("xVar2", ptr_ty())],
         return_type: NirType::Unknown,
         body: vec![
-            HirStmt::Expr(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("xVar1".into())),
-                ty: int_ty(32, true),
-            }),
-            HirStmt::Expr(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("xVar2".into())),
-                ty: int_ty(32, true),
-            }),
+            HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("xVar1".into())),
+                    ty: int_ty(32, true),
+                },
+                Default::default(),
+            ),
+            HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("xVar2".into())),
+                    ty: int_ty(32, true),
+                },
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -199,14 +223,20 @@ fn semantic_naming_does_not_rename_a_pointer_local_to_a_parameter_name() {
     assert_eq!(
         func.body,
         vec![
-            HirStmt::Expr(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("ptr".into())),
-                ty: int_ty(32, true),
-            }),
-            HirStmt::Expr(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("xVar2".into())),
-                ty: int_ty(32, true),
-            }),
+            HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("ptr".into())),
+                    ty: int_ty(32, true),
+                },
+                Default::default()
+            ),
+            HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("xVar2".into())),
+                    ty: int_ty(32, true),
+                },
+                Default::default()
+            ),
         ]
     );
 }
@@ -222,16 +252,19 @@ fn size_naming_renames_memcpy_length_argument() {
             param("param_3", int_ty(64, false)),
         ],
         return_type: NirType::Unknown,
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "memcpy".into(),
-            args: vec![
-                HirExpr::Var("param_1".into()),
-                HirExpr::Var("param_2".into()),
-                HirExpr::Var("param_3".into()),
-            ],
-            ty: NirType::Unknown,
-        })],
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "memcpy".into(),
+                args: vec![
+                    HirExpr::Var("param_1".into()),
+                    HirExpr::Var("param_2".into()),
+                    HirExpr::Var("param_3".into()),
+                ],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         ..Default::default()
     };
     assert!(apply_semantic_naming(&mut func));
@@ -245,7 +278,10 @@ fn does_not_rename_already_meaningful_names() {
         name: "f".into(),
         params: vec![param("count", int_ty(32, true))],
         return_type: int_ty(32, true),
-        body: vec![HirStmt::Return(Some(HirExpr::Var("count".into())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("count".into())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     assert!(!apply_semantic_naming(&mut func));
@@ -267,16 +303,19 @@ fn size_naming_strips_module_and_import_prefixes() {
                 param("param_3", int_ty(64, false)),
             ],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: target.into(),
-                args: vec![
-                    HirExpr::Var("param_1".into()),
-                    HirExpr::Var("param_2".into()),
-                    HirExpr::Var("param_3".into()),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: target.into(),
+                    args: vec![
+                        HirExpr::Var("param_1".into()),
+                        HirExpr::Var("param_2".into()),
+                        HirExpr::Var("param_3".into()),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert!(apply_semantic_naming(&mut func), "target={target}");
@@ -302,14 +341,20 @@ fn pointer_rename_rewrites_local_slot_initializers() {
         locals: vec![slot_1],
         return_type: int_ty(32, false),
         body: vec![
-            HirStmt::Expr(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("param_1".into())),
-                ty: int_ty(8, false),
-            }),
-            HirStmt::Return(Some(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("slot_1".into())),
-                ty: int_ty(8, false),
-            })),
+            HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("param_1".into())),
+                    ty: int_ty(8, false),
+                },
+                Default::default(),
+            ),
+            HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("slot_1".into())),
+                    ty: int_ty(8, false),
+                }),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -344,10 +389,13 @@ fn rename_updates_address_of_local_and_va_start_last_named_param() {
                 va_list: HirExpr::Var("local_8".into()),
                 last_named_param: "param_1".into(),
             },
-            HirStmt::Return(Some(HirExpr::Cast {
-                ty: int_ty(32, true),
-                expr: Box::new(HirExpr::AddressOfLocal("local_8".into())),
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: int_ty(32, true),
+                    expr: Box::new(HirExpr::AddressOfLocal("local_8".into())),
+                }),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -360,10 +408,13 @@ fn rename_updates_address_of_local_and_va_start_last_named_param() {
                 va_list: HirExpr::Var("ap".into()),
                 last_named_param: "fmt".into(),
             },
-            HirStmt::Return(Some(HirExpr::Cast {
-                ty: int_ty(32, true),
-                expr: Box::new(HirExpr::AddressOfLocal("ap".into())),
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: int_ty(32, true),
+                    expr: Box::new(HirExpr::AddressOfLocal("ap".into())),
+                }),
+                Default::default()
+            ),
         ]
     );
 }
