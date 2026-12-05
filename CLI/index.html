@@ -4321,12 +4321,18 @@ is a JSON-RPC server that sets the contract on each call it makes. Design: <a hr
 </tbody>
 </table>
 <p><code>data</code> is the command's existing JSON output, unchanged (arrays stay arrays).
-<code>fission_cli schema info</code>, <code>fission_cli schema list</code>,
-<code>fission_cli schema decomp</code>, <code>fission_cli schema quotient</code>, and
-<code>fission_cli schema hex</code> include the corresponding v1 <code>data</code> schemas.
-<code>fission_cli schema --list</code> lists these commands under <code>typed_data_commands</code>.
-The generic envelope and commands without a published payload schema mark
-<code>data</code> as <code>x-data-schema: untyped</code>. The
+Every contract command has a published v1 <code>data</code> schema:
+<code>fission_cli schema &lt;command&gt;</code> embeds it as the envelope's <code>data</code>, and
+<code>fission_cli schema --list</code> lists the commands under <code>typed_data_commands</code>
+(<code>schema --capabilities --topic schemas</code> reports <code>untyped_data_commands</code>,
+which is empty). Only the generic envelope, <code>fission_cli schema</code> with no
+command, marks <code>data</code> as <code>x-data-schema: untyped</code>. Where a payload carries
+internal telemetry (<code>nir_build_stats</code>, <code>preview_hint_stats</code>, the Rust-SLEIGH
+pipeline record) or caller-defined values (a script finding's <code>data</code>), the
+schema pins only that it is an object or any JSON value. <code>fuzz</code> has a schema
+but returns <code>data</code> only from a build with <code>--features fuzz</code>.
+<code>inventory program-metadata</code> always prints JSON and accepts <code>--json</code> so that
+it can run under the contract. The
 <a href="https://github.com/fission-systems/Fission/tree/main/docs/schemas">committed schemas</a>
 allow additional fields and preserve the existing payload version and format.</p>
 

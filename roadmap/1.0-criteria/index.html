@@ -1789,8 +1789,14 @@ quality is not part of the promise (see "What 1.0.0 would promise" below).</p>
 </ul>
 <h3 id="b-contract-work-must-land-before-the-rc">B. Contract work (must land before the RC)<a class="headerlink" href="#b-contract-work-must-land-before-the-rc" title="Permanent link">&para;</a></h3>
 <ul>
-<li>[ ] <strong>B1.</strong> A typed schema with a drift test for each of the 15 untyped
-  commands in A2, so <code>untyped_data_commands</code> is empty.</li>
+<li>[x] <strong>B1.</strong> A typed schema with a drift test for each of the 15 untyped
+  commands in A2, so <code>untyped_data_commands</code> is empty. Done, together with
+  the six contract commands added since A2 was written (<code>api</code>, <code>evidence</code>,
+  <code>fid</code>, <code>fuzz</code>, <code>types</code>, <code>whatis</code>): every contract command now has
+  <code>docs/schemas/cli-&lt;command&gt;-data.v1.schema.json</code>, and the drift tests
+  (<code>crates/fission-cli/tests/integration/contract_data_schemas_cli.rs</code>,
+  <code>scripts/ci/check_contract_schemas.py</code>) run each command on checked-in
+  fixtures. <code>fuzz</code> returns <code>data</code> only from a <code>--features fuzz</code> build.</li>
 <li>[ ] <strong>B2. Legacy flat syntax.</strong> <code>info</code>, <code>list</code>, <code>disasm</code> and <code>decomp</code> are still
   accepted in the flat form with a deprecation warning
   (<code>crates/fission-cli/src/cli/args/legacy.rs</code>; <code>docs/CLI.md</code> says "one
@@ -1908,12 +1914,12 @@ parity across every architecture and file format.</p>
 </table>
 <h2 id="blockers-in-the-order-they-matter-for-an-agent-first-10">Blockers, in the order they matter for an agent-first 1.0<a class="headerlink" href="#blockers-in-the-order-they-matter-for-an-agent-first-10" title="Permanent link">&para;</a></h2>
 <ol>
-<li><strong>Per-command <code>data</code> schemas are untyped.</strong> Only the envelope is typed; the
-   envelope schema marks <code>data</code> as <code>x-data-schema: untyped</code> (verified,
-   <code>docs/CLI.md</code>, "Machine contract"). Under an agent-first promise the contract
-   <em>is</em> the product: <code>info</code>, <code>list</code>, <code>decomp</code>, <code>xrefs</code>, <code>strings</code>, <code>search</code>, <code>db *</code>
-   and <code>inventory *</code> each need a versioned schema, committed under
-   <code>docs/schemas/</code>, with a test that fails when the output drifts from it.</li>
+<li>~~<strong>Per-command <code>data</code> schemas are untyped.</strong>~~ Done (B1): every contract
+   command's <code>data</code> has a v1 schema under <code>docs/schemas/</code>, served by
+   <code>fission_cli schema &lt;command&gt;</code>; <code>schema --capabilities --topic schemas</code>
+   reports an empty <code>untyped_data_commands</code>. The drift tests fail when a field
+   changes type, disappears, or appears undeclared. Decompiler telemetry stays
+   an opaque object by design.</li>
 <li><strong>The contract is opt-in.</strong> <code>--contract v1</code> (or <code>FISSION_CONTRACT=v1</code>) is
    required; without it every command prints the human form (verified). 1.0 has
    to decide: make v1 the default, or promise that opt-in forever.</li>
