@@ -3137,7 +3137,7 @@ fn x64_branchind_register_fp_tail_call() {
     ];
     blocks[0].successors = vec![1, 2];
     let pcode = pcode_function(blocks);
-    let code = render_mlil_preview(&pcode, "tail_fp", 0x1000, &options).expect("render");
+    let code = render_mechanical_preview(&pcode, "tail_fp", 0x1000, &options).expect("render");
     eprintln!("tail_fp:\n{code}");
     assert!(
         !code.contains("__fission_branchind"),

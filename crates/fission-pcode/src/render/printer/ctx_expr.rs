@@ -309,7 +309,7 @@ pub(super) fn print_expr_prec_ctx(
         HirExpr::Call {
             target, args, ty, ..
         } => {
-            if target == "__fission_callind_opaque" && !args.is_empty() {
+            if is_printed_as_pointer_call(target, ctx.profile) && !args.is_empty() {
                 let fn_ptr = print_expr_prec_ctx(&args[0], 0, depth + 1, ctx);
                 // `args[0]` is the callee, so the real arguments start at 1 and
                 // their parameter positions are shifted by one.
