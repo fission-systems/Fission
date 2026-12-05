@@ -2,7 +2,8 @@
 // take seconds, and the page should keep painting meanwhile.
 //
 // Messages in:  { id, request, data? }   (data: an ArrayBuffer, for `load`)
-// Messages out: { id, response, raw, ms } | { log } | { ready, bytes } | { fatal }
+// Messages out: { id, response, raw, ms } | { log } | { progress: { loaded, total } }
+//             | { compiling } | { ready, bytes } | { fatal }
 import { createWasi } from "./wasi.js";
 
 const MODULE_URL = new URL("./fission_wasm.wasm", import.meta.url);
@@ -11,11 +12,44 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 let exports = null;
 
-async function instantiate() {
-  const wasi = createWasi({ onLog: (log) => postMessage({ log }) });
+// The module, read in chunks so the page can show how far the download is.
+// `total` is 0 when unknown: a compressed response's Content-Length counts
+// the compressed bytes, and the body arrives decoded.
+async function download() {
   const response = await fetch(MODULE_URL);
   if (!response.ok) throw new Error(`fetching ${MODULE_URL.pathname}: HTTP ${response.status}`);
-  const bytes = await response.arrayBuffer();
+  const length = Number(response.headers.get("content-length")) || 0;
+  const encoded = (response.headers.get("content-encoding") ?? "identity") !== "identity";
+  const total = encoded ? 0 : length;
+  if (!response.body) return new Uint8Array(await response.arrayBuffer());
+  const reader = response.body.getReader();
+  const chunks = [];
+  let loaded = 0;
+  let reported = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    loaded += value.length;
+    if (loaded - reported >= 256 * 1024) {
+      reported = loaded;
+      postMessage({ progress: { loaded, total } });
+    }
+  }
+  postMessage({ progress: { loaded, total: total || loaded } });
+  const bytes = new Uint8Array(loaded);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
+}
+
+async function instantiate() {
+  const wasi = createWasi({ onLog: (log) => postMessage({ log }) });
+  const bytes = await download();
+  postMessage({ compiling: true });
   const { instance } = await WebAssembly.instantiate(bytes, wasi.imports);
   wasi.initialize(instance);
   exports = instance.exports;

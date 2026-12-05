@@ -90,10 +90,13 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p _site
-          node --test web/studio/verdict.test.mjs web/studio/functions.test.mjs
-          cp web/studio/index.html web/studio/app.js web/studio/verdict.js web/studio/functions.js web/studio/worker.js web/studio/wasi.js _site/
+          node --test web/studio/*.test.mjs
+          # The page and its modules: every web/studio/*.js (tests are .mjs).
+          cp web/studio/index.html web/studio/*.js _site/
           cp "target/wasm32-wasip1/$PROFILE/fission_wasm.wasm" _site/
+          # The two samples the landing page opens.
           cp crates/fission-dir/testdata/ground_truth_fixture.elf _site/sample.elf
+          cp crates/fission-loader/testdata/go_hello_linux_amd64.elf _site/sample-go.elf
           touch _site/.nojekyll
           {
             echo "### Studio site"
