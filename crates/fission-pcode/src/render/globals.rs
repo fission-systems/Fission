@@ -299,7 +299,7 @@ const MIN_ADDRESS_CONSTANT: u64 = 0x1_0000;
 /// A constant is taken only from a use that makes it an address: a term of
 /// the pointer a load or store dereferences, of a value cast to a pointer
 /// type, of a value stored in a pointer-typed variable or returned as the
-/// function's pointer result, or of an indirect call's target -- the terms of
+/// function's pointer result, or of an indirect call's or jump's target -- the terms of
 /// a sum, the left of a difference, through casts. The same value then prints in hex wherever the
 /// function spells it, so one number does not read two ways. A number used
 /// only as a number -- compared, returned, passed, masked -- keeps its
@@ -324,7 +324,8 @@ pub(crate) fn address_constants(hir: &HirFunction, options: &MlilPreviewOptions)
             expr,
         } => record(expr),
         HirExpr::Call { target, args, .. }
-            if target == "__fission_callind_opaque" && !args.is_empty() =>
+            if fission_midend_core::labels::is_transfer_through_pointer(target)
+                && !args.is_empty() =>
         {
             record(&args[0])
         }
