@@ -26,7 +26,7 @@ use fission_signatures::is_known_variadic_runtime_symbol;
 use ops::*;
 use plain::*;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use types::*;
 
 // Paths outside `printer` name these as `printer::<fn>`; keep them stable.
@@ -220,6 +220,9 @@ struct PrintCtx<'a> {
     return_type: &'a NirType,
     inline_guard_goto: bool,
     global_names: Option<&'a HashMap<u64, String>>,
+    /// Constants the function uses as an address of mapped memory; they print
+    /// in hex; `render::globals::address_constants` says which.
+    address_constants: Option<&'a BTreeSet<u64>>,
     /// Standalone print helpers accept raw HIR symbols. The decompiler's
     /// layered path maps symbols when building HIR and must not encode them a
     /// second time.
@@ -283,6 +286,7 @@ impl<'a> PrintCtx<'a> {
             return_type: &func.return_type,
             inline_guard_goto: func.body.len() <= 6,
             global_names: None,
+            address_constants: None,
             sanitize_symbols: false,
             profile,
             goto_targets,
@@ -291,6 +295,23 @@ impl<'a> PrintCtx<'a> {
 
     fn constant_name(&self, value: i64) -> Option<&str> {
         self.global_names?.get(&(value as u64)).map(String::as_str)
+    }
+
+    /// `value` in hex when the function uses it as an address and the hex
+    /// literal has the C type the decimal one has: an unsuffixed decimal
+    /// literal is `int`, `long` or `long long`, a hex one may also be
+    /// unsigned, and the two part ways only in `[2^31, 2^32)` and from
+    /// `2^63` (LP64 and ILP32 alike). Those stay as they were.
+    fn address_constant_text(&self, value: i64, ty: &NirType) -> Option<String> {
+        let address = u64::try_from(value).ok()?;
+        if !self.address_constants?.contains(&address)
+            || (address >> 31 == 1)
+            || address >> 63 != 0
+            || print_integer_const(value, ty) != value.to_string()
+        {
+            return None;
+        }
+        Some(format!("0x{address:x}"))
     }
 
     fn expr_is_pointer(&self, expr: &HirExpr) -> bool {
@@ -558,6 +579,18 @@ pub(crate) fn print_hir_function_with_provenance(
     profile: PrintProfile,
     definitions: &HashMap<String, u64>,
 ) -> (String, Vec<super::RecoveredLineMapping>) {
+    print_hir_function_with_address_constants(func, global_names, None, profile, definitions)
+}
+
+/// [`print_hir_function_with_provenance`], printing `address_constants` in
+/// hex.
+pub(crate) fn print_hir_function_with_address_constants(
+    func: &HirFunction,
+    global_names: Option<&HashMap<u64, String>>,
+    address_constants: Option<&BTreeSet<u64>>,
+    profile: PrintProfile,
+    definitions: &HashMap<String, u64>,
+) -> (String, Vec<super::RecoveredLineMapping>) {
     let mut counts = HashMap::new();
     count_var_assignments(&func.body, &mut counts);
     for binding in &func.locals {
@@ -573,6 +606,7 @@ pub(crate) fn print_hir_function_with_provenance(
     };
     let mut ctx = PrintCtx::build_with_profile(func, profile);
     ctx.global_names = global_names;
+    ctx.address_constants = address_constants;
     ctx.line_trace = Some(&trace);
     let code = print_hir_function_impl(func, ctx);
     let (_, _, mappings) = trace.state.into_inner();

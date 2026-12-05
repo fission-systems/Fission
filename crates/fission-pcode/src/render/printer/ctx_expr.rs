@@ -170,6 +170,8 @@ pub(super) fn print_expr_prec_ctx(
         HirExpr::Const(value, ty) => {
             if let Some(name) = ctx.constant_name(*value) {
                 (print_literal_name(name).into_owned(), 120)
+            } else if let Some(hex) = ctx.address_constant_text(*value, ty) {
+                (hex, 120)
             } else {
                 (print_integer_const(*value, ty), 120)
             }

@@ -960,6 +960,7 @@ pub(crate) fn render_hir_function_with_provenance(
         printable.locals.clear();
     }
     let mut decls = collect_referenced_global_decls(&printable, options);
+    let address_constants = super::globals::address_constants(&printable, options);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -987,9 +988,10 @@ pub(crate) fn render_hir_function_with_provenance(
         && undefined_types.is_empty()
         && !include_stdio
     {
-        return super::printer::print_hir_function_with_provenance(
+        return super::printer::print_hir_function_with_address_constants(
             &printable,
             Some(&options.global_names),
+            Some(&address_constants),
             profile,
             definitions,
         );
@@ -1043,9 +1045,10 @@ pub(crate) fn render_hir_function_with_provenance(
     }
     rendered.push('\n');
     let prefix_lines = rendered.bytes().filter(|byte| *byte == b'\n').count();
-    let (code, mut mappings) = super::printer::print_hir_function_with_provenance(
+    let (code, mut mappings) = super::printer::print_hir_function_with_address_constants(
         &printable,
         Some(&options.global_names),
+        Some(&address_constants),
         profile,
         definitions,
     );

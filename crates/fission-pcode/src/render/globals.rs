@@ -6,7 +6,7 @@
 use super::{HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions};
 use fission_midend_core::ir::NirType;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// On-demand view of known globals and shadowed local/parameter/function names.
 ///
@@ -118,12 +118,546 @@ impl<'a> GlobalsView<'a> {
 }
 
 pub(crate) fn recover_global_symbol_accesses(hir: &mut HirFunction, options: &MlilPreviewOptions) {
-    if options.global_names.is_empty() {
+    if !options.global_names.is_empty() {
+        let mut globals = GlobalsView::new(&hir.name, &hir.params, &hir.locals, options);
+        let mut aliases = FxHashMap::default();
+        recover_global_symbol_accesses_in_stmts(&mut hir.body, &mut globals, &mut aliases);
+    }
+    // After the symbol pass: a symbol's name always wins over an address name.
+    name_unsymbolized_global_accesses(hir, options);
+}
+
+/// The name of an unsymbolized global: `DAT_` and its address in lowercase
+/// hex without padding. The builder spells a direct RAM varnode the same way
+/// (`lower_expr.rs`), so both routes print one name for one address, and the
+/// declaration pass already treats it as file scope
+/// ([`super::layered::is_address_named_global`]).
+pub(crate) fn unsymbolized_global_name(address: u64) -> String {
+    format!("DAT_{address:x}")
+}
+
+/// Name a load or store through a constant address with no symbol:
+/// `*(uint *)(4199296)` prints as `DAT_401380`, declared at file scope with
+/// the access type.
+///
+/// A rename only, so it must say what the dereference said. It is taken for
+/// an address only when
+/// - the whole access lies in a section the loader mapped;
+/// - every access through that address in the function has one scalar type,
+///   because the declaration has one type;
+/// - no other constant-address access in the function overlaps its bytes,
+///   since distinct C objects do not alias and the overlapping access would
+///   no longer visibly share them;
+/// - no symbol starts inside it and no sized symbol covers it -- that access
+///   belongs to the named object (or not to a single one), which says more
+///   than an address;
+/// - the name is not a parameter's, and a local of that name (the builder's
+///   rescue binding for the same RAM) has the same type.
+///
+/// An address used any other way -- added to, passed, compared -- is left as
+/// it is: nothing in that use says it is the address of one object of one
+/// type.
+fn name_unsymbolized_global_accesses(hir: &mut HirFunction, options: &MlilPreviewOptions) {
+    if options.sections.is_empty() {
         return;
     }
-    let mut globals = GlobalsView::new(&hir.name, &hir.params, &hir.locals, options);
-    let mut aliases = FxHashMap::default();
-    recover_global_symbol_accesses_in_stmts(&mut hir.body, &mut globals, &mut aliases);
+    let pointer_size = u64::from(options.pointer_size.max(1));
+    let width_of = |ty: &NirType| -> Option<u64> {
+        match ty {
+            NirType::Ptr(_) => Some(pointer_size),
+            NirType::Bool | NirType::Int { .. } | NirType::Float { .. } => {
+                super::printer::type_byte_size(ty).map(u64::from)
+            }
+            NirType::Aggregate { .. } | NirType::Unknown => None,
+        }
+    };
+
+    // Every constant-address access: its type, or `None` once two disagree.
+    let mut accesses: BTreeMap<u64, Option<NirType>> = BTreeMap::new();
+    let mut record = |address: u64, ty: &NirType| -> Option<String> {
+        accesses
+            .entry(address)
+            .and_modify(|known| {
+                if known.as_ref() != Some(ty) {
+                    *known = None;
+                }
+            })
+            .or_insert_with(|| Some(ty.clone()));
+        None
+    };
+    for binding in &mut hir.locals {
+        if let Some(initializer) = binding.initializer.as_mut() {
+            rewrite_constant_accesses_in_expr(initializer, &mut record);
+        }
+    }
+    rewrite_constant_accesses_in_stmts(&mut hir.body, &mut record);
+    if accesses.is_empty() {
+        return;
+    }
+
+    // Byte ranges of every access, typed or not, for the overlap test. An
+    // access of unknown width occupies at least its first byte.
+    let ranges: Vec<(u64, u64)> = accesses
+        .iter()
+        .map(|(&address, ty)| {
+            let width = ty.as_ref().and_then(&width_of).unwrap_or(1);
+            (address, address.saturating_add(width))
+        })
+        .collect();
+    let mut chosen: BTreeMap<u64, String> = BTreeMap::new();
+    let mut new_bindings = Vec::new();
+    for (&address, ty) in &accesses {
+        let Some(ty) = ty else { continue };
+        let Some(width) = width_of(ty) else { continue };
+        let end = address.saturating_add(width);
+        if !options.is_mapped_global(address) || !options.is_mapped_global(end - 1) {
+            continue;
+        }
+        if ranges
+            .iter()
+            .any(|&(start, stop)| start != address && start < end && address < stop)
+        {
+            continue;
+        }
+        if options
+            .global_names
+            .keys()
+            .any(|&named| named >= address && named < end)
+            || options
+                .global_sizes
+                .iter()
+                .any(|(&base, &size)| base < address && address < base.saturating_add(size))
+        {
+            continue;
+        }
+        let name = unsymbolized_global_name(address);
+        if hir.params.iter().any(|binding| binding.name == name) {
+            continue;
+        }
+        match hir.locals.iter().find(|binding| binding.name == name) {
+            Some(existing) if existing.ty != *ty => continue,
+            Some(_) => {}
+            None => new_bindings.push(crate::midend::NirBinding {
+                name: name.clone(),
+                ty: ty.clone(),
+                surface_type_name: None,
+                origin: None,
+                initializer: None,
+            }),
+        }
+        chosen.insert(address, name);
+    }
+    if chosen.is_empty() {
+        return;
+    }
+    let mut rename = |address: u64, _: &NirType| chosen.get(&address).cloned();
+    for binding in &mut hir.locals {
+        if let Some(initializer) = binding.initializer.as_mut() {
+            rewrite_constant_accesses_in_expr(initializer, &mut rename);
+        }
+    }
+    rewrite_constant_accesses_in_stmts(&mut hir.body, &mut rename);
+    hir.locals.extend(new_bindings);
+}
+
+/// Smallest constant [`address_constants`] considers. Below it a mapped
+/// address and a small count, size or mask are too easily the same number:
+/// an image mapped at `0x10000` holds `65536` itself.
+const MIN_ADDRESS_CONSTANT: u64 = 0x1_0000;
+
+/// Constants `hir` uses as an address of mapped memory, which print in hex
+/// (`*(uint *)(0x401380 + i * 4)`, not `4199296 + i * 4`): a radix change,
+/// so the printed value and its C type are what they were.
+///
+/// A constant is taken only from a use that makes it an address: a term of
+/// the pointer a load or store dereferences, of a value cast to a pointer
+/// type, of a value stored in a pointer-typed variable or returned as the
+/// function's pointer result, or of an indirect call's target -- the terms of
+/// a sum, the left of a difference, through casts. The same value then prints in hex wherever the
+/// function spells it, so one number does not read two ways. A number used
+/// only as a number -- compared, returned, passed, masked -- keeps its
+/// decimal spelling, mapped or not: nothing in that use says it is an
+/// address, and `x % 65536` is not one.
+pub(crate) fn address_constants(hir: &HirFunction, options: &MlilPreviewOptions) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    if options.sections.is_empty() {
+        return out;
+    }
+    let mut record = |expr: &HirExpr| {
+        collect_address_terms(expr, &mut |address| {
+            if address >= MIN_ADDRESS_CONSTANT && options.is_mapped_global(address) {
+                out.insert(address);
+            }
+        });
+    };
+    let mut visit = |expr: &HirExpr| match expr {
+        HirExpr::Load { ptr, .. } => record(ptr),
+        HirExpr::Cast {
+            ty: NirType::Ptr(_),
+            expr,
+        } => record(expr),
+        HirExpr::Call { target, args, .. }
+            if target == "__fission_callind_opaque" && !args.is_empty() =>
+        {
+            record(&args[0])
+        }
+        _ => {}
+    };
+    // A value bound to a pointer variable or returned as a pointer: the
+    // printer spells the conversion `(T *)(4199296)` when it is not one.
+    let pointer_vars: BTreeSet<&str> = hir
+        .params
+        .iter()
+        .chain(&hir.locals)
+        .filter(|binding| matches!(binding.ty, NirType::Ptr(_)))
+        .map(|binding| binding.name.as_str())
+        .collect();
+    let returns_pointer = matches!(hir.return_type, NirType::Ptr(_));
+    let mut pointer_values: Vec<&HirExpr> = Vec::new();
+    for binding in &hir.locals {
+        if let Some(initializer) = &binding.initializer {
+            if pointer_vars.contains(binding.name.as_str()) {
+                pointer_values.push(initializer);
+            }
+            super::lang::for_each_expr(initializer, &mut visit);
+        }
+    }
+    for_each_stmt_expr(&hir.body, &mut visit);
+    collect_pointer_values(
+        &hir.body,
+        &pointer_vars,
+        returns_pointer,
+        &mut pointer_values,
+    );
+    for value in pointer_values {
+        record(value);
+    }
+    out
+}
+
+/// The values `stmts` assign to a variable in `pointer_vars`, and the values
+/// they return when `returns_pointer`.
+fn collect_pointer_values<'a>(
+    stmts: &'a [HirStmt],
+    pointer_vars: &BTreeSet<&str>,
+    returns_pointer: bool,
+    out: &mut Vec<&'a HirExpr>,
+) {
+    let recurse = |body: &'a [HirStmt], out: &mut Vec<&'a HirExpr>| {
+        collect_pointer_values(body, pointer_vars, returns_pointer, out)
+    };
+    for stmt in stmts {
+        match stmt {
+            HirStmt::Assign {
+                lhs: HirLValue::Var(name),
+                rhs,
+                ..
+            } if pointer_vars.contains(name.as_str()) => out.push(rhs),
+            HirStmt::Return(Some(expr), _) if returns_pointer => out.push(expr),
+            HirStmt::Block(body) | HirStmt::While { body, .. } | HirStmt::DoWhile { body, .. } => {
+                recurse(body, out)
+            }
+            HirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                recurse(then_body, out);
+                recurse(else_body, out);
+            }
+            HirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    recurse(&case.body, out);
+                }
+                recurse(default, out);
+            }
+            HirStmt::For {
+                init, update, body, ..
+            } => {
+                if let Some(init) = init {
+                    recurse(std::slice::from_ref(&**init), out);
+                }
+                if let Some(update) = update {
+                    recurse(std::slice::from_ref(&**update), out);
+                }
+                recurse(body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The constant terms of an address computation.
+fn collect_address_terms(expr: &HirExpr, out: &mut impl FnMut(u64)) {
+    match expr {
+        HirExpr::Const(value, _) => {
+            if let Ok(address) = u64::try_from(*value) {
+                out(address);
+            }
+        }
+        HirExpr::Cast { expr, .. } | HirExpr::PtrOffset { base: expr, .. } => {
+            collect_address_terms(expr, out)
+        }
+        HirExpr::Binary {
+            op: super::HirBinaryOp::Add,
+            lhs,
+            rhs,
+            ..
+        } => {
+            collect_address_terms(lhs, out);
+            collect_address_terms(rhs, out);
+        }
+        HirExpr::Binary {
+            op: super::HirBinaryOp::Sub,
+            lhs,
+            ..
+        } => collect_address_terms(lhs, out),
+        _ => {}
+    }
+}
+
+/// Every expression in `stmts`, lvalue pointers included, outer first.
+fn for_each_stmt_expr(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
+    use super::lang::for_each_expr;
+    for stmt in stmts {
+        match stmt {
+            HirStmt::Assign { lhs, rhs, .. } => {
+                match lhs {
+                    HirLValue::Deref { ptr, ty } => {
+                        // A store dereferences its pointer as a load does.
+                        visit(&HirExpr::Load {
+                            ptr: ptr.clone(),
+                            ty: ty.clone(),
+                        });
+                        for_each_expr(ptr, visit);
+                    }
+                    HirLValue::Index { base, index, .. } => {
+                        for_each_expr(base, visit);
+                        for_each_expr(index, visit);
+                    }
+                    HirLValue::FieldAccess { base, .. } => for_each_expr(base, visit),
+                    HirLValue::Var(_) => {}
+                }
+                for_each_expr(rhs, visit);
+            }
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => for_each_expr(expr, visit),
+            HirStmt::VaStart { va_list, .. } => for_each_expr(va_list, visit),
+            HirStmt::Block(body) => for_each_stmt_expr(body, visit),
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+                for_each_expr(cond, visit);
+                for_each_stmt_expr(body, visit);
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                for_each_expr(expr, visit);
+                for case in cases {
+                    for_each_stmt_expr(&case.body, visit);
+                }
+                for_each_stmt_expr(default, visit);
+            }
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                for_each_expr(cond, visit);
+                for_each_stmt_expr(then_body, visit);
+                for_each_stmt_expr(else_body, visit);
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    for_each_stmt_expr(std::slice::from_ref(&**init), visit);
+                }
+                if let Some(cond) = cond {
+                    for_each_expr(cond, visit);
+                }
+                if let Some(update) = update {
+                    for_each_stmt_expr(std::slice::from_ref(&**update), visit);
+                }
+                for_each_stmt_expr(body, visit);
+            }
+            HirStmt::Return(None, _)
+            | HirStmt::Label(_)
+            | HirStmt::Goto(_)
+            | HirStmt::Break
+            | HirStmt::Continue => {}
+        }
+    }
+}
+
+/// The address a pointer expression spells when it is a constant, through
+/// any casts that keep its value.
+fn constant_address(ptr: &HirExpr) -> Option<u64> {
+    match ptr {
+        HirExpr::Const(value, _) => u64::try_from(*value).ok(),
+        HirExpr::Cast { ty, expr } => {
+            let address = constant_address(expr)?;
+            match ty {
+                NirType::Int { bits, .. } if *bits < 64 => {
+                    (address >> bits == 0).then_some(address)
+                }
+                NirType::Int { .. } | NirType::Ptr(_) => Some(address),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Visit every load and store through a constant address, inner accesses
+/// first; `visit` returns the name to replace the access with, if any.
+fn rewrite_constant_accesses_in_stmts(
+    stmts: &mut [HirStmt],
+    visit: &mut impl FnMut(u64, &NirType) -> Option<String>,
+) {
+    for stmt in stmts {
+        match stmt {
+            HirStmt::Assign { lhs, rhs, .. } => {
+                rewrite_constant_accesses_in_expr(rhs, visit);
+                rewrite_constant_accesses_in_lvalue(lhs, visit);
+            }
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
+                rewrite_constant_accesses_in_expr(expr, visit);
+            }
+            HirStmt::VaStart { va_list, .. } => {
+                rewrite_constant_accesses_in_expr(va_list, visit);
+            }
+            HirStmt::Block(body) => rewrite_constant_accesses_in_stmts(body, visit),
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+                rewrite_constant_accesses_in_expr(cond, visit);
+                rewrite_constant_accesses_in_stmts(body, visit);
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                rewrite_constant_accesses_in_expr(expr, visit);
+                for case in cases {
+                    rewrite_constant_accesses_in_stmts(&mut case.body, visit);
+                }
+                rewrite_constant_accesses_in_stmts(default, visit);
+            }
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                rewrite_constant_accesses_in_expr(cond, visit);
+                rewrite_constant_accesses_in_stmts(then_body, visit);
+                rewrite_constant_accesses_in_stmts(else_body, visit);
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init.as_mut() {
+                    rewrite_constant_accesses_in_stmts(std::slice::from_mut(init), visit);
+                }
+                if let Some(cond) = cond {
+                    rewrite_constant_accesses_in_expr(cond, visit);
+                }
+                if let Some(update) = update.as_mut() {
+                    rewrite_constant_accesses_in_stmts(std::slice::from_mut(update), visit);
+                }
+                rewrite_constant_accesses_in_stmts(body, visit);
+            }
+            HirStmt::Return(None, _)
+            | HirStmt::Label(_)
+            | HirStmt::Goto(_)
+            | HirStmt::Break
+            | HirStmt::Continue => {}
+        }
+    }
+}
+
+fn rewrite_constant_accesses_in_lvalue(
+    lvalue: &mut HirLValue,
+    visit: &mut impl FnMut(u64, &NirType) -> Option<String>,
+) {
+    match lvalue {
+        HirLValue::Deref { ptr, ty } => {
+            rewrite_constant_accesses_in_expr(ptr, visit);
+            if let Some(address) = constant_address(ptr)
+                && let Some(name) = visit(address, ty)
+            {
+                *lvalue = HirLValue::Var(name);
+            }
+        }
+        HirLValue::Index { base, index, .. } => {
+            rewrite_constant_accesses_in_expr(base, visit);
+            rewrite_constant_accesses_in_expr(index, visit);
+        }
+        HirLValue::FieldAccess { base, .. } => rewrite_constant_accesses_in_expr(base, visit),
+        HirLValue::Var(_) => {}
+    }
+}
+
+fn rewrite_constant_accesses_in_expr(
+    expr: &mut HirExpr,
+    visit: &mut impl FnMut(u64, &NirType) -> Option<String>,
+) {
+    match expr {
+        HirExpr::Load { ptr, ty } => {
+            rewrite_constant_accesses_in_expr(ptr, visit);
+            if let Some(address) = constant_address(ptr)
+                && let Some(name) = visit(address, ty)
+            {
+                *expr = HirExpr::Var(name);
+            }
+        }
+        HirExpr::Cast { expr: inner, .. }
+        | HirExpr::Unary { expr: inner, .. }
+        | HirExpr::PtrOffset { base: inner, .. }
+        | HirExpr::AggregateCopy { src: inner, .. }
+        | HirExpr::FieldAccess { base: inner, .. } => {
+            rewrite_constant_accesses_in_expr(inner, visit);
+        }
+        HirExpr::Binary { lhs, rhs, .. }
+        | HirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            rewrite_constant_accesses_in_expr(lhs, visit);
+            rewrite_constant_accesses_in_expr(rhs, visit);
+        }
+        HirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            rewrite_constant_accesses_in_expr(cond, visit);
+            rewrite_constant_accesses_in_expr(then_expr, visit);
+            rewrite_constant_accesses_in_expr(else_expr, visit);
+        }
+        HirExpr::Call { args, .. } => {
+            for arg in args {
+                rewrite_constant_accesses_in_expr(arg, visit);
+            }
+        }
+        HirExpr::Var(_)
+        | HirExpr::AddressOfGlobal(_)
+        | HirExpr::AddressOfLocal(_)
+        | HirExpr::Const(_, _) => {}
+    }
 }
 
 fn recover_global_symbol_accesses_in_stmts(
@@ -572,6 +1106,413 @@ mod tests {
                 signed: false,
             },
         )
+    }
+
+    fn u32_ty() -> NirType {
+        NirType::Int {
+            bits: 32,
+            signed: false,
+        }
+    }
+
+    /// An image with one mapped section, `[0x400000, 0x410000)`, and no
+    /// symbols: a stripped binary.
+    fn stripped_options() -> MlilPreviewOptions {
+        MlilPreviewOptions {
+            pointer_size: 8,
+            is_64bit: true,
+            sections: vec![(0x40_0000, 0x41_0000)],
+            ..MlilPreviewOptions::default()
+        }
+    }
+
+    fn load(addr: u64, ty: NirType) -> HirExpr {
+        HirExpr::Load {
+            ptr: Box::new(HirExpr::Cast {
+                ty: NirType::Ptr(Box::new(ty.clone())),
+                expr: Box::new(i64_const(addr)),
+            }),
+            ty,
+        }
+    }
+
+    fn store(addr: u64, ty: NirType, rhs: HirExpr) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(i64_const(addr)),
+                ty,
+            },
+            rhs,
+        }
+    }
+
+    fn function(body: Vec<HirStmt>) -> HirFunction {
+        HirFunction {
+            name: "f".into(),
+            body,
+            ..HirFunction::default()
+        }
+    }
+
+    /// `*(uint *)0x401380 = *(uint *)0x401380 + 1;`
+    fn increment(addr: u64) -> HirStmt {
+        store(
+            addr,
+            u32_ty(),
+            HirExpr::Binary {
+                op: super::super::HirBinaryOp::Add,
+                lhs: Box::new(load(addr, u32_ty())),
+                rhs: Box::new(HirExpr::Const(1, u32_ty())),
+                ty: u32_ty(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_load_and_store_through_an_unsymbolized_mapped_address_print_as_one_declared_global() {
+        let options = stripped_options();
+        let mut hir = function(vec![increment(0x40_1380)]);
+        recover_global_symbol_accesses(&mut hir, &options);
+        let printed =
+            crate::render::render_pseudocode_with_provenance(&hir, &options, &Default::default()).0;
+        assert!(
+            printed.contains("DAT_401380 = DAT_401380 + 1;")
+                || printed.contains("DAT_401380 += 1;")
+                || printed.contains("DAT_401380++;"),
+            "{printed}"
+        );
+        assert!(
+            printed.starts_with("uint DAT_401380;\n"),
+            "the name needs a file-scope declaration of the access width:\n{printed}"
+        );
+        assert!(!printed.contains("4199296"), "{printed}");
+        assert!(!printed.contains("    uint DAT_401380;"), "{printed}");
+    }
+
+    #[test]
+    fn an_address_access_is_left_alone_when_nothing_says_it_is_one_object() {
+        let options = stripped_options();
+        let u16_ty = NirType::Int {
+            bits: 16,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let assign = |name: &str, rhs: HirExpr| HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(name.into()),
+            rhs,
+        };
+        let original = function(vec![
+            // Outside every mapped section.
+            assign("a", load(0x50_0000, u32_ty())),
+            // Read with two types: one declaration cannot say both.
+            assign("b", load(0x40_2000, u32_ty())),
+            assign("c", load(0x40_2000, i32_ty)),
+            // Overlapping accesses from two bases.
+            assign("d", load(0x40_3000, u32_ty())),
+            assign("e", load(0x40_3002, u16_ty)),
+            // Runs off the end of the section.
+            assign("f", load(0x40_fffe, u32_ty())),
+            // Inside a sized symbol that starts below it.
+            assign("g", load(0x40_4004, u32_ty())),
+            // An address used as a number, not dereferenced.
+            assign(
+                "h",
+                HirExpr::Binary {
+                    op: super::super::HirBinaryOp::Add,
+                    lhs: Box::new(i64_const(0x40_5000)),
+                    rhs: Box::new(HirExpr::Var("x".into())),
+                    ty: u32_ty(),
+                },
+            ),
+        ]);
+        let mut options = options;
+        options.global_names.insert(0x40_4000, "table".into());
+        options.global_sizes.insert(0x40_4000, 16);
+        let mut hir = original.clone();
+        recover_global_symbol_accesses(&mut hir, &options);
+        assert!(hir.body == original.body, "{:#?}", hir.body);
+        assert!(hir.locals.is_empty(), "{:#?}", hir.locals);
+    }
+
+    #[test]
+    fn an_address_name_is_not_taken_from_a_parameter_or_a_differently_typed_local() {
+        let options = stripped_options();
+        let binding = |name: &str, ty: NirType| NirBinding {
+            name: name.into(),
+            ty,
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        };
+        let mut with_param = function(vec![increment(0x40_1380)]);
+        with_param.params = vec![binding("DAT_401380", u32_ty())];
+        let before = with_param.body.clone();
+        recover_global_symbol_accesses(&mut with_param, &options);
+        assert!(with_param.body == before);
+
+        let mut with_local = function(vec![increment(0x40_1380)]);
+        with_local.locals = vec![binding(
+            "DAT_401380",
+            NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        )];
+        let before = with_local.body.clone();
+        recover_global_symbol_accesses(&mut with_local, &options);
+        assert!(with_local.body == before);
+
+        // The builder's binding for the same RAM, of the same type, is the
+        // same object: reuse it rather than declaring it twice.
+        let mut same = function(vec![increment(0x40_1380)]);
+        same.locals = vec![binding("DAT_401380", u32_ty())];
+        recover_global_symbol_accesses(&mut same, &options);
+        assert_eq!(same.locals.len(), 1);
+        assert!(matches!(
+            &same.body[0],
+            HirStmt::Assign { lhs: HirLValue::Var(name), .. } if name == "DAT_401380"
+        ));
+    }
+
+    fn render(hir: &HirFunction, options: &MlilPreviewOptions) -> String {
+        crate::render::render_pseudocode_with_provenance(hir, options, &Default::default()).0
+    }
+
+    fn add(lhs: HirExpr, rhs: HirExpr) -> HirExpr {
+        HirExpr::Binary {
+            op: super::super::HirBinaryOp::Add,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        }
+    }
+
+    fn scaled(index: &str) -> HirExpr {
+        HirExpr::Binary {
+            op: super::super::HirBinaryOp::Mul,
+            lhs: Box::new(HirExpr::Var(index.into())),
+            rhs: Box::new(i64_const(4)),
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        }
+    }
+
+    fn param(name: &str) -> NirBinding {
+        NirBinding {
+            name: name.into(),
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(crate::midend::NirBindingOrigin::ParamIndex(0)),
+            initializer: None,
+        }
+    }
+
+    #[test]
+    fn an_address_the_function_dereferences_or_calls_prints_in_hex() {
+        let options = stripped_options();
+        let mut hir = function(vec![
+            // Table base: `*(uint *)(4199296 + i * 4)`.
+            HirStmt::Return(
+                Some(load_through(add(i64_const(0x40_1380), scaled("i")))),
+                Default::default(),
+            ),
+        ]);
+        hir.params = vec![param("i")];
+        hir.return_type = u32_ty();
+        let printed = render(&hir, &options);
+        assert!(printed.contains("0x401380 + i * 4"), "{printed}");
+        assert!(!printed.contains("4199296"), "{printed}");
+
+        // An indirect call through a constant code address.
+        let call = HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "__fission_callind_opaque".into(),
+                args: vec![i64_const(0x40_5000)],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        );
+        let printed = render(&function(vec![call]), &options);
+        assert!(printed.contains("(0x405000))()"), "{printed}");
+
+        // A constant cast to a pointer.
+        let cast = HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var("p".into()),
+            rhs: HirExpr::Cast {
+                ty: NirType::Ptr(Box::new(u32_ty())),
+                expr: Box::new(i64_const(0x40_6000)),
+            },
+        };
+        let mut hir = function(vec![
+            cast,
+            HirStmt::Return(Some(HirExpr::Var("p".into())), Default::default()),
+        ]);
+        hir.locals = vec![NirBinding {
+            name: "p".into(),
+            ty: NirType::Ptr(Box::new(u32_ty())),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        }];
+        let printed = render(&hir, &options);
+        assert!(printed.contains("0x406000"), "{printed}");
+        assert!(!printed.contains("4218880"), "{printed}");
+
+        // A bare number stored in a pointer variable, and one returned as
+        // the function's pointer result: the printer converts both.
+        let pointer = NirType::Ptr(Box::new(u32_ty()));
+        let mut hir = function(vec![
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("p".into()),
+                rhs: i64_const(0x40_7000),
+            },
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "use".into(),
+                    args: vec![HirExpr::Var("p".into()), HirExpr::Var("p".into())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            HirStmt::Return(Some(i64_const(0x40_8000)), Default::default()),
+        ]);
+        hir.locals = vec![NirBinding {
+            name: "p".into(),
+            ty: pointer.clone(),
+            surface_type_name: None,
+            origin: None,
+            initializer: None,
+        }];
+        hir.return_type = pointer;
+        let printed = render(&hir, &options);
+        assert!(printed.contains("0x407000"), "{printed}");
+        assert!(printed.contains("0x408000"), "{printed}");
+    }
+
+    #[test]
+    fn a_number_used_only_as_a_number_keeps_its_decimal_spelling() {
+        // An image mapped from 0x10000, as armv7 and aarch64 images are:
+        // 65536 is both a mapped address and the modulus of `x % 65536`.
+        let options = MlilPreviewOptions {
+            pointer_size: 8,
+            is_64bit: true,
+            sections: vec![(0x1_0000, 0x9000_0000)],
+            ..MlilPreviewOptions::default()
+        };
+        let modulo = HirExpr::Binary {
+            op: super::super::HirBinaryOp::Mod,
+            lhs: Box::new(HirExpr::Var("x".into())),
+            rhs: Box::new(i64_const(0x1_0000)),
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+        };
+        let compare = HirExpr::Binary {
+            op: super::super::HirBinaryOp::Eq,
+            lhs: Box::new(modulo),
+            rhs: Box::new(i64_const(0x2_0000)),
+            ty: NirType::Bool,
+        };
+        let passed = HirExpr::Call {
+            origin: None,
+            target: "use".into(),
+            args: vec![i64_const(0x3_0000)],
+            ty: NirType::Unknown,
+        };
+        let mut hir = function(vec![
+            HirStmt::Expr(passed, Default::default()),
+            HirStmt::If {
+                cond: compare,
+                then_body: vec![HirStmt::Return(
+                    Some(i64_const(0x4_0000)),
+                    Default::default(),
+                )],
+                else_body: vec![],
+                origin: Default::default(),
+            },
+            // Dereferenced, but in `[2^31, 2^32)`: `0x80001000` is
+            // `unsigned int` where `2147487744` is `long`.
+            HirStmt::Return(Some(load(0x8000_1000, u32_ty())), Default::default()),
+        ]);
+        hir.params = vec![param("x")];
+        hir.return_type = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let printed = render(&hir, &options);
+        for decimal in ["65536", "131072", "196608", "262144"] {
+            assert!(
+                printed.contains(decimal),
+                "{decimal} must stay decimal:\n{printed}"
+            );
+        }
+        assert!(!printed.contains("0x10000"), "{printed}");
+        assert!(!printed.contains("0x80001000"), "{printed}");
+    }
+
+    #[test]
+    fn address_constants_are_deterministic() {
+        let options = stripped_options();
+        let body = vec![
+            increment(0x40_3000),
+            increment(0x40_2000),
+            HirStmt::Return(
+                Some(load_through(add(i64_const(0x40_1380), scaled("i")))),
+                Default::default(),
+            ),
+        ];
+        let mut first = function(body.clone());
+        first.params = vec![param("i")];
+        let mut second = first.clone();
+        recover_global_symbol_accesses(&mut first, &options);
+        recover_global_symbol_accesses(&mut second, &options);
+        let a = render(&first, &options);
+        assert_eq!(a, render(&second, &options));
+        assert!(a.contains("DAT_402000") && a.contains("DAT_403000"), "{a}");
+        let decls: Vec<&str> = a.lines().filter(|l| l.starts_with("uint DAT_")).collect();
+        assert_eq!(decls, ["uint DAT_402000;", "uint DAT_403000;"], "{a}");
+    }
+
+    fn load_through(ptr: HirExpr) -> HirExpr {
+        HirExpr::Load {
+            ptr: Box::new(HirExpr::Cast {
+                ty: NirType::Ptr(Box::new(u32_ty())),
+                expr: Box::new(ptr),
+            }),
+            ty: u32_ty(),
+        }
+    }
+
+    #[test]
+    fn a_symbol_name_wins_over_an_address_name() {
+        let mut options = stripped_options();
+        options.global_names.insert(0x40_1380, "counter".into());
+        options.global_sizes.insert(0x40_1380, 4);
+        let mut hir = function(vec![increment(0x40_1380)]);
+        recover_global_symbol_accesses(&mut hir, &options);
+        assert!(matches!(
+            &hir.body[0],
+            HirStmt::Assign { lhs: HirLValue::Var(name), .. } if name == "counter"
+        ));
+        assert!(hir.locals.is_empty());
     }
 
     #[test]
