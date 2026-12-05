@@ -672,6 +672,10 @@ fn invalid_pointer_separates_synthetic_lazy_memory_from_native_fault() {
     ));
     assert!(synthetic.synthetic_agreements() > 0);
     assert_eq!(
+        synthetic.synthetic_agreements(),
+        synthetic.denominators.agreed_runs
+    );
+    assert_eq!(
         synthetic.native_admissible_agreements(),
         0,
         "random pointer dereferences must not claim native admissibility"

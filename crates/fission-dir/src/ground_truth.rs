@@ -416,19 +416,15 @@ impl GroundTruthReport {
             .collect()
     }
 
+    /// Sampled agreements using native-admissible inputs.
     #[must_use]
     pub fn native_admissible_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.native_admissible_runs
     }
 
+    /// Sampled agreements using synthetic inputs.
     #[must_use]
     pub fn synthetic_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.synthetic_model_runs
     }
 
