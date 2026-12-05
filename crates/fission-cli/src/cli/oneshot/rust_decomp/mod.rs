@@ -20,6 +20,7 @@ use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use output::{benchmark_envelope_json, capture_process_cpu_snapshot, round_six};
 use record::{CliRustDecompileRecord, CliRustOutcome, RenderConfig};
 use serialize::{record_plain_output, record_to_json};
+use std::borrow::Cow;
 use std::fs;
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -279,7 +280,7 @@ mod line_mapping_tests {
     }
 }
 
-fn shared_fact_store(
+pub(super) fn shared_fact_store(
     binary: &LoadedBinary,
     scan_signature_matches: bool,
     seed_project_call_arities: bool,
@@ -420,6 +421,18 @@ pub(crate) fn make_internal_error_result(
     )
 }
 
+/// Use the same identifier as list and disasm before decompiling HIR.
+pub(super) fn with_render_name(func: &FunctionInfo) -> Cow<'_, FunctionInfo> {
+    if func.name.trim().is_empty() {
+        Cow::Owned(FunctionInfo {
+            name: func.display_name().into_owned(),
+            ..func.clone()
+        })
+    } else {
+        Cow::Borrowed(func)
+    }
+}
+
 pub(crate) fn render_one_function_inner(
     binary: &LoadedBinary,
     facts: &fission_static::analysis::decomp::facts::FactStore,
@@ -427,22 +440,8 @@ pub(crate) fn render_one_function_inner(
     config: RenderConfig,
 ) -> FunctionRenderResult {
     let start = std::time::Instant::now();
-    // `FunctionInfo::name` may legitimately be empty (stripped binary, no
-    // symbol) -- unlike the empty name, an empty rendered signature
-    // (`uint (void) { ... }`) isn't valid C and can't be addressed by
-    // identifier downstream. Use the name `list` and `disasm` show for it
-    // (`FunctionInfo::display_name`), so every surface agrees on one name
-    // for an unnamed function.
-    let named_func;
-    let func: &FunctionInfo = if func.name.trim().is_empty() {
-        named_func = FunctionInfo {
-            name: func.display_name().into_owned(),
-            ..func.clone()
-        };
-        &named_func
-    } else {
-        func
-    };
+    let named_func = with_render_name(func);
+    let func = named_func.as_ref();
 
     // One meter per function: every stage, retry and recovery attempt of
     // this render charges it, and it is read back below to classify the row.
