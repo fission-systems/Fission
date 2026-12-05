@@ -625,7 +625,7 @@ pub(super) fn verify_function_value(
                     "concrete",
                     report.outcome.category().into(),
                     concrete_diff_detail(&report),
-                    concrete_diff_reason(&report),
+                    verify_outcome_reason(&report.outcome),
                     concrete_diff_fields(&report),
                 ));
             }
@@ -647,7 +647,10 @@ pub(super) fn verify_function_value(
                         tiers.push((
                             "ground_truth",
                             outcome.category().into(),
-                            format!("{outcome:?}"),
+                            format!(
+                                "{outcome:?} ({}/{} checked)",
+                                report.denominators.checked_runs, report.denominators.planned_runs
+                            ),
                             verify_outcome_reason(outcome),
                             ground_truth_report_fields(&report),
                         ));
@@ -1139,6 +1142,7 @@ fn ground_truth_report_fields(report: &fission_dir::GroundTruthReport) -> serde_
         _ => serde_json::Map::new(),
     };
     let d = &report.denominators;
+    obj.insert("checked".into(), d.checked_runs.into());
     obj.insert(
         "denominators".into(),
         serde_json::json!({
@@ -1190,23 +1194,13 @@ fn concrete_diff_detail(report: &fission_dir::ConcreteDiffReport) -> String {
             c.agreed, c.requested, c.symmetric_errors
         ),
         fission_dir::ConcreteDiffStatus::Diverged => format!(
-            "Diverged ({} divergent out of {} requested samples; {} asymmetric errors, {} symmetric errors)",
-            c.divergent, c.requested, c.asymmetric_errors, c.symmetric_errors
+            "Diverged ({} divergent, {}/{} comparable samples; {} asymmetric errors, {} symmetric errors)",
+            c.divergent, c.comparable, c.requested, c.asymmetric_errors, c.symmetric_errors
         ),
         fission_dir::ConcreteDiffStatus::NoComparableEvidence => format!(
             "NoComparableEvidence (0/{} comparable samples; {} symmetric errors)",
             c.requested, c.symmetric_errors
         ),
-    }
-}
-
-fn concrete_diff_reason(report: &fission_dir::ConcreteDiffReport) -> String {
-    match report.status {
-        fission_dir::ConcreteDiffStatus::PartialSampledAgreement => format!(
-            "partial sampled agreement: {} of {} samples failed symmetrically",
-            report.counts.symmetric_errors, report.counts.requested
-        ),
-        _ => verify_outcome_reason(&report.outcome),
     }
 }
 
@@ -1232,6 +1226,7 @@ fn concrete_diff_fields(report: &fission_dir::ConcreteDiffReport) -> serde_json:
         serde_json::json!(report.status.as_str()),
     );
     obj.insert("proved".into(), serde_json::json!(false));
+    obj.insert("checked".into(), report.counts.comparable.into());
     obj.insert(
         "samples".into(),
         serde_json::json!({
@@ -1249,8 +1244,8 @@ fn concrete_diff_fields(report: &fission_dir::ConcreteDiffReport) -> serde_json:
 }
 
 /// A tier's outcome as fields, so a caller does not have to parse the
-/// `Debug` text in `detail`: how many inputs agreed, and each input that did
-/// not, with every side's result.
+/// `Debug` text in `detail`: the input count and each counterexample with
+/// every side's result.
 fn verify_outcome_fields(outcome: &fission_dir::VerifyOutcome) -> serde_json::Value {
     fn divergence(d: &fission_dir::Divergence) -> serde_json::Value {
         serde_json::json!({
@@ -2503,7 +2498,9 @@ mod verify_fields_tests {
                 )]),
                 asymmetric_error_reasons: BTreeMap::new(),
             },
-            outcome: VerifyOutcome::Equivalent { checked: 3 },
+            outcome: VerifyOutcome::Inconclusive {
+                reason: "partial sampled agreement".to_string(),
+            },
         };
         assert!(partial.counts.reconciles());
         let fields = super::concrete_diff_fields(&partial);
@@ -2518,7 +2515,6 @@ mod verify_fields_tests {
             fields["samples"]["symmetric_error_reasons"]["division_or_modulo_by_zero"],
             2
         );
-        assert!(super::concrete_diff_reason(&partial).contains("2 of 5"));
         assert!(super::concrete_diff_detail(&partial).contains("PartialSampledAgreement"));
 
         let empty = ConcreteDiffReport {
