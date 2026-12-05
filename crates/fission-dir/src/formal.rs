@@ -399,6 +399,11 @@ pub enum Rejection {
     StatementMismatch,
     /// The solution did not build: a failed tactic, a syntax error.
     BuildFailed,
+    /// A kernel refused the export, or exited abnormally (the label as
+    /// comparator prints it).
+    KernelRejected(String),
+    /// An export given in place of a build is not a valid export.
+    BadExport,
     /// Comparator rejected it for a reason not classified above.
     Other,
 }
@@ -478,6 +483,18 @@ pub fn classify(exit: Option<i32>, output: &str) -> Verdict {
                 Rejection::IllegalAxiom(rest.split('\'').next().unwrap_or("").to_string())
             } else if output.contains("does not match") || output.contains("do not match") {
                 Rejection::StatementMismatch
+            } else if let Some(label) = output.lines().find_map(|l| {
+                l.strip_suffix(" kernel rejected the solution")
+                    .map(str::to_string)
+                    .or_else(|| {
+                        l.strip_prefix("error: ")
+                            .and_then(|r| r.split_once(" exited with "))
+                            .map(|(label, _)| label.to_string())
+                    })
+            }) {
+                Rejection::KernelRejected(label)
+            } else if output.contains("Invalid JSON") || output.contains("Unknown export object") {
+                Rejection::BadExport
             } else if output.contains("error: build failed")
                 || output.contains("Some required targets logged failures")
                 || output.contains(".lean:")
@@ -491,7 +508,87 @@ pub fn classify(exit: Option<i32>, output: &str) -> Verdict {
     }
 }
 
+/// Digest of every file under `dir`, by relative path. Ignores `.lake`.
+fn tree_digest(dir: &Path) -> std::io::Result<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_name() == ".lake" {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                walk(root, &path, out)?;
+            } else {
+                let rel = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .display()
+                    .to_string();
+                out.push((rel, digest(&std::fs::read(&path)?)));
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(dir, dir, &mut files)?;
+    files.sort();
+    let joined: String = files.iter().map(|(p, d)| format!("{p} {d}\n")).collect();
+    Ok(digest(joined.as_bytes()))
+}
+
+/// How one comparator run is configured.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ComparatorOptions {
+    /// `comparator.json`; `None` uses [`comparator_config`] for the profile.
+    pub config: Option<String>,
+    /// Extra arguments to `lake comparator`, such as `--paranoid`.
+    pub args: Vec<String>,
+}
+
+/// What a comparator run printed and how it ended.
+#[derive(Debug, Clone)]
+pub(crate) struct ComparatorRun {
+    pub output: String,
+    pub verdict: Verdict,
+}
+
 impl LeanChecker {
+    /// Write a challenge/solution Lake project into `root`: the semantics
+    /// library, `Challenge.lean`, `Solution.lean` and `comparator.json`.
+    pub(crate) fn write_project(
+        &self,
+        root: &Path,
+        challenge: &str,
+        solution: &str,
+        config: &str,
+    ) -> std::io::Result<()> {
+        copy_dir(
+            &self.formal_dir.join("FissionFormal"),
+            &root.join("FissionFormal"),
+        )?;
+        std::fs::copy(
+            self.formal_dir.join("FissionFormal.lean"),
+            root.join("FissionFormal.lean"),
+        )?;
+        std::fs::write(root.join("lean-toolchain"), format!("{LEAN_TOOLCHAIN}\n"))?;
+        std::fs::write(
+            root.join("lakefile.toml"),
+            "name = \"fission_obligation\"\ndefaultTargets = [\"FissionFormal\"]\n\n\
+             [[lean_lib]]\nname = \"FissionFormal\"\n\n\
+             [[lean_lib]]\nname = \"Challenge\"\n\n\
+             [[lean_lib]]\nname = \"Solution\"\n",
+        )?;
+        std::fs::write(
+            root.join("lake-manifest.json"),
+            "{\"version\": \"1.3.0\",\n \"packagesDir\": \".lake/packages\",\n \"packages\": [],\n \"name\": \"fission_obligation\",\n \"lakeDir\": \".lake\",\n \"fixedToolchain\": false}\n",
+        )?;
+        std::fs::write(root.join("Challenge.lean"), challenge)?;
+        std::fs::write(root.join("Solution.lean"), solution)?;
+        std::fs::write(root.join("comparator.json"), config)?;
+        Ok(())
+    }
+
     /// Check `solution` against the challenge `obligation` states, under
     /// `manifest`'s profile. The manifest must describe this obligation.
     pub fn check(
@@ -500,83 +597,81 @@ impl LeanChecker {
         manifest: &ProofManifest,
         solution: &str,
     ) -> Verdict {
-        let challenge = match export_challenge(obligation) {
-            Ok(challenge) => challenge,
-            Err(error) => return Verdict::Unsupported(error),
-        };
+        match self.run_comparator(
+            obligation,
+            manifest,
+            solution,
+            &ComparatorOptions::default(),
+        ) {
+            Ok(run) => run.verdict,
+            Err(verdict) => verdict,
+        }
+    }
+
+    /// The shared body of every check: the manifest test, the tool test, a
+    /// throwaway project, and one `lake comparator` run in it. `Err` is a
+    /// verdict reached before comparator ran.
+    pub(crate) fn run_comparator(
+        &self,
+        obligation: &ProofObligation,
+        manifest: &ProofManifest,
+        solution: &str,
+        options: &ComparatorOptions,
+    ) -> Result<ComparatorRun, Verdict> {
+        let challenge = export_challenge(obligation).map_err(Verdict::Unsupported)?;
         if manifest.statement_digest != challenge.statement_digest
             || manifest.artifact_digest != obligation.artifact_digest
             || manifest.semantics_version != SEMANTICS_VERSION
             || manifest.toolchain != LEAN_TOOLCHAIN
         {
-            return Verdict::Stale;
+            return Err(Verdict::Stale);
         }
         for tool in ["bwrap", "timeout"] {
             if Command::new(tool).arg("--version").output().is_err() {
-                return Verdict::ToolMissing(tool.to_string());
+                return Err(Verdict::ToolMissing(tool.to_string()));
             }
         }
         if !self.lake.exists() && Command::new(&self.lake).arg("--version").output().is_err() {
-            return Verdict::ToolMissing(self.lake.display().to_string());
+            return Err(Verdict::ToolMissing(self.lake.display().to_string()));
         }
-        let work = match fission_util::tempdir::tempdir() {
-            Ok(dir) => dir,
-            Err(e) => return Verdict::CheckerError(e.to_string()),
-        };
+        let work =
+            fission_util::tempdir::tempdir().map_err(|e| Verdict::CheckerError(e.to_string()))?;
         let root = work.path();
-        let setup = (|| -> std::io::Result<()> {
-            copy_dir(
-                &self.formal_dir.join("FissionFormal"),
-                &root.join("FissionFormal"),
-            )?;
-            std::fs::copy(
-                self.formal_dir.join("FissionFormal.lean"),
-                root.join("FissionFormal.lean"),
-            )?;
-            std::fs::write(root.join("lean-toolchain"), format!("{LEAN_TOOLCHAIN}\n"))?;
-            std::fs::write(
-                root.join("lakefile.toml"),
-                "name = \"fission_obligation\"\ndefaultTargets = [\"FissionFormal\"]\n\n\
-                 [[lean_lib]]\nname = \"FissionFormal\"\n\n\
-                 [[lean_lib]]\nname = \"Challenge\"\n\n\
-                 [[lean_lib]]\nname = \"Solution\"\n",
-            )?;
-            std::fs::write(
-                root.join("lake-manifest.json"),
-                "{\"version\": \"1.3.0\",\n \"packagesDir\": \".lake/packages\",\n \"packages\": [],\n \"name\": \"fission_obligation\",\n \"lakeDir\": \".lake\",\n \"fixedToolchain\": false}\n",
-            )?;
-            std::fs::write(root.join("Challenge.lean"), &challenge.source)?;
-            std::fs::write(root.join("Solution.lean"), solution)?;
-            std::fs::write(
-                root.join("comparator.json"),
-                comparator_config(manifest.profile),
-            )?;
-            Ok(())
-        })();
-        if let Err(e) = setup {
-            return Verdict::CheckerError(e.to_string());
-        }
+        let config = options
+            .config
+            .clone()
+            .unwrap_or_else(|| comparator_config(manifest.profile));
+        let setup = self.write_project(root, &challenge.source, solution, &config);
+        setup.map_err(|e| Verdict::CheckerError(e.to_string()))?;
+        let before = tree_digest(root).map_err(|e| Verdict::CheckerError(e.to_string()))?;
         // `timeout` kills the whole process group of the comparator run.
-        let output = Command::new("timeout")
+        let out = Command::new("timeout")
             .arg("--kill-after=5")
             .arg(format!("{}", self.timeout.as_secs().max(1)))
             .arg(&self.lake)
             .arg("comparator")
+            .args(&options.args)
             .current_dir(root)
-            .output();
-        match output {
-            Err(e) => Verdict::CheckerError(e.to_string()),
-            Ok(out) => {
-                let text = format!(
-                    "{}{}",
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
-                );
-                classify(out.status.code(), &text)
-            }
-        }
+            .output()
+            .map_err(|e| Verdict::CheckerError(e.to_string()))?;
+        let output = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // Only `.lake` is writable inside the sandbox; anything else that
+        // changed means the trusted inputs were not what was judged.
+        let after = tree_digest(root).map_err(|e| Verdict::CheckerError(e.to_string()))?;
+        let verdict = if before != after {
+            Verdict::CheckerError("the challenge project changed during the check".to_string())
+        } else {
+            classify(out.status.code(), &output)
+        };
+        Ok(ComparatorRun { output, verdict })
     }
 }
+
+pub mod replay;
 
 #[cfg(test)]
 mod tests;

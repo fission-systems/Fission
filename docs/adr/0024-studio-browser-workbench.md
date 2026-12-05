@@ -1,4 +1,4 @@
-# ADR 0023: Fission Studio is a browser workbench over fission-wasm
+# ADR 0024: Fission Studio is a browser workbench over fission-wasm
 
 **Status:** Accepted
 **Last verified:** 2026-12-05

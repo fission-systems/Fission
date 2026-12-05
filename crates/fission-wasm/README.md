@@ -13,7 +13,7 @@ contract are Fission's primary surface. [`web/studio/`](../../web/studio/),
 Fission Studio (studio.fission-systems.dev), is a static browser workbench
 built on this module and kept outside the crate. Fission has no native GUI by
 design; a browser page that is a client of this contract is in scope
-([ADR 0023](../../docs/adr/0023-studio-browser-workbench.md)).
+([ADR 0024](../../docs/adr/0024-studio-browser-workbench.md)).
 
 ## Build
 
