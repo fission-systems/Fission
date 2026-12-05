@@ -938,6 +938,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#deprecation-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deprecation policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tags-and-github-releases" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1684,6 +1695,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#deprecation-policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deprecation policy
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#tags-and-github-releases" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1748,7 +1770,7 @@
 
 
 <h1 id="versioning-policy">Versioning policy<a class="headerlink" href="#versioning-policy" title="Permanent link">&para;</a></h1>
-<p><strong>Last verified:</strong> 2026-05-02</p>
+<p><strong>Last verified:</strong> 2026-12-05</p>
 <h2 id="semantic-versioning">Semantic versioning<a class="headerlink" href="#semantic-versioning" title="Permanent link">&para;</a></h2>
 <p>Fission follows <strong>SemVer</strong> (<code>MAJOR.MINOR.PATCH</code>), including during <strong><code>0.y.z</code></strong>:</p>
 <ul>
@@ -1757,6 +1779,52 @@
 <li><strong><code>PATCH</code></strong>: Bug fixes and internal refactors that do not change outward contracts.</li>
 </ul>
 <p>While in <code>0.x</code>, <strong>minor releases may still introduce significant behavior changes</strong> if they are flagged in release notes and evaluation docs; patch releases should remain low-risk.</p>
+<h2 id="deprecation-policy">Deprecation policy<a class="headerlink" href="#deprecation-policy" title="Permanent link">&para;</a></h2>
+<p>This covers everything the 1.0 promise covers: subcommands, their flags and
+argument syntax, exit codes, error codes, and the fields of <code>--contract v1</code>
+JSON output (the envelope and each command's <code>data</code>). The human-readable form
+is not covered and can change in any release.</p>
+<p><strong>Before 1.0.</strong> There is no deprecation period. The last <code>0.x</code> release removes
+what should not be promised instead of carrying it into 1.0: the flat syntax
+(<code>fission_cli app.exe --info</code>) and the flags <code>decomp</code>/<code>inventory</code> accepted and
+ignored (<code>--engine</code> with its <code>mlil-preview</code> alias, <code>--profile</code>,
+<code>--compiler-id</code>, <code>--format</code>, <code>--layer</code>, <code>--dir</code>) went that way, as a breaking
+change in the release notes (<a href="../CLI/#removed-before-10"><code>CLI.md</code></a>).</p>
+<p><strong>After 1.0:</strong></p>
+<ol>
+<li><strong>Removal or an incompatible change needs a major version.</strong> A flag,
+   subcommand, JSON field, exit code or error code is removed, renamed, or
+   changed in type or meaning only in the next <code>MAJOR</code> release. A <code>MINOR</code> or
+   <code>PATCH</code> release never does it, deprecated or not.</li>
+<li><strong>Deprecate first, for at least two minor releases and six months.</strong> An item
+   is removed in a major release only if it was deprecated in a release at
+   least two <code>MINOR</code> releases and six months before it, whichever is longer.
+   Something deprecated later than that waits for the major release after.</li>
+<li><strong>A deprecated item keeps working.</strong> A deprecated flag still does what its
+   documentation says, and a deprecated JSON field is still emitted with the
+   same type and meaning. Accepting a flag and silently ignoring it is a
+   breaking change, not a deprecation.</li>
+<li><strong>How a deprecation is announced:</strong></li>
+<li>the release notes of the release that deprecates it, under a
+     <em>Deprecated</em> heading, naming the replacement (or saying there is none)
+     and the earliest major release that may remove it;</li>
+<li><a href="../CLI/"><code>CLI.md</code></a> marks the flag or field <em>deprecated</em> where it is
+     documented, and a JSON field's committed schema under <code>docs/schemas/</code>
+     carries <code>"deprecated": true</code>;</li>
+<li><strong>a deprecated flag or syntax prints one line on stderr each time it is
+     used:</strong>
+     <code>warning: `--old` is deprecated since 1.N and will be removed in 2.0; use `--new`</code>.
+     It goes to stderr only, never stdout: under <code>--contract v1</code> the stdout
+     envelope, its <code>warnings</code> array and the exit code are exactly what they
+     would be without the deprecated flag. It is not an error, and
+     <code>--fail-on-partial</code> does not count it. A deprecated JSON field prints
+     nothing at run time, since a caller cannot choose not to receive it; the
+     notes and the schema announce it.</li>
+<li><strong>Removal is announced too</strong>, in the major release's notes under
+   <em>Removed</em>. Once removed, a flag is a usage error (exit 2, <code>usage_error</code>
+   under the contract) and a removed field is absent; neither is kept as a
+   silent no-op.</li>
+</ol>
 <h2 id="tags-and-github-releases">Tags and GitHub Releases<a class="headerlink" href="#tags-and-github-releases" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Release tags match <strong><code>vMAJOR.MINOR.PATCH</code></strong> (for example <code>v0.4.2</code>).</li>

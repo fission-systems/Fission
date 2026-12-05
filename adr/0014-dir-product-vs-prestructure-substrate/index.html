@@ -1946,8 +1946,8 @@ dominance, post-dominance, SCC / SESE), not from a late HIR-only rewrite.</p>
 <ul>
 <li><code>Dir*</code> → <code>PreHir*</code></li>
 <li><code>fission-midend-dir</code> → <code>fission-midend-prehir</code></li>
-<li><code>decomp --prehir</code> and JSON <code>code_prehir</code> are canonical; <code>--dir</code> remains a
-  compatibility CLI alias</li>
+<li><code>decomp --prehir</code> and JSON <code>code_prehir</code> are canonical; <code>--dir</code> remained a
+  compatibility CLI alias until it was removed before 1.0 (2026-12-05)</li>
 <li><code>fission-verify</code> → <code>fission-dir</code>, reserving DIR for the validated product</li>
 </ul>
 <p>The rename changes ownership vocabulary, not static decompiler semantics.</p>

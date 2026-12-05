@@ -1743,7 +1743,9 @@ others (<code>same_var_assign</code>, <code>seed_if_overwrite</code>) are net po
    <code>PseudocodeLayer</code> / <code>LayeredPseudocode</code> types are removed from the public
    surface. <code>fission_cli decomp --layer</code> is accepted, hidden and ignored (with a
    warning unless <code>--no-warnings</code>), so existing scripts keep running instead of
-   failing — but a script that asked for <code>nir</code> no longer gets it.</li>
+   failing — but a script that asked for <code>nir</code> no longer gets it.
+   <em>Update 2026-12-05:</em> <code>--layer</code> was removed before 1.0 and is now a usage
+   error (<code>docs/CLI.md</code>, "Removed before 1.0").</li>
 <li>NIR remains the <strong>internal</strong> representation and the owner of semantics
    (ADR 0008). <code>PrintProfile::Nir</code> survives as the mechanical print that unit
    tests compare the final surface against.</li>

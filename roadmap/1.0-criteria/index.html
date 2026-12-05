@@ -1923,11 +1923,14 @@ parity across every architecture and file format.</p>
 <li><strong>The contract is opt-in.</strong> <code>--contract v1</code> (or <code>FISSION_CONTRACT=v1</code>) is
    required; without it every command prints the human form (verified). 1.0 has
    to decide: make v1 the default, or promise that opt-in forever.</li>
-<li><strong>Compatibility shims.</strong> Legacy flat invocations are "supported for one
-   transition period" and <code>--layer</code>, <code>mlil-preview</code>, <code>--compiler-id</code>, <code>--format</code>,
-   <code>--engine</code> are accepted and ignored or dead (verified in <code>docs/CLI.md</code>; the
-   last three per issue #455, unverified here). Remove them or put a date on them
-   before they become part of a 1.0 promise.</li>
+<li><strong>Compatibility shims.</strong> <em>Resolved 2026-12-05:</em> the flat syntax and the
+   accepted-and-ignored <code>decomp</code>/<code>inventory</code> flags (<code>--layer</code>, <code>--engine</code> with
+   its <code>mlil-preview</code> alias, <code>--compiler-id</code>, <code>--format</code>, <code>--profile</code>, and the
+   <code>--dir</code> alias) were removed in the last 0.x release (<code>docs/CLI.md</code>, "Removed
+   before 1.0"), and <code>docs/VERSIONING.md</code> now has the deprecation policy that
+   governs any later removal. Still open: the hidden no-op <code>sandbox --interp</code>,
+   which cannot go until <code>sandbox</code> requires <code>--</code> before guest arguments (it
+   would otherwise become a guest argument).</li>
 <li><strong>Cost per call.</strong> Each CLI invocation reloads and re-analyses the binary.
    Measured on the 233-row sample set (2026-10-30): median 0.24 s, 2-3 s on
    binaries with thousands of functions. <strong>Re-measured 2026-11-12</strong> on a release
