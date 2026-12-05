@@ -86,11 +86,18 @@ fn command_name(child_args: &[OsString]) -> String {
         .to_string()
 }
 
+/// Help anywhere, or the program version. `--version` names the program's
+/// version only before the subcommand: after it, `fid build --version 2.41`
+/// is that command's own value flag and must run under the supervisor.
 fn wants_help(child_args: &[OsString]) -> bool {
-    child_args
-        .iter()
-        .filter_map(|arg| arg.to_str())
-        .any(|arg| matches!(arg, "--help" | "-h" | "--version" | "-V" | "help"))
+    let mut before_command = true;
+    child_args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        if crate::cli::args::CANONICAL_SUBCOMMANDS.contains(&arg) {
+            before_command = false;
+        }
+        matches!(arg, "--help" | "-h" | "help")
+            || (before_command && matches!(arg, "--version" | "-V"))
+    })
 }
 
 fn has_json_flag(child_args: &[OsString]) -> bool {
@@ -577,6 +584,23 @@ mod tests {
         let args = os(&["--resource-root", "dir", "decomp", "a.exe"]);
         assert_eq!(command_name(&args), "decomp");
         assert_eq!(command_name(&os(&["a.exe"])), "unknown");
+    }
+
+    #[test]
+    fn version_is_help_only_before_the_subcommand() {
+        assert!(wants_help(&os(&["--version"])));
+        assert!(wants_help(&os(&["-V"])));
+        assert!(wants_help(&os(&["decomp", "--help"])));
+        assert!(!wants_help(&os(&[
+            "fid",
+            "build",
+            "a.a",
+            "-o",
+            "out",
+            "--version",
+            "2.41",
+            "--json"
+        ])));
     }
 
     #[test]
