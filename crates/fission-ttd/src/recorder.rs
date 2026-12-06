@@ -20,8 +20,21 @@ fn new_recording_id() -> u128 {
         .unwrap_or_default()
         .as_nanos();
     (timestamp << 64)
-        | (u128::from(std::process::id()) << 32)
+        | (u128::from(recording_process_id()) << 32)
         | u128::from(NEXT_RECORDING_SEQUENCE.fetch_add(1, Ordering::Relaxed) as u32)
+}
+
+// WASI does not expose process IDs. The timestamp and process-local sequence
+// still distinguish recording identities there, while native targets retain
+// the PID component that reduces collisions between processes.
+#[cfg(not(target_os = "wasi"))]
+fn recording_process_id() -> u32 {
+    std::process::id()
+}
+
+#[cfg(target_os = "wasi")]
+fn recording_process_id() -> u32 {
+    0
 }
 
 fn external_input_size(event: &ExternalInputEvent) -> usize {
@@ -552,6 +565,11 @@ mod tests {
         let mut rec = TTDRecorder::new();
         rec.start_recording();
         rec
+    }
+
+    #[test]
+    fn recording_ids_are_distinct_within_a_process() {
+        assert_ne!(new_recording_id(), new_recording_id());
     }
 
     fn record(rec: &mut TTDRecorder, step: u64) {
