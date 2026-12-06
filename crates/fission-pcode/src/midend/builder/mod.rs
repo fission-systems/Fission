@@ -235,7 +235,10 @@ fn seed_callee_summaries_from_type_context(
         target_by_symbol.reserve(context.call_target_refs.len() + context.iat_target_refs.len());
         // An address in both maps belongs to the program-target symbol, as
         // `resolve_call_target_by_address` reads it; an import-table entry
-        // never takes it over.
+        // never takes it over. (`build_nir_type_context` merges the two maps
+        // the other way round, import last, but only to key its symbol-named
+        // prototype tables; the address-to-symbol read the builder and
+        // `deindirect` share is this one, so the two are kept apart on purpose.)
         let program_targets = ordered(&context.call_target_refs);
         let import_targets = ordered(&context.iat_target_refs)
             .into_iter()
@@ -1809,11 +1812,17 @@ mod callee_summary_seed_tests {
         let first = build();
         let printf = &first["printf"];
         assert_eq!(printf.target.address, Some(0x2814));
-        assert_eq!(printf.alias_addresses, vec![0x2818, 0x281c, 0x2820, 0x30020]);
+        assert_eq!(
+            printf.alias_addresses,
+            vec![0x2818, 0x281c, 0x2820, 0x30020]
+        );
         let mut symbols = first.keys().cloned().collect::<Vec<_>>();
         let seeded_order = symbols.clone();
         symbols.sort();
-        assert_eq!(seeded_order, symbols, "summaries are stored in symbol order");
+        assert_eq!(
+            seeded_order, symbols,
+            "summaries are stored in symbol order"
+        );
 
         for _ in 0..64 {
             let again = build();

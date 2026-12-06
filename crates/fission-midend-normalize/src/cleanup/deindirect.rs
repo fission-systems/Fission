@@ -78,6 +78,14 @@ pub fn apply_deindirect_pass(func: &mut PreHirFunction) -> bool {
     // 3. Build address-to-symbol mapping from the callee summaries in the function context.
     let mut addr_to_symbol = HashMap::<u64, String>::default();
     for (symbol, summary) in func.callee_summaries.iter() {
+        // One map answers two questions: a direct `Const` call target is a code
+        // address, and `*(Const)` is an import slot (see `resolve_call_target`).
+        // A summary's `target` and `alias_addresses` mix both kinds (a PLT stub
+        // and its GOT slot), as `target.address` already did before aliases
+        // existed, so a constant that equals another symbol's slot address is
+        // read as a call to it. Splitting the two needs the address kind carried
+        // on the summary; that is not done here.
+        //
         // `or_insert`: when two symbols claim one address, the earlier summary
         // keeps it. The summaries are in symbol order, so which one that is does
         // not depend on the process.
