@@ -16,7 +16,10 @@ use std::collections::BTreeMap;
 use fission_midend_core::ir::{HirFunction, NirType};
 use fission_midend_prehir::PreHirFunction;
 
-use crate::eval::{UndefinedRead, interpret_hir, interpret_prehir, normalize};
+use crate::eval::{
+    UndefinedRead, interpret_hir, interpret_hir_discarding_return, interpret_prehir,
+    interpret_prehir_discarding_return, normalize,
+};
 use crate::report::{Divergence, UnsupportedReason, VerifyOutcome};
 
 /// Bounded, deterministic category for why a concrete evaluation sample failed.
@@ -193,6 +196,15 @@ fn classify_eval_error(err: &anyhow::Error) -> SampleErrorKind {
     }
 }
 
+/// Whether the printed function is declared `void`: from the binary's own
+/// debug info when it has some, else because every return in the code is
+/// bare. Its return register is then outside what the function promises.
+pub(crate) fn declared_void(hir: &HirFunction) -> bool {
+    hir.surface_return_type_name
+        .as_deref()
+        .is_some_and(|name| name.trim() == "void")
+}
+
 fn normalize_return_value(value: Option<i64>, return_type: &NirType) -> Option<i64> {
     match (value, return_type) {
         (Some(v), NirType::Int { .. }) => Some(normalize(v, return_type)),
@@ -217,10 +229,28 @@ pub fn diff_prehir_hir_detailed(
     };
 
     for args in samples {
-        let prehir_r = interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
-            .map(|v| normalize_return_value(v, &prehir.return_type));
-        let hir_r = interpret_hir(&hir.body, &hir.params, &hir.locals, args)
-            .map(|v| normalize_return_value(v, &hir.return_type));
+        // A function the printed code declares `void` has no result to
+        // compare: the machine's return register is whatever the last
+        // instruction left in it, and PreHIR, built before that declaration
+        // applied, still returns it.
+        let (prehir_r, hir_r) = if declared_void(hir) {
+            (
+                interpret_prehir_discarding_return(
+                    &prehir.body,
+                    &prehir.params,
+                    &prehir.locals,
+                    args,
+                ),
+                interpret_hir_discarding_return(&hir.body, &hir.params, &hir.locals, args),
+            )
+        } else {
+            (
+                interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
+                    .map(|v| normalize_return_value(v, &prehir.return_type)),
+                interpret_hir(&hir.body, &hir.params, &hir.locals, args)
+                    .map(|v| normalize_return_value(v, &hir.return_type)),
+            )
+        };
 
         match (prehir_r, hir_r) {
             (Ok(prehir_result), Ok(hir_result)) => {

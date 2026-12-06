@@ -391,6 +391,10 @@ macro_rules! define_interp {
                 /// Calls made so far, in order. Behind a cell because
                 /// evaluating an expression is otherwise read-only.
                 calls: RefCell<Vec<CallEvent>>,
+                /// The returned value is not part of what this run observes
+                /// (the function is declared `void`): a `return e` whose `e`
+                /// makes no call is not evaluated, and none yields a value.
+                discard_return: bool,
                 /// Statements left to execute before this call gives up.
                 ///
                 /// A decompiled body is not a program anyone has checked
@@ -1053,6 +1057,14 @@ macro_rules! define_interp {
                     $Stmt::Label(_) => Ok(Flow::Normal),
                     $Stmt::Goto(label) => Ok(Flow::Goto(label.as_str())),
                     $Stmt::Return(expr, _) => match expr {
+                        Some(e) if env.discard_return => {
+                            // Calls are effects the machine makes whatever
+                            // the value is used for; a bare read is not.
+                            if expr_has_call(e) {
+                                eval_expr(e, env)?;
+                            }
+                            Ok(Flow::Return(None))
+                        }
                         Some(e) => Ok(Flow::Return(Some(eval_expr(e, env)?))),
                         None => Ok(Flow::Return(None)),
                     },
@@ -1120,6 +1132,28 @@ macro_rules! define_interp {
                 bound: &[(String, Value)],
             ) -> Result<Option<Value>> {
                 interpret_inner(body, params, locals, args, image, bound)
+            }
+
+            /// Whether evaluating `e` can make a call.
+            fn expr_has_call(e: &$Expr) -> bool {
+                match e {
+                    $Expr::Call { .. } => true,
+                    $Expr::Unary { expr, .. } | $Expr::Cast { expr, .. } => expr_has_call(expr),
+                    $Expr::Binary { lhs, rhs, .. } => expr_has_call(lhs) || expr_has_call(rhs),
+                    $Expr::Select {
+                        cond,
+                        then_expr,
+                        else_expr,
+                        ..
+                    } => expr_has_call(cond) || expr_has_call(then_expr) || expr_has_call(else_expr),
+                    $Expr::Load { ptr, .. } => expr_has_call(ptr),
+                    $Expr::PtrOffset { base, .. } | $Expr::FieldAccess { base, .. } => {
+                        expr_has_call(base)
+                    }
+                    $Expr::Index { base, index, .. } => expr_has_call(base) || expr_has_call(index),
+                    $Expr::AggregateCopy { src, .. } => expr_has_call(src),
+                    _ => false,
+                }
             }
 
             fn collect_expr_reads(
@@ -1468,6 +1502,29 @@ macro_rules! define_interp {
                 args: &[i64],
                 world: &World<'_>,
             ) -> Result<Run> {
+                run_observing(body, params, locals, args, world, true)
+            }
+
+            /// As [`interpret`] for a function whose returned value nobody
+            /// observes (declared `void`): what it does, not what it hands
+            /// back. Returns `None` when it finishes.
+            pub fn interpret_discarding_return(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                args: &[i64],
+            ) -> Result<Option<Value>> {
+                Ok(run_observing(body, params, locals, args, &World::default(), false)?.ret)
+            }
+
+            fn run_observing(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                args: &[i64],
+                world: &World<'_>,
+                observe_return: bool,
+            ) -> Result<Run> {
                 let image = world.image;
                 let bound = world.bound;
                 anyhow::ensure!(
@@ -1495,6 +1552,7 @@ macro_rules! define_interp {
                     no_return_sites: world.no_return_sites,
                     local_addresses: world.local_addresses,
                     calls: RefCell::new(Vec::new()),
+                    discard_return: !observe_return,
                     fuel: STEP_FUEL,
                 };
                 // Machine state first, so a real declaration below wins.
@@ -1593,6 +1651,7 @@ define_interp!(
 pub use hir::addressed_locals as hir_addressed_locals;
 pub use hir::free_names as hir_free_names;
 pub use hir::interpret as interpret_hir;
+pub use hir::interpret_discarding_return as interpret_hir_discarding_return;
 pub use hir::interpret_with_memory as interpret_hir_with_memory;
 pub use hir::interpret_with_state as interpret_hir_with_state;
 pub use hir::local_addresses_reach_frame as hir_local_addresses_reach_frame;
@@ -1602,6 +1661,7 @@ pub use hir::run as run_hir;
 pub use prehir::addressed_locals as prehir_addressed_locals;
 pub use prehir::free_names as prehir_free_names;
 pub use prehir::interpret as interpret_prehir;
+pub use prehir::interpret_discarding_return as interpret_prehir_discarding_return;
 pub use prehir::interpret_with_memory as interpret_prehir_with_memory;
 pub use prehir::interpret_with_state as interpret_prehir_with_state;
 pub use prehir::local_addresses_reach_frame as prehir_local_addresses_reach_frame;
@@ -2707,6 +2767,33 @@ mod world_tests {
             ..HirFunction::default()
         };
         assert_eq!(hir_read_unassigned_locals(&func), vec!["never".to_string()]);
+    }
+
+    /// `return rax;` in a function nobody reads a result from: the register
+    /// is not evaluated, so one nothing bound is no error; a call in the
+    /// returned expression still happens.
+    #[test]
+    fn a_returned_value_nobody_observes_is_not_evaluated() {
+        let read = [HirStmt::Return(Some(var("rax")), Default::default())];
+        assert!(interpret_hir(&read, &[], &[], &[]).is_err());
+        assert_eq!(
+            interpret_hir_discarding_return(&read, &[], &[], &[]).expect("value is discarded"),
+            None
+        );
+
+        let call = [HirStmt::Return(
+            Some(HirExpr::Call {
+                origin: None,
+                target: "user_op".to_string(),
+                args: vec![],
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        )];
+        assert!(
+            interpret_hir_discarding_return(&call, &[], &[], &[]).is_err(),
+            "the call is still made, and a stub-less call is refused"
+        );
     }
 }
 

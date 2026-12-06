@@ -822,8 +822,13 @@ fn run_ground_truth_suite(
         RunSuiteKind::NativeCase(_) => 1,
     };
     let return_bits = width_of(&hir.return_type).clamp(1, 64);
-    let declares_value = !matches!(hir.return_type, NirType::Unknown)
-        || !matches!(prehir.return_type, NirType::Unknown);
+    // A function printed `void` has no result: the machine's return register
+    // holds whatever the last instruction left, and PreHIR, built before the
+    // declaration applied, still returns it.
+    let declares_value = !crate::diff::declared_void(hir)
+        && (!matches!(hir.return_type, NirType::Unknown)
+            || !matches!(prehir.return_type, NirType::Unknown));
+    let returns_nothing = crate::diff::declared_void(hir);
     let observation_scope = ConcreteObservationScope::for_function(return_bits, declares_value);
     let assumptions = build_report_assumptions(&policy, grounding);
 
@@ -1893,7 +1898,8 @@ fn run_ground_truth_suite(
             });
         }
 
-        let returns_value = declares_value || hir_val.is_some() || prehir_val.is_some();
+        let returns_value =
+            !returns_nothing && (declares_value || hir_val.is_some() || prehir_val.is_some());
         let return_differs = !ended_in_noreturn
             && returns_value
             && (hir_val != emulator_val || prehir_run.is_some() && prehir_val != emulator_val);

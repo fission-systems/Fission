@@ -146,6 +146,53 @@ fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
     }
 }
 
+/// `void dispatch(unsigned op)` (the binary's debug info says so) returns
+/// through a tail call, or on `op > 299` with whatever `rax` held. The printed
+/// code returns nothing, so the register is not part of what it computes.
+/// (Some runs stop where the harness cannot follow a jump-table target; those
+/// are skipped, never counted as agreement.)
+#[test]
+fn a_function_declared_void_has_no_return_value_to_compare() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+    let report = check_at(&path, "dispatch");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "dispatch: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+
+    // The concrete tier compares PreHIR with HIR: PreHIR, built before the
+    // declaration applied, ends the `op > 299` path with `return rax;` for a
+    // register nothing bound, which is not an error in a function whose
+    // result nobody observes.
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let facts = FactStore::from_binary(&binary);
+    let address = {
+        let inner = binary.inner();
+        inner.functions[*inner.function_name_index.get("dispatch").expect("dispatch")].address
+    };
+    let func = FunctionInfo {
+        name: "dispatch".to_string(),
+        address,
+        ..Default::default()
+    };
+    let pair = decompile_one(&binary, &facts, &func).expect("decompile");
+    let samples = fission_dir::default_samples(pair.hir.params.len());
+    let concrete = fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
+    assert_eq!(
+        concrete.counts.asymmetric_errors, 0,
+        "PreHIR and HIR err on different samples: {:?}",
+        concrete.counts
+    );
+    assert!(!matches!(concrete.outcome, VerifyOutcome::Diverged(_)));
+}
+
 /// An `-O0` frame (`testdata/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are

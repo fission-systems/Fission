@@ -19,12 +19,10 @@
 
 crates/fission-causal/testdata/x64_rfc_auth_o2.elf 0x10015c3 ground_truth #1549 B __init_tp stored byte differs from machine
 crates/fission-causal/testdata/x64_rfc_auth_o2.elf 0x1001629 ground_truth #1549 B __copy_tls stored byte differs from machine
-crates/fission-causal/testdata/x64_rfc_auth_o2.elf 0x1001851 ground_truth #1549 B exit differs between HIR and machine
 crates/fission-causal/testdata/x64_rfc_auth_o2.elf 0x1001880 ground_truth #1549 B memset stored byte differs from machine
 crates/fission-causal/testdata/x64_rfc_auth_o2.elf 0x1001a00 ground_truth #1549 B memcpy differs from machine
 crates/fission-causal/testdata/x64_xor_gate_o2.elf 0x100159a ground_truth #1549 B __init_tp stored byte differs from machine
 crates/fission-causal/testdata/x64_xor_gate_o2.elf 0x1001600 ground_truth #1549 B __copy_tls stored byte differs from machine
-crates/fission-causal/testdata/x64_xor_gate_o2.elf 0x1001828 ground_truth #1549 B exit differs between HIR and machine
 crates/fission-causal/testdata/x64_xor_gate_o2.elf 0x1001858 ground_truth #1549 B memset stored byte differs from machine
 crates/fission-causal/testdata/x64_xor_gate_o2.elf 0x10019e0 ground_truth #1549 B memcpy differs from machine
 crates/fission-dir/testdata/metamorphic_host_gcc13_x64_layout.elf 0x10c0 ground_truth #1549 B PreHIR and HIR both differ from the machine
@@ -36,5 +34,3 @@ crates/fission-sleigh/testdata/a64_csel_select.so 0x103dc concrete #1549 D PreHI
 crates/fission-sleigh/testdata/a64_csel_select.so 0x103dc symbolic #1549 D solver counterexample (csel)
 crates/fission-sleigh/testdata/a64_csel_select.so 0x103e8 concrete #1549 D PreHIR uint vs HIR int return type
 crates/fission-sleigh/testdata/a64_csel_select.so 0x103e8 symbolic #1549 D solver counterexample (csel)
-crates/fission-sleigh/testdata/x64_dense_switch_300.so 0x67f0 concrete #1549 E dense switch: PreHIR unbound variable
-crates/fission-sleigh/testdata/x64_dense_switch_300.so 0x67f0 ground_truth #1549 E dense switch: HIR fails where the machine returns
