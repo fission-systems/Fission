@@ -3037,8 +3037,6 @@ mod tests {
         fn consumer_failure_with_pinned_worker(
             claim_third: bool,
         ) -> super::super::BatchFanoutReport {
-            use std::time::{Duration, Instant};
-
             let functions = vec![
                 make_func("fn_0", 0x1000, 30),
                 make_func("fn_1", 0x1020, 20),
