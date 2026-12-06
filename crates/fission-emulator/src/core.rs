@@ -378,12 +378,26 @@ impl Emulator {
         let pc = binary.inner().entry_point;
         state.page_map.set_64bit(binary.inner().is_64bit);
 
+        // The guest's byte order is its language's (the manifest entry the
+        // frontend was built from): the lifted p-code assumes it. `arch`
+        // stands in only for a language that records none. A caller may pair
+        // a language with another variant's `ArchInfo` (an LE PowerPC
+        // language with `ArchInfo::ppc32()`); the lift still decides.
+        let big_endian =
+            match fission_sleigh::runtime::ProcessorRuntimeProfile::from_entry(sleigh.entry())
+                .map(|profile| profile.endian)
+            {
+                Ok(fission_sleigh::runtime::RuntimeEndian::Big) => true,
+                Ok(fission_sleigh::runtime::RuntimeEndian::Little) => false,
+                _ => arch.endian == crate::arch::Endianness::Big,
+            };
+
         // Patch imports (IAT/PLT/MMIO) before execution starts. Only after
         // that does the environment know how wide this process is, and so
         // where it put the trampolines. The slots it writes are guest words,
         // so the guest's byte order is known first (the rest of the space
         // layout comes from the frontend below).
-        state.spaces_layout.big_endian = arch.endian == crate::arch::Endianness::Big;
+        state.spaces_layout.big_endian = big_endian;
         os.patch_imports(&mut state, &binary)?;
         let magic_range = os.magic_range();
 
@@ -415,7 +429,7 @@ impl Emulator {
             .compiled_frontend()
             .map(crate::pcode::spaces::SpaceLayout::from_compiled)
             .unwrap_or_default();
-        layout.big_endian = arch.endian == crate::arch::Endianness::Big;
+        layout.big_endian = big_endian;
         let old_ram = state.spaces_layout.ram;
         let old_reg = state.spaces_layout.register;
         let old_unique = state.spaces_layout.unique;
