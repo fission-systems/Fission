@@ -121,10 +121,6 @@ pub fn partition_key_for_pointer_expr_with_pointer_bytes(
     Some(access.partition_key())
 }
 
-pub(super) fn type_byte_size(ty: &NirType) -> Option<u32> {
-    type_byte_size_with_pointer_bytes(ty, 8)
-}
-
 pub(super) fn type_byte_size_with_pointer_bytes(ty: &NirType, pointer_bytes: u32) -> Option<u32> {
     match ty {
         NirType::Bool => Some(1),

@@ -80,6 +80,90 @@ impl<'a> PreviewBuilder<'a> {
         self.register_param_for_write(output)
     }
 
+    /// The name of a call result that reaches a merge together with this
+    /// definition of the call-result register.
+    ///
+    /// Every write reaching a merge is emitted under one name, so a read
+    /// there names the value by any of them. A call result is bound before
+    /// lowering begins (`prime_call_result_bindings`), so when a call on one
+    /// path and this write on another both reach a block, this write is
+    /// the one that must take the call's name: `eax = 0; if (c) eax = f();
+    /// return eax` under two names returns 0 whatever `f` returned. Calls
+    /// that would hand this write more than one name settle nothing.
+    pub(super) fn call_result_name_merging_with_definition(
+        &self,
+        block_idx: usize,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> Option<String> {
+        if !self.register_namer().is_primary_return_register(output) {
+            return None;
+        }
+        let call_sites = self
+            .lookup_candidate_def_keys(&VarnodeKey::from(output))
+            .iter()
+            .filter_map(|candidate| self.def_sites.get(candidate))
+            .flatten()
+            .filter(|site| {
+                self.pcode
+                    .blocks
+                    .get(site.block_idx)
+                    .and_then(|block| block.ops.get(site.op_idx))
+                    .is_some_and(|op| {
+                        op.output.is_none()
+                            && matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                    })
+            })
+            .map(|site| (site.block_idx, site.op_idx))
+            .collect::<HashSet<_>>();
+        if call_sites.is_empty() {
+            return None;
+        }
+        // Blocks whose entry the write starting after `(block, op)` reaches.
+        let entries_reached = |block_idx: usize, op_idx: usize| {
+            let mut reached = HashSet::default();
+            let mut pending = vec![(block_idx, op_idx + 1)];
+            while let Some((block_idx, start)) = pending.pop() {
+                let Some(block) = self.pcode.blocks.get(block_idx) else {
+                    continue;
+                };
+                if start == 0 && !reached.insert(block_idx) {
+                    continue;
+                }
+                let killed = block.ops.iter().enumerate().skip(start).any(|(idx, op)| {
+                    call_sites.contains(&(block_idx, idx))
+                        || op
+                            .output
+                            .as_ref()
+                            .is_some_and(|written| self.varnode_aliases_value(written, output))
+                });
+                if killed {
+                    continue;
+                }
+                if let Some(successors) = self.heritage_successors.get(block_idx) {
+                    pending.extend(successors.iter().map(|successor| (*successor, 0)));
+                }
+            }
+            reached
+        };
+        let reached_by_definition = entries_reached(block_idx, op_idx);
+        if reached_by_definition.is_empty() {
+            return None;
+        }
+        let mut names = call_sites.iter().filter_map(|&(call_block, call_op)| {
+            let name = self.call_result_bindings.get(&LoweringSite {
+                block_idx: call_block,
+                op_idx: call_op,
+            })?;
+            entries_reached(call_block, call_op)
+                .iter()
+                .any(|block| reached_by_definition.contains(block))
+                .then_some(name)
+        });
+        let name = names.next()?;
+        names.all(|other| other == name).then(|| name.clone())
+    }
+
     pub(super) fn primary_return_name_from_live_out_proof(
         &self,
         output: &Varnode,

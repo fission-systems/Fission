@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "xrefs",
+    "{{BIN}}",
+    "--addr",
+    "0x10004a2",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout_bytes": "le",
+      "value": 5000
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "frame_parser.O2.aarch64",
+  "timeout_s": 120
+}

@@ -2340,8 +2340,11 @@ fn for_loop_non_last_update_success() {
     .expect("preview render");
     // Should be successfully folded into a C-style for loop!
     assert!(code.contains("for ("), "expected for loop: {code}");
+    let i = for_loop_counter(&code);
     assert!(
-        code.contains("rbx = rbx + 1") || code.contains("rbx++") || code.contains("rbx += 1"),
+        code.contains(&format!("{i} = {i} + 1"))
+            || code.contains(&format!("{i}++"))
+            || code.contains(&format!("{i} += 1")),
         "expected update in header: {code}"
     );
     assert!(
@@ -2472,19 +2475,20 @@ fn for_loop_non_last_update_failure() {
     .expect("preview render");
     // Should NOT have the update statement in the third clause of the for loop!
     assert!(code.contains("for ("), "expected for loop: {code}");
+    let i = for_loop_counter(&code);
     assert!(
-        code.contains("for (rbx = 0; rbx < param_1; )")
-            || code.contains("for (rbx = 0; rbx < param_1;)")
-            || code.contains("for (rbx = 0; (uint)rbx < param_1; )"),
+        code.contains(&format!("for ({i} = 0; {i} < param_1; )"))
+            || code.contains(&format!("for ({i} = 0; {i} < param_1;)"))
+            || code.contains(&format!("for ({i} = 0; (uint){i} < param_1; )")),
         "expected empty update in header: {code}"
     );
     // Verify that the update statement is still in the loop body!
     assert!(
-        code.contains("rbx += param_2") || code.contains("rbx = rbx + param_2"),
+        code.contains(&format!("{i} += param_2")) || code.contains(&format!("{i} = {i} + param_2")),
         "expected update statement in body: {code}"
     );
     assert!(
-        code.contains("local_10 = rbx;"),
+        code.contains(&format!("local_10 = {i};")),
         "expected body store: {code}"
     );
 }
@@ -2639,18 +2643,24 @@ fn do_while_x86_zext_passthrough_accumulator_naming() {
     let code = render_mlil_preview(&func, "zext_accumulator_fn", 0xA000, &preview_options())
         .expect("preview render");
 
-    // Primary invariant: the return must carry the accumulated loop value ("rax"), not a
-    // pre-loop snapshot temp (e.g., "xVar27") that was stuck at the initial zero.
+    // Primary invariant: the return must carry the accumulated loop value, not a
+    // pre-loop snapshot that was stuck at the initial zero.
+    let returned = code
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("return ")?.strip_suffix(';'))
+        .unwrap_or_else(|| panic!("expected a return value: {code}"));
     assert!(
-        code.contains("return rax"),
-        "expected 'return rax' (accumulated value), got stale temp or zero: {code}"
+        returned != "0" && returned.chars().all(|c| c.is_alphanumeric() || c == '_'),
+        "expected the accumulated value returned, got stale temp or zero: {code}"
     );
 
-    // Secondary invariant: the loop body must assign *into* rax, not into a temp.
-    // Without the Layer-1 fix, the loop body would use an unnamed temp as the LHS.
+    // Secondary invariant: the loop body accumulates *into* the returned
+    // variable, not into a temp the return never sees.
+    let (_, loop_body) = code.split_once("do {").expect("do-while loop");
     assert!(
-        code.contains("rax +=") || code.contains("rax = rax +"),
-        "expected rax as the loop accumulator in the body: {code}"
+        loop_body.contains(&format!("{returned} +="))
+            || loop_body.contains(&format!("{returned} = {returned} +")),
+        "expected the returned variable as the loop accumulator in the body: {code}"
     );
 }
 
@@ -3118,4 +3128,10 @@ fn acyclic_twin_of_rotated_loop_stays_loop_free() {
         !code.contains("while"),
         "an acyclic graph must not be printed as a loop: {code}"
     );
+}
+
+/// The counter a rendered `for (counter = ...` loop initialises.
+fn for_loop_counter(code: &str) -> &str {
+    let header = &code[code.find("for (").expect("for loop") + "for (".len()..];
+    header.split_once(" = ").expect("for-loop initialiser").0
 }

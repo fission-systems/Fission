@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "disasm",
+    "{{BIN}}",
+    "--addr",
+    "0x10014b0",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "not_contains",
+      "value": "0x0000010017e0"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "multi_fn.O2.x86_64",
+  "timeout_s": 120
+}

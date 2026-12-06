@@ -7,15 +7,16 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use fission_core::PATHS;
 use fission_signatures::fpk::FpkReader;
 
 fn main() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../utils/signatures/fid")
-        .canonicalize()
-        .expect("fid root");
+    let root = PATHS
+        .fid_dir
+        .as_deref()
+        .expect("FID resource directory missing; run scripts/install-resources.sh or set FISSION_RESOURCE_ROOT");
 
-    let mut files: Vec<PathBuf> = std::fs::read_dir(&root)
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root)
         .expect("read fid dir")
         .flatten()
         .map(|e| e.path())

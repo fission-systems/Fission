@@ -2,8 +2,25 @@ use crate::core::Emulator;
 use crate::sym::exploration::ExplorationTechnique;
 use crate::sym::state::SimState;
 use anyhow::Result;
-use fission_solver::SymExpr;
+use fission_solver::{SatResult, SymExpr};
 use std::collections::HashMap;
+
+/// What the solver established about one path's constraints.
+///
+/// Three answers, not two: a solver that could not decide (an operation
+/// without a circuit, a width past 64 bits, a spent conflict budget, an
+/// oracle that kept contradicting the model, a panic) has neither proved the
+/// path reachable nor proved it impossible. Reading that as `false` filed a
+/// reachable path under `unsat` and dropped it from exploration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathFeasibility {
+    /// The solver found a model for the constraints.
+    Feasible,
+    /// The solver proved the constraints unsatisfiable.
+    Infeasible,
+    /// The solver gave no verdict; the string says why.
+    Undecided(String),
+}
 
 /// An angr-style Simulation Manager that orchestrates states across different stashes.
 pub struct SimulationManager {
@@ -53,6 +70,7 @@ impl SimulationManager {
         stashes.insert("active".to_string(), vec![initial_state]);
         stashes.insert("deadended".to_string(), Vec::new());
         stashes.insert("unsat".to_string(), Vec::new());
+        stashes.insert("undecided".to_string(), Vec::new());
         stashes.insert("unconstrained".to_string(), Vec::new());
         stashes.insert("deferred".to_string(), Vec::new());
         stashes.insert("found".to_string(), Vec::new());
@@ -82,23 +100,27 @@ impl SimulationManager {
         self.stashes.get(name).map(|v| v.len()).unwrap_or(0)
     }
 
-    /// Best-effort path-condition SAT. Panics are treated as SAT (keep the fork).
-    fn path_sat(
-        &mut self,
-        constraints: &[SymExpr],
-        ms: &crate::pcode::state::MachineState,
-    ) -> bool {
+    /// Whether `state`'s path constraints are satisfiable, as the solver
+    /// established it. Only a proof of unsatisfiability is
+    /// [`PathFeasibility::Infeasible`]; `Unknown`, a solver error and a solver
+    /// panic are [`PathFeasibility::Undecided`].
+    pub fn path_feasibility(&mut self, state: &SimState) -> PathFeasibility {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.emu
+            let verdict = self
+                .emu
                 .solver
-                .satisfiable_with_oracle(constraints, Some(ms))
+                .check_sat_with_oracle(Some(&state.machine_state), &state.history.constraints);
+            (verdict, self.emu.solver.last_unknown().cloned())
         }));
         match result {
-            Ok(v) => v,
-            Err(_) => {
-                tracing::warn!("path-SAT panic; treating as SAT");
-                true
-            }
+            Ok((Ok(SatResult::Sat), _)) => PathFeasibility::Feasible,
+            Ok((Ok(SatResult::Unsat), _)) => PathFeasibility::Infeasible,
+            Ok((Ok(SatResult::Unknown), reason)) => PathFeasibility::Undecided(match reason {
+                Some(reason) => format!("solver returned Unknown: {reason:?}"),
+                None => "solver returned Unknown".to_string(),
+            }),
+            Ok((Err(error), _)) => PathFeasibility::Undecided(format!("solver error: {error:#}")),
+            Err(_) => PathFeasibility::Undecided("solver panicked".to_string()),
         }
     }
 
@@ -109,6 +131,7 @@ impl SimulationManager {
         let mut next_active = Vec::new();
         let mut next_deadended = Vec::new();
         let mut next_unsat = Vec::new();
+        let mut next_undecided = Vec::new();
 
         for state in active_states {
             // Restore the full versioned path snapshot (RAM, registers, OS state,
@@ -172,12 +195,18 @@ impl SimulationManager {
                 state.fork_from_emulator(&self.emu, concrete_constraint, concrete_pc)?;
             let alt_state = state.fork_from_emulator(&self.emu, alt_constraint, alt_pc)?;
 
-            // Path-SAT prune with panic isolation (solver hardened for OOB assigns).
+            // Prune only what the solver proved impossible. A path it could
+            // not decide is kept, but not explored: exploring it would let a
+            // technique report a target reached on a path nobody showed to
+            // exist.
             for st in [concrete_state, alt_state] {
-                if self.path_sat(&st.history.constraints, &st.machine_state) {
-                    next_active.push(st);
-                } else {
-                    next_unsat.push(st);
+                match self.path_feasibility(&st) {
+                    PathFeasibility::Feasible => next_active.push(st),
+                    PathFeasibility::Infeasible => next_unsat.push(st),
+                    PathFeasibility::Undecided(reason) => {
+                        tracing::warn!(pc = st.pc, %reason, "path feasibility undecided");
+                        next_undecided.push(st);
+                    }
                 }
             }
         }
@@ -188,6 +217,10 @@ impl SimulationManager {
             .unwrap()
             .extend(next_deadended);
         self.stashes.get_mut("unsat").unwrap().extend(next_unsat);
+        self.stashes
+            .entry("undecided".to_string())
+            .or_default()
+            .extend(next_undecided);
 
         let mut techniques = std::mem::take(&mut self.techniques);
         for tech in techniques.iter_mut() {
@@ -235,10 +268,9 @@ impl SimulationManager {
                 }
             });
         }
-        // Not `path_sat`: it reads a solver panic as "satisfiable" so that a
-        // fork is kept, and the model would then be the previous query's --
-        // another path's inputs reported as this one's. Only a model this
-        // query produced is an answer.
+        // Only a model this query produced is an answer: after a panic or an
+        // `Unknown` the solver may still hold the previous query's model --
+        // another path's inputs, reported as this one's.
         let solved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.emu
                 .solver

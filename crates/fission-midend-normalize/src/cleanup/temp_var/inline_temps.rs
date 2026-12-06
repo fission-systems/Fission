@@ -28,7 +28,7 @@ fn inline_single_use_temps_recursive(
     use_counts: &HashMap<String, usize>,
 ) -> bool {
     let mut changed = false;
-    let mut to_remove = vec![false; stmts.len()];
+    let mut to_remove: Vec<bool> = Vec::new();
     let mut idx = 0usize;
     while idx + 1 < stmts.len() {
         let (name, rhs) = match &stmts[idx] {
@@ -36,33 +36,33 @@ fn inline_single_use_temps_recursive(
                 lhs: PreHirLValue::Var(name),
                 rhs,
                 ..
-            } if is_trivial_temp_name(name) => (name.clone(), rhs.clone()),
+            } if is_trivial_temp_name(name) => (name.as_str(), rhs),
             _ => {
                 idx += 1;
                 continue;
             }
         };
-        if should_skip_inline_for_preserved_temp(&name, preserved_temps) {
+        if should_skip_inline_for_preserved_temp(name, preserved_temps) {
             idx += 1;
             continue;
         }
 
-        let prefers_stable_materialization = expr_prefers_stable_materialization(&rhs);
+        let prefers_stable_materialization = expr_prefers_stable_materialization(rhs);
         let Some(target_idx) =
-            find_inline_forward_target(stmts, idx, &name, prefers_stable_materialization)
+            find_inline_forward_target(stmts, idx, name, prefers_stable_materialization)
         else {
             idx += 1;
             continue;
         };
-        let target_uses = count_var_uses_in_stmt(&stmts[target_idx], &name);
-        let total_uses = use_counts.get(name.as_str()).copied().unwrap_or(0);
+        let target_uses = count_var_uses_in_stmt(&stmts[target_idx], name);
+        let total_uses = use_counts.get(name).copied().unwrap_or(0);
         // Pure Var/Const/Cast-of-Var copies: allow when all whole-function uses
         // are covered by the sequential live range up to the forward target.
         // This inlines `t = a; if (t <= 0)` inside loops without treating
         // multi-def or post-loop uses as single-use (loop-carried / CDQ-safe).
-        let pure_copy = expr_is_pure_copy_rhs(&rhs);
+        let pure_copy = expr_is_pure_copy_rhs(rhs);
         let sequential_uses = if pure_copy {
-            count_uses_until_redef(stmts, idx, &name)
+            count_uses_until_redef(stmts, idx, name)
         } else {
             0
         };
@@ -75,8 +75,8 @@ fn inline_single_use_temps_recursive(
             idx += 1;
             continue;
         }
-        let predicate_sensitive = stmt_uses_var_in_predicate_position(&stmts[target_idx], &name);
-        let low_cost_inline = expr_is_low_cost_inline_candidate(&rhs);
+        let predicate_sensitive = stmt_uses_var_in_predicate_position(&stmts[target_idx], name);
+        let low_cost_inline = expr_is_low_cost_inline_candidate(rhs);
         if target_uses > 1 && prefers_stable_materialization {
             idx += 1;
             continue;
@@ -89,7 +89,25 @@ fn inline_single_use_temps_recursive(
             idx += 1;
             continue;
         }
-        replace_var_in_stmt(&mut stmts[target_idx], &name, &rhs);
+        if target_idx > idx {
+            let (left, right) = stmts.split_at_mut(target_idx);
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name_ref),
+                rhs: rhs_ref,
+                ..
+            } = &left[idx]
+            else {
+                unreachable!();
+            };
+            replace_var_in_stmt(&mut right[0], name_ref, rhs_ref);
+        } else {
+            let name_owned = name.to_string();
+            let rhs_owned = rhs.clone();
+            replace_var_in_stmt(&mut stmts[target_idx], &name_owned, &rhs_owned);
+        }
+        if to_remove.is_empty() {
+            to_remove.resize(stmts.len(), false);
+        }
         to_remove[idx] = true;
         changed = true;
         idx += 1;
@@ -102,7 +120,9 @@ fn inline_single_use_temps_recursive(
         match stmt {
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
-            | PreHirStmt::DoWhile { body, .. } => {
+            | PreHirStmt::DoWhile { body, .. }
+                if !body.is_empty() =>
+            {
                 changed |= inline_single_use_temps_recursive(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     preserved_temps,
@@ -112,59 +132,71 @@ fn inline_single_use_temps_recursive(
             PreHirStmt::For {
                 init, update, body, ..
             } => {
-                if let Some(i) = init {
-                    if let PreHirStmt::Block(b) = &mut **i {
-                        changed |= inline_single_use_temps_recursive(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
-                            preserved_temps,
-                            use_counts,
-                        );
-                    }
+                if let Some(i) = init
+                    && let PreHirStmt::Block(b) = &mut **i
+                    && !b.is_empty()
+                {
+                    changed |= inline_single_use_temps_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
+                        preserved_temps,
+                        use_counts,
+                    );
                 }
-                if let Some(u) = update {
-                    if let PreHirStmt::Block(b) = &mut **u {
-                        changed |= inline_single_use_temps_recursive(
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
-                            preserved_temps,
-                            use_counts,
-                        );
-                    }
+                if let Some(u) = update
+                    && let PreHirStmt::Block(b) = &mut **u
+                    && !b.is_empty()
+                {
+                    changed |= inline_single_use_temps_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(b),
+                        preserved_temps,
+                        use_counts,
+                    );
                 }
-                changed |= inline_single_use_temps_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                    preserved_temps,
-                    use_counts,
-                );
+                if !body.is_empty() {
+                    changed |= inline_single_use_temps_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                        preserved_temps,
+                        use_counts,
+                    );
+                }
             }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= inline_single_use_temps_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    preserved_temps,
-                    use_counts,
-                );
-                changed |= inline_single_use_temps_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    preserved_temps,
-                    use_counts,
-                );
-            }
-            PreHirStmt::Switch { cases, default, .. } => {
-                for case in cases {
+                if !then_body.is_empty() {
                     changed |= inline_single_use_temps_recursive(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                         preserved_temps,
                         use_counts,
                     );
                 }
-                changed |= inline_single_use_temps_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    preserved_temps,
-                    use_counts,
-                );
+                if !else_body.is_empty() {
+                    changed |= inline_single_use_temps_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                        preserved_temps,
+                        use_counts,
+                    );
+                }
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    if !case.body.is_empty() {
+                        changed |= inline_single_use_temps_recursive(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            preserved_temps,
+                            use_counts,
+                        );
+                    }
+                }
+                if !default.is_empty() {
+                    changed |= inline_single_use_temps_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        preserved_temps,
+                        use_counts,
+                    );
+                }
             }
             _ => {}
         }

@@ -1,7 +1,6 @@
-# fission_cli built from source, with its resources installed the way every
-# other channel installs them: `$out/bin/fission_cli` next to
-# `$out/share/fission`, which the binary resolves as
-# `exe_parent/../share/fission` (crates/fission-core/src/core/resource_roots.rs).
+# fission_cli built from source. The binary carries every resource its default
+# pipeline reads (ADR 0022), so the package is `$out/bin/fission_cli` and its
+# licences in `$out/share/doc/fission-cli`.
 #
 # nixpkgs-style: `callPackage ./nix/package.nix { }`. No release archive or
 # hash to bump per release: the version comes from crates/fission-cli's
@@ -10,7 +9,6 @@
   lib,
   pkg-config,
   rustPlatform,
-  python3,
   zstd,
 }:
 
@@ -23,8 +21,10 @@ rustPlatform.buildRustPackage {
   inherit (manifest.package) version;
 
   # Only what the build reads: the workspace (every member must be present for
-  # Cargo to load it), the resources and the manifest writer. Not the
-  # `vendor` reference link, docs, benchmarks or scratch target dirs.
+  # Cargo to load it; the resources live in crates/), the files fission-cli
+  # compiles in with `include_str!` (`fission_cli skill`, `schema` and
+  # `resources notices`), and the licences installed beside the binary. Not the `vendor` reference link, the rest of docs, benchmarks
+  # or scratch target dirs.
   src = lib.fileset.toSource {
     inherit root;
     fileset = lib.fileset.unions [
@@ -33,13 +33,19 @@ rustPlatform.buildRustPackage {
       ../.cargo/config.toml
       ../crates
       ../xtask
-      ../utils/sleigh-specs
-      ../utils/signatures
-      ../utils/ghidra-data
-      ../scripts/release/resource_manifest.py
+      ../skills
+      ../docs/schemas
+      ../docs/CLI.md
+      ../docs/CRACKME_WORKFLOW.md
+      ../docs/EVALUATION.md
+      ../docs/VERIFY_REPLAY.md
       ../LICENSE
       ../NOTICE
+      ../THIRD_PARTY.md
       ../README.md
+      ../README.ja.md
+      ../README.ko.md
+      ../README.zh-CN.md
     ];
   };
 
@@ -55,17 +61,11 @@ rustPlatform.buildRustPackage {
   # The workspace test suite runs in CI; here it would only lengthen the build.
   doCheck = false;
 
-  nativeBuildInputs = [
-    pkg-config
-    python3
-  ];
+  nativeBuildInputs = [ pkg-config ];
   buildInputs = [ zstd ];
 
   postInstall = ''
-    mkdir -p $out/share/fission
-    cp -R utils/sleigh-specs utils/signatures utils/ghidra-data $out/share/fission/
-    python3 scripts/release/resource_manifest.py $out/share/fission --root .
-    install -Dm644 -t $out/share/doc/fission-cli LICENSE NOTICE README.md
+    install -Dm644 -t $out/share/doc/fission-cli LICENSE NOTICE README.md THIRD_PARTY.md
   '';
 
   meta = {

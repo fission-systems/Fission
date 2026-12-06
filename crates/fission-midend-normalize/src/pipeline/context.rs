@@ -26,6 +26,13 @@ pub struct GlobalSymbolContext {
     /// global among the locals, so nothing else tells a pass that writing
     /// it is observable outside the function, or that a call can change it.
     pub storage_names: HashSet<String>,
+    /// String literals in this function whose bytes are also a string of
+    /// the other character width, mapped to that other spelling: `";"` ->
+    /// `L";"` for `3b 00 00 00`, `L"AB"` -> `"A"` for `41 00 42 00 00 00`.
+    /// The bytes alone cannot say which the code means; a prototype that
+    /// reads the argument with one width can, and call-site type propagation
+    /// is where prototypes are read.
+    pub string_literal_alternates: std::collections::HashMap<String, String>,
 }
 
 /// The file-scope storage names of the function being normalized; empty
@@ -35,6 +42,18 @@ pub fn global_storage_names() -> HashSet<String> {
         slot.borrow()
             .as_ref()
             .map(|context| context.storage_names.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// The other-width spellings of this function's string literals; empty when
+/// no context is installed. See
+/// [`GlobalSymbolContext::string_literal_alternates`].
+pub fn string_literal_alternates() -> std::collections::HashMap<String, String> {
+    GLOBAL_SYMBOL_CONTEXT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|context| context.string_literal_alternates.clone())
             .unwrap_or_default()
     })
 }
@@ -123,6 +142,7 @@ mod tests {
                 names: HashMap::from([(0x1000, "outer_global".to_string())]),
                 sizes: HashMap::from([(0x1000, 4)]),
                 storage_names: HashSet::new(),
+                string_literal_alternates: HashMap::new(),
             },
             ["outer_landing_pad".to_string()],
         );
@@ -138,6 +158,7 @@ mod tests {
                     names: HashMap::from([(0x2000, "inner_global".to_string())]),
                     sizes: HashMap::from([(0x2000, 8)]),
                     storage_names: HashSet::new(),
+                    string_literal_alternates: HashMap::new(),
                 },
                 ["inner_landing_pad".to_string()],
             );

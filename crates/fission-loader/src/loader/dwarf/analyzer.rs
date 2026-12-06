@@ -4,10 +4,120 @@
 //! information from DWARF debug sections.
 
 use super::sections::SectionData;
-use super::types::{DwarfFunctionTypeInfo, DwarfPointerTypeInfo, DwarfTypeInfo};
+use super::types::{
+    DwarfFunctionTypeInfo, DwarfPointerTypeInfo, DwarfTypeInfo, finish_function_types,
+    finish_pointer_types,
+};
 use crate::loader::LoadedBinary;
 use crate::loader::types::DwarfFunctionInfo;
-use gimli::{AttributeValue, DebuggingInformationEntry, DwAt, EndianSlice, RunTimeEndian};
+use gimli::{
+    AttributeValue, DebuggingInformationEntry, DwAt, EndianSlice, RunTimeEndian, UnitOffset,
+};
+use std::collections::HashMap;
+
+/// The four DIE passes' results, from one walk ([`DwarfAnalyzer::analyze_all`]).
+#[derive(Debug, Default)]
+pub struct DwarfAnalysis {
+    pub types: Vec<DwarfTypeInfo>,
+    pub function_types: Vec<DwarfFunctionTypeInfo>,
+    pub pointer_types: Vec<DwarfPointerTypeInfo>,
+    pub functions: Vec<DwarfFunctionInfo>,
+}
+
+/// Run one pass over a unit unless it has already failed; its first error
+/// replaces whatever it had collected.
+fn run_pass<T>(
+    slot: &mut Result<Vec<T>, gimli::Error>,
+    pass: impl FnOnce(&mut Vec<T>) -> Result<(), gimli::Error>,
+) {
+    if let Ok(out) = slot {
+        if let Err(error) = pass(out) {
+            *slot = Err(error);
+        }
+    }
+}
+
+fn fail_pass<T>(slot: &mut Result<Vec<T>, gimli::Error>, error: gimli::Error) {
+    if slot.is_ok() {
+        *slot = Err(error);
+    }
+}
+
+fn report_types(result: Result<Vec<DwarfTypeInfo>, gimli::Error>) -> Vec<DwarfTypeInfo> {
+    match result {
+        Ok(types) => {
+            tracing::info!(
+                "[DwarfAnalyzer] Extracted {} types from DWARF debug info",
+                types.len()
+            );
+            types
+        }
+        Err(e) => {
+            tracing::warn!("[DwarfAnalyzer] Error parsing DWARF types: {}", e);
+            Vec::new()
+        }
+    }
+}
+
+fn report_function_types(
+    result: Result<Vec<DwarfFunctionTypeInfo>, gimli::Error>,
+) -> Vec<DwarfFunctionTypeInfo> {
+    match result {
+        Ok(function_types) => {
+            tracing::info!(
+                "[DwarfAnalyzer] Extracted {} function typedefs from DWARF debug info",
+                function_types.len()
+            );
+            function_types
+        }
+        Err(error) => {
+            tracing::warn!(
+                "[DwarfAnalyzer] Error parsing DWARF function typedefs: {}",
+                error
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn report_pointer_types(
+    result: Result<Vec<DwarfPointerTypeInfo>, gimli::Error>,
+) -> Vec<DwarfPointerTypeInfo> {
+    match result {
+        Ok(pointer_types) => {
+            tracing::info!(
+                "[DwarfAnalyzer] Extracted {} pointer typedefs from DWARF",
+                pointer_types.len()
+            );
+            pointer_types
+        }
+        Err(error) => {
+            tracing::warn!(
+                "[DwarfAnalyzer] Error parsing DWARF pointer typedefs: {}",
+                error
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn report_functions(
+    result: Result<Vec<DwarfFunctionInfo>, gimli::Error>,
+) -> Vec<DwarfFunctionInfo> {
+    match result {
+        Ok(funcs) => {
+            tracing::info!(
+                "[DwarfAnalyzer] Extracted {} functions from DWARF debug info",
+                funcs.len()
+            );
+            funcs
+        }
+        Err(e) => {
+            tracing::warn!("[DwarfAnalyzer] Error parsing DWARF functions: {}", e);
+            Vec::new()
+        }
+    }
+}
 
 /// DWARF debug information analyzer using gimli
 pub struct DwarfAnalyzer<'a> {
@@ -100,20 +210,7 @@ impl<'a> DwarfAnalyzer<'a> {
         if !self.has_debug {
             return Vec::new();
         }
-
-        match self.analyze_types_inner() {
-            Ok(types) => {
-                tracing::info!(
-                    "[DwarfAnalyzer] Extracted {} types from DWARF debug info",
-                    types.len()
-                );
-                types
-            }
-            Err(e) => {
-                tracing::warn!("[DwarfAnalyzer] Error parsing DWARF types: {}", e);
-                Vec::new()
-            }
-        }
+        report_types(self.analyze_types_inner())
     }
 
     /// Analyze DWARF function-pointer typedefs and retain their callable
@@ -122,23 +219,7 @@ impl<'a> DwarfAnalyzer<'a> {
         if !self.has_debug {
             return Vec::new();
         }
-
-        match self.analyze_function_types_inner() {
-            Ok(function_types) => {
-                tracing::info!(
-                    "[DwarfAnalyzer] Extracted {} function typedefs from DWARF debug info",
-                    function_types.len()
-                );
-                function_types
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "[DwarfAnalyzer] Error parsing DWARF function typedefs: {}",
-                    error
-                );
-                Vec::new()
-            }
-        }
+        report_function_types(self.analyze_function_types_inner())
     }
 
     /// Analyze ordinary pointer typedefs and retain their pointee shape for
@@ -147,23 +228,7 @@ impl<'a> DwarfAnalyzer<'a> {
         if !self.has_debug {
             return Vec::new();
         }
-
-        match self.analyze_pointer_types_inner() {
-            Ok(pointer_types) => {
-                tracing::info!(
-                    "[DwarfAnalyzer] Extracted {} pointer typedefs from DWARF",
-                    pointer_types.len()
-                );
-                pointer_types
-            }
-            Err(error) => {
-                tracing::warn!(
-                    "[DwarfAnalyzer] Error parsing DWARF pointer typedefs: {}",
-                    error
-                );
-                Vec::new()
-            }
-        }
+        report_pointer_types(self.analyze_pointer_types_inner())
     }
 
     /// Analyze DWARF info and extract function information (name, params, locals)
@@ -171,19 +236,62 @@ impl<'a> DwarfAnalyzer<'a> {
         if !self.has_debug {
             return Vec::new();
         }
+        report_functions(self.analyze_functions_inner())
+    }
 
-        match self.analyze_functions_inner() {
-            Ok(funcs) => {
-                tracing::info!(
-                    "[DwarfAnalyzer] Extracted {} functions from DWARF debug info",
-                    funcs.len()
-                );
-                funcs
+    /// [`Self::analyze_types`], [`Self::analyze_function_types`],
+    /// [`Self::analyze_pointer_types`] and [`Self::analyze_functions`] in one
+    /// walk over the compilation units.
+    ///
+    /// Each of the four passes parses every unit and builds the same type-name
+    /// map for it before reading its own DIEs; run one after another they did
+    /// that four times. Here each unit is parsed and named once and handed to
+    /// all four. The results are the ones the four calls return: each pass
+    /// sees the units in the same order with the same map, and a pass that
+    /// fails still comes back empty without stopping the other three.
+    pub fn analyze_all(&self) -> DwarfAnalysis {
+        if !self.has_debug {
+            return DwarfAnalysis::default();
+        }
+        let mut types = Ok(Vec::new());
+        let mut function_types = Ok(Vec::new());
+        let mut pointer_types = Ok(Vec::new());
+        let mut functions = Ok(Vec::new());
+        let shared = (|| -> Result<(), gimli::Error> {
+            let dwarf = self.build_dwarf()?;
+            let mut units = dwarf.units();
+            while let Some(unit_header) = units.next()? {
+                let unit = dwarf.unit(unit_header)?;
+                let mut type_cache: HashMap<UnitOffset<usize>, String> = HashMap::new();
+                self.collect_type_names(&unit, &dwarf, &mut type_cache)?;
+                run_pass(&mut pointer_types, |out| {
+                    self.pointer_types_in_unit(&unit, &dwarf, &type_cache, out)
+                });
+                run_pass(&mut function_types, |out| {
+                    self.function_types_in_unit(&unit, &dwarf, &type_cache, out)
+                });
+                run_pass(&mut types, |out| {
+                    self.types_in_unit(&unit, &dwarf, &type_cache, out)
+                });
+                run_pass(&mut functions, |out| {
+                    self.functions_in_unit(&unit, &dwarf, &type_cache, out)
+                });
             }
-            Err(e) => {
-                tracing::warn!("[DwarfAnalyzer] Error parsing DWARF functions: {}", e);
-                Vec::new()
-            }
+            Ok(())
+        })();
+        // A failure every pass shares (sections, unit headers, type names)
+        // fails each pass that had not already failed on its own.
+        if let Err(error) = shared {
+            fail_pass(&mut types, error);
+            fail_pass(&mut function_types, error);
+            fail_pass(&mut pointer_types, error);
+            fail_pass(&mut functions, error);
+        }
+        DwarfAnalysis {
+            types: report_types(types),
+            function_types: report_function_types(function_types.map(finish_function_types)),
+            pointer_types: report_pointer_types(pointer_types.map(finish_pointer_types)),
+            functions: report_functions(functions),
         }
     }
 
@@ -679,5 +787,74 @@ mod dwarf5_string_offsets_tests {
             .unwrap_or_else(|| panic!("no `point` among {types:?}"));
         let members: Vec<&str> = point.members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(members, ["horizontal", "vertical"]);
+    }
+
+    /// `analyze_all` returns what the four separate passes return, and builds
+    /// each unit's type-name map once instead of once per pass. The C++
+    /// fixtures have classes, methods and lexical blocks; the DWARF 2 and 5
+    /// ones cover the two form encodings.
+    #[test]
+    fn analyze_all_matches_the_four_passes_and_names_each_unit_once() {
+        use super::super::types::TYPE_NAME_COLLECTIONS;
+
+        for fixture in [
+            "x64_cpp_methods_a.elf",
+            "x64_cpp_methods_b_o2.elf",
+            "x64_dyn_lexblock_test.elf",
+            "x64_dwarf2_struct_test.elf",
+            "x64_dwarf5_strx.elf",
+            "variadic_subprogram_test.elf",
+        ] {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("testdata")
+                .join(fixture);
+            let binary = LoadedBinary::from_file(&path).expect("load DWARF fixture");
+            let analyzer = DwarfAnalyzer::new(&binary);
+            assert!(analyzer.has_debug_info(), "{fixture} has no DWARF");
+
+            let separate = (
+                format!("{:?}", analyzer.analyze_types()),
+                format!("{:?}", analyzer.analyze_function_types()),
+                format!("{:?}", analyzer.analyze_pointer_types()),
+                format!("{:?}", analyzer.analyze_functions()),
+            );
+
+            let dwarf = analyzer.build_dwarf().expect("build gimli::Dwarf");
+            let mut units = dwarf.units();
+            let mut unit_count = 0;
+            while units.next().expect("unit header").is_some() {
+                unit_count += 1;
+            }
+            assert!(unit_count > 0, "{fixture} has no units");
+
+            TYPE_NAME_COLLECTIONS.with(|count| count.set(0));
+            let all = analyzer.analyze_all();
+            let collections = TYPE_NAME_COLLECTIONS.with(std::cell::Cell::get);
+            assert_eq!(
+                collections, unit_count,
+                "{fixture}: type names built {collections} times for {unit_count} units"
+            );
+            assert!(
+                !all.functions.is_empty(),
+                "{fixture}: no DWARF functions recovered"
+            );
+
+            let combined = (
+                format!("{:?}", all.types),
+                format!("{:?}", all.function_types),
+                format!("{:?}", all.pointer_types),
+                format!("{:?}", all.functions),
+            );
+            assert!(separate.0 == combined.0, "{fixture}: types differ");
+            assert!(
+                separate.1 == combined.1,
+                "{fixture}: function typedefs differ"
+            );
+            assert!(
+                separate.2 == combined.2,
+                "{fixture}: pointer typedefs differ"
+            );
+            assert!(separate.3 == combined.3, "{fixture}: functions differ");
+        }
     }
 }

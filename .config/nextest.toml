@@ -11,6 +11,17 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 filter = "binary(native_differential)"
 slow-timeout = { period = "120s", terminate-after = 5 }
 
+# Start the longest tests first. A part of the CI run finished its 2,217
+# tests in 242 s, with a 98 s test scheduled 2,216th: its tail was the
+# part's tail. Started first, a long test overlaps the short tests instead.
+# (Durations from run 47136457905: 66 s and 68 s for the two below.)
+[[profile.default.overrides]]
+filter = """
+(package(fission-cli) & test(=quotient_cli::a_declared_region_is_reported_with_its_slots))
+| (package(fission-quotient) & test(=a_table_behind_a_context_pointer_is_a_region_read_by_index))
+"""
+priority = 100
+
 # CI runs select this profile (NEXTEST_PROFILE=ci in reusable-run-tests.yml):
 # the default profile plus a JUnit report at target/nextest/ci/junit.xml.
 # The report records a test that failed and then passed on a retry as a
