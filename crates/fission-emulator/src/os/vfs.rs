@@ -340,13 +340,62 @@ impl SimVFS {
     /// Open by name with explicit descriptor access permissions.
     pub fn open_with_access(&mut self, name: &str, content: Vec<u8>, access: VfsOpenAccess) -> u64 {
         let resolved = self.resolve_content(name, content);
+        self.insert_open_file(name, resolved.0, access, resolved.1)
+    }
+
+    /// Open with bytes from a recorded host-file event, without consulting the
+    /// current host filesystem. The guest path is retained for diagnostics.
+    pub(crate) fn open_with_recorded_content(
+        &mut self,
+        name: &str,
+        content: Vec<u8>,
+        access: VfsOpenAccess,
+    ) -> u64 {
+        self.insert_open_file(name, content, access, Some(PathBuf::from(name)))
+    }
+
+    fn insert_open_file(
+        &mut self,
+        name: &str,
+        content: Vec<u8>,
+        access: VfsOpenAccess,
+        host_path: Option<PathBuf>,
+    ) -> u64 {
         let fd = self.next_fd;
         self.next_fd += 1;
-        let mut file = SimFile::new(name, resolved.0);
+        let mut file = SimFile::new(name, content);
         file.access = access;
-        file.host_path = resolved.1;
+        file.host_path = host_path;
         self.files.insert(fd, file);
         fd
+    }
+
+    /// Whether this path resolves to initialized VFS content rather than an
+    /// input read from the host filesystem.
+    pub(crate) fn has_seeded_content(&self, name: &str) -> bool {
+        if self.path_seeds.contains_key(name) {
+            return true;
+        }
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name);
+        base != name && self.path_seeds.contains_key(base)
+    }
+
+    /// Whether an open could obtain its bytes from the host filesystem.
+    /// Seeded guest content always takes precedence over host aliases.
+    pub(crate) fn is_host_backed_candidate(&self, name: &str) -> bool {
+        if self.has_seeded_content(name) {
+            return false;
+        }
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name);
+        self.host_aliases.contains_key(name)
+            || self.host_aliases.contains_key(base)
+            || Path::new(name).is_file()
     }
 
     fn resolve_content(&self, name: &str, fallback: Vec<u8>) -> (Vec<u8>, Option<PathBuf>) {

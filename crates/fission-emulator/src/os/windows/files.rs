@@ -123,7 +123,7 @@ pub fn create_file(
         return emu.write_return_val(console_output);
     }
 
-    let exists = emu.vfs.path_known(name);
+    let exists = emu.vfs.path_known(name) || emu.ttd_has_recorded_host_file(name);
     let (truncate, last_error) = match disposition {
         CREATE_NEW if exists => return fail(emu, ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE),
         CREATE_NEW => (true, 0),
@@ -137,9 +137,7 @@ pub fn create_file(
         _ => return fail(emu, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE),
     };
 
-    let fd = emu
-        .vfs
-        .open_with_access(name, Vec::new(), access_from_mask(access));
+    let fd = emu.open_vfs_file(name, Vec::new(), access_from_mask(access))?;
     if truncate {
         if let Some(file) = emu.vfs.files.get_mut(&fd) {
             file.content.clear();

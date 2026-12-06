@@ -327,11 +327,11 @@ impl SimProcedure for SysOpen {
         let flags = emu.syscall_arg(1);
         let filename = read_string(emu, filename_ptr).unwrap_or_else(|_| "unknown".into());
         tracing::info!("sys_open(\"{}\", flags=0x{:X})", filename, flags);
-        let fd = emu.vfs.open_with_access(
+        let fd = emu.open_vfs_file(
             &filename,
             Vec::new(),
             VfsOpenAccess::from_linux_open_flags(flags),
-        );
+        )?;
         emu.set_syscall_return(fd)?;
         Ok(HleResult::Continue)
     }
@@ -352,16 +352,21 @@ impl SimProcedure for SysOpenat {
             flags
         );
         // O_DIRECTORY / missing file: still return a seed fd when path is registered.
-        let fd = emu.vfs.open_with_access(
+        let fd = emu.open_vfs_file(
             &filename,
             Vec::new(),
             VfsOpenAccess::from_linux_open_flags(flags),
-        );
+        )?;
         // If open produced an empty never-seeded file and path is absolute missing, return -ENOENT.
         if let Some(sz) = emu.vfs.file_size(fd) {
             if sz == 0
                 && !emu.vfs.path_seeds.contains_key(&filename)
                 && !std::path::Path::new(&filename).is_file()
+                && !emu
+                    .vfs
+                    .files
+                    .get(&fd)
+                    .is_some_and(|file| file.host_path.is_some())
                 && !filename.is_empty()
                 && filename.starts_with('/')
             {

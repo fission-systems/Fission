@@ -2243,6 +2243,122 @@ impl Emulator {
         outcome
     }
 
+    /// Whether the next retained input event says this guest path was opened
+    /// from the host at the current instruction position.
+    pub(crate) fn ttd_has_recorded_host_file(&self, name: &str) -> bool {
+        let source = format!("host_file:{name}");
+        self.ttd
+            .external_inputs()
+            .get(self.external_input_cursor)
+            .is_some_and(|event| event.step_index == self.inst_count && event.source == source)
+    }
+
+    /// Open a VFS path while recording or replaying a host-backed file input.
+    /// Seeded files remain part of checkpoint state; bytes read from the host
+    /// are copied into the journal so a replay never reopens mutable input.
+    pub fn open_vfs_file(
+        &mut self,
+        name: &str,
+        fallback: Vec<u8>,
+        access: crate::os::vfs::VfsOpenAccess,
+    ) -> Result<u64> {
+        let source = format!("host_file:{name}");
+        let is_host_candidate = self.vfs.is_host_backed_candidate(name);
+
+        if self.replaying_external_inputs || self.strict_external_input_replay {
+            loop {
+                let Some(event) = self
+                    .ttd
+                    .external_inputs()
+                    .get(self.external_input_cursor)
+                    .cloned()
+                else {
+                    break;
+                };
+                if event.step_index < self.inst_count {
+                    if self.strict_external_input_replay {
+                        anyhow::bail!(
+                            "host file replay skipped recorded input at instruction {}",
+                            event.step_index
+                        );
+                    }
+                    self.external_input_cursor += 1;
+                    continue;
+                }
+                if event.step_index == self.inst_count {
+                    if event.source == source {
+                        let ExternalInputResult::Bytes(bytes) = event.result else {
+                            anyhow::bail!("recorded host file input has no byte payload");
+                        };
+                        anyhow::ensure!(
+                            event.request_len == bytes.len(),
+                            "recorded host file input length does not match its payload"
+                        );
+                        self.external_input_cursor += 1;
+                        return Ok(self.vfs.open_with_recorded_content(name, bytes, access));
+                    }
+                    if is_host_candidate {
+                        anyhow::bail!(
+                            "host file replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                            self.inst_count,
+                            event.source
+                        );
+                    }
+                    if event.source.starts_with("host_file:") && !self.vfs.has_seeded_content(name)
+                    {
+                        anyhow::bail!(
+                            "host file replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                            self.inst_count,
+                            event.source
+                        );
+                    }
+                    break;
+                }
+
+                if self.strict_external_input_replay
+                    && (is_host_candidate || event.source == source)
+                {
+                    anyhow::bail!(
+                        "host file replay reached `{name}` at instruction {} before the next recorded input at {}",
+                        self.inst_count,
+                        event.step_index
+                    );
+                }
+                if is_host_candidate {
+                    self.replaying_external_inputs = false;
+                    self.ttd.truncate_external_inputs_after(self.inst_count);
+                    break;
+                }
+                break;
+            }
+            if self.external_input_cursor >= self.ttd.external_inputs().len() {
+                if self.strict_external_input_replay && is_host_candidate {
+                    anyhow::bail!("host file replay journal exhausted at `{name}`");
+                }
+                self.replaying_external_inputs = false;
+            }
+        }
+
+        let fd = self.vfs.open_with_access(name, fallback, access);
+        if self.ttd.is_recording()
+            && !self.vfs.has_seeded_content(name)
+            && self
+                .vfs
+                .files
+                .get(&fd)
+                .is_some_and(|file| file.host_path.is_some())
+        {
+            let bytes = self.vfs.file_bytes(fd, 0, usize::MAX)?.to_vec();
+            let _ = self.ttd.record_external_input(ExternalInputEvent {
+                step_index: self.inst_count,
+                source,
+                request_len: bytes.len(),
+                result: ExternalInputResult::Bytes(bytes),
+            });
+        }
+        Ok(fd)
+    }
+
     /// One raw `read` from host standard input (injected reader or the
     /// process's own stdin), with no retry or error translation.
     fn host_stdin_read_raw(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -4408,6 +4524,59 @@ mod tests {
         assert_eq!(emulator.read_host_stdin(&mut replayed), Ok(3));
         assert_eq!(&replayed[..3], b"abc");
         assert_eq!(emulator.ttd.external_inputs().len(), 1);
+    }
+
+    #[test]
+    fn host_file_open_is_journaled_and_replayed_after_the_host_file_changes() {
+        let path =
+            std::env::temp_dir().join(format!("fission-ttd-host-file-{}.bin", std::process::id()));
+        fs::write(&path, b"recorded file bytes").unwrap();
+        let guest_path = path.to_string_lossy().into_owned();
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let checkpoint = emulator.ttd_checkpoint();
+
+        let fd = emulator
+            .open_vfs_file(
+                &guest_path,
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap();
+        assert_eq!(
+            emulator.vfs.file_bytes(fd, 0, 100).unwrap(),
+            b"recorded file bytes"
+        );
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].source,
+            format!("host_file:{guest_path}")
+        );
+
+        fs::write(&path, b"changed host file").unwrap();
+        emulator.ttd_restore_checkpoint(&checkpoint);
+        let replayed_fd = emulator
+            .open_vfs_file(
+                &guest_path,
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap();
+        assert_eq!(
+            emulator.vfs.file_bytes(replayed_fd, 0, 100).unwrap(),
+            b"recorded file bytes"
+        );
+
+        emulator.ttd_restore_checkpoint(&checkpoint);
+        let error = emulator
+            .open_vfs_file(
+                "missing-different-file.bin",
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("host file replay diverged"));
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

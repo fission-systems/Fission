@@ -633,14 +633,14 @@ pub fn fopen(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
     let mode = read_c_string(emu, mode_pointer, 16);
 
     let writing = mode.contains(['w', 'a', '+']);
-    let known = emu.vfs.path_known(&path);
+    let known = emu.vfs.path_known(&path) || emu.ttd_has_recorded_host_file(&path);
     if !known && !writing {
         tracing::debug!("fopen({path}, {mode}) -> no such file");
         set_errno(emu, globals, 2)?; // ENOENT
         return emu.write_return_val(0);
     }
 
-    let fd = emu.vfs.open(&path, Vec::new());
+    let fd = emu.open_vfs_file(&path, Vec::new(), crate::os::vfs::VfsOpenAccess::ReadWrite)?;
     let stream = globals.stream(fd);
     if stream == 0 {
         // Out of `FILE` slots. Give the descriptor back rather than leaving

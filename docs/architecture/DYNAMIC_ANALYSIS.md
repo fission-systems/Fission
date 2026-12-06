@@ -110,7 +110,7 @@ capabilities.
 
 4. **Replay** — Forward execution after rewind is backend-specific. Deterministic replay requires recording and restoring nondeterministic inputs and other external state, beyond storing snapshots.
 
-5. **Persistence** — `TraceArchive` stores backend-neutral snapshots, retained external input events, identity metadata, and reported retention counts in a bounded, versioned file with checksum validation. The emulator also exposes a versioned machine checkpoint file; it preserves interpreter state, simulated files, stdin, and time counters, but excludes symbolic solver history and opaque host OS state. Strict replay requires a checkpoint and a complete input journal from the same recording.
+5. **Persistence** — `TraceArchive` stores backend-neutral snapshots, retained external input events, identity metadata, and reported retention counts in a bounded, versioned file with checksum validation. The emulator also exposes a versioned machine checkpoint file; it preserves interpreter state, simulated files, stdin, and time counters, but excludes symbolic solver history and opaque host OS state. Strict replay requires a checkpoint and a complete input journal from the same recording. The journal captures host stdin reads and host-backed VFS file opens; other external input sources remain unsupported.
 
 ### TTD Data Structures
 

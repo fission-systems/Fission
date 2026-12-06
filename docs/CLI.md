@@ -676,10 +676,12 @@ instruction; use `--coverage` for which code ran.
 `--ttd-archive-out` saves the retained trace and external-input journal after a
 successful run. Both require `--ttd-record` with a positive interval. Replay
 requires the checkpoint and archive from the same recording and an instruction
-target at or after the checkpoint. The emulator validates their recording and
-binary identities, and refuses incomplete input journals. Durable emulator
-checkpoints still exclude symbolic solver history and opaque host OS/device
-state; unsupported checkpoint state fails to serialize.
+target at or after the checkpoint and within the archived trace range. The
+emulator validates their recording and binary identities, and refuses
+incomplete input journals. The journal records host stdin reads and host-backed
+VFS file opens. Durable emulator checkpoints still exclude symbolic solver
+history and opaque host OS/device state; unsupported checkpoint state fails to
+serialize.
 
 ### Engine, time and linking
 
