@@ -413,6 +413,7 @@ impl TtdBackend for Timeline {
             Backend::Internal(_) => TtdCapabilities {
                 position_kind: TimelinePositionKind::BackendDefined,
                 recording: CapabilitySupport::Available,
+                checkpoint: CapabilitySupport::Unsupported,
                 // This backend moves among snapshots; it does not control or
                 // restore the process that produced the stop events.
                 seek: CapabilitySupport::Available,
@@ -560,6 +561,7 @@ mod tests {
             capabilities.deterministic_replay,
             CapabilitySupport::Unsupported
         );
+        assert_eq!(capabilities.checkpoint, CapabilitySupport::Unsupported);
         let completeness = timeline.ttd_completeness();
         assert_eq!(completeness.retained_range, Some((1, 2)));
         assert_eq!(completeness.retained_snapshots, Some(2));

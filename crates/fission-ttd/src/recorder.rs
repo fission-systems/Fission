@@ -599,6 +599,7 @@ impl TtdBackend for TTDRecorder {
         TtdCapabilities {
             position_kind: TimelinePositionKind::BackendDefined,
             recording: CapabilitySupport::Available,
+            checkpoint: CapabilitySupport::Unsupported,
             // The recorder can navigate snapshots, but cannot restore a
             // machine state without an execution backend.
             seek: CapabilitySupport::Partial,
@@ -647,6 +648,15 @@ mod tests {
     #[test]
     fn recording_ids_are_distinct_within_a_process() {
         assert_ne!(new_recording_id(), new_recording_id());
+    }
+
+    #[test]
+    fn snapshot_recorder_does_not_claim_machine_checkpoints() {
+        let recorder = TTDRecorder::new();
+        assert_eq!(
+            recorder.ttd_capabilities().checkpoint,
+            CapabilitySupport::Unsupported
+        );
     }
 
     fn record(rec: &mut TTDRecorder, step: u64) {

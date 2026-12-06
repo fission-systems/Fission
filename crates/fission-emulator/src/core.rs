@@ -4683,6 +4683,7 @@ impl TtdBackend for Emulator {
         TtdCapabilities {
             position_kind: TimelinePositionKind::InstructionCount,
             recording: CapabilitySupport::Available,
+            checkpoint: CapabilitySupport::Available,
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Partial,
             reverse_continue: CapabilitySupport::Partial,
@@ -4758,6 +4759,7 @@ mod tests {
             TimelinePositionKind::InstructionCount
         );
         assert_eq!(capabilities.state_restore, CapabilitySupport::Partial);
+        assert_eq!(capabilities.checkpoint, CapabilitySupport::Available);
         assert_eq!(capabilities.reverse_step, CapabilitySupport::Partial);
         assert_eq!(capabilities.reverse_continue, CapabilitySupport::Partial);
         assert_eq!(capabilities.memory_history, CapabilitySupport::Available);

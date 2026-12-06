@@ -35,6 +35,9 @@ pub struct TtdCapabilities {
     pub position_kind: TimelinePositionKind,
     /// The backend can create a trace or snapshot history.
     pub recording: CapabilitySupport,
+    /// The backend can capture a reusable checkpoint and restore from it.
+    /// This is separate from seeking within an existing trace.
+    pub checkpoint: CapabilitySupport,
     /// The backend can move to a recorded position.
     pub seek: CapabilitySupport,
     /// The backend can step backward through execution, rather than only move
@@ -62,6 +65,7 @@ impl TtdCapabilities {
         Self {
             position_kind: TimelinePositionKind::Unknown,
             recording: CapabilitySupport::Unknown,
+            checkpoint: CapabilitySupport::Unknown,
             seek: CapabilitySupport::Unknown,
             reverse_step: CapabilitySupport::Unknown,
             reverse_continue: CapabilitySupport::Unknown,

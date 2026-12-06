@@ -696,6 +696,9 @@ impl TtdBackend for RRDebugger {
             // rr creates traces through its external record command; this
             // debugger instance is used to replay an already-created trace.
             recording: CapabilitySupport::Partial,
+            // RR trace state is navigable, but this adapter does not expose a
+            // separately saveable checkpoint artifact.
+            checkpoint: CapabilitySupport::Unsupported,
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Available,
             reverse_continue: CapabilitySupport::Available,
@@ -744,6 +747,7 @@ mod tests {
             capabilities.deterministic_replay,
             CapabilitySupport::Available
         );
+        assert_eq!(capabilities.checkpoint, CapabilitySupport::Unsupported);
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
         assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
 
