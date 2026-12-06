@@ -1,0 +1,125 @@
+# Independent QA pass: `main` @ d45bb4e0 (2026-12-06)
+
+An independent verification pass over decompiler correctness, reliability, CLI contract, cross-ISA support and performance. It changed no engine code. Every claim below rests on a command anyone can rerun, mostly on public synthetic C sources (`2026-12-06-independent-qa/qa1.c`, `qa2.c`, plus the small repro files quoted in each issue). There is no third-party code and no non-public data.
+
+- **Tested commit:** `d45bb4e0`. `origin/main` is now `436d2c89`, which differs only in `CONTRIBUTING.md`.
+- **Baseline for regression checks:** `v0.8.0` (`157cab2d`), built the same way on the same machine.
+- **Build:** `cargo build --profile quick-release -p fission-cli` (rustc 1.97.0).
+- **Host:** Linux 6.18 x86-64, 4 vCPU, shared with nothing else during the timed runs.
+- **Compilers:** gcc 13.3.0, Ubuntu clang 18.1.3, LLD 18.1.3 (`ld.lld`, `lld-link`).
+- **Oracle:** `fission_cli verify --tier ground-truth` (emulator vs PreHIR vs HIR), default seed `7743216498942505843`. Each defect claim was also checked against the raw machine code, and for arithmetic, against a value recomputed by hand.
+
+## Release-readiness grid
+
+| area | grade | basis |
+|---|---|---|
+| Build & CI | **PASS** | All non-skipped checks on `d45bb4e0` are green: Linux core 1/2 and 2/2, extras, macOS, lint, wasm, verify-gate, decomp-corpus, CLI smoke and security. The local quick-release build was clean. |
+| Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. The local run of core crate suites is listed under "Not evaluated / partial". |
+| Correctness (x86-64 ELF, promised) | **FAIL** | 10 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below). |
+| Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | No ground truth on any 32-bit ELF (#1978). #1982 reproduces on PE x86, and #1987 on PE x64. |
+| Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). |
+| Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 (numbers below). The binaries are small, so this says nothing about large inputs. |
+| Compatibility / CLI JSON contract | **CONDITIONAL PASS** | Two schema/contract breaks (#1966, #1967) and one ambient-config hazard (#1965). The x86-64 output is deterministic across runs. |
+| Reliability (malformed input, determinism) | **PASS** | 33 malformed inputs × the input-taking commands = 137 runs: 0 crashes, panics or timeouts. `decomp --all` and `verify` JSON were byte-identical across repeated runs. |
+| Installation | **NOT EVALUATED** | Built from source only. Release archives and `scripts/install-resources.sh` were not exercised. |
+| Documentation | **FAIL** | `docs/CLI.md` lists ELF x86-32 as a tested emulator target, and the 1.0 matrix promises ELF x86-32/ARM32 ground truth. Neither works (#1978). |
+| Known issues | **CONDITIONAL PASS** | Every defect found is filed with a reproduction (list below). `verify` counts shifted after #1916, which needs a release note (see "Verify counts"). |
+
+Bottom line: **not release-ready for a "correct on x86-64" claim.** The blockers are the P0 wrong-code issues. None is new since v0.8.0, so they are not regressions. They are open soundness debt on the cell the project promises first.
+
+## Correctness sweep, x86-64 ELF (20 binaries: 2 programs × {gcc, clang} × {O0, O1, O2, O3, Os})
+
+User functions only (CRT stubs excluded), `verify --all --tier ground-truth`:
+
+| version | functions | equivalent | diverged | inconclusive | suspect | harness | unsupported |
+|---|---|---|---|---|---|---|---|
+| `main` d45bb4e0 | 853 | 426 | 138 | 220 | 34 | 20 | 15 |
+| v0.8.0 157cab2d | 853 | 640 | 144 | 2 | 32 | 20 | 15 |
+
+Of the 138 `diverged` on `main`, 78 have at least one **native-admissible** divergence (a state the machine code could really be called with). The other 60 diverge only under the synthetic memory model.
+
+Regression check, function by function, `main` vs v0.8.0: **0 functions moved from equivalent to diverged.** 214 moved from equivalent to inconclusive. That is the intended policy of #1916 (partial sampled agreement is no longer reported as `equivalent`), not a decompiler change. clang -O0 `nested` and `overflow_add` moved from diverged to equivalent.
+
+Not every one of the 138 was triaged. The triaged shapes are the issues below. Pointer-indexed array loops (`sum_arr`, `find_max`, `fill`, `copy_n`) are **unconfirmed** until #1835 is fixed. For one of them (gcc -O0 `sum_arr`) I recomputed the sum from the file bytes: the emulator equals the scaled sum and the tree evaluator equals the unscaled one. The printed C is correct there, and the verdict is an evaluator artifact.
+
+## Cross-ISA sweep (static freestanding builds of the same two programs, -O0/-O2)
+
+| cell | result |
+|---|---|
+| ELF x86-32, ARM32, Thumb | 100% `harness`: the emulator rejects the `"ELF32"` format string (#1978) |
+| ELF AArch64 (163 functions) | 88 equivalent, 22 diverged, 50 inconclusive, 3 unsupported. Defects filed: #1979, #1980, #1981, #1982, #1988, #1989. `umulhi` is #1964, `fib_iter` -O0 is #1976 and `bswap16` -O0 is #1985. Auto-vectorized (NEON) loops (`fact`, `nested_loop`, `sum_arr`, `fill`, `find_max`, `copy_n`) and `cont_loop` also diverge and are **not yet triaged**. The same loops diverge on x86-64 clang -O2/-O3 (SSE) and on PE x64 -O2. Vector lanes are `unsigned __int128` in the HIR, so these verdicts are confounded by #1964 (and by #1835 for pointer loops). They need the evaluator fixes before they can be attributed. |
+| PE x64 (95) / PE x86 (24) | x64: 45 equivalent, 15 diverged. x86: 7 equivalent, 6 diverged. #1982 reproduces on PE x86 (`imul r32`), #1986 on PE x86, and #1985, #1987, #1976 and #1964 on PE x64 -O0. **Not yet triaged:** PE x64 -O2 functions whose HIR reads an undeclared variable, and the qa2 PE divergences. |
+
+## Filed issues (all with minimal repro, machine code, verdict and acceptance criteria)
+
+| issue | priority | component | summary |
+|---|---|---|---|
+| #1962 | P0 | decompiler facts | A function defined in the binary takes a library prototype by name alone |
+| #1968 | P0 | NIR build | A default value before `cmp`/`cmovCC` is dropped; the variable is read uninitialized |
+| #1969 | P0 | NIR build | `sete` read after a later `cmp` is rebuilt from the later flag |
+| #1970 | P0 | normalize | Magic unsigned division after a zero-extending `dec` prints a 32-bit `int` multiply |
+| #1972 | P0 | NIR build | gcc -O2 unroll-by-2 counted loop dropped entirely; no return on a path |
+| #1973 | P0 | NIR build | Two loop-carried registers with equal initial values merged into one variable |
+| #1976 | P0 | NIR build | `while (n-- > 0)` at -O0 tests the decremented value |
+| #1982 | P0 | normalize/lift | Signed 32×32→64 multiply by a constant with bit 31 set prints it unsigned (AArch64 `smull`, x86-32 `imul`) |
+| #1985 | P0 | render | `sar` of a zero-extended 16-bit value prints as `(int)(short)x >> n` (PreHIR correct, HIR wrong) |
+| #1986 | P0 | NIR build | clang unroll-by-8 remainder loop loses its counter and a loop-carried assignment |
+| #1964 | P1 | verify | The interpreter truncates `__int128` to 64 bits (false `diverged`) |
+| #1978 | P1 | verify/emulator | Every 32-bit ELF is refused (no ground truth on promised cells) |
+| #1979 | P1 | NIR build (AArch64) | `adrp`+offset global read-modify-write dropped at -O2 |
+| #1980 | P1 | typing (AArch64) | A 4-byte store prints as a 16-byte `__int128` assignment |
+| #1981 | P1 | verify | False `equivalent` for an over-wide store into zero-initialized memory |
+| #1988 | P1 | NIR build (AArch64) | An argument register reused as a loop accumulator keeps the argument's value |
+| #1989 | P1 | NIR build / verify (AArch64) | `ldrsh` prints as zero-extension (-O0); `add …uxtb` evaluates at 8 bits (-O2) |
+| #1965 | P2 | config | A `fission.toml` in the cwd or up to 5 ancestors silently changes results |
+| #1971 | P2 | tests | Passing soundness tests still ignored; failing ones untracked |
+| #1987 | P2 | prototype recovery | Win64 clang -O0 `push rax`/`pop rax` alignment is read as a return value |
+| #1966 | P3 | CLI contract | `list --json` emits `origin`/`kind` = `null` against the schema |
+| #1967 | P3 | CLI contract | A directory as input exits `unclassified` (1) instead of `input_not_found` (3) |
+
+Every P0/P1 decompiler issue also reproduces on v0.8.0. Each issue names whether PreHIR is already wrong (lift/build) or only HIR (presentation), so the owner is known before anyone opens the code. AArch64 issues carry P1 labels because AArch64 is a best-effort cell. Their defects are P0-class.
+
+I also added comments with new evidence to #1835 (pointer-arithmetic evaluator, still present) and #1982 (also x86-32, raised to P0).
+
+### Set aside, with reason
+
+- PE x86 without symbols finds 4 functions: the others are unreachable from the entry point, which is expected.
+- `sign` (one build): PreHIR diverges, but HIR agrees with the machine. The printed output is right.
+- Pointer-indexed loop verdicts: see #1835 above.
+- Divergences whose only counterexamples are synthetic wild-pointer runs (for example PE x86 `count_char`, `brk_loop`) were not filed on the verdict alone. `brk_loop` on AArch64 is filed in #1988 because its printed text is visibly wrong.
+
+## Performance (`decomp --all`, same machine and profile, 20 x86-64 binaries × 3 runs, version order alternated)
+
+| version | Σ median wall | Σ median CPU | median peak RSS | max peak RSS | failures |
+|---|---|---|---|---|---|
+| `main` | 2.80 s | 6.64 s | 171 MB | 204 MB | 0/60 |
+| v0.8.0 | 2.74 s | 6.48 s | 171 MB | 198 MB | 0/60 |
+
+The per-binary CPU ratio (main / v0.8.0) has a median of 1.023, with a range of 0.979–1.104. The spread between repeated runs of the same version has a median of 4.1% and a maximum of 12.8%, so the difference is within noise.
+
+`verify --all` over the same 20 binaries used 883 s CPU on main and 847 s on v0.8.0 (+4%), with a peak RSS of 540 MB vs 533 MB. The verify policy changed between the two (#1916), so this is not a like-for-like workload.
+
+The cross-ISA sweep used 409 s CPU and peaked at 807 MB. Its slowest binary was AArch64 -O0 at 110 s.
+
+The binaries are 3–18 KB. None of this predicts behavior on large inputs.
+
+## Verify counts after #1916
+
+The same binaries report 214 fewer `equivalent` and 218 more `inconclusive` on `main` than on v0.8.0. No decompiler output changed. Release notes and any dashboards that compare `equivalent` counts across this boundary should say so. Otherwise the drop reads as a regression.
+
+## Not evaluated / partial
+
+- Installation from release archives; `resources status` against the installed FID bundle.
+- Symbolic tier (`--tier symbolic`). Only ground truth was swept.
+- FreshBench M1 (285,875 rows). This pass makes no similarity claim.
+- Core crate test suites locally (`cargo test -p fission-dir -p fission-midend-* -p fission-pcode`). The result is recorded in the PR that adds this report, not here.
+- Large or real-world binaries, and long-run, cancellation and timeout behaviour beyond the malformed-input runs.
+
+## Reproduce
+
+```bash
+cargo build --profile quick-release -p fission-cli
+docs/validation/2026-12-06-independent-qa/build-and-verify.sh "$PWD/target/quick-release/fission_cli" /tmp/fission-qa
+```
+
+Each issue also carries its own minimal source file, build line and `verify` command.
