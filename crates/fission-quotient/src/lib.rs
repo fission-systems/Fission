@@ -25,6 +25,8 @@
 //! The result is a [`report::CertifiedQuotient`] (`quotient.v1`), whose
 //! status says exactly how far its claim reaches.
 
+#![forbid(unsafe_code)]
+
 pub mod boundary;
 pub mod calls;
 pub mod certify;

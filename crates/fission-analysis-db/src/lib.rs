@@ -21,6 +21,8 @@
 //! every staging ID to its canonical index and turns references that name no
 //! unique staged row into dangling references.
 
+#![forbid(unsafe_code)]
+
 use fission_loader::{FunctionInfo, LoadedBinary, LoaderSymbolKind};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;

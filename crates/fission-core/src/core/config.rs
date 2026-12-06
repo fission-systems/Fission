@@ -263,15 +263,6 @@ impl LogConfig {
     pub fn is_enabled(&self) -> bool {
         self.console_enabled || self.file_enabled
     }
-
-    /// Get environment variable used for C++ logger initialization
-    pub fn get_cpp_log_file_env(&self) -> Option<(&'static str, String)> {
-        if self.file_enabled && !self.file_path.is_empty() {
-            Some(("FISSION_LOG_FILE", self.file_path.clone()))
-        } else {
-            None
-        }
-    }
 }
 
 impl Default for DecompilerConfig {
