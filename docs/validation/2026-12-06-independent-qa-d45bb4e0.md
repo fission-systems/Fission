@@ -16,13 +16,13 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 | Build & CI | **PASS** | All non-skipped checks on `d45bb4e0` are green: Linux core 1/2 and 2/2, extras, macOS, lint, wasm, verify-gate, decomp-corpus, CLI smoke and security. The local quick-release build was clean. |
 | Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. Locally, `cargo test --lib --tests` on `fission-dir`, `fission-midend-{core,prehir,normalize,structuring}` and `fission-pcode` ran 11 test binaries: 3,445 passed, 0 failed, 13 ignored (3 min 24 s wall). Doctests and the other crates were not run locally. |
 | Correctness (x86-64 ELF, promised) | **FAIL** | 10 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below). |
-| Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | No ground truth on any 32-bit ELF (#1978). #1982 and #1998 reproduce on PE x86; #1998 also on ELF x86-32; #1987 on PE x64. |
+| Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | On `main` edb2e0ae (#1958), ELF x86-32 now has ground truth. It shows 23 native-admissible divergences in 161 functions, all traced: the x86-32 #1968 cmov form (8), #2004, #2005, #1982 and the verifier false positive #2003. ARM32/Thumb still has none: `Register r13 not found in register_map` (#1978). #1982 and #1998 reproduce on PE x86, #1987 on PE x64. |
 | Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). |
 | Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 on 20 small binaries × 3 runs. On five public system binaries (93 KB–1.4 MB, up to 2,345 functions), main uses 3% more CPU in total, from one run each, so within the noise seen on the small set (numbers below). |
 | Compatibility / CLI JSON contract | **CONDITIONAL PASS** | Two schema/contract breaks (#1966, #1967) and one ambient-config hazard (#1965). The x86-64 output is deterministic across runs. |
 | Reliability (malformed input, determinism, cancellation) | **PASS** | 33 malformed inputs × the input-taking commands = 137 runs: 0 crashes, panics or timeouts. `decomp --all` and `verify` JSON were byte-identical across repeated runs, and so was `decomp --all` on gzip (3 runs). SIGINT/SIGTERM mid-run on bash exit in 0.01 s with no orphan workers. A timed-out row loses its name (#1999, P3). Not a PASS for `verify` on real binaries: #2002 (below). |
 | Installation | **CONDITIONAL PASS** | Linux x86-64 only: `install.sh` (v0.8.0 release), the `.deb` and `scripts/install-resources.sh` all work, checksums are verified, and a corrupt archive is refused (section below). macOS, Windows, rpm, Homebrew and Scoop were not exercised. |
-| Documentation | **FAIL** | `docs/CLI.md` lists ELF x86-32 as a tested emulator target, and the 1.0 matrix promises ELF x86-32/ARM32 ground truth. Neither works (#1978). |
+| Documentation | **FAIL** | `docs/CLI.md` lists ELF x86-32 as a tested emulator target, and the 1.0 matrix promises ELF x86-32/ARM32 ground truth. x86-32 works from edb2e0ae, but ARM32/Thumb does not (#1978), and `docs/CLI.md:797` and `:1003-1004` are not yet corrected. |
 | Known issues | **CONDITIONAL PASS** | Every defect found is filed with a reproduction (list below). `verify` counts shifted after #1916, which needs a release note (see "Verify counts"). |
 
 Bottom line: **not release-ready for a "correct on x86-64" claim.** The blockers are the P0 wrong-code issues. None is new since v0.8.0, so they are not regressions. They are open soundness debt on the cell the project promises first.
@@ -72,6 +72,9 @@ Not every one of the 138 was triaged. The triaged shapes are the issues below. P
 | #1981 | P1 | verify | False `equivalent` for an over-wide store into zero-initialized memory |
 | #1988 | P1 | NIR build (AArch64) | An argument register reused as a loop accumulator keeps the argument's value |
 | #1989 | P1 | NIR build / verify (AArch64) | `ldrsh` prints as zero-extension (-O0); `add …uxtb` evaluates at 8 bits (-O2) |
+| #2004 | P0 | NIR build (x86-32) | `movsbl` of a `char` stack argument prints as zero-extension (`c < 0` never true) |
+| #2005 | P0 | NIR build (x86-32) | `edx:eax` results: `idiv` remainder printed as `quotient % n`; `int64` return truncated to `int` |
+| #2003 | P1 | verify (ELF32) | A cdecl callee writing its own incoming argument slot is reported `diverged` (false positive) |
 | #2002 | P1 | emulator (`PageMap`) | Each lazily mapped page costs O(n), so `verify` on scattered-access code is quadratic and unbounded in wall time; `verify --all` on gzip did not finish in 30 min |
 | #1965 | P2 | config | A `fission.toml` in the cwd or up to 5 ancestors silently changes results |
 | #1971 | P2 | tests | Passing soundness tests still ignored; failing ones untracked |
@@ -82,7 +85,7 @@ Not every one of the 138 was triaged. The triaged shapes are the issues below. P
 
 Every P0/P1 decompiler issue also reproduces on v0.8.0. Each issue names whether PreHIR is already wrong (lift/build) or only HIR (presentation), so the owner is known before anyone opens the code. AArch64 issues carry P1 labels because AArch64 is a best-effort cell. Their defects are P0-class.
 
-I also added comments with new evidence to #1835 (pointer-arithmetic evaluator, still present) and #1982 (also x86-32, raised to P0).
+I also added comments with new evidence to #1835 (pointer-arithmetic evaluator, still present), #1982 (also x86-32, raised to P0; plus an unsigned `mul` case), #1968 (x86-32 drops the cmov default in 8 functions that x86-64 prints correctly) and #1978 (per-cell ELF32 run counts; ARM32/Thumb still refused).
 
 ### Set aside, with reason
 
@@ -101,6 +104,7 @@ A fixed **negative-control set** guards every re-check. It holds the 18 function
 | open PR #1990 (verify families A/E) at 0e0e2146 vs 7f37ef62 | 29 changed. Inspected and wrong → right: `out_param` (gcc -O2, clang -O0; all 8 changed x86-64 builds also moved diverged → inconclusive) and 2 PE x64 functions. The rest I inspected are temp or slot renames; 4 PE x64 changes not inspected | x86-64 sweep: 8 diverged → inconclusive, nothing else moved; PE x64: 2 diverged → equivalent, both checked against the machine code and justified | **19/20**: #1962 `encrypt` becomes a false `equivalent` 256/256 |
 | PR #1990 at d403fa84 (`void` exemption only from DWARF/PDB) vs 0e0e2146 | 0 changed | x86-64 and PE sweeps: the same transitions as 0e0e2146, nothing else moves | **20/20**: `encrypt` is `diverged` again (3/3 native-admissible) |
 | `main` edb2e0ae (#1958, #1993, #1977, #1960, #1984) vs 7f37ef62 | 0 changed (1,815 functions) | x86-64 sweep, 993 functions: **no verdict changed**; only the wording of 22 `inconclusive` reasons. CPU 914 s vs 883 s (one run each, within noise) | 20/20 as expected |
+| open PR #1997 (verify families B/D) at e0ccc45f vs edb2e0ae | 14 changed (x86-64 gcc only). `bswap16` -O0 wrong → right (checked against `call`); `nested` partly better but still wrong (#1969); `short_circuit` same semantics; `bubble` pointer stride | x86-64: `bswap16` -O0 diverged → equivalent, nothing else. Cross-ISA: no change from this PR | 20/20 as expected |
 
 The PR #1990 finding was reported on the PR and fixed in d403fa84, which I re-checked (row above). At 0e0e2146, without debug info, `declared_void` took `void` from the decompiler's own output and stopped comparing the return register, so a function wrongly printed `void` could no longer diverge. While checking the PR I found #1998 (x86-32 `-O2` out-parameter). It is pre-existing, the PR does not change it, and no oracle covers it on either x86-32 cell.
 
