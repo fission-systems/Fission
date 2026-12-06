@@ -25,7 +25,7 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 | Documentation | **FAIL** | `docs/CLI.md` lists ELF x86-32 as a tested emulator target, and the 1.0 matrix promises ELF x86-32/ARM32 ground truth. x86-32 works from edb2e0ae, but ARM32/Thumb does not (#1978), and `docs/CLI.md:797` and `:1003-1004` are not yet corrected. |
 | Known issues | **CONDITIONAL PASS** | Every defect found is filed with a reproduction (list below). `verify` counts shifted after #1916, which needs a release note (see "Verify counts"). |
 
-Bottom line: **not release-ready for a "correct on x86-64" claim.** The blockers are the P0 wrong-code issues. None is new since v0.8.0, so they are not regressions. They are open soundness debt on the cell the project promises first.
+Bottom line: **not release-ready for a "correct on x86-64" claim.** The blockers are the P0 wrong-code issues. None is new since v0.8.0, so they are not regressions. They are open soundness debt on the cell the project promises first. `equivalent` is not evidence of correct output either: 38 of 340 scalar `equivalent` builds print wrong C (#2032). A release claim that rests on `verify` verdicts alone is therefore unsupported.
 
 ## Correctness sweep, x86-64 ELF (20 binaries: 2 programs × {gcc, clang} × {O0, O1, O2, O3, Os})
 
