@@ -16,8 +16,8 @@ pub(crate) struct IgnoredFlag {
 }
 
 const GLOBAL_ACCEPTED: &str = "global flag accepted by clap but ignored by this command";
-const RAW_BASE: &str = "only one-shot analysis commands map raw images with `--base`";
-const RAW_ENTRY: &str = "only one-shot analysis commands seed a raw entry point with `--entry`";
+const RAW_BASE: &str = "only the one-shot analysis commands, `verify`, `call` and `sandbox` map raw images with `--base`";
+const RAW_ENTRY: &str = "only the one-shot analysis commands, `verify`, `call` and `sandbox` seed a raw entry point with `--entry`";
 const DEBUG_DB: &str = "accepted by clap but ignored by non-session `debug` subcommands";
 
 const fn global(flag: &'static str, reason: &'static str) -> IgnoredFlag {
@@ -47,6 +47,14 @@ const NON_ONESHOT_WITH_DB: &[IgnoredFlag] = &[
     ENTRY,
 ];
 
+/// `call` and `sandbox` load the program through `oneshot::load` (so they honor
+/// every flag that decides which program that is) but apply no analysis
+/// database: what they run is the image, not the decisions made about it.
+const LOADS_WITHOUT_DB: &[IgnoredFlag] = &[
+    global("--db", GLOBAL_ACCEPTED),
+    global("--no-db", GLOBAL_ACCEPTED),
+];
+
 /// `db` is the one command that reads `--db`.
 const DB: &[IgnoredFlag] = &[
     global("--language", GLOBAL_ACCEPTED),
@@ -73,9 +81,10 @@ const RAW_LOAD_ONLY: &[IgnoredFlag] = &[LIBRARY_PATH, BASE, ENTRY];
 /// here honors all the global flags.
 pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
     match command {
-        "script" | "sandbox" | "verify" | "call" | "quotient" | "evidence" | "fid" => {
-            NON_ONESHOT_WITH_DB
-        }
+        "script" | "quotient" | "evidence" | "fid" => NON_ONESHOT_WITH_DB,
+        "sandbox" | "call" => LOADS_WITHOUT_DB,
+        // Loads through `oneshot::load` and applies the database as `decomp` does.
+        "verify" => &[],
         "db" => DB,
         "debug" => DEBUG,
         "debug session" | "resources" | "schema" | "skill" | "languages" | "api" => RAW_LOAD_ONLY,

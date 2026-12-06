@@ -378,8 +378,13 @@ fission_cli --language ARM:LE:32:Cortex decomp blink.uf2 --addr 0x10000101
 
 `--base` without `--language`, `--entry` without `--base` or outside the image,
 and a headerless file given only `--language` each fail with what to add.
-Commands that load the file their own way (`sandbox`, `verify`, `call`, `db`,
-`script`, `debug`) warn that they ignore both flags.
+`sandbox`, `verify` and `call` load the file through the same path as `decomp`,
+so a raw image runs in Fission's emulator (a bare-metal environment, no operating
+system under it) and is verified as the bytes `decomp` shows. `verify` also puts
+the analysis database's decisions on the tree it checks, as `decomp` does
+(`--no-db` skips them); the oracle always runs the image as loaded. Commands that
+load the file their own way (`db`, `script`, `quotient`, `evidence`, `debug`) warn
+that they ignore both flags.
 
 ### Ask what something is
 
