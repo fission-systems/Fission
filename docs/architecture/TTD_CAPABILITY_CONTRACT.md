@@ -26,27 +26,41 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay or external-input capture | Stores register snapshots and accepts memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Versioned checkpoints restore interpreter state, simulated files, stdin buffer, and time counters; in-memory timeline snapshots restore registers, memory/shadow deltas, VFS, stdin buffer, virtual time counters, Windows last-error, and exit state. File buffers are copy-on-write. Symbolic solver history and opaque HLE/device state are not included | Host stdin bytes/EOF/errors and host-backed VFS file bytes are journaled; strict replay can consume a complete same-recording archive journal; other external inputs are not yet journaled | Registers, memory/shadow deltas, and in-memory emulator runtime state |
+| Fission `Emulator` | Instruction count | Common versioned checkpoints restore interpreter state, simulated files, stdin buffer, time counters, Windows last-error, halt, and exit state. In-memory timeline snapshots and archive sidecars also preserve runtime state alongside registers, memory/shadow deltas, VFS, stdin buffer, virtual time counters, Windows last-error, and exit state. File buffers are copy-on-write. Symbolic solver history and opaque HLE/device state are not included | Host stdin bytes/EOF/errors and host-backed VFS file bytes are journaled; strict replay requires a checkpoint paired with a complete same-recording archive journal. Other external inputs are not yet journaled | Registers, memory/shadow deltas, and per-snapshot emulator runtime-state sidecars |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
-| Linux Mozilla RR adapter | Native trace position | Native seek, reverse-step, reverse-continue, and state restore | Native deterministic replay with recorded external inputs | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
+| Linux Mozilla RR adapter | Native trace position | Native seek, reverse-step, reverse-continue, and state restore; common checkpoints are partial local-trace locators | Native deterministic replay with recorded external inputs; common replay uses the native RR trace and does not consume a Fission archive | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
 The RR adapter's native trace may contain more information than its normalized
 `ExecutionSnapshot` view exposes. Capability reports describe the interface
 available through Fission, not undocumented reach-through to the native trace.
 
-The `TraceArchive` format does not yet persist the emulator's per-snapshot
-runtime-state sidecar. Seeking an imported archive snapshot without a matching
-in-memory sidecar therefore fails with an explicit unavailable-state error;
-archive checkpoint binding remains a separate contract gap.
+RR checkpoints store the canonical local trace directory and native position,
+not a copy of the trace. Moving the checkpoint without the original RR trace
+directory makes restore unavailable. `TraceArchive` stores Fission snapshots,
+external input events, completeness counts, recording identity, and optional
+opaque per-snapshot backend state. It still does not contain the initial
+machine image or execution environment, so an archive alone is not a replayable
+recording; the matching checkpoint is required for emulator replay.
+
+The common `TtdBackend` contract exposes capability and completeness reports,
+checkpoint creation and restoration, and replay from a checkpoint. The replay
+operation accepts an optional Fission archive: archive-backed backends require
+one, while native replay backends identify their trace through the checkpoint.
+The current CLI's durable record/archive/replay flags are implemented by the
+emulator sandbox; RR's common checkpoint and replay methods are available to
+Rust consumers but do not yet have a CLI workflow.
 
 ## Evolution rules
 
 1. Backend adapters report `Unknown` rather than inventing completeness.
 2. Snapshot retention, event coverage, full machine restoration, and
    deterministic replay remain separate claims.
-3. `TraceArchive` persists backend identity, retained snapshots and external
-   inputs, and known retention counts. Position kind and versioned capability
-   reports still need to be added to the archive contract.
+3. `TraceArchive` persists backend identity, retained snapshots, external
+   inputs, opaque per-snapshot state, recording identity, and known retention
+   counts. Position kind and versioned capability reports are not persisted in
+   the archive yet.
 4. Each backend's checkpoint and input-replay path must validate that its
-   checkpoint and journal belong to the same recording. A backend must keep
-   unsupported state explicit rather than silently reporting full restore.
+   checkpoint and journal belong to the same recording. Emulator archive replay
+   enforces this pairing. RR's locator binds to a native trace directory and
+   uses the native trace's own replay semantics. Backends must keep unsupported
+   state explicit rather than silently reporting full restore.
