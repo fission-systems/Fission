@@ -688,9 +688,16 @@ fn var_read_before_write_walk(
         .map(|&start| (start, names.to_vec()))
         .collect();
     let mut entered = 0usize;
+    let diag = structuring_diag_enabled();
+    let live = |why: &str, block: usize, names: &[&str]| {
+        if diag {
+            eprintln!("[DIAG] loop_liveness live: block_idx={block} reason={why} names={names:?}");
+        }
+        Ok(true)
+    };
     while let Some((idx, arriving)) = pending.pop() {
         if idx >= host.block_count() {
-            return Ok(true);
+            return live("unknown_block", idx, &arriving);
         }
         let already = followed_into.entry(idx).or_default();
         let mut unwritten: Vec<&str> = arriving
@@ -702,13 +709,13 @@ fn var_read_before_write_walk(
         }
         entered += 1;
         if entered > LOOP_LIVENESS_BLOCK_BUDGET {
-            return Ok(true);
+            return live("block_budget", idx, &unwritten);
         }
         let stmts = host.lower_block_stmts(idx)?;
         let terminator = host.lower_block_terminator(idx)?;
         for stmt in &stmts {
             if unwritten.iter().any(|name| stmt_reads_var(stmt, name)) {
-                return Ok(true);
+                return live("stmt_read", idx, &unwritten);
             }
             if let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(written),
@@ -733,7 +740,7 @@ fn var_read_before_write_walk(
                     .as_ref()
                     .is_some_and(|e| unwritten.iter().any(|name| count_var_refs(e, name) > 0))
                 {
-                    return Ok(true);
+                    return live("unsupported_target_read", idx, &unwritten);
                 }
                 if is_recovered_tail_call(evidence, target_expr.as_ref()) {
                     // Control leaves the function into the callee, and the
@@ -742,7 +749,7 @@ fn var_read_before_write_walk(
                 }
                 // An indirect jump whose targets are unknown may land on a
                 // block that reads the variable.
-                return Ok(true);
+                return live("unsupported_transfer", idx, &unwritten);
             }
             LoweredTerminator::Return(None, _)
             | LoweredTerminator::Goto(_)
@@ -751,7 +758,7 @@ fn var_read_before_write_walk(
         if let Some(expr) = term_expr
             && unwritten.iter().any(|name| count_var_refs(expr, name) > 0)
         {
-            return Ok(true);
+            return live("terminator_read", idx, &unwritten);
         }
         let mut nexts = host.successors()[idx].clone();
         for &(from, to) in host.fas_virtual_edges() {
