@@ -1675,21 +1675,15 @@ fn terminal_do_while_condition(body: &[PreHirStmt]) -> Option<PreHirExpr> {
 // For-loop pattern detection
 // -----------------------------------------------------------------------
 
-/// Whether `block` ends in an unconditional transfer to `target`. Inspects the
-/// lowered terminator without keeping what lowering it minted.
-fn block_jumps_only_to(
-    host: &mut impl StructuringHost,
-    block: usize,
-    target: u64,
-) -> Result<bool, MlilPreviewError> {
+/// Whether `block` ends in an unconditional transfer to `target`. Call it only
+/// inside [`StructuringHost::lower_observed`]: it lowers the terminator.
+fn block_jumps_only_to(host: &mut impl StructuringHost, block: usize, target: u64) -> bool {
     // A terminator the host cannot lower proves nothing: reject the
     // candidate instead of failing the enclosing lowering.
-    host.lower_observed(|observed| {
-        Ok(matches!(
-            observed.lower_block_terminator(block),
-            Ok(LoweredTerminator::Goto(to) | LoweredTerminator::Fallthrough(Some(to))) if to == target
-        ))
-    })
+    matches!(
+        host.lower_block_terminator(block),
+        Ok(LoweredTerminator::Goto(to) | LoweredTerminator::Fallthrough(Some(to))) if to == target
+    )
 }
 
 /// Attempt to recognise and lower a for-loop pattern starting at `idx`.
@@ -1894,9 +1888,6 @@ pub fn try_lower_for(
     {
         return Ok(None);
     }
-    if !block_jumps_only_to(host, init_idx, head_addr)? {
-        return Ok(None);
-    }
     let init_key = host.block_target_key(init_idx);
     let init_preds = &host.predecessors()[init_idx];
     let init_entry_safe = match init_preds.as_slice() {
@@ -1921,13 +1912,19 @@ pub fn try_lower_for(
     {
         return Ok(None);
     }
-    if !block_jumps_only_to(host, latch_idx, head_addr)? {
-        return Ok(None);
-    }
 
-    // The head is lowered only to inspect it: the `for` keeps its condition
-    // and drops the rest, so the lowering must not leave bindings behind.
-    let head_defs_dead = host.lower_observed(|observed| {
+    // The init and latch terminators and the head are lowered only to
+    // inspect them: the `for` keeps the head's condition and drops the rest,
+    // so the lowering must not leave bindings behind. One observation covers
+    // all three, because each `lower_observed` forks the host. Materializing
+    // the head is costly for unrolled arithmetic loops (d3f452326), so it
+    // runs last, after every cheaper guard above has passed.
+    let probes_pass = host.lower_observed(|observed| {
+        if !block_jumps_only_to(observed, init_idx, head_addr)
+            || !block_jumps_only_to(observed, latch_idx, head_addr)
+        {
+            return Ok(false);
+        }
         let Ok(head_stmts) = observed.lower_block_stmts(idx) else {
             return Ok(false);
         };
@@ -1961,7 +1958,7 @@ pub fn try_lower_for(
             &head_names,
         )?)
     })?;
-    if !head_defs_dead {
+    if !probes_pass {
         return Ok(None);
     }
 
