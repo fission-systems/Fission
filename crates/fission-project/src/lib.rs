@@ -191,10 +191,13 @@ mod hex_scalar {
     }
 }
 
+/// Errors that can occur while reading, writing or editing a project.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
+    /// The project history is invalid.
     #[error("invalid project history: {0}")]
     History(String),
+    /// The project is locked by another writer.
     #[error(
         "project is being edited (lock {0}); if its writer has stopped, remove this stale lock"
     )]
@@ -203,30 +206,42 @@ pub enum ProjectError {
         "project lock {0} was removed or replaced while this writer held it; another writer may \
          be active, so nothing was saved"
     )]
+    /// The project lock was removed or replaced while this writer held it.
     LockLost(PathBuf),
     #[error("could not read project at {path}: {source}")]
+    /// Reading the project file failed.
     Read {
+        /// Path of the project file that could not be read.
         path: PathBuf,
+        /// Underlying I/O error.
         source: std::io::Error,
     },
     #[error("could not write project at {path}: {source}")]
+    /// Writing the project file failed.
     Write {
+        /// Path of the project file that could not be written.
         path: PathBuf,
+        /// Underlying I/O error.
         source: std::io::Error,
     },
     #[error("{path} is not a Fission project: {source}")]
+    /// Parsing the project file failed.
     Parse {
+        /// Path of the project file that could not be parsed.
         path: PathBuf,
+        /// Underlying JSON error.
         source: serde_json::Error,
     },
     #[error(
         "this project was made for a different binary (project {expected}, this file {actual}); \
          applying it would move every decision onto the wrong addresses"
     )]
+    /// The project belongs to a different binary.
     WrongBinary { expected: String, actual: String },
     #[error(
         "this project was written by a newer Fission (schema {found}, this one understands {known})"
     )]
+    /// The project uses a newer schema than this build understands.
     NewerSchema { found: u32, known: u32 },
     #[error(
         "project commit conflict at {path}: expected revision {expected}, persisted state is {current}"
