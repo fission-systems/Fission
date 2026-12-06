@@ -1,6 +1,11 @@
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FunctionDiscoveryReport {
+    /// Instructions the linear sweep decoded.
     pub decoded_instruction_count: usize,
+    /// Decodes discovery issued to the SLEIGH frontend, the sweep's included.
+    /// Each pass after the sweep reuses its instructions, so this stays close
+    /// to `decoded_instruction_count`.
+    pub decode_count: usize,
     pub call_target_count: usize,
     pub jump_target_count: usize,
     pub accepted_function_count: usize,

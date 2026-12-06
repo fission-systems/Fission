@@ -123,6 +123,7 @@ mod tests {
     fn verify_each_localizes_first_failing_pass_and_stops_execution() {
         fn valid_step(func: &mut PreHirFunction) -> bool {
             func.body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(
                     1,

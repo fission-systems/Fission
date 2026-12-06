@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "verify",
+    "{{BIN}}",
+    "--addr",
+    "0x1001a10",
+    "--tier",
+    "ground-truth",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "stdout": "not_contains",
+      "value": "Diverged"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "multi_fn.O0.x86_64",
+  "timeout_s": 120
+}

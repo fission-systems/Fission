@@ -1,6 +1,6 @@
 [package]
 name = "fission-pcode"
-version = "0.6.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "P-code IR and optimizer for Fission decompiler"
@@ -27,3 +27,6 @@ rustc-hash = "2.1"
 indexmap = "2"
 
 [dev-dependencies]
+# Tests lift real instructions through the runtime SLEIGH frontend
+# (ssa_emission observable-use reachability tests). Tests only.
+fission-sleigh = { path = "../fission-sleigh" }

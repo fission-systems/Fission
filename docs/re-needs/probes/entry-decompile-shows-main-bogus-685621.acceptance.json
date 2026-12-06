@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "list",
+    "{{BIN}}",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "op": "contains",
+      "path": "[*].kind",
+      "value": "function"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "frame_parser.O0.x86_64",
+  "timeout_s": 120
+}

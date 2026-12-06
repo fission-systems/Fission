@@ -1,0 +1,18 @@
+{
+  "build": {
+    "cli_sha256": "97f23b034a7d4137e8bcf3c7575d90a588ff7460f5fcb92c9ab97c5b442b26a6",
+    "git_dirty": false,
+    "git_head": "51346eccb17889c56fbcc6cdc396d38868f49f74"
+  },
+  "counts": {
+    "admitted": 0,
+    "already-supported": 0,
+    "flaky": 0,
+    "not-reproducible": 0,
+    "overspecified": 0,
+    "unprobeable": 0,
+    "unrunnable": 0
+  },
+  "results": [],
+  "schema": "fission-repipe/gate/v1"
+}

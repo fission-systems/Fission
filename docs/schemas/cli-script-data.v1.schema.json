@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-script-data.v1.schema.json",
+  "title": "fission_cli script data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli script --json` and `fission_cli --contract v1 script`. `script run` is the only form that writes JSON (`script check` prints nothing on success).",
+  "type": "object",
+  "required": [
+    "diagnostics",
+    "findings",
+    "limits",
+    "schema_version",
+    "status",
+    "tool"
+  ],
+  "properties": {
+    "diagnostics": {
+      "description": "Errors from compiling or running the script; empty when `status` is `ok`.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "message",
+          "severity"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "span": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "findings": {
+      "description": "What the script passed to `emit`, in order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "address": {
+            "description": "The `address` the script passed, as text (an integer becomes `0x...`).",
+            "type": "string"
+          },
+          "data": {
+            "description": "The `data` value the script passed, as JSON (any type)."
+          },
+          "kind": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "limits": {
+      "type": "object",
+      "required": [
+        "max_findings",
+        "max_operations",
+        "max_runtime_ms"
+      ],
+      "properties": {
+        "max_findings": {
+          "type": "integer"
+        },
+        "max_operations": {
+          "type": "integer"
+        },
+        "max_runtime_ms": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "script": {
+      "type": "object",
+      "required": [
+        "engine",
+        "path"
+      ],
+      "properties": {
+        "engine": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "status": {
+      "description": "`ok` under `--contract v1` (a run that ends in `error` or `timeout` exits non-zero, so the contract reports an error with no `data`); `--json` alone prints those runs too.",
+      "type": "string",
+      "enum": [
+        "ok",
+        "error",
+        "timeout"
+      ]
+    },
+    "tool": {
+      "const": "fission-script"
+    }
+  },
+  "additionalProperties": true
+}

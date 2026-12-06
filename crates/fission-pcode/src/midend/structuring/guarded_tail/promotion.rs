@@ -382,11 +382,13 @@ mod tests {
     fn must_emit_label_internalizes_same_guard_family_nested_before_owner() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -399,7 +401,7 @@ mod tests {
             PreHirStmt::Label("join".to_string()),
             PreHirStmt::Goto("end".to_string()),
             PreHirStmt::Label("end".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let middle = vec![PreHirStmt::Goto("join".to_string())];
 
@@ -413,11 +415,13 @@ mod tests {
     fn must_emit_label_rejects_unrelated_nested_before_owner() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("outer".to_string()),
                 then_body: vec![PreHirStmt::Goto("join".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -430,7 +434,7 @@ mod tests {
             PreHirStmt::Label("join".to_string()),
             PreHirStmt::Goto("end".to_string()),
             PreHirStmt::Label("end".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let middle = vec![PreHirStmt::Goto("join".to_string())];
 

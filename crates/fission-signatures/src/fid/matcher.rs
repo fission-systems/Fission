@@ -23,10 +23,10 @@ impl FidDatabase {
         }
     }
 
-    pub fn has_force_relation_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
+    pub fn has_eligible_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
         match self {
-            Self::Lazy(db) => db.has_force_relation_candidate(full_hash, specific_hash),
-            Self::Eager(db) => db.has_force_relation_candidate(full_hash, specific_hash),
+            Self::Lazy(db) => db.has_eligible_candidate(full_hash, specific_hash),
+            Self::Eager(db) => db.has_eligible_candidate(full_hash, specific_hash),
         }
     }
 

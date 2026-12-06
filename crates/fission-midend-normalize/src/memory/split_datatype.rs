@@ -84,7 +84,10 @@ fn split_datatype_in_stmts(stmts: &mut Vec<PreHirStmt>) -> bool {
 }
 
 fn try_split_stmt(stmt: &PreHirStmt) -> Option<Vec<PreHirStmt>> {
-    let PreHirStmt::Assign { lhs, rhs } = stmt else {
+    let PreHirStmt::Assign {
+        lhs, rhs, origin, ..
+    } = stmt
+    else {
         return None;
     };
     let PreHirLValue::Deref {
@@ -117,6 +120,7 @@ fn try_split_stmt(stmt: &PreHirStmt) -> Option<Vec<PreHirStmt>> {
                     ty: field.ty.clone(),
                 };
                 split.push(PreHirStmt::Assign {
+                    origin: *origin,
                     lhs: new_lhs,
                     rhs: new_rhs,
                 });
@@ -135,6 +139,7 @@ fn try_split_stmt(stmt: &PreHirStmt) -> Option<Vec<PreHirStmt>> {
                     ty: field.ty.clone(),
                 };
                 split.push(PreHirStmt::Assign {
+                    origin: *origin,
                     lhs: new_lhs,
                     rhs: new_rhs,
                 });
@@ -155,6 +160,7 @@ fn try_split_stmt(stmt: &PreHirStmt) -> Option<Vec<PreHirStmt>> {
                 };
                 let new_rhs = PreHirExpr::Const(0, field.ty.clone());
                 split.push(PreHirStmt::Assign {
+                    origin: *origin,
                     lhs: new_lhs,
                     rhs: new_rhs,
                 });
@@ -212,6 +218,7 @@ fn emit_zero_fill(
             )
         };
         split.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(make_ptr_offset(dest.clone(), cur as i64)),
                 ty: ty.clone(),
@@ -273,6 +280,7 @@ mod tests {
             name: "test_zero".to_string(),
             is_64bit: true,
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("p".to_string())),
                     ty: agg_ty,
@@ -347,6 +355,7 @@ mod tests {
             name: "test_unknown".to_string(),
             is_64bit: true,
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("p".to_string())),
                     ty: agg_ty,

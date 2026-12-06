@@ -333,12 +333,14 @@ mod tests {
     fn nested_before_alias_ownership_internalizes_same_guard_family_ref() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("reg".to_string()),
                 then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("middle".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("middle".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("block_mid".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -346,6 +348,7 @@ mod tests {
             PreHirStmt::Goto("block_mid".to_string()),
             PreHirStmt::Label("block_mid".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -356,7 +359,7 @@ mod tests {
             },
             PreHirStmt::Goto("block_tail".to_string()),
             PreHirStmt::Label("block_tail".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         let proof =
@@ -378,21 +381,23 @@ mod tests {
     fn nested_before_alias_ownership_internalizes_paired_boundary_refs() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("body".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("body".to_string()), Default::default()),
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         let proof =

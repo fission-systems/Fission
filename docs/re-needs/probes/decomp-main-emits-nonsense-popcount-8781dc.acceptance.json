@@ -1,0 +1,26 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x1001510"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "not_contains",
+      "value": "__popcount"
+    },
+    {
+      "stdout": "not_contains",
+      "value": "rsp % 256"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "struct_union.O2.x86_64",
+  "timeout_s": 120
+}

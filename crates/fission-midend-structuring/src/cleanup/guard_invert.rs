@@ -192,12 +192,13 @@ fn invert_in_place(
                 });
                 if let Some(label_idx) = label_idx {
                     if span_is_invertible(&stmts[idx + 1..label_idx], global_refs) {
-                        let PreHirStmt::If { cond, .. } = &stmts[idx] else {
+                        let PreHirStmt::If { cond, origin, .. } = &stmts[idx] else {
                             unreachable!("guard_goto_target matched an If");
                         };
-                        let cond = negate_expr(cond.clone());
+                        let (cond, origin) = (negate_expr(cond.clone()), *origin);
                         let span: Vec<PreHirStmt> = stmts.drain(idx + 1..label_idx).collect();
                         stmts[idx] = PreHirStmt::If {
+                            origin,
                             cond,
                             then_body: std::rc::Rc::new(span),
                             else_body: std::rc::Rc::new(Vec::new()),
@@ -260,6 +261,7 @@ fn fold_guard_chain_into_labeled_if(
         cond,
         then_body,
         else_body,
+        ..
     }) = stmts.get(cursor)
     {
         if !else_body.is_empty() || sole_goto_target(then_body) != Some(target) {
@@ -276,6 +278,7 @@ fn fold_guard_chain_into_labeled_if(
         cond,
         then_body,
         else_body,
+        ..
     }) = stmts.get(cursor)
     else {
         return None;
@@ -300,6 +303,7 @@ fn fold_guard_chain_into_labeled_if(
     stmts.splice(
         idx..=cursor,
         std::iter::once(PreHirStmt::If {
+            origin: Default::default(),
             cond: combined,
             then_body: body.into(),
             else_body: Vec::new().into(),
@@ -462,7 +466,7 @@ fn recover_if_else(
         return false;
     }
 
-    let PreHirStmt::If { cond, .. } = &stmts[idx] else {
+    let PreHirStmt::If { cond, origin, .. } = &stmts[idx] else {
         return false;
     };
     let cond = cond.clone();
@@ -474,6 +478,7 @@ fn recover_if_else(
     stmts.splice(
         idx..lend_idx,
         std::iter::once(PreHirStmt::If {
+            origin: *origin,
             cond,
             then_body: std::rc::Rc::new(recovered_then),
             else_body: std::rc::Rc::new(recovered_else),
@@ -556,10 +561,11 @@ mod tests {
         PreHirExpr::Var(name.to_string())
     }
     fn expr_stmt(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(var(name))
+        PreHirStmt::Expr(var(name), Default::default())
     }
     fn guard(target: &str) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("c"),
             then_body: vec![PreHirStmt::Goto(target.into())].into(),
             else_body: Vec::new().into(),
@@ -568,6 +574,7 @@ mod tests {
 
     fn labeled_if(target: &str) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("tail_cond"),
             then_body: vec![PreHirStmt::Label(target.into()), expr_stmt("body")].into(),
             else_body: Vec::new().into(),
@@ -584,6 +591,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &out[0]
         else {
             panic!("expected folded if");
@@ -616,6 +624,7 @@ mod tests {
             guard("L"),
             labeled_if("L"),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("external"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: Vec::new().into(),
@@ -634,6 +643,7 @@ mod tests {
     #[test]
     fn labeled_if_fold_requires_label_at_arm_entry() {
         let labeled = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("tail_cond"),
             then_body: vec![expr_stmt("prefix"), PreHirStmt::Label("L".into())].into(),
             else_body: Vec::new().into(),
@@ -651,7 +661,7 @@ mod tests {
             expr_stmt("a"),
             expr_stmt("b"),
             PreHirStmt::Label("L".into()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let (out, removed) = invert_forward_guard_gotos(body, &HashSet::default());
         assert_eq!(removed, 1);
@@ -660,6 +670,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &out[0]
         else {
             panic!("expected inverted guard, got {:?}", out[0]);
@@ -681,6 +692,7 @@ mod tests {
     fn double_negation_collapses() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(var("rax")),
@@ -766,6 +778,7 @@ mod tests {
     fn refuses_guard_with_else() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: vec![PreHirStmt::Goto("L".into())].into(),
                 else_body: vec![expr_stmt("e")].into(),
@@ -808,7 +821,7 @@ mod tests {
             PreHirStmt::Label("Lelse".into()),
             expr_stmt("else1"),
             PreHirStmt::Label("Lend".into()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let (out, removed) = invert_forward_guard_gotos(body, &HashSet::default());
         assert_eq!(removed, 2, "guard jump and join jump both retire");
@@ -816,6 +829,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &out[0]
         else {
             panic!("expected recovered if/else, got {:?}", out[0]);
@@ -840,6 +854,7 @@ mod tests {
             expr_stmt("else1"),
             PreHirStmt::Label("Lend".into()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("d"),
                 then_body: vec![PreHirStmt::Goto("Lelse".into())].into(),
                 else_body: Vec::new().into(),
@@ -878,6 +893,7 @@ mod tests {
         // Wrapping in an `if` does not introduce a loop, so the `break` still
         // belongs to the enclosing `while`.
         let body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: var("w"),
             body: vec![
                 guard("L"),
@@ -909,6 +925,7 @@ mod tests {
         let body = vec![
             guard("L_join"),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c2"),
                 then_body: vec![PreHirStmt::Goto("L_exit".into())].into(),
                 else_body: Vec::new().into(),

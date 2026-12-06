@@ -41,6 +41,7 @@ fn hoist_stmts(
             cond,
             then_body,
             else_body,
+            ..
         } = &mut stmts[i]
         {
             if let Some((rhs, x, y)) =
@@ -57,14 +58,17 @@ fn hoist_stmts(
                 });
                 wave_stats::add_gvn_join_preserved(1);
                 let hoist = PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(tmp.clone()),
                     rhs,
                 };
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body)[0] = PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(x),
                     rhs: PreHirExpr::Var(tmp.clone()),
                 };
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body)[0] = PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(y),
                     rhs: PreHirExpr::Var(tmp),
                 };
@@ -101,8 +105,10 @@ mod tests {
             return_type: int(32),
             surface_return_type_name: None,
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -113,6 +119,7 @@ mod tests {
                 }]
                 .into(),
                 else_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -142,6 +149,7 @@ mod tests {
             return_type: int(32),
             surface_return_type_name: None,
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Call {
                     origin: None,
                     target: "has_side_effects".to_string(),
@@ -149,6 +157,7 @@ mod tests {
                     ty: int(32),
                 },
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -159,6 +168,7 @@ mod tests {
                 }]
                 .into(),
                 else_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -270,10 +280,12 @@ fn try_join_pair(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(a),
             rhs: ra,
+            ..
         },
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(b),
             rhs: rb,
+            ..
         },
     ) = (&then_body[0], &else_body[0])
     else {

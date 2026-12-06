@@ -508,11 +508,17 @@ mod tests {
 
 ### Integration Tests
 
-Place in the crate's `tests/` directory. CLI tests run the built binary
-from the repo root, as `crates/fission-cli/tests/*_cli.rs` do:
+Most crates keep their integration tests in one binary,
+`tests/integration/`: add a file there and declare it with `mod <file>;` in
+`tests/integration/main.rs` (a test there fails if a file is not declared).
+Each `tests/*.rs` file is a binary of its own that links the whole dependency
+graph, so a new one costs every test build a link; give a test its own file
+only when it must run alone, as one that installs a global allocator does.
+CLI tests run the built binary from the repo root, as
+`crates/fission-cli/tests/integration/*_cli.rs` do:
 
 ```rust
-// crates/fission-cli/tests/info_cli.rs
+// crates/fission-cli/tests/integration/info_cli.rs
 use std::process::Command;
 
 #[test]
@@ -609,7 +615,7 @@ cargo doc --document-private-items
 
 - **GitHub Issues** - Bug reports and feature requests (see [`docs/contributing/LABELS.md`](docs/contributing/LABELS.md) for the suggested label taxonomy)
 - **GitHub Discussions** - Questions and general discussion
-- **Matrix Chat** - Coming soon
+- **[Discord](https://discord.gg/grDMvFfDRx)** - Quick questions and chat
 
 ### Contributing Beyond Code
 

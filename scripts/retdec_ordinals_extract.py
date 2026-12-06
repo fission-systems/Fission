@@ -5,7 +5,7 @@ retdec_ordinals_extract.py
 Merge RetDec's per-DLL ordinal->export-name tables
 (vendor/retdec-5.0/support/ordinals/{x86,arm}/*.ord, one file per DLL, lines
 of "<ordinal> <export_name>") into a single JSON lookup table Fission can
-ship under utils/signatures/ordinals/.
+ship under crates/fission-resources/data/signatures/ordinals/.
 
 Why this exists: PE imports made by ordinal (no name, just a numeric index
 into the exporting DLL's export table -- common in older DLLs and some
@@ -17,7 +17,7 @@ resolve ordinal imports back to their real exported names.
 Usage:
     python3 scripts/retdec_ordinals_extract.py \
         vendor/retdec-5.0/support/ordinals/x86 \
-        --output utils/signatures/ordinals/x86_ordinals.json
+        --output crates/fission-resources/data/signatures/ordinals/x86_ordinals.json
 """
 
 import argparse

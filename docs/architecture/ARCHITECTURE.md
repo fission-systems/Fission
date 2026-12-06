@@ -9,7 +9,7 @@ Updated: 2026-07-26
 - Static normalization: `fission-midend-normalize`
 - Structuring owner: `fission-midend-structuring` plus the
   `fission-pcode::midend::structuring` host
-- Validated reconstruction product: `fission-dir`
+- Verification tool (checks the printed output against the p-code; not an output surface, ADR 0021): `fission-dir`
 - Orchestration owner: `fission-decompiler`
 - Facts and native preparation owner: `fission-static`
 - Printer surfaces: consume-only

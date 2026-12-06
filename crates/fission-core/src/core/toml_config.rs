@@ -382,6 +382,7 @@ timeout_ms = 60000
 [decompiler.work_limits]
 structuring_total_work = 1000
 sese_region_proof_calls = 7
+normalize_work = 42
 "#;
         let config: TomlConfig =
             crate::core::toml_lite::from_str(toml_str).expect("toml parse should succeed");
@@ -390,6 +391,8 @@ sese_region_proof_calls = 7
         assert_eq!(limits.sese_region_proof_calls, Some(7));
         assert_eq!(limits.condition_recovery_subcalls, None);
         assert_eq!(limits.varnode_lowering_work, None);
+        assert_eq!(limits.normalize_work, Some(42));
+        assert_eq!(limits.nir_build_work, None);
         assert_eq!(config.decompiler.timeout_ms, 60000);
         let runtime: Config = config.into();
         assert_eq!(

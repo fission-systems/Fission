@@ -79,6 +79,7 @@ fn b_not(expr: PreHirExpr) -> PreHirExpr {
 
 fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(name.to_string()),
         rhs,
     }
@@ -100,9 +101,10 @@ fn make_flag_func(
 ) -> PreHirFunction {
     let mut body = flag_assigns;
     body.push(PreHirStmt::If {
+        origin: Default::default(),
         cond,
-        then_body: vec![PreHirStmt::Return(Some(var("a")))].into(),
-        else_body: vec![PreHirStmt::Return(Some(var("b")))].into(),
+        then_body: vec![PreHirStmt::Return(Some(var("a")), Default::default())].into(),
+        else_body: vec![PreHirStmt::Return(Some(var("b")), Default::default())].into(),
     });
     PreHirFunction {
         name: "test_flag_recovery".to_string(),
@@ -412,13 +414,14 @@ fn dead_flag_assigns_removed_without_condition_rewrite() {
                 b_binary(PreHirBinaryOp::Eq, var("a"), PreHirExpr::Const(0, i32_ty())),
             ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: b_binary(
                     PreHirBinaryOp::SLe,
                     var("a"),
                     PreHirExpr::Const(0, i32_ty()),
                 ),
-                then_body: vec![PreHirStmt::Return(Some(var("b")))].into(),
-                else_body: vec![PreHirStmt::Return(Some(var("a")))].into(),
+                then_body: vec![PreHirStmt::Return(Some(var("b")), Default::default())].into(),
+                else_body: vec![PreHirStmt::Return(Some(var("a")), Default::default())].into(),
             },
         ],
         ..Default::default()

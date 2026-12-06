@@ -1,0 +1,100 @@
+//! The crate's integration tests, one module per former test binary.
+//!
+//! Every `tests/*.rs` file used to be its own test binary, each linked
+//! against the whole dependency graph. Linking them one by one was most of a
+//! test build's time and disk (docs/BUILD_PERFORMANCE.md). A test's name is
+//! now `<file>::<test>` in the binary `integration`; nextest still runs each
+//! test in a process of its own.
+//!
+//! Kept as binaries of their own: `corpus_dev_sweep`, `linux_guest_abi`.
+//! Each is run by name (`--test`), installs a global allocator, or changes
+//! the process environment in a way other tests must not share.
+//!
+//! A new file here must be declared below; `every_file_is_a_module` fails
+//! when one is not, so a test cannot be silently left out.
+
+mod behavior_observation_fidelity;
+mod breakpoints;
+mod cortex_m_system_registers;
+mod coverage_fidelity;
+mod cpuid_userop;
+mod diag_alloc_meta;
+mod diag_expand_stall;
+mod diag_livelock;
+mod diag_sections;
+mod direct_memory_observation;
+mod float_varnodes;
+mod format_c;
+mod fuzz_support;
+mod guest_faults;
+mod hle_coverage_smoke;
+mod hle_runtime_guard;
+mod instruction_budget;
+mod instruction_semantics;
+mod interp_block_cache;
+mod interpreter_golden;
+mod interpreter_shadow;
+mod intra_instruction_branch;
+mod linux_guest_tasks;
+mod linux_libc_compare;
+mod linux_mmap_validation;
+mod linux_process_identity;
+mod metrics_unit;
+mod mini_dynlink_closure;
+mod observe_coverage;
+mod observe_indirect;
+mod path_sat_prune;
+mod rdtsc_userop;
+mod reference_conformance;
+mod self_loop_fast_path;
+mod shadow_prop_unit;
+mod simd_register_contract;
+mod smoke_concolic_branch;
+mod smoke_dyn_aarch64;
+mod smoke_dyn_elf;
+mod smoke_linux_hello;
+mod smoke_pe_exit;
+mod smoke_printf_malloc;
+mod snapshot_validation;
+mod srd_semantic_replay;
+mod static_crt_profile;
+mod symbolic_in_place;
+mod taint_flow;
+mod taint_through_memory;
+mod throughput_bench;
+mod translation_coverage;
+mod ttd_sym_unit;
+mod ttd_travel;
+mod unimplemented_opcode_is_reported;
+mod unmodelled_data_import;
+mod userop_dispatch;
+mod vector_userops;
+mod watchpoints;
+mod wide_integer_semantics;
+mod windows_crt;
+mod windows_crt_api;
+mod windows_threads;
+mod windows_tls;
+
+#[test]
+fn every_file_is_a_module() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/integration");
+    let declared = include_str!("main.rs");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("read tests/integration") {
+        let path = entry.expect("directory entry").path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if path.extension().is_some_and(|e| e == "rs")
+            && stem != "main"
+            && !declared.contains(&format!("\nmod {stem};\n"))
+        {
+            missing.push(stem.to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "tests/integration files not declared in main.rs: {missing:?}"
+    );
+}

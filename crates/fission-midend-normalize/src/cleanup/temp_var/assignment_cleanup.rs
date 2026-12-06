@@ -26,6 +26,7 @@ fn eliminate_dead_temp_assigns_recursive(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if is_trivial_temp_name(name) => (name, rhs),
             _ => continue,
         };
@@ -124,6 +125,7 @@ fn eliminate_redundant_var_assigns_recursive(stmts: &mut Vec<PreHirStmt>) -> boo
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = &stmts[idx]
         else {
             continue;
@@ -146,6 +148,7 @@ fn eliminate_redundant_var_assigns_recursive(stmts: &mut Vec<PreHirStmt>) -> boo
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(prev_name),
             rhs: prev_rhs,
+            ..
         } = &stmts[idx - 1]
         else {
             continue;
@@ -338,6 +341,7 @@ fn eliminate_dead_local_clobber_assigns_in_stmts(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => (name.as_str(), rhs),
             _ => continue,
         };

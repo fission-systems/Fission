@@ -153,10 +153,14 @@ impl SignalState {
         Self::bit(sig).is_some_and(|b| self.pending & b != 0)
     }
 
+    #[inline]
+    fn immutable_mask() -> u64 {
+        Self::bit(sig::SIGKILL).unwrap() | Self::bit(sig::SIGSTOP).unwrap()
+    }
+
     pub fn set_blocked_mask(&mut self, mask: u64) {
         // Cannot block KILL/STOP.
-        let immutable = Self::bit(sig::SIGKILL).unwrap() | Self::bit(sig::SIGSTOP).unwrap();
-        self.blocked = mask & !immutable;
+        self.blocked = mask & !Self::immutable_mask();
     }
 
     pub fn blocked_mask(&self) -> u64 {
@@ -182,8 +186,19 @@ impl SignalState {
         }
         self.actions[sig as usize] = action;
         self.flags[sig as usize] = flags;
-        self.masks[sig as usize] = mask;
+        self.masks[sig as usize] = mask & !Self::immutable_mask();
         true
+    }
+
+    pub fn action_entry(&self, sig: i32) -> Option<(SigAction, u64, u64)> {
+        if sig < 1 || sig as usize > NSIG {
+            return None;
+        }
+        Some((
+            self.actions[sig as usize],
+            self.flags[sig as usize],
+            self.masks[sig as usize],
+        ))
     }
 
     pub fn action(&self, sig: i32) -> SigAction {
