@@ -1167,7 +1167,8 @@ mod tests {
     }
 
     /// The RAM TLB against no TLB at all: the same random run -- maps,
-    /// unmaps, `mprotect`s, restored layouts, restored state clones, page
+    /// unmaps, `mprotect`s, restored layouts, restored state clones,
+    /// `restore_from` a saved state, page
     /// faults switched on and off, demand paging, tracing, shadow -- on a
     /// state that caches page flags and on one that never does, compared
     /// after every step. A cached entry outliving the mapping it was read
@@ -1238,6 +1239,13 @@ mod tests {
                     }
                 }),
                 23 => both(&mut |s| s.tracing_memory = !s.tracing_memory),
+                // A restore in place, as a fuzzer resets to its snapshot: the
+                // TLB is kept across it while the page map (and its
+                // generation) comes from the saved state.
+                25 | 26 => {
+                    fast.restore_from(&saved.0);
+                    slow.restore_from(&saved.1);
+                }
                 24 => {
                     let at = page + next(0x1000);
                     both(&mut |s| s.set_shadow_memory(ram, at, 7));
