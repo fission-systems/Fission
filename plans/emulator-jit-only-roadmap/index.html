@@ -1838,7 +1838,8 @@ kept as history.</p>
 <li>[x] Zero-callout host reg file stores (IR <code>store</code> to <code>host_reg_file</code> in <code>store_vn</code>)</li>
 <li>[x] Mid-TB register access zero-callout (IR load/store to <code>host_reg_file</code>);
       CallOther/TB-exit still one writeback per dirty unique/ram (and reg for AddressSpace)</li>
-<li>[x] Optional pure-Rust softfloat path (<code>feature = "softfloat"</code>, NaN quieting policy)</li>
+<li>[x] Pure-Rust softfloat for every float p-code op, always on (#1930; integer IEEE 754, guest NaN and
+      float-to-int rules from <code>ArchInfo</code>). The <code>softfloat</code> cargo feature is now a no-op alias kept for CI.</li>
 </ul>
 <h3 id="phase-d-analysis-features">Phase D — Analysis features<a class="headerlink" href="#phase-d-analysis-features" title="Permanent link">&para;</a></h3>
 <ul>
