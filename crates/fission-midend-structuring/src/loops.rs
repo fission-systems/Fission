@@ -1745,44 +1745,6 @@ pub fn try_lower_for(
     if !host.head_has_only_discardable_pure_ops(idx) {
         return Ok(None);
     }
-    // The head is lowered only to inspect it: the `for` keeps its condition
-    // and drops the rest, so the lowering must not leave bindings behind.
-    let head_defs_dead = host.lower_observed(|observed| {
-        let head_stmts = observed.lower_block_stmts(idx)?;
-        let mut head_names = Vec::with_capacity(head_stmts.len());
-        for stmt in &head_stmts {
-            let PreHirStmt::Assign {
-                lhs: PreHirLValue::Var(name),
-                rhs,
-                ..
-            } = stmt
-            else {
-                return Ok(false);
-            };
-            if expr_has_side_effecting_call(rhs) || count_var_refs(&while_cond, name) > 0 {
-                return Ok(false);
-            }
-            head_names.push(name.as_str());
-        }
-        if head_names.is_empty() {
-            return Ok(true);
-        }
-        let mut head_succs = observed.successors()[idx].clone();
-        for &(from, to) in observed.fas_virtual_edges() {
-            if from == idx && !head_succs.contains(&to) {
-                head_succs.push(to);
-            }
-        }
-        Ok(!var_read_before_write_walk(
-            observed,
-            &head_succs,
-            &head_names,
-        )?)
-    })?;
-    if !head_defs_dead {
-        return Ok(None);
-    }
-
     let diag = structuring_diag_enabled();
 
     // ── Invariant 3: exactly one outside-loop predecessor of head (init block) ──
@@ -1802,32 +1764,6 @@ pub fn try_lower_for(
         return Ok(None);
     }
     let init_idx = outside_preds[0];
-    if host.successors()[init_idx].as_slice() != [idx]
-        || host
-            .fas_virtual_edges()
-            .iter()
-            .any(|&(from, to)| from == init_idx || to == init_idx)
-    {
-        return Ok(None);
-    }
-    if !block_jumps_only_to(host, init_idx, head_addr)? {
-        return Ok(None);
-    }
-    let init_key = host.block_target_key(init_idx);
-    let init_preds = &host.predecessors()[init_idx];
-    let init_entry_safe = match init_preds.as_slice() {
-        [] => true,
-        [pred] => {
-            host.successors()[*pred].as_slice() == [init_idx]
-                && host.next_block_address(*pred) == Some(init_key)
-                && init_idx + 1 == idx
-        }
-        _ => false,
-    };
-    if !init_entry_safe {
-        return Ok(None);
-    }
-
     // Init block must lower to exactly one Assign statement
     let init_stmts = host.lower_block_stmts(init_idx)?;
     if init_stmts.len() != 1 {
@@ -1866,19 +1802,7 @@ pub fn try_lower_for(
         }
     };
 
-    // ── Invariant 4: latch lowers to exactly one Assign (the update) and
-    // transfers unconditionally back to the loop head ──
-    if host.successors()[latch_idx].as_slice() != [idx]
-        || host
-            .fas_virtual_edges()
-            .iter()
-            .any(|&(from, _)| from == latch_idx)
-    {
-        return Ok(None);
-    }
-    if !block_jumps_only_to(host, latch_idx, head_addr)? {
-        return Ok(None);
-    }
+    // ── Invariant 4: latch lowers to exactly one Assign (the update) ──
     let latch_stmts = host.lower_block_stmts(latch_idx)?;
     if latch_stmts.len() != 1 {
         if diag {
@@ -1925,6 +1849,93 @@ pub fn try_lower_for(
                 idx, init_var_name, update_var_name
             );
         }
+        return Ok(None);
+    }
+
+    // ── Invariant 6: the candidate absorbs init, head and latch only where
+    // that changes no observable behaviour ──
+    // These checks run after the init and latch lowering above, in the
+    // order a candidate that fails them was always lowered: rejecting one
+    // here must not change which blocks the host has lowered so far.
+    //
+    // The `for` header absorbs `init` only when init is entered by falling
+    // through from its sole predecessor (or is the entry) and itself falls
+    // straight into the head: no other edge (CFG or FAS-virtual) may reach
+    // or leave it.
+    if host.successors()[init_idx].as_slice() != [idx]
+        || host
+            .fas_virtual_edges()
+            .iter()
+            .any(|&(from, to)| from == init_idx || to == init_idx)
+    {
+        return Ok(None);
+    }
+    if !block_jumps_only_to(host, init_idx, head_addr)? {
+        return Ok(None);
+    }
+    let init_key = host.block_target_key(init_idx);
+    let init_preds = &host.predecessors()[init_idx];
+    let init_entry_safe = match init_preds.as_slice() {
+        [] => true,
+        [pred] => {
+            host.successors()[*pred].as_slice() == [init_idx]
+                && host.next_block_address(*pred) == Some(init_key)
+                && init_idx + 1 == idx
+        }
+        _ => false,
+    };
+    if !init_entry_safe {
+        return Ok(None);
+    }
+
+    // The latch must transfer unconditionally back to the head.
+    if host.successors()[latch_idx].as_slice() != [idx]
+        || host
+            .fas_virtual_edges()
+            .iter()
+            .any(|&(from, _)| from == latch_idx)
+    {
+        return Ok(None);
+    }
+    if !block_jumps_only_to(host, latch_idx, head_addr)? {
+        return Ok(None);
+    }
+
+    // The head is lowered only to inspect it: the `for` keeps its condition
+    // and drops the rest, so the lowering must not leave bindings behind.
+    let head_defs_dead = host.lower_observed(|observed| {
+        let head_stmts = observed.lower_block_stmts(idx)?;
+        let mut head_names = Vec::with_capacity(head_stmts.len());
+        for stmt in &head_stmts {
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } = stmt
+            else {
+                return Ok(false);
+            };
+            if expr_has_side_effecting_call(rhs) || count_var_refs(&while_cond, name) > 0 {
+                return Ok(false);
+            }
+            head_names.push(name.as_str());
+        }
+        if head_names.is_empty() {
+            return Ok(true);
+        }
+        let mut head_succs = observed.successors()[idx].clone();
+        for &(from, to) in observed.fas_virtual_edges() {
+            if from == idx && !head_succs.contains(&to) {
+                head_succs.push(to);
+            }
+        }
+        Ok(!var_read_before_write_walk(
+            observed,
+            &head_succs,
+            &head_names,
+        )?)
+    })?;
+    if !head_defs_dead {
         return Ok(None);
     }
 
