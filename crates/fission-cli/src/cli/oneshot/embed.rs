@@ -35,8 +35,7 @@ pub struct Program {
     /// copy of this one (an O(1) clone until it is written to).
     undecided: LoadedBinary,
     data: Vec<u8>,
-    /// The bytes as given and their name, for `verify`, which loads the
-    /// binary again without function discovery, as the CLI's `verify` does.
+    /// The original bytes and name used to initialize the machine oracle.
     original: Vec<u8>,
     name: String,
     /// What `verify` builds before it checks a function, kept for the next
@@ -44,7 +43,7 @@ pub struct Program {
     verify_cache: RefCell<Option<VerifyCache>>,
 }
 
-/// The parts of a `verify` call that depend on the bytes, not the function.
+/// The parts of a `verify` call shared by all functions of the current program.
 ///
 /// The command builds them once per binary and checks every function of a
 /// batch against them (`run_verify`); a page that checks one function at a
@@ -118,6 +117,7 @@ impl Program {
             .apply(&mut binary)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         self.binary = binary;
+        self.verify_cache.get_mut().take();
         Ok(report)
     }
 
@@ -160,10 +160,8 @@ impl Program {
 
         let mut slot = self.verify_cache.borrow_mut();
         if slot.is_none() {
-            let (binary, _) = parse(self.original.clone(), &self.name)?;
-            let facts = fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
-                &binary,
-            );
+            let binary = self.binary.without_scan_inferred_functions();
+            let facts = super::rust_decomp::shared_fact_store(&binary, false, false);
             *slot = Some(VerifyCache {
                 binary,
                 facts,
@@ -171,11 +169,21 @@ impl Program {
             });
         }
         let cache = slot.as_mut().expect("filled above");
-        let function = fission_loader::loader::FunctionInfo {
-            name: args.name.clone(),
-            address,
+        let selection = super::OneShotArgs {
+            address: Some(address),
             ..Default::default()
         };
+        let mut function = super::rust_decomp::collect_target_functions(&selection, &self.binary)?
+            .functions
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| fission_loader::loader::FunctionInfo {
+                address,
+                ..Default::default()
+            });
+        if !args.name.is_empty() {
+            function.name.clone_from(&args.name);
+        }
         // The harness built for this `--max-inst`, else a new one; a call
         // that needs none leaves the kept one alone.
         let needs_harness = super::verify_needs_harness(&args);
@@ -775,6 +783,37 @@ mod tests {
                 .unwrap()
                 .len(),
             2
+        );
+    }
+
+    #[test]
+    fn a_project_edit_rebuilds_the_verification_inputs() {
+        let Some(bytes) = fixture() else {
+            return;
+        };
+        let mut workspace = Workspace::load(bytes, "fixture.elf").expect("load");
+        let flags = ["--tier".to_string(), "concrete".to_string()];
+        workspace
+            .program()
+            .verify(SUM_BYTES, &flags)
+            .expect("verify");
+        workspace
+            .db_edit(DbCommand::Name {
+                addr: SUM_BYTES,
+                name: "changed_sum".into(),
+            })
+            .expect("rename");
+        assert!(decomp_code(&workspace, SUM_BYTES).contains("changed_sum"));
+
+        let program = workspace.program();
+        program
+            .verify(SUM_BYTES, &flags)
+            .expect("verify after rename");
+        let cache = program.verify_cache.borrow();
+        let verified = &cache.as_ref().expect("verify cache").binary;
+        assert_eq!(
+            verified.global_symbols.get(&SUM_BYTES).map(String::as_str),
+            Some("changed_sum")
         );
     }
 
