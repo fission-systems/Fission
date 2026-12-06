@@ -3715,6 +3715,16 @@ impl Emulator {
     /// so memory, shadow state, registers, and emulator runtime state follow
     /// the same path as ordinary timeline navigation.
     pub fn ttd_reverse_step(&mut self) -> Result<bool> {
+        let saved_breakpoints = std::mem::take(&mut self.breakpoints);
+        let result = self.ttd_reverse_step_position();
+        self.breakpoints = saved_breakpoints;
+        if !self.breakpoints.is_empty() {
+            self.block_cache.flush_all();
+        }
+        result
+    }
+
+    fn ttd_reverse_step_position(&mut self) -> Result<bool> {
         let Some((oldest_retained, _)) = self.ttd.step_range() else {
             anyhow::bail!("No TTD snapshots are available for reverse step");
         };
@@ -3733,6 +3743,45 @@ impl Emulator {
             target_step
         );
         Ok(true)
+    }
+
+    /// Continue backwards until the prior breakpoint or the oldest retained
+    /// position. At most `instruction_budget` retired-instruction positions
+    /// are examined; returns the hit position, or `None` at the retained start.
+    /// If the budget expires or reconstruction fails, returns an error and
+    /// leaves the emulator at the last successfully reconstructed position.
+    pub fn ttd_reverse_continue(&mut self, instruction_budget: u64) -> Result<Option<u64>> {
+        anyhow::ensure!(
+            !self.breakpoints.is_empty(),
+            "reverse continue requires at least one breakpoint"
+        );
+        anyhow::ensure!(
+            instruction_budget > 0,
+            "reverse-continue instruction budget must be positive"
+        );
+        let saved_breakpoints = std::mem::take(&mut self.breakpoints);
+        let result = (|| {
+            for scanned in 0..instruction_budget {
+                if !self.ttd_reverse_step_position()? {
+                    return Ok(None);
+                }
+                if saved_breakpoints.contains(&self.pc) {
+                    return Ok(Some(self.inst_count));
+                }
+                if scanned + 1 == instruction_budget {
+                    anyhow::bail!(
+                        "reverse continue exhausted its {instruction_budget}-instruction budget at step {}",
+                        self.inst_count
+                    );
+                }
+            }
+            unreachable!("positive reverse-continue budget has at least one iteration")
+        })();
+        self.breakpoints = saved_breakpoints;
+        if !self.breakpoints.is_empty() {
+            self.block_cache.flush_all();
+        }
+        result
     }
 
     // ── Register I/O ─────────────────────────────────────────────────────────
@@ -4626,7 +4675,7 @@ impl TtdBackend for Emulator {
             recording: CapabilitySupport::Available,
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Partial,
-            reverse_continue: CapabilitySupport::Unsupported,
+            reverse_continue: CapabilitySupport::Partial,
             state_restore: CapabilitySupport::Partial,
             // Replay is exact for recorded host stdin reads; other HLE and OS
             // environment inputs are not journaled yet.
@@ -4699,6 +4748,8 @@ mod tests {
             TimelinePositionKind::InstructionCount
         );
         assert_eq!(capabilities.state_restore, CapabilitySupport::Partial);
+        assert_eq!(capabilities.reverse_step, CapabilitySupport::Partial);
+        assert_eq!(capabilities.reverse_continue, CapabilitySupport::Partial);
         assert_eq!(capabilities.memory_history, CapabilitySupport::Available);
         assert_eq!(capabilities.shadow_history, CapabilitySupport::Available);
         assert_eq!(
@@ -5261,6 +5312,38 @@ mod tests {
         assert_eq!(emulator.inst_count, 0);
         assert!(!emulator.ttd_reverse_step().unwrap());
         assert_eq!(emulator.inst_count, 0);
+    }
+
+    #[test]
+    fn ttd_reverse_continue_stops_at_the_previous_breakpoint() {
+        let mut probe = fixture_emulator();
+        probe.ttd.start_recording();
+        probe.record_ttd_snapshot();
+        probe.ttd_run_forward_to(1).unwrap();
+        let first_breakpoint_pc = probe.pc;
+        probe.ttd_run_forward_to(2).unwrap();
+        let previous_breakpoint_pc = probe.pc;
+        probe.ttd_run_forward_to(3).unwrap();
+        let reverse_hit_pc = probe.pc;
+        probe.ttd_run_forward_to(4).unwrap();
+        let next_breakpoint_pc = probe.pc;
+
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator.ttd_run_forward_to(4).unwrap();
+        emulator.set_breakpoint(first_breakpoint_pc);
+        emulator.set_breakpoint(previous_breakpoint_pc);
+        emulator.set_breakpoint(reverse_hit_pc);
+        emulator.set_breakpoint(next_breakpoint_pc);
+
+        assert_eq!(emulator.ttd_reverse_continue(4).unwrap(), Some(3));
+        assert_eq!(emulator.inst_count, 3);
+        assert_eq!(emulator.pc, reverse_hit_pc);
+        assert!(emulator.has_breakpoint(reverse_hit_pc));
+        emulator.run().unwrap();
+        assert_eq!(emulator.pc, next_breakpoint_pc);
+        assert_eq!(emulator.inst_count, 4);
     }
 
     #[test]
