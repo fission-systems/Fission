@@ -2154,7 +2154,8 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
   time with "Debugger support is not compiled into this build";
   <code>script run --emulator</code> has no <code>machine</code>. <code>sandbox</code>, <code>verify</code>, <code>call</code>,
   <code>quotient</code> and <code>evidence</code> do not depend on a feature.</li>
-<li><code>softfloat</code> is never enabled by the CLI. <code>windows_native_debugger</code> is a CLI
+<li>Guest floating point is always the pure-Rust softfloat (#1930); the
+  <code>softfloat</code> feature of <code>fission-emulator</code> is a no-op kept for CI. <code>windows_native_debugger</code> is a CLI
   default since the 1.0 Windows debugger work (it compiles nothing off Windows).</li>
 </ul>
 <h2 id="docs-drift">Docs drift<a class="headerlink" href="#docs-drift" title="Permanent link">&para;</a></h2>

@@ -2756,8 +2756,13 @@ ARM, give a Thumb function's address with the low bit set (<code>--addr
 </span></code></pre></div>
 <p><code>--base</code> without <code>--language</code>, <code>--entry</code> without <code>--base</code> or outside the image,
 and a headerless file given only <code>--language</code> each fail with what to add.
-Commands that load the file their own way (<code>sandbox</code>, <code>verify</code>, <code>call</code>, <code>db</code>,
-<code>script</code>, <code>debug</code>) warn that they ignore both flags.</p>
+<code>sandbox</code>, <code>verify</code> and <code>call</code> load the file through the same path as <code>decomp</code>,
+so a raw image runs in Fission's emulator (a bare-metal environment, no operating
+system under it) and is verified as the bytes <code>decomp</code> shows. <code>verify</code> also puts
+the analysis database's decisions on the tree it checks, as <code>decomp</code> does
+(<code>--no-db</code> skips them); the oracle always runs the image as loaded. Commands that
+load the file their own way (<code>db</code>, <code>script</code>, <code>quotient</code>, <code>evidence</code>, <code>debug</code>) warn
+that they ignore both flags.</p>
 <h3 id="ask-what-something-is">Ask what something is<a class="headerlink" href="#ask-what-something-is" title="Permanent link">&para;</a></h3>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>fission_cli<span class="w"> </span>whatis<span class="w"> </span>app.elf<span class="w"> </span>--addr<span class="w"> </span>0x401140<span class="w"> </span>--json<span class="w">    </span><span class="c1"># function + offset, section, symbols, relocations, source line</span>
 </span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>fission_cli<span class="w"> </span>types<span class="w"> </span>app.elf<span class="w"> </span>--json<span class="w">                      </span><span class="c1"># recovered classes, structs and enums with fields</span>
