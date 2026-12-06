@@ -46,7 +46,10 @@ before navigation or replay. Solver assertions, models, and SAT backend state
 remain outside the checkpoint and archive contract.
 
 The common `TtdBackend` contract exposes capability and completeness reports,
-checkpoint creation and restoration, and replay from a checkpoint. The replay
+the retained backend-neutral external-input journal when one is available,
+checkpoint creation and restoration, and replay from a checkpoint. RR keeps
+its input events inside the native trace and does not expose them as individual
+`ExternalInputEvent` values. The replay
 operation accepts an optional Fission archive: archive-backed backends require
 one, while native replay backends identify their trace through the checkpoint.
 The emulator sandbox's JSON output includes a versioned `ttd_status` object

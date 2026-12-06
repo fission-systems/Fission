@@ -626,6 +626,10 @@ impl TtdBackend for TTDRecorder {
             retained_backend_states: None,
         }
     }
+
+    fn ttd_external_inputs(&self) -> Option<&[ExternalInputEvent]> {
+        Some(&self.external_inputs)
+    }
 }
 
 impl Default for TTDRecorder {
@@ -832,6 +836,7 @@ mod tests {
         }
         let completeness = rec.ttd_completeness();
         assert_eq!(completeness.retained_external_inputs, Some(3));
+        assert_eq!(rec.ttd_external_inputs(), Some(rec.external_inputs()));
         assert_eq!(completeness.evicted_external_inputs, Some(0));
         assert_eq!(
             completeness.emitted_external_input_history_retained(),
@@ -848,5 +853,6 @@ mod tests {
         );
         assert_eq!(rec.truncate_external_inputs_after(2), 2);
         assert!(rec.external_inputs().is_empty());
+        assert_eq!(rec.ttd_external_inputs(), Some(&[][..]));
     }
 }

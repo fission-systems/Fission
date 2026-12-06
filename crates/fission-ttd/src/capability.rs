@@ -1,6 +1,6 @@
 //! Shared contracts for backend TTD guarantees and retained-history coverage.
 
-use crate::{BackendCheckpoint, TraceArchive};
+use crate::{BackendCheckpoint, ExternalInputEvent, TraceArchive};
 use serde::{Deserialize, Serialize};
 
 /// How much of a TTD operation a backend guarantees.
@@ -183,6 +183,15 @@ pub trait TtdBackend {
 
     /// Report retention for the currently available history.
     fn ttd_completeness(&self) -> TraceCompleteness;
+
+    /// Return the retained backend-neutral external-input journal when this
+    /// backend exposes events in the shared format. `None` means the backend
+    /// either does not retain such a journal or keeps inputs only in a native
+    /// trace format; inspect `ttd_capabilities().external_inputs` for its
+    /// replay guarantee.
+    fn ttd_external_inputs(&self) -> Option<&[ExternalInputEvent]> {
+        None
+    }
 
     /// Return a versioned report suitable for machine-readable consumers.
     fn ttd_status(&self) -> TtdStatusReport {

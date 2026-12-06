@@ -4822,6 +4822,10 @@ impl TtdBackend for Emulator {
         completeness
     }
 
+    fn ttd_external_inputs(&self) -> Option<&[ExternalInputEvent]> {
+        Some(self.ttd.external_inputs())
+    }
+
     fn create_checkpoint(&self) -> Result<BackendCheckpoint> {
         BackendCheckpoint::new(
             "fission-emulator",
@@ -5345,6 +5349,10 @@ mod tests {
         assert_eq!(emulator.read_host_stdin(&mut first), Ok(3));
         assert_eq!(&first[..3], b"abc");
         assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            TtdBackend::ttd_external_inputs(&emulator),
+            Some(emulator.ttd.external_inputs())
+        );
         assert_eq!(emulator.ttd.external_inputs()[0].step_index, 0);
         assert_eq!(emulator.ttd.external_inputs()[0].request_len, 4);
         assert_eq!(
