@@ -710,8 +710,14 @@ fn var_read_before_write_walk(
         if entered > LOOP_LIVENESS_BLOCK_BUDGET {
             return live("block_budget", idx, &unwritten);
         }
-        let stmts = host.lower_block_stmts(idx)?;
-        let terminator = host.lower_block_terminator(idx)?;
+        // A block the host cannot lower is a block whose reads are unknown:
+        // decline the fold rather than fail the whole loop lowering.
+        let (Ok(stmts), Ok(terminator)) = (
+            host.lower_block_stmts(idx),
+            host.lower_block_terminator(idx),
+        ) else {
+            return live("lowering_failed", idx, &unwritten);
+        };
         for stmt in &stmts {
             if unwritten.iter().any(|name| stmt_reads_var(stmt, name)) {
                 return live("stmt_read", idx, &unwritten);
@@ -884,24 +890,7 @@ fn try_fold_cond_prefix(
         }
         match count_var_refs(&folded, name) {
             0 => {}
-            1 => {
-                let substituted = substitute_var(&folded, name, rhs);
-                // A reference that survives substitution is either the
-                // binding's storage (`AddressOfLocal`, which value substitution
-                // leaves intact) or `x = f(x)` reading its own old value; the
-                // next iteration's head reads `x` again. Either way the
-                // assignment still has to execute.
-                if count_var_refs(&substituted, name) != 0 {
-                    if diag {
-                        eprintln!(
-                            "[DIAG] try_fold_cond_prefix bail: reason=self_reference var={}",
-                            name
-                        );
-                    }
-                    return None;
-                }
-                folded = substituted;
-            }
+            1 => folded = substitute_var(&folded, name, rhs),
             n => {
                 if diag {
                     eprintln!(
@@ -912,6 +901,34 @@ fn try_fold_cond_prefix(
                 return None;
             }
         }
+    }
+    // The fold drops every prefix assignment. If the folded condition still
+    // reads a name the prefix assigns, that read sees the value from before
+    // the prefix, while the dropped assignment is what the next iteration
+    // (or a later read in the prefix) depended on: `x = f(x)` reading its own
+    // old value, a chain through a temporary (`t = x + 1; x = t; x == 10`
+    // folds to `x + 1 == 10` and loses the increment), or the binding's
+    // storage (`AddressOfLocal`, which value substitution leaves intact).
+    // Either way the assignment still has to execute.
+    if let Some(name) = cond_prefix.iter().find_map(|stmt| match stmt {
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } if !matches!(rhs, PreHirExpr::Var(read) if read == name)
+            && count_var_refs(&folded, name) != 0 =>
+        {
+            Some(name)
+        }
+        _ => None,
+    }) {
+        if diag {
+            eprintln!(
+                "[DIAG] try_fold_cond_prefix bail: reason=reads_prefix_def var={}",
+                name
+            );
+        }
+        return None;
     }
     Some(folded)
 }
@@ -1665,10 +1682,12 @@ fn block_jumps_only_to(
     block: usize,
     target: u64,
 ) -> Result<bool, MlilPreviewError> {
+    // A terminator the host cannot lower proves nothing: reject the
+    // candidate instead of failing the enclosing lowering.
     host.lower_observed(|observed| {
         Ok(matches!(
-            observed.lower_block_terminator(block)?,
-            LoweredTerminator::Goto(to) | LoweredTerminator::Fallthrough(Some(to)) if to == target
+            observed.lower_block_terminator(block),
+            Ok(LoweredTerminator::Goto(to) | LoweredTerminator::Fallthrough(Some(to))) if to == target
         ))
     })
 }
@@ -1862,6 +1881,11 @@ pub fn try_lower_for(
     // through from its sole predecessor (or is the entry) and itself falls
     // straight into the head: no other edge (CFG or FAS-virtual) may reach
     // or leave it.
+    //
+    // The CFG successor set and the lowered terminator are separate facts
+    // (a lowering can fold a branch to a plain jump while the CFG keeps the
+    // edge, and a terminator branching twice to the head has one CFG
+    // successor), so the init and latch checks test both.
     if host.successors()[init_idx].as_slice() != [idx]
         || host
             .fas_virtual_edges()
@@ -1904,7 +1928,9 @@ pub fn try_lower_for(
     // The head is lowered only to inspect it: the `for` keeps its condition
     // and drops the rest, so the lowering must not leave bindings behind.
     let head_defs_dead = host.lower_observed(|observed| {
-        let head_stmts = observed.lower_block_stmts(idx)?;
+        let Ok(head_stmts) = observed.lower_block_stmts(idx) else {
+            return Ok(false);
+        };
         let mut head_names = Vec::with_capacity(head_stmts.len());
         for stmt in &head_stmts {
             let PreHirStmt::Assign {
@@ -3181,6 +3207,9 @@ pub(crate) mod tests {
         /// [`StructuringHost::lower_return_join_expr_for_predecessor`]
         /// answers. Empty unless a test sets it.
         pub(crate) return_join_exprs: Vec<((usize, usize), PreHirExpr)>,
+        /// `(block, what)` lowerings that fail, as a production lowering
+        /// can; `what` as in `kept_lowerings`.
+        pub(crate) failing_lowerings: Vec<(usize, &'static str)>,
     }
 
     impl MockRotatedLoopHost {
@@ -3223,6 +3252,7 @@ pub(crate) mod tests {
                 head_pure: vec![false; n],
                 kept_lowerings: Vec::new(),
                 return_join_exprs: Vec::new(),
+                failing_lowerings: Vec::new(),
             }
         }
     }
@@ -3335,6 +3365,9 @@ pub(crate) mod tests {
             &mut self,
             block_idx: usize,
         ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+            if self.failing_lowerings.contains(&(block_idx, "stmts")) {
+                return Err(MlilPreviewError::UnsupportedControlFlow);
+            }
             self.kept_lowerings.push((block_idx, "stmts"));
             Ok(self.stmts[block_idx].clone())
         }
@@ -3342,6 +3375,9 @@ pub(crate) mod tests {
             &mut self,
             block_idx: usize,
         ) -> Result<LoweredTerminator, MlilPreviewError> {
+            if self.failing_lowerings.contains(&(block_idx, "term")) {
+                return Err(MlilPreviewError::UnsupportedControlFlow);
+            }
             self.kept_lowerings.push((block_idx, "term"));
             Ok(self.terminators[block_idx].clone())
         }
@@ -4589,5 +4625,177 @@ pub(crate) mod tests {
         assert!(
             try_fold_cond_prefix(&[assign("of", call_expr("helper"))], &var("zf"), &[]).is_none()
         );
+    }
+
+    fn add_one(name: &str) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(var(name)),
+            rhs: Box::new(u32_const(1)),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        }
+    }
+
+    #[test]
+    fn try_fold_cond_prefix_keeps_updates_through_a_temporary() {
+        // `ecx = eax + 1; eax = ecx; if (ecx == 10)`: folding gives
+        // `eax + 1 == 10` and drops `eax = ecx`, so the next iteration
+        // re-tests the same `eax`.
+        assert_eq!(
+            try_fold_cond_prefix(
+                &[assign("ecx", add_one("eax")), assign("eax", var("ecx"))],
+                &eq_expr(var("ecx"), u32_const(10)),
+                &[],
+            ),
+            None
+        );
+        // The same chain with the condition on the updated variable.
+        assert_eq!(
+            try_fold_cond_prefix(
+                &[assign("t", add_one("x")), assign("x", var("t"))],
+                &eq_expr(var("x"), u32_const(10)),
+                &[],
+            ),
+            None
+        );
+        // `t = y; y = x; if (t)`: folding gives `y` and drops `y = x`.
+        assert_eq!(
+            try_fold_cond_prefix(
+                &[assign("t", var("y")), assign("y", var("x"))],
+                &var("t"),
+                &[],
+            ),
+            None
+        );
+        // Positive control: a temporary that is not written back folds.
+        assert_eq!(
+            try_fold_cond_prefix(
+                &[assign("ecx", add_one("eax")), assign("edx", var("ecx"))],
+                &eq_expr(var("edx"), u32_const(10)),
+                &[],
+            ),
+            Some(eq_expr(add_one("eax"), u32_const(10)))
+        );
+    }
+
+    #[test]
+    fn try_lower_while_keeps_an_increment_through_a_temporary() {
+        // 0: ecx = eax + 1; eax = ecx; if (ecx == 10) goto 2
+        // 1: work = 1; goto 0
+        // 2: return 0
+        let addrs = vec![0x7000, 0x7010, 0x7020];
+        let succs = vec![vec![2, 1], vec![0], vec![]];
+        let stmts = vec![
+            vec![assign("ecx", add_one("eax")), assign("eax", var("ecx"))],
+            vec![assign("work", u32_const(1))],
+            vec![],
+        ];
+        let terms = vec![
+            LoweredTerminator::Cond {
+                cond: eq_expr(var("ecx"), u32_const(10)),
+                true_target: addrs[2],
+                false_target: Some(addrs[1]),
+                origin: Default::default(),
+            },
+            LoweredTerminator::Goto(addrs[0]),
+            LoweredTerminator::Return(Some(u32_const(0)), Default::default()),
+        ];
+        let mut host = MockRotatedLoopHost::new(succs, addrs, stmts, terms);
+        host.set_loop_bodies(vec![crate::loop_analysis::LoopBody {
+            head: 0,
+            tails: vec![1],
+            body: vec![0, 1],
+            exit_idx: Some(2),
+            all_exits: vec![2],
+        }]);
+        let (stmt, exit_idx) = try_lower_while(&mut host, 0)
+            .expect("lowering succeeds")
+            .expect("while lowered");
+        assert_eq!(exit_idx, 2);
+        let PreHirStmt::While { cond, body, .. } = stmt else {
+            panic!("expected While, got {stmt:?}");
+        };
+        // The increment stays in the loop: `while (1) { ecx = eax + 1;
+        // eax = ecx; if (ecx == 10) break; work = 1; }`.
+        assert_eq!(cond, PreHirExpr::Const(1, NirType::Bool));
+        assert!(
+            body.iter().any(|stmt| matches!(
+                stmt,
+                PreHirStmt::Assign { lhs: PreHirLValue::Var(n), .. } if n == "eax"
+            )),
+            "increment dropped: {body:?}"
+        );
+    }
+
+    #[test]
+    fn try_lower_for_requires_init_and_latch_to_jump_only_to_the_head() {
+        // `clean_for_host`: 0 init, 1 head, 2 body, 3 latch, 4 exit.
+        let both_arms_to_head = |host: &MockRotatedLoopHost| LoweredTerminator::Cond {
+            cond: var("c"),
+            true_target: host.block_addrs[1],
+            false_target: Some(host.block_addrs[1]),
+            origin: Default::default(),
+        };
+        assert!(try_lower_for(&mut clean_for_host(), 1).unwrap().is_some());
+
+        // Init has a second CFG successor although its lowered terminator
+        // is a plain jump to the head (a lowering that simplified a branch
+        // away): the other edge would be orphaned.
+        let mut init_succ = clean_for_host();
+        init_succ.successors[0] = vec![1, 4];
+        assert!(try_lower_for(&mut init_succ, 1).unwrap().is_none());
+
+        // Init's only CFG successor is the head, but its terminator is not a
+        // plain jump there: the `for` header cannot carry that branch.
+        let mut init_term = clean_for_host();
+        init_term.terminators[0] = both_arms_to_head(&init_term);
+        assert!(try_lower_for(&mut init_term, 1).unwrap().is_none());
+
+        // The same two halves for the latch.
+        let mut latch_succ = clean_for_host();
+        latch_succ.successors[3] = vec![1, 4];
+        assert!(try_lower_for(&mut latch_succ, 1).unwrap().is_none());
+
+        let mut latch_term = clean_for_host();
+        latch_term.terminators[3] = both_arms_to_head(&latch_term);
+        assert!(try_lower_for(&mut latch_term, 1).unwrap().is_none());
+    }
+
+    #[test]
+    fn loop_liveness_walk_declines_on_a_failed_lowering() {
+        // Block 3 (the head's exit) cannot be lowered: its reads are
+        // unknown, so the walk answers "live" instead of an error. (A
+        // fast-path error in `try_lower_while` only falls back to the
+        // subgraph lowering; in `try_lower_for` it fails the region.)
+        let mut host = side_exit_reads_prefix_host();
+        host.failing_lowerings = vec![(3, "term")];
+        assert!(
+            any_var_read_before_write_from(&mut host, &[3], &["eax"])
+                .expect("a failed lowering must not fail the walk")
+        );
+        host.failing_lowerings = vec![(3, "stmts")];
+        assert!(
+            any_var_read_before_write_from(&mut host, &[3], &["eax"])
+                .expect("a failed lowering must not fail the walk")
+        );
+        // Positive control: block 3 lowers and does not read `eax`.
+        host.failing_lowerings.clear();
+        assert!(!any_var_read_before_write_from(&mut host, &[3], &["eax"]).unwrap());
+
+        // The for-loop probes: a failed init or latch terminator, or a
+        // failed head statement lowering, rejects the candidate.
+        for failing in [(0, "term"), (3, "term"), (1, "stmts")] {
+            let mut for_host = clean_for_host();
+            for_host.failing_lowerings = vec![failing];
+            assert!(
+                try_lower_for(&mut for_host, 1)
+                    .unwrap_or_else(|err| panic!("{failing:?} failed the lowering: {err:?}"))
+                    .is_none(),
+                "{failing:?}"
+            );
+        }
     }
 }
