@@ -3409,22 +3409,12 @@ impl Emulator {
 
         // Recompute remaining guest instructions to reach target_step.
         if self.inst_count < target_step {
-            let remaining = target_step - self.inst_count;
-            let saved_max = self.max_inst;
             let saved_ttd_interval = self.ttd_snapshot_interval;
-            let saved_halt = self.halt_requested;
             // Pause TTD recording during recompute to avoid nested snapshots.
             self.ttd_snapshot_interval = 0;
-            self.max_inst = Some(self.inst_count.saturating_add(remaining));
-            self.halt_requested = false;
-            self.sym_stop_requested = false;
-            let _ = self.run();
-            self.max_inst = saved_max;
+            let result = self.ttd_run_forward_to(target_step);
             self.ttd_snapshot_interval = saved_ttd_interval;
-            // Don't force-clear halt if recompute hit a real halt.
-            if !self.halt_requested {
-                self.halt_requested = saved_halt;
-            }
+            result?;
             tracing::info!(
                 "TTD: recomputed to step {} (target {}, PC=0x{:X})",
                 self.inst_count,
@@ -4667,6 +4657,23 @@ mod tests {
                 .to_string()
                 .contains("stopped at instruction 0 before TTD target 1"),
             "expected an early-stop diagnostic, got {error:#}"
+        );
+    }
+
+    #[test]
+    fn ttd_backward_seek_recompute_propagates_execution_failures() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.ttd.record_step(2, RegisterState::at(u64::MAX), 0);
+        emulator.inst_count = 4;
+
+        let error = emulator
+            .ttd_seek(3)
+            .expect_err("backward seek recomputation must report execution failure");
+        assert_eq!(emulator.inst_count, 2);
+        assert!(
+            !error.to_string().contains("before TTD target"),
+            "the recompute's underlying execution error should be preserved: {error:#}"
         );
     }
 
