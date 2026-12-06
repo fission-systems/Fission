@@ -13,7 +13,7 @@ use fission_dir::{
     check_ground_truth_report, decompile_one,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
-use fission_midend_core::ir::{HirExpr, HirStmt, NirType};
+use fission_midend_core::ir::{HirExpr, HirStmt, NirType, StmtOrigin};
 use fission_midend_prehir::{PreHirExpr, PreHirStmt};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
@@ -128,6 +128,33 @@ fn a_narrow_return_over_a_changed_high_register_is_not_equivalent() {
             .unwrap_or_else(|| panic!("{name}: no witness names the unresolved return width"));
         assert!(unknown.contains("`edx`"), "{name}: {unknown}");
     }
+}
+
+/// A tree that is wrong in the low word is wrong whatever the high register
+/// did: `hi_then_lo` writes `edx`, which alone would leave the width
+/// unresolved, but the machine's `eax` is not 1 and that is a divergence, not
+/// an unknown.
+#[test]
+fn a_wrong_low_word_stays_diverged_when_the_high_register_changed() {
+    let report = check("hi_then_lo", |pair| {
+        let one = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        pair.hir.body = vec![HirStmt::Return(
+            Some(HirExpr::Const(1, one.clone())),
+            StmtOrigin::NONE,
+        )];
+        pair.prehir.body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Const(1, one)),
+            StmtOrigin::NONE,
+        )];
+    });
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "a wrong low word must be Diverged, got {:?}",
+        report.outcome
+    );
 }
 
 /// One word returned, the high register left as the caller set it: nothing

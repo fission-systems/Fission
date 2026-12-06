@@ -426,6 +426,11 @@ impl CallingConvention for MipsO32Cc {
 
 /// PowerPC ELF ABI
 /// Integer args: R3–R10; return address in LR
+///
+/// Shared by 32-bit and 64-bit PowerPC. The register pair below is the 32-bit
+/// ABI's; a 64-bit target returns every integer in one register and a caller
+/// must not consult the pair there (`EmulatorHarness::wide_return_registers`
+/// checks the pointer size).
 pub struct PpcElfCc;
 impl CallingConvention for PpcElfCc {
     fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
@@ -566,6 +571,29 @@ mod wide_return_tests {
     fn a_64_bit_convention_has_no_pair() {
         for cc in [&Win64Cc as &dyn CallingConvention, &SysV64Cc, &Aarch64Cc] {
             assert_eq!(cc.wide_return_regs(Endianness::Little), None);
+        }
+    }
+
+    /// A 32-bit target whose convention gave no pair would let a verifier skip
+    /// the second return register without saying so; every one that exists
+    /// today names its pair.
+    #[test]
+    fn every_32_bit_arch_names_its_pair() {
+        use crate::arch::ArchInfo;
+        for arch in [
+            ArchInfo::x86_32(),
+            ArchInfo::x86_32_win(),
+            ArchInfo::arm32(),
+            ArchInfo::mips32be(),
+            ArchInfo::mips32le(),
+            ArchInfo::ppc32(),
+        ] {
+            assert_eq!(arch.pointer_size, 4, "{}", arch.name);
+            assert!(
+                arch.cc.wide_return_regs(arch.endian).is_some(),
+                "{} returns a 64-bit integer in two registers but names no pair",
+                arch.name
+            );
         }
     }
 
