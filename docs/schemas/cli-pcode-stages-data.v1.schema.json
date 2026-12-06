@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-pcode-stages-data.v1.schema.json",
+  "title": "fission_cli pcode-stages data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli pcode-stages --json` and `fission_cli --contract v1 pcode-stages`. The per-stage diagnostic bundle of one function's decompilation.",
+  "type": "object",
+  "required": [
+    "binary",
+    "function",
+    "owner_buckets",
+    "schema_version",
+    "stage_status",
+    "xref_summary_loader_only"
+  ],
+  "properties": {
+    "binary": {
+      "description": "The loaded binary.",
+      "type": "object",
+      "required": [
+        "compiler_id",
+        "format",
+        "image_base",
+        "language_id",
+        "path"
+      ],
+      "properties": {
+        "compiler_id": {
+          "description": "Ghidra compiler-spec ID, or `unknown`.",
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "image_base": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "language_id": {
+          "description": "SLEIGH language ID, or the loader's architecture name when none resolved.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "external_symbol_canonical": {
+      "description": "Canonical external-symbol key, when the function is a known import or export.",
+      "type": "string"
+    },
+    "function": {
+      "description": "The function holding `--addr`.",
+      "type": "object",
+      "required": [
+        "function_origin",
+        "is_export",
+        "is_import",
+        "is_thunk_like",
+        "name",
+        "requested_address",
+        "resolved_address",
+        "size"
+      ],
+      "properties": {
+        "function_origin": {
+          "description": "How the function was discovered.",
+          "type": "string"
+        },
+        "is_export": {
+          "type": "boolean"
+        },
+        "is_import": {
+          "type": "boolean"
+        },
+        "is_thunk_like": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "requested_address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "resolved_address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "size": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    },
+    "function_provenance": {
+      "description": "Why the address is believed to be a function.",
+      "type": "object",
+      "required": [
+        "address",
+        "confidence",
+        "evidence",
+        "kind"
+      ],
+      "properties": {
+        "address": {
+          "type": "integer"
+        },
+        "confidence": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "native_timing": {
+      "description": "Native pipeline timings, when measured.",
+      "type": "object"
+    },
+    "owner_buckets": {
+      "description": "Which decompiler owners the function's telemetry points at.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "preview_hint_stats": {
+      "description": "Decompiler telemetry: internal counters that change with the decompiler. `NirBuildStats` (crates/fission-midend-core/src/ir/build_stats.rs) is their contract; this schema pins only that it is an object.",
+      "type": "object"
+    },
+    "prototype_hint_win_api": {
+      "description": "Win32 API prototype for a function with a Win32 API name.",
+      "type": "object"
+    },
+    "quality_evidence": {
+      "description": "Decompiler telemetry: internal counters that change with the decompiler. `NirBuildStats` (crates/fission-midend-core/src/ir/build_stats.rs) is their contract; this schema pins only that it is an object.",
+      "type": "object"
+    },
+    "rust_sleigh_pipeline": {
+      "description": "The Rust-SLEIGH pipeline's own evidence record (decode attempts, raw block topology, fallback reasons); internal, pinned only as an object.",
+      "type": "object"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "stage_metrics": {
+      "description": "Op counts and per-stage durations in milliseconds.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer"
+      }
+    },
+    "stage_status": {
+      "type": "object",
+      "required": [
+        "decode",
+        "load",
+        "nir_build",
+        "normalize",
+        "raw_pcode",
+        "render",
+        "structuring"
+      ],
+      "properties": {
+        "decode": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "load": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "nir_build": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "normalize": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "raw_pcode": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "render": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        },
+        "structuring": {
+          "enum": [
+            "ok",
+            "partial",
+            "failed",
+            "skipped",
+            "not_run"
+          ]
+        }
+      },
+      "additionalProperties": true
+    },
+    "xref_summary_loader_only": {
+      "description": "Cross-reference counts from loader facts alone (no disassembly).",
+      "type": "object",
+      "required": [
+        "by_kind",
+        "by_layer",
+        "calls",
+        "data",
+        "exports",
+        "globals",
+        "imports",
+        "jumps",
+        "relocations",
+        "strings",
+        "total"
+      ],
+      "properties": {
+        "by_kind": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "by_layer": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer"
+          }
+        },
+        "calls": {
+          "type": "integer"
+        },
+        "data": {
+          "type": "integer"
+        },
+        "exports": {
+          "type": "integer"
+        },
+        "globals": {
+          "type": "integer"
+        },
+        "imports": {
+          "type": "integer"
+        },
+        "jumps": {
+          "type": "integer"
+        },
+        "relocations": {
+          "type": "integer"
+        },
+        "strings": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}

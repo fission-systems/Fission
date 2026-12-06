@@ -1,12 +1,11 @@
 //! Windows platform integration: Win32 memory PAL + debugger API.
 //!
 //! The live-process debugger and its auxiliary Windows analysis APIs are
-//! gated by `windows_native_debugger`; the feature stays opt-in so the normal
-//! cross-platform emulator/debugger build does not activate Windows runtime
-//! dependencies.
+//! gated by `windows_native_debugger`. The feature is off in this crate's
+//! defaults, so a library user who wants only the emulator does not build the
+//! Win32 backend; `fission-cli` turns it on by default.
 
-// Everything that operates on a *live* Windows process. All of it is the
-// same unported code and nothing outside this directory uses any of it.
+// Everything that operates on a *live* Windows process.
 #[cfg(feature = "windows_native_debugger")]
 pub mod anti_debug;
 #[cfg(feature = "windows_native_debugger")]

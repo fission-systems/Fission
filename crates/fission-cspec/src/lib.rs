@@ -16,7 +16,7 @@
 //! Callers who already have the `CompiledSlaTemplateLibrary` can call
 //! [`CspecDocument::load_and_resolve`] to get a fully resolved [`ResolvedCspec`].
 //!
-//! Callers must populate cspec fields from `utils/sleigh-specs/languages` before ABI-sensitive
+//! Callers must populate cspec fields from `crates/fission-sleigh/specs/languages` before ABI-sensitive
 //! lowering (see [`apply::apply_cspec_for_options`]).
 
 // Same lint posture as when this code lived in `fission-pcode`: it was written
@@ -47,7 +47,12 @@ pub use register_model::{
     register_namer_for_abi, register_namer_from_options,
 };
 mod entry_arity;
-pub use entry_arity::infer_entry_register_param_arity;
+pub use entry_arity::{
+    ArgumentTransfer, EntryRegisterParamUse, ForwardedArgumentSlots,
+    infer_entry_register_param_arity, infer_entry_register_param_use,
+};
+mod stack_frame;
+pub use stack_frame::{call_stack_alignment, summarize_callee_stack_frame};
 mod slaspec_cache;
 mod slaspec_parse;
 /// Test helpers that populate the SLA register map and cspec from the
@@ -233,7 +238,7 @@ impl ResolvedCspec {
 impl CspecDocument {
     /// Parse a `.cspec` file from disk.
     pub fn parse_file(path: &Path) -> Option<Self> {
-        let contents = std::fs::read_to_string(path).ok()?;
+        let contents = fission_core::resource_fs::read_to_string(path).ok()?;
         Self::parse_str(&contents)
     }
 
@@ -920,14 +925,13 @@ mod tests {
             .expect("workspace root")
             .to_path_buf();
         let path = root
-            .join("utils")
-            .join("sleigh-specs")
+            .join("crates/fission-sleigh/specs")
             .join("languages")
             .join("x86")
             .join("x86win.cspec");
         assert!(
             path.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             path.display()
         );
         let doc = CspecDocument::parse_file(&path).expect("parse x86win.cspec");
@@ -1109,8 +1113,7 @@ mod group_slot_tests {
     use std::path::Path;
 
     fn specs_dir() -> Option<std::path::PathBuf> {
-        let d =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../utils/sleigh-specs/languages/x86");
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fission-sleigh/specs/languages/x86");
         d.is_dir().then(|| d)
     }
 
@@ -1174,7 +1177,7 @@ mod arm_stack_pentry_tests {
     #[test]
     fn arm_default_proto_declares_a_stack_argument_base() {
         let dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../utils/sleigh-specs/languages/ARM");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../fission-sleigh/specs/languages/ARM");
         assert!(
             dir.is_dir(),
             "ARM sleigh specs are committed and must be present: {dir:?}"

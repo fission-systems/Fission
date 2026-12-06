@@ -59,6 +59,8 @@ pub struct CompiledSlaTemplateLibrary {
     pub register_space_index: u64,
     pub uniqbase: u64,
     pub uniqmask: u64,
+    /// Instruction alignment in bytes (`define alignment=N;`, `ATTR_ALIGN`).
+    pub alignment: u64,
     pub userops: BTreeMap<u32, String>,
     pub constructors_by_source: BTreeMap<String, Vec<CompiledSlaConstructorTemplate>>,
     pub subtables: BTreeMap<String, CompiledSlaSubtable>,

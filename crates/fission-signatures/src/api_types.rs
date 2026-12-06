@@ -5,9 +5,38 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fs;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 use thiserror::Error;
+
+/// Fast non-cryptographic 64-bit FNV-1a hasher for internal lookup tables
+/// (avoids per-lookup SipHash overhead without external crate dependencies).
+#[derive(Default)]
+pub(crate) struct FnvHasher(u64);
+
+impl Hasher for FnvHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        for &b in bytes {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
+}
+
+type FastHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FnvHasher>>;
 
 #[derive(Debug, Error)]
 pub enum ApiTypeError {
@@ -47,6 +76,99 @@ pub fn type_name_is_informative(type_name: &str) -> bool {
     !matches!(type_name.trim(), "" | "int" | "long" | "void")
 }
 
+/// Whether a parameter declared with `type_name` and passed by value fits
+/// one `slot_size`-byte stack slot, judged by the name alone.
+///
+/// `Some(false)` for a name known to be wider: a 64-bit integer or `double`
+/// on a 32-bit target, `long double`, a Windows by-value aggregate (`RECT`,
+/// `GUID`, `LARGE_INTEGER`), or anything spelled `struct`/`union`/`class`.
+/// `Some(true)` for pointers, arrays (which decay), functions and the C
+/// scalar types that fit. `None` for any other name -- a typedef, or a
+/// debug-info aggregate named by its bare tag -- whose size the name does not
+/// give. A caller with a typed size should use that instead.
+pub fn by_value_type_stack_fit(type_name: &str, slot_size: u32) -> Option<bool> {
+    let name = type_name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    if name.contains(['*', '&', '[', '(']) {
+        return Some(true);
+    }
+    let words = name
+        .split_whitespace()
+        .map(str::to_ascii_lowercase)
+        .filter(|word| !matches!(word.as_str(), "const" | "volatile" | "restrict"))
+        .collect::<Vec<_>>();
+    if matches!(
+        words.first().map(String::as_str),
+        Some("struct" | "union" | "class")
+    ) {
+        return Some(false);
+    }
+    let size: u32 = match words.join(" ").as_str() {
+        "char" | "signed char" | "unsigned char" | "_bool" | "bool" | "int8_t" | "uint8_t" => 1,
+        "short" | "short int" | "signed short" | "unsigned short" | "short unsigned int"
+        | "short signed int" | "unsigned short int" | "wchar_t" | "char16_t" | "int16_t"
+        | "uint16_t" => 2,
+        "int" | "signed int" | "signed" | "unsigned" | "unsigned int" | "float" | "char32_t"
+        | "int32_t" | "uint32_t" => 4,
+        "long double" => 12,
+        "double"
+        | "long long"
+        | "long long int"
+        | "long long unsigned int"
+        | "long long signed int"
+        | "unsigned long long"
+        | "unsigned long long int"
+        | "signed long long"
+        | "__int64"
+        | "unsigned __int64"
+        | "int64"
+        | "uint64"
+        | "int64_t"
+        | "uint64_t"
+        | "__u64"
+        | "__s64"
+        | "u64"
+        | "s64"
+        | "intmax_t"
+        | "uintmax_t"
+        | "longlong"
+        | "ulonglong"
+        | "dword64"
+        | "dwordlong"
+        | "qword"
+        | "ulong64"
+        | "long64"
+        | "large_integer"
+        | "ularge_integer"
+        | "filetime"
+        | "point"
+        | "pointl"
+        | "size"
+        | "sizel"
+        | "luid"
+        | "cy"
+        | "currency"
+        | "date"
+        | "__m64"
+        | "off64_t"
+        | "loff_t" => 8,
+        "rect" | "rectl" | "guid" | "iid" | "clsid" | "variant" | "decimal" | "__m128" => 16,
+        _ => return None,
+    };
+    Some(size <= slot_size)
+}
+
+/// Whether a by-value parameter of `type_name` is known, by its name, to take
+/// more than one `slot_size`-byte stack slot ([`by_value_type_stack_fit`] says
+/// `Some(false)`). An unrecognised name is not counted: in the bundled
+/// signature data a name alone does not prove width, and the extractor
+/// writes an unresolved type as `int` anyway (see [`type_name_is_informative`]).
+pub fn by_value_type_exceeds_stack_slot(type_name: &str, slot_size: u32) -> bool {
+    by_value_type_stack_fit(type_name, slot_size) == Some(false)
+}
+
 /// Whether a rendered pointer surface carries declaration information beyond
 /// the structural integer-pointer lattice.
 ///
@@ -55,14 +177,14 @@ pub fn type_name_is_informative(type_name: &str) -> bool {
 /// neither; transporting e.g. `longlong **` from an isolated decompilation can
 /// turn a caller's aggregate pointer into an invented extra indirection.
 pub fn pointer_surface_type_name_is_specific(type_name: &str) -> bool {
+    if !type_name.trim_end().ends_with('*') {
+        return false;
+    }
     let compact = type_name
         .chars()
         .filter(|ch| !ch.is_whitespace())
         .flat_map(char::to_lowercase)
         .collect::<String>();
-    if !compact.ends_with('*') {
-        return false;
-    }
     let mut base = compact.trim_end_matches('*');
     loop {
         let stripped = ["const", "volatile", "restrict"]
@@ -133,42 +255,30 @@ pub struct ApiSignature {
 /// next to that data owner so consumers do not independently mistake the
 /// stored prefix length for an exact call arity.
 pub fn canonical_variadic_runtime_symbol(name: &str) -> String {
-    let mut symbol = name
+    let lowered = name
         .rsplit_once('!')
         .map(|(_, symbol)| symbol)
         .unwrap_or(name)
         .trim()
         .to_ascii_lowercase();
+    let mut symbol = lowered.as_str();
 
     loop {
-        if let Some(stripped) = symbol.strip_prefix("__imp_") {
-            symbol = stripped.to_string();
-            continue;
-        }
-        if let Some(stripped) = symbol.strip_prefix("__mingw_") {
-            symbol = stripped.to_string();
-            continue;
-        }
-        if let Some(stripped) = symbol.strip_prefix("__isoc99_") {
-            symbol = stripped.to_string();
-            continue;
-        }
-        if let Some(stripped) = symbol.strip_prefix("isoc99_") {
-            symbol = stripped.to_string();
-            continue;
-        }
-        if let Some(stripped) = symbol.strip_prefix("isoc23_") {
-            symbol = stripped.to_string();
-            continue;
-        }
-        if let Some(stripped) = symbol.strip_prefix('_') {
-            symbol = stripped.to_string();
+        if let Some(stripped) = symbol
+            .strip_prefix("__imp_")
+            .or_else(|| symbol.strip_prefix("__mingw_"))
+            .or_else(|| symbol.strip_prefix("__isoc99_"))
+            .or_else(|| symbol.strip_prefix("isoc99_"))
+            .or_else(|| symbol.strip_prefix("isoc23_"))
+            .or_else(|| symbol.strip_prefix('_'))
+        {
+            symbol = stripped;
             continue;
         }
         break;
     }
 
-    symbol
+    symbol.to_string()
 }
 
 /// Zero-based format-string argument for runtime entries whose variadic
@@ -342,7 +452,7 @@ fn parse_record(line: &str) -> Result<ApiSignature, String> {
 /// 30,998 names they share; only strictly-less-informative overwrites are
 /// refused. Before this, `mac_osx_signatures` -- 3,801 entries, not one of them
 /// carrying a type -- merged last and erased 302 signatures that did.
-fn merge_into(into: &mut HashMap<String, ApiSignature>, candidate: ApiSignature) {
+fn merge_into(into: &mut FastHashMap<String, ApiSignature>, candidate: ApiSignature) {
     match into.entry(candidate.name.clone()) {
         Entry::Occupied(mut slot) => {
             if candidate.informative_type_count() >= slot.get().informative_type_count() {
@@ -370,15 +480,15 @@ fn merge_candidates(candidates: Vec<ApiSignature>) -> Option<ApiSignature> {
 
 pub struct ApiTypeDatabase {
     /// Records from sources that had no `.fpk`, merged eagerly.
-    signatures: HashMap<String, ApiSignature>,
+    signatures: FastHashMap<String, ApiSignature>,
     /// Packed sources, in merge order, read one block at a time.
     packed: Vec<crate::fpk::FpkReader>,
     /// Heap allocations owned by this database instance, freed on drop.
     arena: Mutex<Vec<Box<ApiSignature>>>,
     /// Names already resolved against `packed`. Pointers point to allocations in `arena`.
-    resolved: Mutex<HashMap<String, Option<*const ApiSignature>>>,
+    resolved: RwLock<FastHashMap<String, Option<*const ApiSignature>>>,
     /// Everything, materialised only if someone iterates.
-    materialised: OnceLock<HashMap<String, ApiSignature>>,
+    materialised: OnceLock<FastHashMap<String, ApiSignature>>,
 }
 
 unsafe impl Send for ApiTypeDatabase {}
@@ -387,10 +497,10 @@ unsafe impl Sync for ApiTypeDatabase {}
 impl Default for ApiTypeDatabase {
     fn default() -> Self {
         Self {
-            signatures: HashMap::new(),
+            signatures: FastHashMap::default(),
             packed: Vec::new(),
             arena: Mutex::new(Vec::new()),
-            resolved: Mutex::new(HashMap::new()),
+            resolved: RwLock::new(FastHashMap::default()),
             materialised: OnceLock::new(),
         }
     }
@@ -507,7 +617,7 @@ impl ApiTypeDatabase {
         if self.packed.is_empty() {
             return self.signatures.get(name);
         }
-        if let Ok(cache) = self.resolved.lock()
+        if let Ok(cache) = self.resolved.read()
             && let Some(&hit) = cache.get(name)
         {
             return hit.map(|ptr| unsafe { &*ptr });
@@ -525,7 +635,7 @@ impl ApiTypeDatabase {
             }
         }
 
-        let mut resolved = self.resolved.lock().ok()?;
+        let mut resolved = self.resolved.write().ok()?;
         if let Some(&hit) = resolved.get(name) {
             return hit.map(|ptr| unsafe { &*ptr });
         }
@@ -546,7 +656,7 @@ impl ApiTypeDatabase {
 
     /// Everything the sources hold, merged. Only for callers that genuinely
     /// need the whole table -- a lookup should use [`ApiTypeDatabase::get`].
-    fn all(&self) -> &HashMap<String, ApiSignature> {
+    fn all(&self) -> &FastHashMap<String, ApiSignature> {
         if self.packed.is_empty() {
             return &self.signatures;
         }
@@ -590,6 +700,39 @@ mod tests {
                 .expect("parse");
         }
         db
+    }
+
+    #[test]
+    fn by_value_width_counts_wide_scalars_and_aggregates_but_not_pointers() {
+        for wide in [
+            "double",
+            "ULONGLONG",
+            "const LONGLONG",
+            "unsigned long long",
+            "Int64",
+            "LARGE_INTEGER",
+            "RECT",
+            "struct node",
+            "long double",
+        ] {
+            assert!(by_value_type_exceeds_stack_slot(wide, 4), "{wide}");
+        }
+        for narrow in [
+            "int", "DWORD", "HANDLE", "float", "LPCSTR", "double *", "RECT*", "char[16]", "COORD",
+            "",
+        ] {
+            assert!(!by_value_type_exceeds_stack_slot(narrow, 4), "{narrow}");
+        }
+        assert!(by_value_type_exceeds_stack_slot(
+            "long long unsigned int",
+            4
+        ));
+        assert!(by_value_type_exceeds_stack_slot("u64", 4));
+        assert_eq!(by_value_type_stack_fit("node", 4), None, "bare tag");
+        assert_eq!(by_value_type_stack_fit("unsigned int", 4), Some(true));
+        // Eight bytes fit a 64-bit slot; an aggregate still may not.
+        assert!(!by_value_type_exceeds_stack_slot("double", 8));
+        assert!(by_value_type_exceeds_stack_slot("GUID", 8));
     }
 
     #[test]
@@ -883,8 +1026,39 @@ mod tests {
 
         assert!(db.arena.is_poisoned());
         assert!(db.get("foo_poison").is_none());
-        assert!(!db.resolved.lock().unwrap().contains_key("foo_poison"));
+        assert!(!db.resolved.read().unwrap().contains_key("foo_poison"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn fast_hash_and_rwlock_cache_hits_handle_concurrent_readers() {
+        assert!(!pointer_surface_type_name_is_specific("int"));
+        assert!(!pointer_surface_type_name_is_specific("void *"));
+        assert!(pointer_surface_type_name_is_specific("struct Foo *"));
+        assert_eq!(canonical_variadic_runtime_symbol("__imp__printf"), "printf");
+        assert_eq!(
+            canonical_variadic_runtime_symbol("libc.so.6!__isoc99_sscanf"),
+            "sscanf"
+        );
+
+        let db = std::sync::Arc::new(
+            ApiTypeDatabase::from_utils_signatures().expect("load utils api signatures"),
+        );
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let db = std::sync::Arc::clone(&db);
+                std::thread::spawn(move || {
+                    for _ in 0..32 {
+                        let sig = db.get("fopen").expect("fopen");
+                        assert_eq!(sig.return_type, "FILE*");
+                        assert!(db.get("definitely_missing_api_symbol_xyz").is_none());
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("reader thread");
+        }
     }
 
     /// `get` searches each packed block instead of scanning it, which is only

@@ -1,12 +1,23 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+</picture>
 
-**为智能体和脚本打造的二进制分析与反编译 CLI。**
+**为智能体和脚本打造的反编译器 CLI。**
+
+ELF、PE、Mach-O 到 C · 带版本的 JSON 契约与 MCP 服务器 · 输出经运行检查
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![在浏览器中试用](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
+[![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/Fissionsystem)
+
+[**官网**](https://fission-systems.dev) · [**文档**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**博客**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx) · [**Patreon**](https://www.patreon.com/c/Fissionsystem)
 
 [English](README.md) · [한국어](README.ko.md) · [日本語](README.ja.md) · **简体中文**
 
@@ -18,15 +29,44 @@
 
 Fission 将 ELF、PE 和 Mach-O 二进制反编译为 C:机器码通过 Ghidra 的 Sleigh
 处理器规范进行 lift,之后的一切(IR、类型恢复、控制流结构化、C 输出)都由
-Fission 自己的 Rust 代码完成。它唯一的界面是 `fission_cli` 命令行,并为智能体和
-脚本提供带版本的 JSON 契约;刻意不提供 GUI。
+Fission 自己的 Rust 代码完成。它的主要界面是 `fission_cli` 命令行,并为智能体和
+脚本提供带版本的 JSON 契约。刻意不提供原生桌面 GUI;
+[Fission Studio](https://studio.fission-systems.dev) 把同一引擎编译为 WebAssembly,
+在浏览器中运行。
 
 <p align="center">
-  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:info、list,反编译 switch、结构体访问和循环,再以 JSON 输出同一调用" width="900" />
+  <img src="docs/assets/demo/fission-demo.gif" alt="fission_cli 处理一个小型 x86-64 Linux 示例:列出函数,与源码并排反编译一个 switch,以 JSON 契约输出同一调用,再用 verify 在模拟器中检查结果" width="900" />
 </p>
 
-当前 CLI 的真实运行画面,未经剪辑。示例的源码、构建脚本和录制脚本位于
-[`docs/assets/demo/`](docs/assets/demo/)。
+其中每条命令和每行输出都来自当前 CLI 的真实运行,由脚本捕获后用 Remotion
+制作动画,没有重新输入或编辑。示例、捕获脚本和视频源码在
+[`docs/assets/demo/`](docs/assets/demo/)(另有 [MP4](docs/assets/demo/fission-demo.mp4) 版本)。
+
+## 亮点
+
+- **为智能体而建。** `--contract v1 --json` 返回一个 JSON 信封和带类型的退出码;
+  `fission_cli schema` 输出其 JSON Schema,`fission_cli skill` 输出编译进二进制的
+  使用指南,`fission_cli mcp` 是面向 Claude Code、Codex 等客户端的
+  [MCP 服务器](#claude-codecodex-及其他-mcp-客户端)。
+- **以运行来检查。** `fission_cli verify` 解释执行反编译出的函数,并在 Fission
+  自己的模拟器中用相同输入运行原始机器码,然后比较返回值、调用和存储。结果为
+  Equivalent 或 Diverged,并报告检查过的运行次数
+  ([原理](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html))。
+- **自有的 Rust 流水线。** Sleigh 处理器规范作为数据读取;lift 之后全部是
+  Fission 自己的代码。它从不运行 Ghidra。
+- **不止是反编译器。** 反汇编、交叉引用、调用图、补丁、脚本、模拟器沙箱、
+  调试器,以及支持撤销与重做的分析项目(名称、签名、笔记)。
+- **随处可用。** Linux、macOS、Windows、Android(Termux)以及浏览器。可通过
+  Homebrew、deb/rpm、Nix、Cargo 或安装脚本安装。
+- **公开评测。** 输出质量在 [FreshBench](https://bench.fission-systems.dev) 上评分,
+  这是一个没有任何反编译器针对其调优过的 C 项目语料库;正确性则另行通过运行来衡量。
+
+## 无需安装即可试用
+
+[Fission Studio](https://studio.fission-systems.dev) 是运行在浏览器中的同一引擎。
+拖入一个小型 ELF 或 PE 文件,或打开内置示例,即可看到函数列表、反编译出的 C
+以及 `verify` 的判定。文件只留在标签页中:不会上传任何内容,运行它的只有
+Fission 自己的模拟器。
 
 ## 安装
 
@@ -46,9 +86,9 @@ curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/instal
 **发布归档** 提供 6 个目标平台,位于
 [发布页面](https://github.com/fission-systems/Fission/releases/latest):
 Linux x86-64 与 arm64、Android arm64(Termux)、macOS Apple silicon 与 Intel、
-Windows x64。解压到任意位置后运行 `bin/fission_cli`,它会自动找到同级的
-`share/fission/`。在 Android 上无法自动找到,请传入
-`--resource-root <prefix>/share/fission`。
+Windows x64。解压到任意位置后运行 `bin/fission_cli` 即可。从 v0.8.0 起,
+二进制文件自带所需资源。更早的发布会自动找到同级的 `share/fission/`;在 Android
+上无法自动找到,请传入 `--resource-root <prefix>/share/fission`。
 
 **Linux 软件包**:v0.5.0 之后的发布会附带 x86-64 与 arm64 的 `.deb` 和 `.rpm`,
 安装到 `/usr` 下(需要 glibc 2.35 或更新:Debian 12、Ubuntu 22.04、Fedora 36、
@@ -64,26 +104,30 @@ sudo dnf install https://github.com/fission-systems/Fission/releases/latest/down
 
 其他分发渠道及其状态:[docs/DISTRIBUTION.md](docs/DISTRIBUTION.md)。
 
-**Cargo** 从源码构建。处理器规范和签名(约 100 MB)对 crates.io 来说太大,
-需要从对应版本的发布中下载:
+**Cargo** 从源码构建。从 v0.8.0 起资源已编译进二进制文件,标签用于选择发布版本:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+```
+
+v0.8.0 之前的标签还需要该发布的资源:
+
+```bash
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
 ```
 
-**cargo binstall** 直接下载发布归档而不编译;资源仍按上面的
+**cargo binstall** 直接下载发布归档而不编译。v0.8.0 之前,资源仍按上面的
 `fission-resources.tar.gz` 步骤获取:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
 
-**Nix**(flakes)从源码构建,并一同安装资源:
+**Nix**(flakes)从源码构建:
 
 ```bash
 nix run github:fission-systems/Fission -- --version
@@ -166,6 +210,54 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1),Schema 文件见
 [`docs/schemas/`](docs/schemas/)。
 
+### Claude Code、Codex 及其他 MCP 客户端
+
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code 通过 fission_cli mcp 破解一个小型 x86-64 Linux crackme:列出函数,反编译 check_key,用 python3 反推校验得到密钥,再运行二进制,输出 Access granted" width="900" />
+</p>
+
+上面是一次真实的 Claude Code 会话，它只拿到二进制和这个 MCP 服务器：反编译密钥
+校验，反推出密钥，再用该密钥运行程序。回放中的提示、工具调用和结果都是捕获的
+原文；crackme 源码、会话记录和捕获脚本都在
+[`docs/assets/demo/`](docs/assets/demo/)(另有 [MP4](docs/assets/demo/fission-agent-demo.mp4) 版本)。
+
+只要 `fission_cli` 在 PATH 中，本仓库的 Claude Code 插件就会添加
+`fission-cli` 技能和一个 MCP 服务器：
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+在 Claude Desktop(或其他能安装 MCP 包的客户端)中，从[最新发布](https://github.com/fission-systems/Fission/releases/latest)下载
+`fission-mcp.mcpb` 并打开即可。包内带有 macOS、Linux x86_64 和 Windows x86_64 的
+`fission_cli`，无需另外安装。它也已登记在官方
+[MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)，
+名称为 `io.github.fission-systems/fission`。
+
+MCP 服务器是 `fission_cli mcp`。它提供 `info`、`list_functions`、`decompile`、
+`xrefs` 和 `verify` 五个工具，每个工具以 `--contract v1` 运行同名命令并返回其
+envelope，因此智能体得到的答案与命令行相同。只添加服务器：
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+其他客户端使用 `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}`。读取 `SKILL.md` 的智能体可以从二进制安装指南，
+使其与已安装的版本一致：
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+对其他智能体，在其 `AGENTS.md` 中写上"使用 fission_cli 之前先运行
+`fission_cli skill`"。
+
 ## 支持的格式
 
 ELF、PE、Mach-O,以及通过 `--language` 和 `--base` 读取的原始映像(固件、
@@ -195,6 +287,16 @@ cargo build -p fission-cli --release
 cargo nextest run --workspace
 cargo fmt --all --check
 ```
+
+问题和想法请发到 [Discussions](https://github.com/fission-systems/Fission/discussions)，
+简短的问题和闲聊可以来 [Discord](https://discord.gg/grDMvFfDRx)。
+最有用的 [issue](https://github.com/fission-systems/Fission/issues) 是一个输出错误或
+难以阅读的二进制文件加上地址。关于 Fission 如何构建与检查的文章见
+[博客](https://fission-systems.dev/blog/)。
+发现反编译出的 C 与机器码行为不一致？请提交到 [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md)，
+确认后你的名字会进入 Hall of Fame。
+如果 Fission 对你有用，可以在 [Patreon](https://www.patreon.com/c/Fissionsystem) 上支持它；无论是否支持，
+所有功能都免费并保持开源。
 
 感谢 [@cingxcong](https://github.com/cingxcong) 贡献 Android arm64(Termux)构建([#1458](https://github.com/fission-systems/Fission/pull/1458))。
 

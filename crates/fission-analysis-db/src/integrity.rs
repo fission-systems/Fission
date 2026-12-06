@@ -167,16 +167,8 @@ enum IdLookup {
 }
 
 impl IdLookup {
-    fn new(ids: impl ExactSizeIterator<Item = u32> + Clone) -> Self {
-        let len = ids.len();
-        if ids
-            .clone()
-            .enumerate()
-            .all(|(index, id)| usize::try_from(id).ok() == Some(index))
-        {
-            return Self::Dense(len);
-        }
-        let mut map = HashMap::with_capacity(len);
+    fn new_map(ids: impl ExactSizeIterator<Item = u32>) -> Self {
+        let mut map = HashMap::with_capacity(ids.len());
         for (index, id) in ids.enumerate() {
             map.entry(id).or_insert(index);
         }
@@ -220,7 +212,9 @@ pub(crate) fn validate_tables(tables: &SnapshotTables<'_>) -> SnapshotIntegrityR
         }
     }
 
+    let mut blocks_dense = true;
     for (index, block) in tables.memory_blocks.iter().enumerate() {
+        blocks_dense &= usize::try_from(block.id.0).ok() == Some(index);
         validate_id(&mut report, SnapshotTable::MemoryBlocks, index, block.id.0);
         validate_range(
             &mut report,
@@ -230,7 +224,11 @@ pub(crate) fn validate_tables(tables: &SnapshotTables<'_>) -> SnapshotIntegrityR
             block.size,
         );
     }
-    let blocks_by_id = IdLookup::new(tables.memory_blocks.iter().map(|block| block.id.0));
+    let blocks_by_id = if blocks_dense {
+        IdLookup::Dense(tables.memory_blocks.len())
+    } else {
+        IdLookup::new_map(tables.memory_blocks.iter().map(|block| block.id.0))
+    };
     for (index, function) in tables.functions.iter().enumerate() {
         validate_id(&mut report, SnapshotTable::Functions, index, function.id.0);
         validate_range(
@@ -267,7 +265,9 @@ pub(crate) fn validate_tables(tables: &SnapshotTables<'_>) -> SnapshotIntegrityR
                 });
         }
     }
+    let mut symbols_dense = true;
     for (index, symbol) in tables.symbols.iter().enumerate() {
+        symbols_dense &= usize::try_from(symbol.id.0).ok() == Some(index);
         validate_id(&mut report, SnapshotTable::Symbols, index, symbol.id.0);
         if let Some(size) = symbol.size {
             validate_range(
@@ -279,7 +279,11 @@ pub(crate) fn validate_tables(tables: &SnapshotTables<'_>) -> SnapshotIntegrityR
             );
         }
     }
-    let symbols_by_id = IdLookup::new(tables.symbols.iter().map(|symbol| symbol.id.0));
+    let symbols_by_id = if symbols_dense {
+        IdLookup::Dense(tables.symbols.len())
+    } else {
+        IdLookup::new_map(tables.symbols.iter().map(|symbol| symbol.id.0))
+    };
     for (index, relocation) in tables.relocations.iter().enumerate() {
         validate_id(
             &mut report,

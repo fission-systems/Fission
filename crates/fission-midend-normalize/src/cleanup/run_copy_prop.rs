@@ -198,9 +198,15 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         any = true;
     }
     if any {
-        let live = count_reads(&func.body);
+        // A binding goes only when nothing names it any more. A write with no
+        // reader -- `xVar18 = f();`, kept because the call is not this pass's
+        // to delete -- still needs its declaration.
+        let uses = crate::analysis::defuse::DefUseMap::build(&func.body);
         func.locals.retain(|b| {
-            !scratch.contains(&b.name) || addr_taken.contains(&b.name) || live.contains_key(&b.name)
+            !scratch.contains(&b.name)
+                || addr_taken.contains(&b.name)
+                || uses.use_count.contains_key(&b.name)
+                || uses.def_count.contains_key(&b.name)
         });
     }
     any
@@ -971,6 +977,36 @@ mod tests {
         );
         assert!(propagate_copies_in_runs(&mut f));
         assert_eq!(f.body.len(), 1, "{}", render(&f));
+    }
+
+    /// `xVar1 = local_4; local_8 = xVar1; xVar2 = f();` -- the alias folds and
+    /// `xVar1` goes; `xVar2` is never read but its write stays, and so must its
+    /// declaration, or the body assigns an undeclared name.
+    #[test]
+    fn a_written_but_unread_temp_keeps_its_declaration() {
+        let call = PreHirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: ty(),
+        };
+        let mut f = func(
+            vec![
+                temp("xVar1"),
+                temp("xVar2"),
+                local("local_4"),
+                local("local_8"),
+            ],
+            vec![
+                set("xVar1", var("local_4")),
+                set("local_8", var("xVar1")),
+                set("xVar2", call),
+            ],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        assert!(render(&f).contains("xVar2"), "{}", render(&f));
+        let names: Vec<_> = f.locals.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["xVar2", "local_4", "local_8"]);
     }
 
     /// A temp read twice is not single-read and must keep its own statement.

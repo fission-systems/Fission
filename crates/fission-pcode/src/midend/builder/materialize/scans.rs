@@ -129,11 +129,30 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         let key = VarnodeKey::from(output);
         let mut guarded_write = false;
+        let mut scanned_until = 0usize;
+        let mut max_skip_target = 0usize;
         for (idx, candidate) in block.ops.iter().enumerate().skip(op_idx + 1) {
             if !Self::op_kills_varnode_definition(candidate, &key) {
                 continue;
             }
-            if Self::op_is_inside_instruction_local_skip(block, idx) {
+            while scanned_until < idx {
+                let op = &block.ops[scanned_until];
+                if matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                    && let Some(target) = op.inputs.first()
+                    && let Some(target_idx) =
+                        crate::midend::cfg::same_block_forward_branch_target_op_idx(
+                            block,
+                            scanned_until,
+                            block.ops.len(),
+                            op,
+                            target,
+                        )
+                {
+                    max_skip_target = max_skip_target.max(target_idx);
+                }
+                scanned_until += 1;
+            }
+            if max_skip_target > idx {
                 guarded_write = true;
             } else {
                 return guarded_write;
@@ -438,6 +457,116 @@ impl<'a> PreviewBuilder<'a> {
 mod tests {
     use super::super::test_support::*;
     use super::*;
+
+    #[test]
+    fn linear_instruction_local_skip_matches_branch_skip_invariants() {
+        use crate::pcode::{PcodeBasicBlock, PcodeOp, PcodeOpcode};
+
+        let target_vn = reg(0x20, 8);
+        let dummy = reg(0x0, 8);
+        let make_block = |ops: Vec<PcodeOp>| PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            ops,
+            successors: vec![],
+        };
+
+        // Case 1: Overwritten inside an instruction-local forward CBranch (+2 pcode ops).
+        let ops_guarded = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::Copy,
+                address: 0x1000,
+                seq_num: 0,
+                output: Some(target_vn.clone()),
+                inputs: vec![Varnode::constant(1, 8)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::CBranch,
+                address: 0x1004,
+                seq_num: 1,
+                output: None,
+                inputs: vec![Varnode::constant(2, 4), dummy.clone()],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Copy,
+                address: 0x1004,
+                seq_num: 2,
+                output: Some(target_vn.clone()),
+                inputs: vec![Varnode::constant(2, 8)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::IntAdd,
+                address: 0x1008,
+                seq_num: 3,
+                output: Some(dummy.clone()),
+                inputs: vec![Varnode::constant(0, 4), Varnode::constant(1, 4)],
+                asm_mnemonic: None,
+            },
+        ];
+        let block_guarded = make_block(ops_guarded);
+        assert!(PreviewBuilder::op_is_inside_instruction_local_skip(
+            &block_guarded,
+            2,
+        ));
+        assert!(
+            PreviewBuilder::is_overwritten_only_inside_instruction_local_skip(
+                &block_guarded,
+                0,
+                &target_vn,
+            )
+        );
+
+        // Case 2: Guarded overwrite followed by an unguarded overwrite returns `true`
+        // (short-circuits at the first unguarded kill while preserving `guarded_write`).
+        let mut ops_unguarded_after_guarded = block_guarded.ops.clone();
+        ops_unguarded_after_guarded.push(PcodeOp {
+            opcode: PcodeOpcode::Copy,
+            address: 0x100c,
+            seq_num: 4,
+            output: Some(target_vn.clone()),
+            inputs: vec![Varnode::constant(3, 8)],
+            asm_mnemonic: None,
+        });
+        let block_mixed = make_block(ops_unguarded_after_guarded);
+        assert!(
+            PreviewBuilder::is_overwritten_only_inside_instruction_local_skip(
+                &block_mixed,
+                0,
+                &target_vn,
+            )
+        );
+
+        // Case 3: Immediate unguarded overwrite returns false.
+        let ops_direct = vec![
+            PcodeOp {
+                opcode: PcodeOpcode::Copy,
+                address: 0x1000,
+                seq_num: 0,
+                output: Some(target_vn.clone()),
+                inputs: vec![Varnode::constant(1, 8)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                opcode: PcodeOpcode::Copy,
+                address: 0x1004,
+                seq_num: 1,
+                output: Some(target_vn.clone()),
+                inputs: vec![Varnode::constant(9, 8)],
+                asm_mnemonic: None,
+            },
+        ];
+        let block_direct = make_block(ops_direct);
+        assert!(
+            !PreviewBuilder::is_overwritten_only_inside_instruction_local_skip(
+                &block_direct,
+                0,
+                &target_vn,
+            )
+        );
+    }
 
     fn reg(offset: u64, size: u32) -> Varnode {
         Varnode {

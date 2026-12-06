@@ -36,26 +36,9 @@ pub(super) fn display_value_for_exported_handle(
     Ok(exported_value)
 }
 
-fn display_template_operand_indices(state: &RuntimeConstructState) -> Vec<usize> {
-    if let Some(flowthru_index) = state.display_template.flowthru_operand_index {
-        return vec![flowthru_index];
-    }
-    state
-        .display_template
-        .pieces
-        .iter()
-        .filter_map(|piece| match piece {
-            crate::compiler::CompiledDisplayPiece::OperandRef(index) => Some(*index),
-            crate::compiler::CompiledDisplayPiece::Literal(_) => None,
-        })
-        .collect()
-}
-
 fn display_template_rip_relative_memory(state: &RuntimeConstructState) -> Option<&BoundOperand> {
-    display_template_operand_indices(state)
-        .into_iter()
-        .filter_map(|index| state.handles.get(index))
-        .find_map(|handle| {
+    let find_handle = |index: usize| {
+        state.handles.get(index).and_then(|handle| {
             if let Some(
                 operand @ BoundOperand::Memory {
                     rip_relative: true, ..
@@ -69,13 +52,24 @@ fn display_template_rip_relative_memory(state: &RuntimeConstructState) -> Option
                 .as_deref()
                 .and_then(display_template_rip_relative_memory)
         })
+    };
+    if let Some(flowthru_index) = state.display_template.flowthru_operand_index {
+        return find_handle(flowthru_index);
+    }
+    state
+        .display_template
+        .pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            crate::compiler::CompiledDisplayPiece::OperandRef(index) => Some(*index),
+            crate::compiler::CompiledDisplayPiece::Literal(_) => None,
+        })
+        .find_map(find_handle)
 }
 
 fn display_template_relative_target(state: &RuntimeConstructState) -> Option<u64> {
-    display_template_operand_indices(state)
-        .into_iter()
-        .filter_map(|index| state.handles.get(index))
-        .find_map(|handle| {
+    let find_handle = |index: usize| {
+        state.handles.get(index).and_then(|handle| {
             if let Some(BoundOperand::Relative { target }) = handle.debug_value.as_ref() {
                 return Some(*target);
             }
@@ -84,6 +78,19 @@ fn display_template_relative_target(state: &RuntimeConstructState) -> Option<u64
                 .as_deref()
                 .and_then(display_template_relative_target)
         })
+    };
+    if let Some(flowthru_index) = state.display_template.flowthru_operand_index {
+        return find_handle(flowthru_index);
+    }
+    state
+        .display_template
+        .pieces
+        .iter()
+        .filter_map(|piece| match piece {
+            crate::compiler::CompiledDisplayPiece::OperandRef(index) => Some(*index),
+            crate::compiler::CompiledDisplayPiece::Literal(_) => None,
+        })
+        .find_map(find_handle)
 }
 
 fn display_value_from_handle(handle: &RuntimeHandle, role: &str) -> Result<BoundOperand> {
@@ -122,29 +129,74 @@ enum TemplateFlow {
     Return,
 }
 
+/// The flow ops of a whole constructor tree, before they are combined.
+#[derive(Clone, Copy)]
+struct TemplateFlowFacts {
+    /// The strongest flow op that leaves the instruction.
+    flow: TemplateFlow,
+    /// Some branch targets `inst_next`: the instruction can skip the rest of
+    /// its own semantics and fall through.
+    branches_to_fall_through: bool,
+}
+
 fn template_flow(state: &RuntimeConstructState) -> TemplateFlow {
-    let mut flow = TemplateFlow::None;
+    let facts = template_flow_facts(state);
+    match facts.flow {
+        // A jump that a skip-to-`inst_next` guard can bypass also falls
+        // through: ARM `addls pc, pc, r0, lsl #2` / `ldrls pc, [...]` switch
+        // dispatch, a predicated `b`, x86 `rep movs` re-running itself.
+        TemplateFlow::Jump if facts.branches_to_fall_through => TemplateFlow::ConditionalJump,
+        flow => flow,
+    }
+}
+
+/// Whether `op` branches to the address of the next instruction.
+///
+/// `inst_next` is the instruction's own fall-through, so such a branch never
+/// leaves the instruction's straight-line flow: it only skips the rest of the
+/// instruction's semantics. That is how SLEIGH spells predication -- ARM's
+/// `COND` and Thumb's `ItCond` are `if (!cc) goto inst_next;`, as is x86
+/// `CMOVcc`'s guard -- so it says nothing about where control goes next.
+fn branches_to_fall_through(op: &CompiledOpTpl) -> bool {
+    matches!(
+        op.opcode,
+        CompiledOpTplOpcode::Branch | CompiledOpTplOpcode::CBranch
+    ) && matches!(
+        op.inputs.first(),
+        Some(CompiledVarnodeTpl::Varnode { offset, .. })
+            if matches!(**offset, CompiledConstTpl::InstNext)
+    )
+}
+
+fn template_flow_facts(state: &RuntimeConstructState) -> TemplateFlowFacts {
+    let mut facts = TemplateFlowFacts {
+        flow: TemplateFlow::None,
+        branches_to_fall_through: false,
+    };
     for op in &state.constructor_template.ops {
+        if branches_to_fall_through(op) {
+            facts.branches_to_fall_through = true;
+            continue;
+        }
         let candidate = match op.opcode {
-            CompiledOpTplOpcode::Return => return TemplateFlow::Return,
+            CompiledOpTplOpcode::Return => TemplateFlow::Return,
             CompiledOpTplOpcode::Call | CompiledOpTplOpcode::CallInd => TemplateFlow::Call,
             CompiledOpTplOpcode::CBranch => TemplateFlow::ConditionalJump,
             CompiledOpTplOpcode::Branch | CompiledOpTplOpcode::BranchInd => TemplateFlow::Jump,
             _ => continue,
         };
-        flow = flow.max(candidate);
+        facts.flow = facts.flow.max(candidate);
     }
     for child in state
         .handles
         .iter()
         .filter_map(|handle| handle.subtable_state.as_deref())
     {
-        flow = flow.max(template_flow(child));
-        if flow == TemplateFlow::Return {
-            break;
-        }
+        let child = template_flow_facts(child);
+        facts.flow = facts.flow.max(child.flow);
+        facts.branches_to_fall_through |= child.branches_to_fall_through;
     }
-    flow
+    facts
 }
 
 fn flow_reference_kind(flow_kind: DecodedFlowKind) -> Option<DecodedReferenceKind> {
@@ -211,6 +263,9 @@ fn first_rip_relative_flow_target(
 }
 
 pub(super) fn disasm_mnemonic(state: &RuntimeConstructState) -> String {
+    if !state.mnemonic.contains('^') && !state.mnemonic.bytes().any(|b| b.is_ascii_uppercase()) {
+        return state.mnemonic.clone();
+    }
     state.mnemonic.replace('^', "").to_ascii_lowercase()
 }
 
@@ -218,15 +273,23 @@ pub(super) fn render_instruction_display(
     state: &RuntimeConstructState,
 ) -> Result<(String, String)> {
     if state.display_template.pieces.is_empty() {
-        return Ok((
-            disasm_mnemonic(state),
+        let body = if state.operands.is_empty() {
+            state
+                .handles
+                .iter()
+                .filter_map(|handle| handle.debug_value.as_ref())
+                .map(format_operand)
+                .collect::<Vec<_>>()
+                .join(", ")
+        } else {
             state
                 .operands
                 .iter()
                 .map(format_operand)
                 .collect::<Vec<_>>()
-                .join(", "),
-        ));
+                .join(", ")
+        };
+        return Ok((disasm_mnemonic(state), body));
     }
 
     let (mnemonic, body) = render_display_template_parts(state)?;
@@ -779,10 +842,22 @@ fn pattern_expression_uses_instruction_address(expr: &CompiledPatternExpression)
 }
 
 pub(super) fn first_rip_relative_memory(state: &RuntimeConstructState) -> Option<&BoundOperand> {
-    state
-        .operands
-        .iter()
-        .find(|operand| {
+    let found = if state.operands.is_empty() {
+        state
+            .handles
+            .iter()
+            .filter_map(|handle| handle.debug_value.as_ref())
+            .find(|operand| {
+                matches!(
+                    operand,
+                    BoundOperand::Memory {
+                        rip_relative: true,
+                        ..
+                    }
+                )
+            })
+    } else {
+        state.operands.iter().find(|operand| {
             matches!(
                 operand,
                 BoundOperand::Memory {
@@ -791,57 +866,65 @@ pub(super) fn first_rip_relative_memory(state: &RuntimeConstructState) -> Option
                 }
             )
         })
-        .or_else(|| {
-            state.handles.iter().find_map(|handle| {
-                handle
-                    .subtable_state
-                    .as_deref()
-                    .and_then(first_rip_relative_memory)
-            })
+    };
+    found.or_else(|| {
+        state.handles.iter().find_map(|handle| {
+            handle
+                .subtable_state
+                .as_deref()
+                .and_then(first_rip_relative_memory)
         })
+    })
 }
 
 pub(super) fn first_relative_target(state: &RuntimeConstructState) -> Option<u64> {
-    state
-        .operands
-        .iter()
-        .find_map(|operand| match operand {
+    let found = if state.operands.is_empty() {
+        None
+    } else {
+        state.operands.iter().find_map(|operand| match operand {
             BoundOperand::Relative { target } => Some(*target),
             _ => None,
         })
-        .or_else(|| {
-            state.handles.iter().find_map(|handle| {
-                if let Some(BoundOperand::Relative { target }) = handle.debug_value.as_ref() {
-                    return Some(*target);
-                }
-                handle
-                    .subtable_state
-                    .as_deref()
-                    .and_then(first_relative_target)
-            })
+    };
+    found.or_else(|| {
+        state.handles.iter().find_map(|handle| {
+            if let Some(BoundOperand::Relative { target }) = handle.debug_value.as_ref() {
+                return Some(*target);
+            }
+            handle
+                .subtable_state
+                .as_deref()
+                .and_then(first_relative_target)
         })
+    })
 }
 
 fn first_materialized_address_target(state: &RuntimeConstructState, target: u64) -> Option<u64> {
-    state
-        .operands
-        .iter()
-        .find_map(|operand| match operand {
-            BoundOperand::Immediate { value, .. } if *value == target => Some(target),
-            BoundOperand::Memory {
-                absolute: Some(value),
-                ..
-            } if *value == target => Some(target),
-            _ => None,
+    let match_target = |operand: &BoundOperand| match operand {
+        BoundOperand::Immediate { value, .. } if *value == target => Some(target),
+        BoundOperand::Memory {
+            absolute: Some(value),
+            ..
+        } if *value == target => Some(target),
+        _ => None,
+    };
+    let found = if state.operands.is_empty() {
+        state
+            .handles
+            .iter()
+            .filter_map(|handle| handle.debug_value.as_ref())
+            .find_map(match_target)
+    } else {
+        state.operands.iter().find_map(match_target)
+    };
+    found.or_else(|| {
+        state.handles.iter().find_map(|handle| {
+            handle
+                .subtable_state
+                .as_deref()
+                .and_then(|state| first_materialized_address_target(state, target))
         })
-        .or_else(|| {
-            state.handles.iter().find_map(|handle| {
-                handle
-                    .subtable_state
-                    .as_deref()
-                    .and_then(|state| first_materialized_address_target(state, target))
-            })
-        })
+    })
 }
 
 pub(super) fn add_signed(base: u64, delta: i64) -> Option<u64> {
@@ -1318,12 +1401,12 @@ mod tests {
             absolute_offset: 0,
             relative_length: 0,
             length: 0,
-            match_trace: spine::RuntimeMatchTrace {
+            match_trace: Some(spine::RuntimeMatchTrace {
                 root_bucket: "test".into(),
                 probes: spine::RuntimeMatchProbes::default(),
                 leaf_constructor_indexes: Default::default(),
                 matched_leaf_pattern: None,
-            },
+            }),
             replaced_wrapper_patterns: Vec::new(),
         }
     }

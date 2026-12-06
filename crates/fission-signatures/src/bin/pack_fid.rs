@@ -1,4 +1,5 @@
-//! Convert `utils/signatures/fid/*.fidbf` into `.fpk` tables.
+//! Convert raw Ghidra `.fidbf` databases from `<src-dir>` into `.fpk` tables
+//! in `<out-dir>`.
 //!
 //! Offline: run when the FID corpus changes, not at analysis time. Each
 //! database becomes three files -- libraries, functions, relations -- and every

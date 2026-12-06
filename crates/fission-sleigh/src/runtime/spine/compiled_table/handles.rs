@@ -1,12 +1,10 @@
 use super::*;
 
-/// The constant space as a bound constant handle names it. Every immediate
-/// operand binds one, so the name is shared rather than allocated per operand.
-fn const_space() -> CompiledSpaceRef {
-    static NAME: std::sync::LazyLock<std::sync::Arc<str>> =
-        std::sync::LazyLock::new(|| "const".into());
-    CompiledSpaceRef {
-        name: std::sync::Arc::clone(&NAME),
+/// Constant space handle with a static space name (zero atomic refcount traffic).
+#[inline]
+fn const_space() -> RuntimeSpaceRef {
+    RuntimeSpaceRef {
+        name: RuntimeSpaceName::Static("const"),
         index: 0,
         word_size: 0,
         addr_size: 0,
@@ -38,7 +36,7 @@ pub(super) fn fixed_handle_from_resolved_varnode(
     varnode: &crate::compiler::CompiledResolvedVarnode,
 ) -> RuntimeFixedHandle {
     RuntimeFixedHandle {
-        space: Some(varnode.space.clone()),
+        space: Some(RuntimeSpaceRef::from_compiled(&varnode.space)),
         size: varnode.size,
         offset_space: None,
         offset_offset: varnode.offset,
