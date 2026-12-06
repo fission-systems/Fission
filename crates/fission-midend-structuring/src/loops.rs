@@ -5,8 +5,7 @@
 
 use crate::HashSet;
 use crate::conditionals::{
-    expr_contains_call, is_trivial_structuring_stmt, try_lower_if, try_lower_if_else,
-    try_lower_short_circuit_if,
+    is_trivial_structuring_stmt, try_lower_if, try_lower_if_else, try_lower_short_circuit_if,
 };
 use crate::graph::capture_structuring_failure;
 use crate::helpers::{block_label, recovered_switch_case_values};
@@ -16,7 +15,7 @@ use crate::linear_types::{
 };
 use crate::switch::try_lower_switch;
 use fission_midend_core::ir::{MlilPreviewError, NirType};
-use fission_midend_prehir::util::negate_expr;
+use fission_midend_prehir::util::{expr_has_side_effecting_call, negate_expr};
 use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt, PreHirSwitchCase};
 
 // ---------------------------------------------------------------------------
@@ -839,7 +838,9 @@ fn try_fold_cond_prefix(
 ) -> Option<PreHirExpr> {
     // Combining a call and another expression can change their evaluation
     // order, including when the sibling expression reads through an alias.
-    if cond_prefix.is_empty() || expr_contains_call(cond) {
+    // Pure intrinsics (`__carry`, `__sborrow`, ...) neither write nor read
+    // memory, so only other calls count.
+    if cond_prefix.is_empty() || expr_has_side_effecting_call(cond) {
         return None;
     }
     let diag = structuring_diag_enabled();
@@ -872,7 +873,7 @@ fn try_fold_cond_prefix(
             }
             return None;
         }
-        if expr_contains_call(rhs) {
+        if expr_has_side_effecting_call(rhs) {
             if diag {
                 eprintln!(
                     "[DIAG] try_fold_cond_prefix bail: reason=call_in_prefix var={}",
@@ -1758,7 +1759,7 @@ pub fn try_lower_for(
             else {
                 return Ok(false);
             };
-            if expr_contains_call(rhs) || count_var_refs(&while_cond, name) > 0 {
+            if expr_has_side_effecting_call(rhs) || count_var_refs(&while_cond, name) > 0 {
                 return Ok(false);
             }
             head_names.push(name.as_str());
@@ -4546,6 +4547,36 @@ pub(crate) mod tests {
                 &[],
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn try_fold_cond_prefix_treats_flag_intrinsics_as_pure() {
+        // `cmp a, b` leaves a dead overflow flag computed by a pure
+        // intrinsic; it neither writes nor reads memory, so it folds away
+        // like any other dead byproduct.
+        let mut sborrow = call_expr("__sborrow");
+        if let PreHirExpr::Call { args, .. } = &mut sborrow {
+            *args = vec![var("a"), var("b")];
+        }
+        let folded = try_fold_cond_prefix(
+            &[
+                assign("zf", eq_expr(var("a"), var("b"))),
+                assign("of", sborrow.clone()),
+            ],
+            &var("zf"),
+            &[],
+        )
+        .expect("pure intrinsic prefix folds");
+        assert_eq!(folded, eq_expr(var("a"), var("b")));
+        // Used by the condition, it is substituted in.
+        assert_eq!(
+            try_fold_cond_prefix(&[assign("of", sborrow.clone())], &var("of"), &[]),
+            Some(sborrow)
+        );
+        // Any other call still blocks the fold.
+        assert!(
+            try_fold_cond_prefix(&[assign("of", call_expr("helper"))], &var("zf"), &[]).is_none()
         );
     }
 }
