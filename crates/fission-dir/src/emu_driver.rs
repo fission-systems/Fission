@@ -811,6 +811,12 @@ impl EmulatorHarness {
                     &mut state, &binary,
                 )?);
             }
+            // A flat image (raw `--base`, Intel HEX, S-record, UF2) has no
+            // loader of its own: its sections are the image, and there is no
+            // operating system under it.
+            fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+                fission_emulator::loader::map_binary_to_state(&mut state, &binary)?
+            }
             fmt => bail!("unsupported binary format for emulator ground truth: {fmt}"),
         }
 
@@ -834,6 +840,9 @@ impl EmulatorHarness {
         let os: Box<dyn OsEnvironment> = match binary.format.as_str() {
             "PE" => Box::new(WindowsEnv::new()),
             "ELF" | "ELF64" => Box::new(LinuxEnv::new()),
+            fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+                Box::new(fission_emulator::os::BareMetalEnv::new())
+            }
             fmt => bail!("unsupported binary format for emulator ground truth: {fmt}"),
         };
 

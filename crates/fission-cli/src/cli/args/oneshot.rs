@@ -136,6 +136,23 @@ pub struct OneShotArgs {
     pub no_unpack: bool,
 }
 
+impl OneShotArgs {
+    /// The global flags that decide which program is loaded; see
+    /// `oneshot::load`.
+    pub fn load_flags(&self) -> super::GlobalLoadFlags {
+        super::GlobalLoadFlags {
+            language: self.language_override.clone(),
+            arch: self.arch.clone(),
+            member: self.member.clone(),
+            raw_base: self.raw_base,
+            raw_entry: self.raw_entry,
+            library_paths: self.library_paths.clone(),
+            analysis_db: self.analysis_db.clone(),
+            no_analysis_db: self.no_analysis_db,
+        }
+    }
+}
+
 impl Default for OneShotArgs {
     fn default() -> Self {
         Self {

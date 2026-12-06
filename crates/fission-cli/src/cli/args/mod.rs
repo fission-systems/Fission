@@ -4,6 +4,7 @@ mod decomp;
 mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
+mod load_flags;
 mod oneshot;
 mod work_limit;
 
@@ -12,6 +13,7 @@ pub use fuzz::FuzzArgs;
 #[cfg(feature = "fuzz")]
 pub use fuzz::FuzzFeedbackArg;
 pub use inventory::{InventoryArgs, InventoryCommand};
+pub use load_flags::GlobalLoadFlags;
 pub use oneshot::OneShotArgs;
 pub use work_limit::{WorkLimitFlag, overrides_with_flags};
 
@@ -126,6 +128,11 @@ pub struct CallArgs {
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 /// `fission_cli evidence`: runtime observations kept apart from static
@@ -900,6 +907,11 @@ pub struct VerifyArgs {
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
     pub json: bool,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 // ── Sandbox subcommand types ──────────────────────────────────────────────────
@@ -1099,6 +1111,11 @@ pub struct SandboxArgs {
     /// -x password1` gives the guest `argv = ["a.out", "-x", "password1"]`.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 // ── AI subcommand types ───────────────────────────────────────────────────────
@@ -1816,6 +1833,16 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
         base: raw_base.is_some(),
         entry: raw_entry.is_some(),
     };
+    let load_flags = GlobalLoadFlags {
+        language: language_override.clone(),
+        arch: arch.clone(),
+        member: member.clone(),
+        raw_base,
+        raw_entry,
+        library_paths: library_paths.clone(),
+        analysis_db: analysis_db.clone(),
+        no_analysis_db,
+    };
     let invocation = normalize_canonical(cli);
     let invocation = match invocation {
         ParsedInvocation::OneShot(mut parsed) => {
@@ -1829,6 +1856,18 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
             parsed.no_analysis_db = no_analysis_db;
             parsed.no_unpack = no_unpack;
             ParsedInvocation::OneShot(parsed)
+        }
+        ParsedInvocation::Call(mut call) => {
+            call.load = load_flags;
+            ParsedInvocation::Call(call)
+        }
+        ParsedInvocation::Verify(mut verify) => {
+            verify.load = load_flags;
+            ParsedInvocation::Verify(verify)
+        }
+        ParsedInvocation::Sandbox(mut sandbox) => {
+            sandbox.load = load_flags;
+            ParsedInvocation::Sandbox(sandbox)
         }
         ParsedInvocation::Db(mut db) => {
             db.project_path = analysis_db.clone();
