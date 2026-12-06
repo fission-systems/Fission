@@ -11,6 +11,7 @@
 //! everywhere rather than only where the dev corpus is checked out.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
@@ -1200,7 +1201,7 @@ fn fseek_past_eof_allows_positioning_and_write_zero_pads() {
     // File content should now be "hello\0\0\0\0\0end" (13 bytes)
     let fd = 3; // first opened file
     let content = emu.vfs.files.get(&fd).unwrap().content.clone();
-    assert_eq!(content, b"hello\0\0\0\0\0end");
+    assert_eq!(content.as_slice(), b"hello\0\0\0\0\0end");
 
     assert_eq!(call(&mut emu, "fclose", &[stream]), 0);
 }
@@ -1523,7 +1524,7 @@ fn create_file_reads_the_file_the_path_names_and_not_stdin() {
     emu.seed_stdin(b"from stdin");
     emu.vfs
         .path_seeds
-        .insert("input.bin".into(), b"file bytes".to_vec());
+        .insert("input.bin".into(), Arc::new(b"file bytes".to_vec()));
     let name = plant(&mut emu, SCRATCH, "input.bin");
 
     let handle = create_file(&mut emu, name, GENERIC_READ, OPEN_EXISTING);
@@ -1625,7 +1626,7 @@ fn create_file_writes_read_back_and_dispositions_are_honoured() {
 
     emu.vfs
         .path_seeds
-        .insert("seeded.bin".into(), b"old".to_vec());
+        .insert("seeded.bin".into(), Arc::new(b"old".to_vec()));
     let seeded = plant(&mut emu, SCRATCH + 0x300, "seeded.bin");
     assert_eq!(
         create_file(&mut emu, seeded, GENERIC_WRITE, CREATE_NEW),

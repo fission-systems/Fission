@@ -161,6 +161,10 @@ pub struct Emulator {
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
+    /// VFS state paired with retained instruction snapshots. File buffers are
+    /// shared copy-on-write, so cursor and descriptor snapshots do not copy
+    /// unchanged file contents.
+    ttd_vfs_snapshots: BTreeMap<u64, crate::os::vfs::SimVFS>,
     /// Interval at which to record full snapshots for TTD (0 = disabled).
     pub ttd_snapshot_interval: u64,
     /// Instruction count at the last snapshot taken or restored, so a block
@@ -740,6 +744,7 @@ impl Emulator {
             host_stdin_reader: None,
             host_stdout: true,
             ttd: TTDRecorder::new(),
+            ttd_vfs_snapshots: BTreeMap::new(),
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             tick_count: 0,
@@ -2418,7 +2423,7 @@ impl Emulator {
         // Keep VFS fd 0 in sync so `sys_read` (not only libc read) sees the mock.
         if let Some(ref bytes) = self.stdin_buffer {
             if let Some(f) = self.vfs.files.get_mut(&0) {
-                f.content = bytes.clone();
+                f.content = Arc::new(bytes.clone());
                 f.cursor = 0;
             }
         }
@@ -2433,7 +2438,7 @@ impl Emulator {
     pub fn seed_stdin(&mut self, data: &[u8]) {
         self.stdin_buffer = Some(data.to_vec());
         if let Some(f) = self.vfs.files.get_mut(&0) {
-            f.content = data.to_vec();
+            f.content = Arc::new(data.to_vec());
             f.cursor = 0;
         }
     }
@@ -3221,6 +3226,8 @@ impl Emulator {
     /// already moved on.
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
+        self.ttd_vfs_snapshots
+            .retain(|step, _| *step <= self.inst_count);
     }
 
     /// Run from the current state until `target_step` instructions have
@@ -3265,11 +3272,32 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_vfs_state();
         tracing::trace!(
             "TTD: recorded step {} at PC=0x{:X}",
             self.inst_count,
             self.pc
         );
+    }
+
+    fn record_ttd_vfs_state(&mut self) {
+        let Some((first_step, last_step)) = self.ttd.step_range() else {
+            self.ttd_vfs_snapshots.clear();
+            return;
+        };
+        if self.ttd.get_snapshot(self.inst_count).is_none() {
+            return;
+        }
+        while self
+            .ttd_vfs_snapshots
+            .first_key_value()
+            .is_some_and(|(step, _)| *step < first_step)
+        {
+            self.ttd_vfs_snapshots.pop_first();
+        }
+        self.ttd_vfs_snapshots.retain(|step, _| *step <= last_step);
+        self.ttd_vfs_snapshots
+            .insert(self.inst_count, self.vfs.clone());
     }
 
     /// The memory and shadow writes traced since the last snapshot, as the
@@ -3321,6 +3349,7 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_vfs_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
 
@@ -3363,10 +3392,23 @@ impl Emulator {
             );
         };
 
+        let vfs_snapshot = self
+            .ttd_vfs_snapshots
+            .get(&snap.step_index)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "VFS state unavailable for TTD snapshot at step {}",
+                    snap.step_index
+                )
+            })?
+            .clone();
+
         // Where the machine is now, before the restore moves the counter.
         let came_from = self.inst_count;
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
+
+        self.vfs.restore_from(&vfs_snapshot);
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
@@ -4417,7 +4459,7 @@ mod tests {
         assert_eq!(emulator.pc, checkpoint.pc);
         assert_eq!(emulator.state.read_space(ram, address, 1).unwrap(), [0x11]);
         assert_eq!(emulator.stdin_buffer.as_deref(), Some(&b"first"[..]));
-        assert_eq!(emulator.vfs.files[&0].content, b"first");
+        assert_eq!(emulator.vfs.files[&0].content.as_slice(), b"first");
         assert_eq!(emulator.vfs.files[&0].cursor, 0);
         assert_eq!(emulator.tick_count, 17);
         assert_eq!(emulator.tsc_reads, 9);
@@ -4457,7 +4499,7 @@ mod tests {
         emulator.ttd_restore_checkpoint(&restored);
 
         assert_eq!(emulator.state.read_space(ram, address, 1).unwrap(), [0x31]);
-        assert_eq!(emulator.vfs.files[&0].content, b"durable");
+        assert_eq!(emulator.vfs.files[&0].content.as_slice(), b"durable");
         assert_eq!(emulator.tick_count, 23);
         assert_eq!(emulator.tsc_reads, 11);
 
@@ -4665,6 +4707,7 @@ mod tests {
         let mut emulator = fixture_emulator();
         emulator.ttd.start_recording();
         emulator.ttd.record_step(2, RegisterState::at(u64::MAX), 0);
+        emulator.ttd_vfs_snapshots.insert(2, emulator.vfs.clone());
         emulator.inst_count = 4;
 
         let error = emulator
@@ -4675,6 +4718,26 @@ mod tests {
             !error.to_string().contains("before TTD target"),
             "the recompute's underlying execution error should be preserved: {error:#}"
         );
+    }
+
+    #[test]
+    fn ttd_seek_restores_vfs_file_cursor() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let fd = emulator.vfs.open("input.txt", b"abcdef".to_vec());
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 1;
+        assert_eq!(emulator.vfs.read(fd, 2).unwrap(), b"ab");
+        assert_eq!(emulator.vfs.files[&fd].cursor, 2);
+        emulator.vfs.write(fd, b"XY").unwrap();
+        assert_eq!(emulator.vfs.files[&fd].content.as_slice(), b"abXYef");
+
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(emulator.vfs.files[&fd].cursor, 0);
+        assert_eq!(emulator.vfs.files[&fd].content.as_slice(), b"abcdef");
+        assert_eq!(emulator.vfs.read(fd, 2).unwrap(), b"ab");
     }
 
     #[test]

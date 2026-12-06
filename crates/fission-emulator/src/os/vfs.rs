@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The largest a simulated file grows. Its bytes are host memory, and where a
 /// write lands is the guest's choice (`lseek` reaches any offset), so without
@@ -68,7 +69,7 @@ impl VfsOpenAccess {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimFile {
     pub name: String,
-    pub content: Vec<u8>,
+    pub content: Arc<Vec<u8>>,
     pub cursor: usize,
     pub eof: bool,
     pub access: VfsOpenAccess,
@@ -82,7 +83,7 @@ impl SimFile {
     pub fn new(name: impl Into<String>, content: Vec<u8>) -> Self {
         Self {
             name: name.into(),
-            content,
+            content: Arc::new(content),
             cursor: 0,
             eof: false,
             access: VfsOpenAccess::ReadWrite,
@@ -137,10 +138,11 @@ impl SimFile {
         if data.is_empty() {
             return Ok(0);
         }
-        if self.content.len() < end {
-            self.content.resize(end, 0);
+        let content = Arc::make_mut(&mut self.content);
+        if content.len() < end {
+            content.resize(end, 0);
         }
-        self.content[start..end].copy_from_slice(data);
+        content[start..end].copy_from_slice(data);
         self.cursor = end;
         Ok(data.len())
     }
@@ -165,7 +167,7 @@ pub struct SimVFS {
     pub files: HashMap<u64, SimFile>,
     pub next_fd: u64,
     /// Guest path (or basename) → preloaded content (e.g. main binary for ld.so).
-    pub path_seeds: HashMap<String, Vec<u8>>,
+    pub path_seeds: HashMap<String, Arc<Vec<u8>>>,
     /// Guest path → host path for lazy open.
     pub host_aliases: HashMap<String, PathBuf>,
     /// Explicit guest symlinks available to `readlinkat`.
@@ -305,7 +307,8 @@ impl SimVFS {
     /// Preload a guest-visible path with bytes (in-memory).
     pub fn seed_path(&mut self, guest_path: impl Into<String>, content: Vec<u8>) {
         let g = guest_path.into();
-        self.path_seeds.insert(g.clone(), content.clone());
+        let content = Arc::new(content);
+        self.path_seeds.insert(g.clone(), Arc::clone(&content));
         // Also alias basename for open("./prog") style.
         if let Some(base) = Path::new(&g).file_name().and_then(|s| s.to_str()) {
             self.path_seeds.entry(base.to_string()).or_insert(content);
@@ -400,7 +403,7 @@ impl SimVFS {
 
     fn resolve_content(&self, name: &str, fallback: Vec<u8>) -> (Vec<u8>, Option<PathBuf>) {
         if let Some(c) = self.path_seeds.get(name) {
-            return (c.clone(), self.host_aliases.get(name).cloned());
+            return (c.as_ref().clone(), self.host_aliases.get(name).cloned());
         }
         // Try absolute/relative normalization of trailing component.
         let base = Path::new(name)
@@ -409,7 +412,7 @@ impl SimVFS {
             .unwrap_or(name);
         if base != name {
             if let Some(c) = self.path_seeds.get(base) {
-                return (c.clone(), self.host_aliases.get(base).cloned());
+                return (c.as_ref().clone(), self.host_aliases.get(base).cloned());
             }
         }
         if let Some(host) = self

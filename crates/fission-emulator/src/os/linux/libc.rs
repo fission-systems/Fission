@@ -967,7 +967,7 @@ mod tests {
         emu.write_register_u64("RDX", 7).unwrap();
         Write.run(&mut emu).expect("write");
         assert_eq!(emu.read_register_u64("RAX").unwrap(), 7);
-        assert_eq!(emu.vfs.files[&fd].content, b"payload");
+        assert_eq!(emu.vfs.files[&fd].content.as_slice(), b"payload");
 
         // A descriptor nobody opened is an error, not a success.
         emu.write_register_u64("RDI", 99).unwrap();

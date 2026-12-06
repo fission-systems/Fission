@@ -26,13 +26,18 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay or external-input capture | Stores register snapshots and accepts memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Versioned durable and in-memory checkpoints restore interpreter state, simulated files, stdin buffer, and time counters; symbolic solver history and opaque HLE/device state are not included | Host stdin bytes/EOF/errors and host-backed VFS file bytes are journaled; strict replay can consume a complete same-recording archive journal; other external inputs are not yet journaled | Registers, memory deltas, and shadow deltas |
+| Fission `Emulator` | Instruction count | Versioned checkpoints restore interpreter state, simulated files, stdin buffer, and time counters; in-memory timeline snapshots restore registers, memory/shadow deltas, and simulated VFS state with copy-on-write file buffers. Symbolic solver history and opaque HLE/device state are not included | Host stdin bytes/EOF/errors and host-backed VFS file bytes are journaled; strict replay can consume a complete same-recording archive journal; other external inputs are not yet journaled | Registers, memory deltas, shadow deltas, and in-memory snapshot VFS state |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
 | Linux Mozilla RR adapter | Native trace position | Native seek, reverse-step, reverse-continue, and state restore | Native deterministic replay with recorded external inputs | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
 The RR adapter's native trace may contain more information than its normalized
 `ExecutionSnapshot` view exposes. Capability reports describe the interface
 available through Fission, not undocumented reach-through to the native trace.
+
+The `TraceArchive` format does not yet persist the emulator's per-snapshot VFS
+sidecar. Seeking an imported archive snapshot without a matching in-memory VFS
+snapshot therefore fails with an explicit unavailable-state error; archive
+checkpoint binding remains a separate contract gap.
 
 ## Evolution rules
 

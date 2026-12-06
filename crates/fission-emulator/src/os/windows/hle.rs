@@ -2823,7 +2823,7 @@ mod guest_size_tests {
         handle_write_console_w(&mut emu).expect("WriteConsoleW");
         assert_eq!(emu.read_register_u64("rax").unwrap(), 1);
         assert_eq!(emu.state.read_space(ram, written, 4).unwrap(), [2, 0, 0, 0]);
-        assert_eq!(emu.vfs.files[&1].content, b"hi");
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"hi");
     }
 }
 
