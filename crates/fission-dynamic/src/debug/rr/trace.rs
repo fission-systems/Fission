@@ -13,10 +13,13 @@ use super::gdb_mi::{GdbMiParser, MiResponse, MiValue};
 use crate::debug::timeline::ExecutionSnapshot;
 use crate::debug::traits::TimeTravelDebugger;
 use crate::debug::types::RegisterState;
+use anyhow::Context;
 use fission_core::{FissionError, Result as FissionResult};
 use fission_ttd::{
-    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+    BackendCheckpoint, CapabilitySupport, TimelinePositionKind, TraceArchive, TraceCompleteness,
+    TtdBackend, TtdCapabilities,
 };
+use serde::{Deserialize, Serialize};
 
 /// One line of GDB/MI input: the token, then the command exactly as the caller
 /// wrote it. GDB/MI takes both MI commands (`-exec-continue`) and CLI commands
@@ -127,6 +130,29 @@ pub struct TraceInfo {
     pub event_count: u64,
     /// Recording timestamp
     pub timestamp: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RrCheckpointLocator {
+    trace_dir: PathBuf,
+    position: u64,
+}
+
+const RR_CHECKPOINT_BACKEND: &str = "fission-rr";
+const RR_CHECKPOINT_SCHEMA: u16 = 1;
+
+fn decode_rr_checkpoint(checkpoint: &BackendCheckpoint) -> anyhow::Result<RrCheckpointLocator> {
+    anyhow::ensure!(
+        checkpoint.backend_id() == RR_CHECKPOINT_BACKEND,
+        "checkpoint backend `{}` does not match `{RR_CHECKPOINT_BACKEND}`",
+        checkpoint.backend_id()
+    );
+    anyhow::ensure!(
+        checkpoint.schema_version() == RR_CHECKPOINT_SCHEMA,
+        "unsupported RR checkpoint schema {}",
+        checkpoint.schema_version()
+    );
+    serde_json::from_slice(checkpoint.payload()).map_err(Into::into)
 }
 
 /// RR Debugger - Integrates with Mozilla's Record and Replay debugger
@@ -696,9 +722,9 @@ impl TtdBackend for RRDebugger {
             // rr creates traces through its external record command; this
             // debugger instance is used to replay an already-created trace.
             recording: CapabilitySupport::Partial,
-            // RR trace state is navigable, but this adapter does not expose a
-            // separately saveable checkpoint artifact.
-            checkpoint: CapabilitySupport::Unsupported,
+            // Checkpoints reference a local native trace directory; they do
+            // not package or relocate the rr trace itself.
+            checkpoint: CapabilitySupport::Partial,
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Available,
             reverse_continue: CapabilitySupport::Available,
@@ -714,6 +740,78 @@ impl TtdBackend for RRDebugger {
 
     fn ttd_completeness(&self) -> TraceCompleteness {
         TraceCompleteness::unknown()
+    }
+
+    fn create_checkpoint(&self) -> anyhow::Result<BackendCheckpoint> {
+        anyhow::ensure!(
+            self.is_replay_mode(),
+            "RR checkpoint requires an active replay trace"
+        );
+        let trace_dir = self
+            .trace_dir
+            .as_ref()
+            .context("RR replay has no trace directory")?
+            .canonicalize()
+            .context("resolve RR trace directory for checkpoint")?;
+        let locator = RrCheckpointLocator {
+            trace_dir,
+            position: self.current_position,
+        };
+        BackendCheckpoint::new(
+            RR_CHECKPOINT_BACKEND,
+            RR_CHECKPOINT_SCHEMA,
+            serde_json::to_vec(&locator).context("serialize RR checkpoint locator")?,
+        )
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &BackendCheckpoint) -> anyhow::Result<()> {
+        let locator = decode_rr_checkpoint(checkpoint)?;
+        anyhow::ensure!(
+            locator.trace_dir.is_dir(),
+            "RR checkpoint trace directory does not exist: {}",
+            locator.trace_dir.display()
+        );
+        self.disconnect();
+        if let Err(error) = self.replay(&locator.trace_dir) {
+            self.disconnect();
+            anyhow::bail!("open RR checkpoint trace: {error}");
+        }
+        if let Err(error) = TimeTravelDebugger::seek_to(self, locator.position) {
+            self.disconnect();
+            anyhow::bail!(
+                "restore RR checkpoint position {}: {error}",
+                locator.position
+            );
+        }
+        Ok(())
+    }
+
+    fn replay_from_checkpoint(
+        &mut self,
+        checkpoint: &BackendCheckpoint,
+        archive: Option<&TraceArchive>,
+        target_position: u64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            archive.is_none(),
+            "RR replay consumes its native trace and does not use a Fission trace archive"
+        );
+        let locator = decode_rr_checkpoint(checkpoint)?;
+        anyhow::ensure!(
+            locator.trace_dir.is_dir(),
+            "RR checkpoint trace directory does not exist: {}",
+            locator.trace_dir.display()
+        );
+        self.disconnect();
+        if let Err(error) = self.replay(&locator.trace_dir) {
+            self.disconnect();
+            anyhow::bail!("open RR trace for replay: {error}");
+        }
+        if let Err(error) = TimeTravelDebugger::seek_to(self, target_position) {
+            self.disconnect();
+            anyhow::bail!("replay RR trace to position {target_position}: {error}");
+        }
+        Ok(())
     }
 }
 
@@ -737,7 +835,7 @@ mod tests {
 
     #[test]
     fn rr_reports_native_replay_and_unknown_snapshot_retention() {
-        let rr = RRDebugger::new();
+        let mut rr = RRDebugger::new();
         let capabilities = rr.ttd_capabilities();
         assert_eq!(
             capabilities.position_kind,
@@ -747,10 +845,27 @@ mod tests {
             capabilities.deterministic_replay,
             CapabilitySupport::Available
         );
-        assert_eq!(capabilities.checkpoint, CapabilitySupport::Unsupported);
+        assert_eq!(capabilities.checkpoint, CapabilitySupport::Partial);
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
         assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
         assert!(rr.create_checkpoint().is_err());
+
+        let locator = RrCheckpointLocator {
+            trace_dir: std::env::temp_dir().join(format!(
+                "missing-rr-checkpoint-trace-{}",
+                std::process::id()
+            )),
+            position: 42,
+        };
+        let checkpoint = BackendCheckpoint::new(
+            RR_CHECKPOINT_BACKEND,
+            RR_CHECKPOINT_SCHEMA,
+            serde_json::to_vec(&locator).unwrap(),
+        )
+        .unwrap();
+        let error = rr.restore_checkpoint(&checkpoint).unwrap_err();
+        assert!(error.to_string().contains("trace directory does not exist"));
+        assert_eq!(decode_rr_checkpoint(&checkpoint).unwrap(), locator);
 
         let completeness = rr.ttd_completeness();
         assert_eq!(completeness.evicted_snapshots, None);

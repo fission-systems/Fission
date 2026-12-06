@@ -161,11 +161,14 @@ pub trait TtdBackend {
         anyhow::bail!("TTD backend does not expose checkpoint restoration")
     }
 
-    /// Restore a checkpoint and replay an archived trace to `target_position`.
+    /// Restore a checkpoint and replay to `target_position`.
+    ///
+    /// Backends whose trace is stored in `TraceArchive` require `archive`;
+    /// native replay backends may use the trace identified by the checkpoint.
     fn replay_from_checkpoint(
         &mut self,
         _checkpoint: &BackendCheckpoint,
-        _archive: &TraceArchive,
+        _archive: Option<&TraceArchive>,
         _target_position: u64,
     ) -> anyhow::Result<()> {
         anyhow::bail!("TTD backend does not expose archive replay")

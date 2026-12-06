@@ -4728,10 +4728,13 @@ impl TtdBackend for Emulator {
     fn replay_from_checkpoint(
         &mut self,
         checkpoint: &BackendCheckpoint,
-        archive: &TraceArchive,
+        archive: Option<&TraceArchive>,
         target_position: u64,
     ) -> Result<()> {
         let checkpoint = decode_emulator_backend_checkpoint(checkpoint)?;
+        let archive = archive.ok_or_else(|| {
+            anyhow::anyhow!("emulator checkpoint replay requires a TTD trace archive")
+        })?;
         self.ttd_replay_from_checkpoint_with_archive(&checkpoint, archive, target_position)
     }
 }
@@ -4929,7 +4932,7 @@ mod tests {
         emulator.pc = expected_pc.wrapping_add(1);
         emulator.inst_count = 100;
         emulator
-            .replay_from_checkpoint(&checkpoint, &archive, 1)
+            .replay_from_checkpoint(&checkpoint, Some(&archive), 1)
             .expect("common archive replay");
         assert_eq!(emulator.pc, expected_pc);
         assert_eq!(emulator.inst_count, 1);
@@ -5551,7 +5554,7 @@ mod tests {
         )
         .unwrap();
         let error = emulator
-            .replay_from_checkpoint(&common_checkpoint, &archive, 1)
+            .replay_from_checkpoint(&common_checkpoint, Some(&archive), 1)
             .unwrap_err();
         assert!(
             error

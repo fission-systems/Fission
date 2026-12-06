@@ -1604,7 +1604,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         let archive = fission_emulator::TraceArchive::open(archive_path)
             .with_context(|| format!("read TTD trace archive from {}", archive_path.display()))?;
         let target_step = args.ttd_replay_to.expect("clap requires a replay target");
-        emu.replay_from_checkpoint(&checkpoint, &archive, target_step)
+        emu.replay_from_checkpoint(&checkpoint, Some(&archive), target_step)
             .with_context(|| format!("replay TTD recording to instruction {target_step}"))?;
     } else {
         let outcome = emu.run().map(|_| ());
