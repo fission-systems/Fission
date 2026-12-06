@@ -56,6 +56,9 @@ pub struct Evaluator<'a> {
     pub nan_policy: crate::arch::NanPolicy,
     /// The NaN an invalid float operation produces on the guest.
     pub default_nan: crate::arch::DefaultNan,
+    /// What `FLOAT_TRUNC` yields for a float with no integer of the output
+    /// width.
+    pub trunc_overflow: crate::arch::TruncOverflow,
     /// Whether `step` reads and writes the shadow layer itself, treating each
     /// shadow id as a solver node.
     ///
@@ -75,6 +78,7 @@ impl<'a> Evaluator<'a> {
             unimplemented: None,
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
+            trunc_overflow: crate::arch::TruncOverflow::default(),
             track_shadow: true,
         }
     }
@@ -95,6 +99,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_default_nan(mut self, default_nan: crate::arch::DefaultNan) -> Self {
         self.default_nan = default_nan;
+        self
+    }
+
+    pub fn with_trunc_overflow(mut self, rule: crate::arch::TruncOverflow) -> Self {
+        self.trunc_overflow = rule;
         self
     }
 
@@ -1231,7 +1240,14 @@ impl<'a> Evaluator<'a> {
     fn eval_float_unop(&mut self, op: &PcodeOp, fop: FloatUnOp) -> Result<()> {
         let out = op.output.as_ref().expect("Float unary op must have output");
         let a = self.read_float_bits(&op.inputs[0])?;
-        let res = float_unop_bits(fop, op.inputs[0].size, out.size, self.default_nan, a);
+        let res = float_unop_bits(
+            fop,
+            op.inputs[0].size,
+            out.size,
+            self.default_nan,
+            self.trunc_overflow,
+            a,
+        );
         self.write_float_bits(out, res)
     }
 }

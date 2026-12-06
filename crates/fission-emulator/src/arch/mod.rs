@@ -37,9 +37,51 @@ pub enum DefaultNan {
     /// Sign bit set: the x86 "real indefinite" (`0xFFC00000` for binary32).
     #[default]
     Negative,
-    /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, MIPS (IEEE
-    /// 754-2008 `0x7FC00000`), RISC-V canonical NaN.
+    /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, RISC-V's
+    /// canonical NaN, and MIPS with `NaN2008` (all `0x7FC00000` for binary32).
+    ///
+    /// Not modelled: pre-NaN2008 MIPS (MIPS32 before Release 6 by default)
+    /// returns `0x7FBFFFFF`, the quiet bit inverted. The MIPS entries below
+    /// take this variant, so a legacy-NaN MIPS guest gets the wrong default
+    /// NaN until a variant for it exists.
     Positive,
+}
+
+/// What `FLOAT_TRUNC` returns for a float that has no integer of the output
+/// width (a NaN, an infinity, or a magnitude too large). P-code leaves it
+/// undefined, so it is a fact of the guest architecture, and one rule per
+/// architecture cannot serve every lift of it: a constructor that needs a
+/// particular result selects it in p-code (`# Fission: FPToFixed`) instead.
+///
+/// The default is the behaviour the evaluator had before this rule existed
+/// ([`TruncOverflow::SaturateI64Mask`]), because lifts depend on it: the e500
+/// SPE conversions clip a value to `[0, 2^32 - 1]` first and let a four-byte
+/// `trunc` keep the low bits, so clamping at the output width breaks them
+/// (`efdctui` of 3e9, `evfsctsiz` of -3e9). An architecture leaves the default
+/// only for a manual-backed reason: x86 and AArch64 below.
+///
+/// Guarded in p-code (the rule never decides them): AArch64 `FCVTZ*`, ARM32
+/// `VCVT` on the ARM8/ARM8m languages (ARM6/ARM7 lift the scalar `vcvt.u32.*`
+/// and `vcvt.s32.f64` as the `VectorFloatToUnsigned`/`VectorFloatToSigned`
+/// userops, which have no handler and are counted as unhandled), PowerPC
+/// `fctid[z]`/`fctiw[z]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TruncOverflow {
+    /// Saturate to the `i64` range (a NaN is 0), then keep the low bits of the
+    /// output width. What the evaluator did before the per-arch rule; ARM32,
+    /// MIPS, PowerPC and every evaluator built without an architecture.
+    #[default]
+    SaturateI64Mask,
+    /// The "integer indefinite": the signed minimum of the output width
+    /// (`0x80000000` for four bytes, `0x8000000000000000` for eight), for a
+    /// NaN, an infinity and an out-of-range value alike. x86 `CVTT*2SI` and
+    /// x87 `FIST*` (Intel SDM Vol. 2A, Vol. 1 §8.2.2).
+    Indefinite,
+    /// The low bits of the exact truncated integer, modulo 2^width; a NaN and
+    /// an infinity are 0. AArch64 `FJCVTZS` (JavaScript `ToInt32`, Arm ARM
+    /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
+    /// `FLOAT_TRUNC`.
+    Modulo,
 }
 
 impl NanPolicy {
@@ -64,6 +106,9 @@ pub struct ArchInfo {
     pub nan_policy: NanPolicy,
     /// The NaN an invalid float operation produces.
     pub default_nan: DefaultNan,
+    /// The result of `FLOAT_TRUNC` when the float has no integer of the
+    /// output width.
+    pub trunc_overflow: TruncOverflow,
     /// Name of the program counter register (as in the Sleigh register map).
     pub pc_reg: &'static str,
     /// Name of the stack pointer register.
@@ -92,6 +137,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
+            trunc_overflow: TruncOverflow::Indefinite,
             pc_reg: "rip",
             sp_reg: "rsp",
             gp_regs: &[
@@ -110,6 +156,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
+            trunc_overflow: TruncOverflow::Indefinite,
             pc_reg: "rip",
             sp_reg: "rsp",
             gp_regs: &[
@@ -128,6 +175,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
+            trunc_overflow: TruncOverflow::Indefinite,
             pc_reg: "eip",
             sp_reg: "esp",
             gp_regs: &["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
@@ -143,6 +191,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
+            trunc_overflow: TruncOverflow::Indefinite,
             pc_reg: "eip",
             sp_reg: "esp",
             gp_regs: &["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
@@ -160,6 +209,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::SignalingFirst,
             default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::Modulo,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -179,6 +229,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::SignalingFirst,
             default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
             pc_reg: "r15",
             sp_reg: "r13",
             gp_regs: &[
@@ -199,6 +250,7 @@ impl ArchInfo {
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -217,6 +269,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -237,6 +290,7 @@ impl ArchInfo {
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
@@ -256,6 +310,7 @@ impl ArchInfo {
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
+            trunc_overflow: TruncOverflow::SaturateI64Mask,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
