@@ -1029,3 +1029,53 @@ fn float2float_keeps_a_nan_payload_and_quiets_it() {
         0xffe0_0001
     );
 }
+
+/// `FLOAT_TRUNC` through the evaluator with each architecture's own rule
+/// (taken from its `ArchInfo`, not hard-coded here). The lifted x86 and
+/// AArch64 conversions guard the out-of-range case themselves; raw `TRUNC`
+/// is what every other lift relies on.
+#[test]
+fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
+    let cases = [
+        (
+            ArchInfo::x86_64_sysv(),
+            0x8000_0000u32,
+            0x8000_0000u32,
+            0x8000_0000u32,
+        ),
+        (ArchInfo::aarch64(), 0x7fff_ffff, 0x8000_0000, 0),
+    ];
+    for (arch, over, under, nan) in cases {
+        for (value, want) in [
+            (3e9f32, over),
+            (-3e9, under),
+            (f32::NAN, nan),
+            (-7.9, 0xffff_fff9),
+        ] {
+            let mut state = MachineState::new();
+            let (src, out) = (slot(0x100, 4), slot(0x120, 4));
+            state
+                .write_space(src.space_id, src.offset, &value.to_bits().to_le_bytes())
+                .unwrap();
+            let mut solver = Solver::new();
+            let mut ev =
+                Evaluator::new(&mut state, &mut solver).with_trunc_overflow(arch.trunc_overflow);
+            ev.step(&PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::FloatTrunc,
+                address: 0x1000,
+                output: Some(out.clone()),
+                inputs: vec![src.clone()],
+                asm_mnemonic: None,
+            })
+            .expect("step");
+            let got = state.read_space(out.space_id, out.offset, 4).unwrap();
+            assert_eq!(
+                u32::from_le_bytes(got[..4].try_into().unwrap()),
+                want,
+                "{} trunc({value:e})",
+                arch.name
+            );
+        }
+    }
+}

@@ -6,8 +6,8 @@
 //! what the guest's [`NanPolicy`] / [`DefaultNan`] decide. Operands of unlike
 //! size are brought to binary64 first, as the evaluator always did.
 
-use crate::arch::{DefaultNan, NanPolicy};
-use crate::softfloat::{self, Format, IntegralRound};
+use crate::arch::{DefaultNan, NanPolicy, TruncOverflow};
+use crate::softfloat::{self, Format, IntegralRound, Truncated};
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,16 +128,39 @@ pub fn float_binop_bits(
     softfloat::convert(Format::Double, fo, r)
 }
 
+/// `FLOAT_TRUNC`: a float truncated toward zero to a signed integer of
+/// `out_size` bytes. A NaN, an infinity and a value outside that width's
+/// signed range become what the guest architecture's [`TruncOverflow`] says.
+pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) -> u64 {
+    let width = out_size.clamp(1, 8) * 8;
+    let min = 1u64 << (width - 1);
+    let max = min - 1;
+    let value = match softfloat::float_to_int(fmt, bits, out_size) {
+        Truncated::Value(v) => v as u64,
+        Truncated::Nan => match rule {
+            TruncOverflow::Indefinite => min,
+            TruncOverflow::Saturate => 0,
+        },
+        Truncated::OutOfRange { negative } => match rule {
+            TruncOverflow::Indefinite => min,
+            TruncOverflow::Saturate if negative => min,
+            TruncOverflow::Saturate => max,
+        },
+    };
+    mask_int(value, out_size)
+}
+
 /// A float unary op over raw operand bits.
 ///
 /// `Trunc` and `Int2Float` change domain: `Trunc` yields a signed integer of
-/// `out_size` bytes, `Int2Float` reads `a` as a signed integer of `in_size`
-/// bytes. `Nan` yields 0 or 1.
+/// `out_size` bytes (see [`float_trunc`]), `Int2Float` reads `a` as a signed
+/// integer of `in_size` bytes. `Nan` yields 0 or 1.
 pub fn float_unop_bits(
     op: FloatUnOp,
     in_size: u32,
     out_size: u32,
     dn: DefaultNan,
+    trunc: TruncOverflow,
     a: u128,
 ) -> u128 {
     if op == FloatUnOp::Int2Float {
@@ -154,7 +177,7 @@ pub fn float_unop_bits(
     };
     match op {
         FloatUnOp::Nan => u128::from(softfloat::is_nan(fi, a)),
-        FloatUnOp::Trunc => u128::from(mask_int(softfloat::float_to_int(fi, a) as u64, out_size)),
+        FloatUnOp::Trunc => u128::from(float_trunc(fi, a, out_size, trunc)),
         FloatUnOp::Int2Float => unreachable!("handled above"),
         _ => {
             let Some(fo) = Format::from_size(out_size) else {
@@ -232,7 +255,8 @@ pub fn float_binop(op: u32, size: u32, a_bits: u64, b_bits: u64) -> u64 {
     float_binop_with_policy(op, size, NanPolicy::FirstOperand, a_bits, b_bits)
 }
 
-/// [`float_unop_bits`] in `u64` with the x86 default NaN (a test convenience).
+/// [`float_unop_bits`] in `u64` with the x86 default NaN and integer
+/// indefinite (a test convenience).
 pub fn float_unop(op: u32, in_size: u32, out_size: u32, a_bits: u64) -> u64 {
     let Some(op) = FloatUnOp::from_u32(op) else {
         tracing::warn!("float_unop: unknown op {op}");
@@ -243,6 +267,7 @@ pub fn float_unop(op: u32, in_size: u32, out_size: u32, a_bits: u64) -> u64 {
         in_size,
         out_size,
         DefaultNan::Negative,
+        TruncOverflow::Indefinite,
         u128::from(a_bits),
     ) as u64
 }
@@ -528,5 +553,52 @@ mod tests {
             float_unop(FloatUnOp::Trunc as u32, 2, 4, 0xc300), // -3.5 -> -3
             (-3i32 as u32) as u64
         );
+    }
+
+    /// `FLOAT_TRUNC` to four bytes used to saturate to `i64` and keep the low
+    /// 32 bits, so 3e9 became 0xB2D05E00. What an unrepresentable value
+    /// becomes is the guest's rule: the x86 integer indefinite, or Arm's
+    /// saturation. Boundaries follow Intel SDM Vol. 2A (CVTTSD2SI) and the
+    /// Arm ARM `FPToFixed`, not the host.
+    #[test]
+    fn trunc_out_of_range_is_the_guest_rule_at_the_output_width() {
+        use TruncOverflow::{Indefinite, Saturate};
+        let d =
+            |v: f64, bytes, rule| float_trunc(Format::Double, u128::from(v.to_bits()), bytes, rule);
+        let f =
+            |v: f32, bytes, rule| float_trunc(Format::Single, u128::from(v.to_bits()), bytes, rule);
+        for (v, indef, sat) in [
+            (3e9, 0x8000_0000u64, 0x7fff_ffffu64),
+            (-3e9, 0x8000_0000, 0x8000_0000),
+            (f64::NAN, 0x8000_0000, 0),
+            (f64::INFINITY, 0x8000_0000, 0x7fff_ffff),
+            (f64::NEG_INFINITY, 0x8000_0000, 0x8000_0000),
+            (2147483648.0, 0x8000_0000, 0x7fff_ffff),
+            (-2147483649.0, 0x8000_0000, 0x8000_0000),
+        ] {
+            assert_eq!(d(v, 4, Indefinite), indef, "indefinite {v:e} -> 4 bytes");
+            assert_eq!(d(v, 4, Saturate), sat, "saturate {v:e} -> 4 bytes");
+        }
+        // In range is the same under both rules: truncation toward zero.
+        for rule in [Indefinite, Saturate] {
+            assert_eq!(d(2147483647.9, 4, rule), 0x7fff_ffff);
+            assert_eq!(d(-2147483648.9, 4, rule), 0x8000_0000);
+            assert_eq!(d(-2.9, 4, rule), 0xffff_fffe);
+            assert_eq!(d(3e9, 8, rule), 3_000_000_000);
+            assert_eq!(f(-1.5, 4, rule), 0xffff_ffff);
+            assert_eq!(f(2147483520.0, 4, rule), 0x7fff_ff80);
+        }
+        // Single precision 2^31 is the first float past the 32-bit range.
+        assert_eq!(f(2147483648.0, 4, Indefinite), 0x8000_0000);
+        assert_eq!(f(2147483648.0, 4, Saturate), 0x7fff_ffff);
+        // Eight bytes: the same rule at the 64-bit boundary.
+        assert_eq!(d(9.3e18, 8, Indefinite), 0x8000_0000_0000_0000);
+        assert_eq!(d(9.3e18, 8, Saturate), 0x7fff_ffff_ffff_ffff);
+        assert_eq!(d(-9.3e18, 8, Saturate), 0x8000_0000_0000_0000);
+        assert_eq!(d(f64::NAN, 8, Indefinite), 0x8000_0000_0000_0000);
+        assert_eq!(d(f64::NAN, 8, Saturate), 0);
+        // Two bytes (Arm half-precision conversions).
+        assert_eq!(d(70000.0, 2, Indefinite), 0x8000);
+        assert_eq!(d(70000.0, 2, Saturate), 0x7fff);
     }
 }
