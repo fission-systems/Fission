@@ -978,11 +978,11 @@ the binary's code in the emulator; use it only on binaries you may run.
 
 ## Fuzz Command
 
-`fuzz` is **experimental** and only in builds with the `fuzz` cargo feature
-(`cargo build -p fission-cli --release --features fuzz`); other builds parse
-it and answer that it is not compiled in. It searches for inputs that crash a
-function or a whole program, running every execution in the emulator, guided
-by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
+`fuzz` is **experimental**. It is in the default build (the `fuzz` cargo
+feature, on by default); a build with `--no-default-features` and without
+`--features fuzz` parses it and answers that it is not compiled in. It
+searches for inputs that crash a function or a whole program, running every
+execution in the emulator, guided by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
 
 ```sh
 fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json
