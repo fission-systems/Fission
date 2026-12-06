@@ -66,6 +66,11 @@ on:
         required: false
         default: false
         description: "Compile alternate CLI feature configurations when the CLI is affected"
+      run_mcp_http_tests:
+        type: boolean
+        required: false
+        default: false
+        description: "Lint and test fission-mcp's Linux-only isolated HTTP transport when the crate is affected"
       partitions:
         type: number
         required: false
@@ -164,7 +169,7 @@ jobs:
         # The extras lane runs nextest only through feature_suite.sh: the
         # interactive_runtime and script_emulator suites, and cli_alt's Sentry
         # telemetry tests. Install it whenever one of those runs.
-        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_cli_alt_feature_checks }}
+        if: ${{ matrix.lane != 'extras' || inputs.run_interactive_runtime_tests || inputs.run_script_emulator_tests || inputs.run_cli_alt_feature_checks || inputs.run_mcp_http_tests }}
         uses: taiki-e/install-action@11535f61e49cc8fdbdbb5aacee608b494b699f42 # nextest
         with:
           tool: nextest
@@ -292,6 +297,11 @@ jobs:
         if: ${{ inputs.run_cli_alt_feature_checks && matrix.lane != 'core' }}
         shell: bash
         run: bash scripts/ci/feature_suite.sh cli_alt
+
+      - name: Test optional feature (mcp http, Linux)
+        if: ${{ inputs.run_mcp_http_tests && matrix.lane != 'core' && runner.os == 'Linux' }}
+        shell: bash
+        run: bash scripts/ci/feature_suite.sh mcp_http
 
       - name: Keep the JUnit report for the defect reporter
         if: ${{ always() && inputs.evidence_name != '' && matrix.lane != 'extras' && github.event_name != 'pull_request' }}

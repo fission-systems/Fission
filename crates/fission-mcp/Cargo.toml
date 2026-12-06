@@ -14,11 +14,9 @@ categories = ["development-tools"]
 # tested here without building the decompiler. Which tools exist and which
 # command line each call becomes is the caller's (`fission-cli`'s mcp module).
 [features]
-http = ["dep:axum", "dep:subtle", "rmcp/transport-streamable-http-server", "tokio/net", "tokio/signal"]
+http = ["dep:axum", "dep:subtle", "rmcp/transport-streamable-http-server", "tokio/net", "tokio/rt-multi-thread", "tokio/signal"]
 
 [dependencies]
-axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
-subtle = { version = "2.6", optional = true }
 anyhow = "1.0"
 serde_json = "1.0"
 
@@ -27,6 +25,8 @@ serde_json = "1.0"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rmcp = { version = "3.12.1", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "tokio"] }
+subtle = { version = "2.6", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

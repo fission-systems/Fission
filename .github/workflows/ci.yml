@@ -67,6 +67,7 @@ jobs:
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
       run_plugin_interactive_check: ${{ steps.impact.outputs.run_plugin_interactive_check }}
       run_cli_alt_feature_checks: ${{ steps.impact.outputs.run_cli_alt_feature_checks }}
+      run_mcp_http_tests: ${{ steps.impact.outputs.run_mcp_http_tests }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -303,6 +304,7 @@ jobs:
       run_emulator_softfloat_check: ${{ needs.changes.outputs.run_emulator_softfloat_check == 'true' }}
       run_plugin_interactive_check: ${{ needs.changes.outputs.run_plugin_interactive_check == 'true' }}
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
+      run_mcp_http_tests: ${{ needs.changes.outputs.run_mcp_http_tests == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true
       # 2 for large sets including fission-cli (select_affected_crates.py).

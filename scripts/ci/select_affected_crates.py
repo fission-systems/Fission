@@ -171,6 +171,10 @@ def main() -> int:
         "run_cli_alt_feature_checks="
         f"{'true' if 'fission-cli' in selected else 'false'}"
     )
+    print(
+        "run_mcp_http_tests="
+        f"{'true' if 'fission-mcp' in selected else 'false'}"
+    )
     print(f"Selected affected packages: {', '.join(ordered)}", file=sys.stderr)
     return 0
 

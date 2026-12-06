@@ -27,7 +27,7 @@ pub const TEST_ENV_KEYS: [&str; 2] = ["FISSION_REQUIRE_TEST_INPUTS", "RUST_BACKT
 
 /// Optional-feature suites: the selector flag that enables each, the
 /// `scripts/ci/feature_suite.sh` argument, and the test-workflow step.
-pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
+pub const FEATURE_SUITES: [(&str, &str, &str); 6] = [
     (
         "run_interactive_runtime_tests",
         "interactive_runtime",
@@ -52,6 +52,11 @@ pub const FEATURE_SUITES: [(&str, &str, &str); 5] = [
         "run_cli_alt_feature_checks",
         "cli_alt",
         "Check alternate CLI feature configurations",
+    ),
+    (
+        "run_mcp_http_tests",
+        "mcp_http",
+        "Test optional feature (mcp http, Linux)",
     ),
 ];
 
@@ -1228,7 +1233,7 @@ mod tests {
     fn every_check_runs_what_its_ci_step_runs() {
         let files = workflow_files();
         let checks = every_check();
-        assert_eq!(checks.len(), 19, "{:?}", names(&checks));
+        assert_eq!(checks.len(), 20, "{:?}", names(&checks));
         let problems: Vec<String> = checks.iter().flat_map(|c| drift(c, &files)).collect();
         assert!(
             problems.is_empty(),
