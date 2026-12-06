@@ -64,7 +64,6 @@
         }
       },
       "binary": "string",
-      "exit_code": "number",
       "format": "string",
       "guest_output": {
         "object": {

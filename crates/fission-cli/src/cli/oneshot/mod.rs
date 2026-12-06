@@ -1602,7 +1602,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         // Pin the successful run's exact endpoint so replay targets cannot
         // silently continue beyond the recorded execution.
         emu.record_ttd_snapshot();
-        let archive = fission_emulator::TraceArchive::from_recorder(ttd_manifest, &emu.ttd)?;
+        let archive = emu.ttd_trace_archive(ttd_manifest)?;
         archive
             .save_atomic(path)
             .with_context(|| format!("write TTD trace archive to {}", path.display()))?;

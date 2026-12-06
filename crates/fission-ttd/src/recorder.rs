@@ -2,7 +2,8 @@
 
 use crate::{
     CapabilitySupport, ExecutionSnapshot, ExternalInputEvent, MemoryDelta, RegisterState,
-    SnapshotStats, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+    SnapshotStats, TimelinePositionKind, TraceArchive, TraceCompleteness, TtdBackend,
+    TtdCapabilities,
 };
 use anyhow::{Context, ensure};
 use fission_core::CONFIG;
@@ -74,6 +75,7 @@ pub struct TTDRecorder {
     external_input_bytes: usize,
     evicted_external_inputs: u64,
     recording_id: Option<u128>,
+    imported_completeness: Option<TraceCompleteness>,
 }
 
 impl TTDRecorder {
@@ -92,6 +94,7 @@ impl TTDRecorder {
             external_input_bytes: 0,
             evicted_external_inputs: 0,
             recording_id: None,
+            imported_completeness: None,
         }
     }
 
@@ -110,6 +113,7 @@ impl TTDRecorder {
         self.current_step = 0;
         self.snapshots.clear();
         self.snapshot_steps.clear();
+        self.imported_completeness = None;
         self.prev_registers = None;
         self.evicted_snapshots = 0;
         self.external_inputs.clear();
@@ -191,6 +195,7 @@ impl TTDRecorder {
         if self.status != RecordingStatus::Recording {
             return None;
         }
+        self.imported_completeness = None;
 
         let step_index = step;
         let snapshot = ExecutionSnapshot::new(step_index, registers.clone(), thread_id);
@@ -218,6 +223,7 @@ impl TTDRecorder {
         if self.status != RecordingStatus::Recording {
             return None;
         }
+        self.imported_completeness = None;
 
         let step_index = step;
         let mut snapshot = ExecutionSnapshot::new(step_index, registers.clone(), thread_id);
@@ -320,6 +326,7 @@ impl TTDRecorder {
         if self.status != RecordingStatus::Recording {
             return false;
         }
+        self.imported_completeness = None;
         if self
             .external_inputs
             .last()
@@ -400,9 +407,43 @@ impl TTDRecorder {
         Ok(())
     }
 
+    /// Replace retained snapshots and external-input history with a validated
+    /// archive, preserving the archive's completeness report for callers.
+    pub fn replace_history_from_archive(&mut self, archive: &TraceArchive) -> anyhow::Result<()> {
+        ensure!(
+            archive.snapshots().len() <= self.max_snapshots,
+            "trace archive has {} snapshots, exceeding this recorder's {} snapshot limit",
+            archive.snapshots().len(),
+            self.max_snapshots
+        );
+        let recording_id = archive
+            .recording_id()
+            .ok_or_else(|| anyhow::anyhow!("trace archive has no recording identity"))?;
+        self.replace_external_input_history(archive.external_inputs(), recording_id)?;
+        self.snapshots = archive.snapshots().iter().cloned().collect();
+        self.snapshot_steps = self
+            .snapshots
+            .iter()
+            .map(|snapshot| (snapshot.step_index, ()))
+            .collect();
+        self.current_step = self.snapshots.len() as u64;
+        self.start_time = None;
+        self.prev_registers = self
+            .snapshots
+            .back()
+            .map(|snapshot| snapshot.registers.clone());
+        self.evicted_snapshots = archive.completeness().evicted_snapshots.unwrap_or(0);
+        self.evicted_external_inputs = archive.completeness().evicted_external_inputs.unwrap_or(0);
+        self.status = RecordingStatus::Idle;
+        self.imported_completeness = None;
+        self.imported_completeness = Some(archive.completeness());
+        Ok(())
+    }
+
     /// Remove external inputs after `step`, keeping the recorded past aligned
     /// when execution branches from an earlier position.
     pub fn truncate_external_inputs_after(&mut self, step: u64) -> usize {
+        self.imported_completeness = None;
         let keep = self
             .external_inputs
             .partition_point(|event| event.step_index <= step);
@@ -449,6 +490,7 @@ impl TTDRecorder {
     /// machine has left (it was sought back to `step`, and may be changed
     /// before it runs on). Returns how many were dropped.
     pub fn truncate_after(&mut self, step: u64) -> usize {
+        self.imported_completeness = None;
         let mut dropped = 0usize;
         while let Some(back) = self.snapshots.back() {
             if back.step_index <= step {
@@ -486,6 +528,7 @@ impl TTDRecorder {
         if self.status != RecordingStatus::Recording {
             return None;
         }
+        self.imported_completeness = None;
         self.truncate_after(step);
         if let Some(snapshot) = self
             .snapshots
@@ -518,6 +561,7 @@ impl TTDRecorder {
         self.external_input_bytes = 0;
         self.evicted_external_inputs = 0;
         self.status = RecordingStatus::Idle;
+        self.imported_completeness = None;
     }
 }
 
@@ -540,12 +584,16 @@ impl TtdBackend for TTDRecorder {
     }
 
     fn ttd_completeness(&self) -> TraceCompleteness {
+        if let Some(completeness) = self.imported_completeness {
+            return completeness;
+        }
         TraceCompleteness {
             retained_range: self.step_range(),
             retained_snapshots: Some(self.snapshot_count() as u64),
             evicted_snapshots: Some(self.evicted_snapshots),
             retained_external_inputs: Some(self.external_inputs.len() as u64),
             evicted_external_inputs: Some(self.evicted_external_inputs),
+            retained_backend_states: None,
         }
     }
 }

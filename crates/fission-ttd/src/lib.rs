@@ -9,7 +9,7 @@ mod recorder;
 mod snapshot;
 mod types;
 
-pub use archive::{MAX_ARCHIVE_BYTES, TraceArchive, TraceManifest};
+pub use archive::{BackendSnapshotState, MAX_ARCHIVE_BYTES, TraceArchive, TraceManifest};
 pub use capability::{
     CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
 };

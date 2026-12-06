@@ -92,6 +92,9 @@ pub struct TraceCompleteness {
     pub retained_external_inputs: Option<u64>,
     /// Number of external input events evicted from a bounded history.
     pub evicted_external_inputs: Option<u64>,
+    /// Number of retained snapshots with opaque, versioned backend state.
+    /// This is `None` when the backend does not report per-snapshot state.
+    pub retained_backend_states: Option<u64>,
 }
 
 impl TraceCompleteness {
@@ -103,6 +106,15 @@ impl TraceCompleteness {
             evicted_snapshots: None,
             retained_external_inputs: None,
             evicted_external_inputs: None,
+            retained_backend_states: None,
+        }
+    }
+
+    /// Whether every retained instruction snapshot has a backend state payload.
+    pub const fn backend_state_coverage_complete(&self) -> Option<bool> {
+        match (self.retained_snapshots, self.retained_backend_states) {
+            (Some(snapshots), Some(states)) => Some(snapshots == states),
+            _ => None,
         }
     }
 

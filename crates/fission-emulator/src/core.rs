@@ -8,8 +8,9 @@ use bincode::Options;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 use fission_ttd::{
-    CapabilitySupport, ExternalInputEvent, ExternalInputResult, RegisterState, TTDRecorder,
-    TimelinePositionKind, TraceArchive, TraceCompleteness, TtdBackend, TtdCapabilities,
+    BackendSnapshotState, CapabilitySupport, ExternalInputEvent, ExternalInputResult,
+    RegisterState, TTDRecorder, TimelinePositionKind, TraceArchive, TraceCompleteness,
+    TraceManifest, TtdBackend, TtdCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -408,7 +409,7 @@ pub struct EmulatorCheckpoint {
 
 /// Emulator-owned runtime state that must travel with an instruction snapshot
 /// for backward seek and deterministic recomputation.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct TtdRuntimeSnapshot {
     vfs: crate::os::vfs::SimVFS,
     stdin_buffer: Option<Vec<u8>>,
@@ -2643,13 +2644,127 @@ impl Emulator {
                 .is_none_or(|arch| arch == self.arch.name),
             "trace archive architecture does not match the target emulator"
         );
-        self.ttd.replace_external_input_history(
-            archive.external_inputs(),
-            archive
-                .recording_id()
-                .expect("validated recording identity"),
-        )?;
+        if archive.backend_state_coverage_complete() == Some(true) {
+            self.ttd_import_trace_archive(archive)?;
+        } else {
+            self.ttd.replace_history_from_archive(archive)?;
+        }
         self.ttd_replay_from_checkpoint(checkpoint, target_step)
+    }
+
+    /// Import a durable emulator archive so its retained snapshots can be
+    /// navigated with [`Self::ttd_seek`]. This restores recorded history, not
+    /// the current machine state; call `ttd_seek` at a retained position.
+    pub fn ttd_import_trace_archive(&mut self, archive: &TraceArchive) -> Result<()> {
+        anyhow::ensure!(
+            archive.manifest().backend == "fission-emulator",
+            "trace archive backend is not fission-emulator"
+        );
+        anyhow::ensure!(
+            archive
+                .manifest()
+                .binary_sha256
+                .as_ref()
+                .is_none_or(|hash| hash == &self.binary.hash),
+            "trace archive binary identity does not match the target emulator"
+        );
+        anyhow::ensure!(
+            archive
+                .manifest()
+                .architecture
+                .as_ref()
+                .is_none_or(|arch| arch == self.arch.name),
+            "trace archive architecture does not match the target emulator"
+        );
+        anyhow::ensure!(
+            archive.backend_state_coverage_complete() == Some(true),
+            "trace archive does not contain emulator runtime state for every retained snapshot"
+        );
+        anyhow::ensure!(
+            archive.recording_id().is_some(),
+            "trace archive has no recording identity"
+        );
+        let mut runtime_snapshots = BTreeMap::new();
+        for state in archive.backend_states() {
+            anyhow::ensure!(
+                state.state_type == "fission-emulator.runtime-state",
+                "unsupported emulator backend state type {:?}",
+                state.state_type
+            );
+            anyhow::ensure!(
+                state.schema_version == 1,
+                "unsupported emulator runtime state schema version {}",
+                state.schema_version
+            );
+            let runtime: TtdRuntimeSnapshot = checkpoint_bincode_options()
+                .deserialize(&state.payload)
+                .map_err(|err| {
+                    anyhow::anyhow!(
+                        "decode emulator runtime state at step {}: {err}",
+                        state.step_index
+                    )
+                })?;
+            runtime_snapshots.insert(state.step_index, runtime);
+        }
+        anyhow::ensure!(
+            runtime_snapshots.len() == archive.snapshots().len()
+                && archive
+                    .snapshots()
+                    .iter()
+                    .all(|snapshot| runtime_snapshots.contains_key(&snapshot.step_index)),
+            "archive emulator runtime state does not cover every retained snapshot"
+        );
+        self.ttd.replace_history_from_archive(archive)?;
+        self.ttd_runtime_snapshots = runtime_snapshots;
+        Ok(())
+    }
+
+    /// Build a durable archive containing normalized trace history and the
+    /// emulator-owned state needed to restore each retained snapshot.
+    pub fn ttd_trace_archive(&self, manifest: TraceManifest) -> Result<TraceArchive> {
+        let snapshots: Vec<_> = self.ttd.snapshots().into_iter().cloned().collect();
+        let mut completeness = self.ttd.ttd_completeness();
+        let backend_states = snapshots
+            .iter()
+            .map(|snapshot| {
+                let runtime = self
+                    .ttd_runtime_snapshots
+                    .get(&snapshot.step_index)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "emulator runtime state unavailable for TTD snapshot at step {}",
+                            snapshot.step_index
+                        )
+                    })?;
+                let payload = checkpoint_bincode_options()
+                    .serialize(runtime)
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "serialize emulator runtime state at step {}: {err}",
+                            snapshot.step_index
+                        )
+                    })?;
+                Ok(BackendSnapshotState {
+                    step_index: snapshot.step_index,
+                    state_type: "fission-emulator.runtime-state".to_string(),
+                    schema_version: 1,
+                    payload,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        completeness.retained_backend_states = Some(backend_states.len() as u64);
+        let recording_id = self.ttd.recording_id();
+        let mut archive = TraceArchive::with_history_and_backend_states(
+            manifest,
+            snapshots,
+            self.ttd.external_inputs().to_vec(),
+            backend_states,
+            completeness,
+        )?;
+        if let Some(recording_id) = recording_id {
+            archive = archive.with_recording_id(recording_id);
+        }
+        Ok(archive)
     }
 
     /// The registers a TTD snapshot should record, from the language's own
@@ -4773,6 +4888,46 @@ mod tests {
     }
 
     #[test]
+    fn archive_round_trip_restores_snapshot_runtime_state_for_seek() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        let fd = source.vfs.open("input.txt", b"abcdef".to_vec());
+        source.record_ttd_snapshot();
+
+        source.inst_count = 1;
+        source.tick_count = 42;
+        source.tsc_reads = 7;
+        assert_eq!(source.vfs.read(fd, 2).unwrap(), b"ab");
+        source.record_ttd_snapshot();
+
+        let manifest = TraceManifest {
+            binary_sha256: Some(source.binary.hash.clone()),
+            architecture: Some(source.arch.name.to_string()),
+            operating_system: Some("linux".to_string()),
+            backend: "fission-emulator".to_string(),
+        };
+        let archive = source.ttd_trace_archive(manifest).unwrap();
+        assert_eq!(archive.backend_state_coverage_complete(), Some(true));
+        assert_eq!(archive.backend_states().len(), 2);
+
+        let mut bytes = Vec::new();
+        archive.write_to(&mut bytes).unwrap();
+        let archive = TraceArchive::read_from(bytes.as_slice()).unwrap();
+        let mut restored = fixture_emulator();
+        restored.ttd_import_trace_archive(&archive).unwrap();
+        restored.inst_count = 2;
+        restored.ttd_seek(0).unwrap();
+
+        assert_eq!(restored.vfs.files[&fd].cursor, 0);
+        assert_eq!(restored.vfs.files[&fd].content.as_slice(), b"abcdef");
+        assert_eq!(restored.tick_count, 0);
+        restored.ttd_seek(1).unwrap();
+        assert_eq!(restored.vfs.files[&fd].cursor, 2);
+        assert_eq!(restored.tick_count, 42);
+        assert_eq!(restored.tsc_reads, 7);
+    }
+
+    #[test]
     fn ttd_seek_restores_runtime_counters_stdin_and_exit_state() {
         let mut emulator = fixture_emulator();
         emulator.seed_stdin(b"input");
@@ -4830,6 +4985,7 @@ mod tests {
                 evicted_snapshots: Some(0),
                 retained_external_inputs: Some(1),
                 evicted_external_inputs: Some(0),
+                retained_backend_states: None,
             },
         )
         .unwrap()

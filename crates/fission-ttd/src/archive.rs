@@ -1,8 +1,9 @@
 //! Versioned, bounded persistence for backend-neutral TTD snapshots.
 //!
-//! This archive preserves retained snapshots and external input events for
-//! later inspection or backend replay. It does not contain a complete initial
-//! machine image, so it is not by itself a deterministic replay.
+//! This archive preserves retained snapshots, external input events, and
+//! optional opaque per-snapshot backend state for inspection or backend
+//! restoration. It does not contain a complete initial machine image, so it
+//! is not by itself a deterministic replay.
 
 use crate::{
     ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, RegisterState,
@@ -18,10 +19,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const MAGIC: &[u8; 8] = b"FISTRACE";
-const FORMAT_VERSION: u16 = 3;
+const FORMAT_VERSION: u16 = 4;
 const HEADER_LEN: usize = 8 + 2 + 8 + 4;
 /// Maximum on-disk archive size accepted by the reader and writer.
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_BACKEND_STATE_TYPE_BYTES: usize = 256;
 const MAX_SNAPSHOTS: usize = 1_000_000;
 const MAX_EXTERNAL_INPUTS: usize = 1_000_000;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
@@ -39,6 +41,16 @@ pub struct TraceManifest {
     pub backend: String,
 }
 
+/// Opaque backend-owned state paired with one normalized instruction snapshot.
+/// The backend and schema version define the payload format.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendSnapshotState {
+    pub step_index: u64,
+    pub state_type: String,
+    pub schema_version: u16,
+    pub payload: Vec<u8>,
+}
+
 /// A durable, backend-neutral copy of normalized execution snapshots.
 ///
 /// Since snapshot timestamps use process-local [`Instant`] values, opening an
@@ -52,6 +64,7 @@ pub struct TraceArchive {
     manifest: TraceManifest,
     snapshots: Vec<ExecutionSnapshot>,
     external_inputs: Vec<ExternalInputEvent>,
+    backend_states: Vec<BackendSnapshotState>,
     completeness: TraceCompleteness,
     recording_id: Option<u128>,
 }
@@ -78,6 +91,7 @@ impl TraceArchive {
             evicted_snapshots: None,
             retained_external_inputs: Some(0),
             evicted_external_inputs: None,
+            retained_backend_states: Some(0),
         };
         Self::with_history(manifest, snapshots, Vec::new(), completeness)
     }
@@ -88,6 +102,24 @@ impl TraceArchive {
         manifest: TraceManifest,
         snapshots: Vec<ExecutionSnapshot>,
         external_inputs: Vec<ExternalInputEvent>,
+        completeness: TraceCompleteness,
+    ) -> anyhow::Result<Self> {
+        Self::with_history_and_backend_states(
+            manifest,
+            snapshots,
+            external_inputs,
+            Vec::new(),
+            completeness,
+        )
+    }
+
+    /// Build an archive with optional opaque state payloads aligned to its
+    /// retained instruction snapshots.
+    pub fn with_history_and_backend_states(
+        manifest: TraceManifest,
+        snapshots: Vec<ExecutionSnapshot>,
+        external_inputs: Vec<ExternalInputEvent>,
+        backend_states: Vec<BackendSnapshotState>,
         completeness: TraceCompleteness,
     ) -> anyhow::Result<Self> {
         ensure!(
@@ -156,10 +188,18 @@ impl TraceArchive {
                 .is_none_or(|count| count == external_inputs.len() as u64),
             "trace completeness input count does not match archived input events"
         );
+        validate_backend_states(&snapshots, &backend_states)?;
+        ensure!(
+            completeness
+                .retained_backend_states
+                .is_none_or(|count| count == backend_states.len() as u64),
+            "trace completeness backend-state count does not match archived states"
+        );
         Ok(Self {
             manifest,
             snapshots,
             external_inputs,
+            backend_states,
             completeness,
             recording_id: None,
         })
@@ -178,9 +218,20 @@ impl TraceArchive {
         &self.external_inputs
     }
 
+    /// Borrow the opaque backend-state payloads paired with retained snapshots.
+    pub fn backend_states(&self) -> &[BackendSnapshotState] {
+        &self.backend_states
+    }
+
     /// Retention facts captured when this archive was created.
     pub const fn completeness(&self) -> TraceCompleteness {
         self.completeness
+    }
+
+    /// Whether this archive carries opaque backend state for every retained
+    /// execution snapshot.
+    pub const fn backend_state_coverage_complete(&self) -> Option<bool> {
+        self.completeness.backend_state_coverage_complete()
     }
 
     /// Opaque identity for the recording that produced this archive, if known.
@@ -245,7 +296,7 @@ impl TraceArchive {
         ensure!(&header[..8] == MAGIC, "invalid TTD archive magic");
         let version = u16::from_le_bytes([header[8], header[9]]);
         ensure!(
-            version == 1 || version == 2 || version == FORMAT_VERSION,
+            (1..=FORMAT_VERSION).contains(&version),
             "unsupported TTD archive version {version}"
         );
         let payload_len = u64::from_le_bytes(header[10..18].try_into().expect("fixed header"));
@@ -284,6 +335,7 @@ impl TraceArchive {
                     evicted_snapshots: None,
                     retained_external_inputs: Some(0),
                     evicted_external_inputs: None,
+                    retained_backend_states: None,
                 };
                 Self::with_history(wire.manifest, snapshots, Vec::new(), completeness)
             }
@@ -303,8 +355,8 @@ impl TraceArchive {
                     wire.completeness.into(),
                 )
             }
-            FORMAT_VERSION => {
-                let wire: WireArchive = bincode_options()
+            3 => {
+                let wire: WireArchiveV3 = bincode_options()
                     .deserialize(&payload)
                     .context("decode TTD archive v3 payload")?;
                 let external_inputs = wire
@@ -316,6 +368,30 @@ impl TraceArchive {
                     wire.manifest,
                     wire.snapshots.into_iter().map(Into::into).collect(),
                     external_inputs,
+                    wire.completeness.into(),
+                )?;
+                archive.recording_id = wire.recording_id;
+                Ok(archive)
+            }
+            FORMAT_VERSION => {
+                let wire: WireArchive = bincode_options()
+                    .deserialize(&payload)
+                    .context("decode TTD archive v4 payload")?;
+                let external_inputs = wire
+                    .external_inputs
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let backend_states = wire
+                    .backend_states
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<_>>();
+                let mut archive = Self::with_history_and_backend_states(
+                    wire.manifest,
+                    wire.snapshots.into_iter().map(Into::into).collect(),
+                    external_inputs,
+                    backend_states,
                     wire.completeness.into(),
                 )?;
                 archive.recording_id = wire.recording_id;
@@ -394,6 +470,44 @@ fn snapshot_range(snapshots: &[ExecutionSnapshot]) -> Option<(u64, u64)> {
     Some((snapshots.first()?.step_index, snapshots.last()?.step_index))
 }
 
+fn validate_backend_states(
+    snapshots: &[ExecutionSnapshot],
+    states: &[BackendSnapshotState],
+) -> anyhow::Result<()> {
+    let mut payload_bytes = 0u64;
+    for state in states {
+        ensure!(
+            !state.state_type.is_empty() && state.state_type.len() <= MAX_BACKEND_STATE_TYPE_BYTES,
+            "backend snapshot state type must be 1..={MAX_BACKEND_STATE_TYPE_BYTES} bytes"
+        );
+        ensure!(
+            state.schema_version > 0,
+            "backend snapshot state schema version must be nonzero"
+        );
+        ensure!(
+            snapshots
+                .binary_search_by_key(&state.step_index, |snapshot| snapshot.step_index)
+                .is_ok(),
+            "backend state at step {} has no matching execution snapshot",
+            state.step_index
+        );
+        payload_bytes = payload_bytes
+            .checked_add(state.payload.len() as u64)
+            .context("backend snapshot state size overflow")?;
+        ensure!(
+            payload_bytes <= MAX_ARCHIVE_BYTES,
+            "backend snapshot states exceed the archive byte limit"
+        );
+    }
+    for pair in states.windows(2) {
+        ensure!(
+            pair[0].step_index < pair[1].step_index,
+            "backend state steps must be strictly increasing"
+        );
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Deserialize)]
 struct WireArchiveV1 {
     manifest: TraceManifest,
@@ -405,7 +519,17 @@ struct WireArchive {
     manifest: TraceManifest,
     snapshots: Vec<WireSnapshot>,
     external_inputs: Vec<WireExternalInput>,
+    backend_states: Vec<WireBackendSnapshotState>,
     completeness: WireTraceCompleteness,
+    recording_id: Option<u128>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireArchiveV3 {
+    manifest: TraceManifest,
+    snapshots: Vec<WireSnapshot>,
+    external_inputs: Vec<WireExternalInput>,
+    completeness: WireTraceCompletenessV3,
     recording_id: Option<u128>,
 }
 
@@ -414,7 +538,7 @@ struct WireArchiveV2 {
     manifest: TraceManifest,
     snapshots: Vec<WireSnapshot>,
     external_inputs: Vec<WireExternalInput>,
-    completeness: WireTraceCompleteness,
+    completeness: WireTraceCompletenessV3,
 }
 
 impl From<&TraceArchive> for WireArchive {
@@ -423,8 +547,39 @@ impl From<&TraceArchive> for WireArchive {
             manifest: archive.manifest.clone(),
             snapshots: archive.snapshots.iter().map(Into::into).collect(),
             external_inputs: archive.external_inputs.iter().map(Into::into).collect(),
+            backend_states: archive.backend_states.iter().map(Into::into).collect(),
             completeness: archive.completeness.into(),
             recording_id: archive.recording_id,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireBackendSnapshotState {
+    step_index: u64,
+    state_type: String,
+    schema_version: u16,
+    payload: Vec<u8>,
+}
+
+impl From<&BackendSnapshotState> for WireBackendSnapshotState {
+    fn from(state: &BackendSnapshotState) -> Self {
+        Self {
+            step_index: state.step_index,
+            state_type: state.state_type.clone(),
+            schema_version: state.schema_version,
+            payload: state.payload.clone(),
+        }
+    }
+}
+
+impl From<WireBackendSnapshotState> for BackendSnapshotState {
+    fn from(state: WireBackendSnapshotState) -> Self {
+        Self {
+            step_index: state.step_index,
+            state_type: state.state_type,
+            schema_version: state.schema_version,
+            payload: state.payload,
         }
     }
 }
@@ -487,9 +642,32 @@ struct WireTraceCompleteness {
     evicted_snapshots: Option<u64>,
     retained_external_inputs: Option<u64>,
     evicted_external_inputs: Option<u64>,
+    retained_backend_states: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireTraceCompletenessV3 {
+    retained_range: Option<(u64, u64)>,
+    retained_snapshots: Option<u64>,
+    evicted_snapshots: Option<u64>,
+    retained_external_inputs: Option<u64>,
+    evicted_external_inputs: Option<u64>,
 }
 
 impl From<TraceCompleteness> for WireTraceCompleteness {
+    fn from(completeness: TraceCompleteness) -> Self {
+        Self {
+            retained_range: completeness.retained_range,
+            retained_snapshots: completeness.retained_snapshots,
+            evicted_snapshots: completeness.evicted_snapshots,
+            retained_external_inputs: completeness.retained_external_inputs,
+            evicted_external_inputs: completeness.evicted_external_inputs,
+            retained_backend_states: completeness.retained_backend_states,
+        }
+    }
+}
+
+impl From<TraceCompleteness> for WireTraceCompletenessV3 {
     fn from(completeness: TraceCompleteness) -> Self {
         Self {
             retained_range: completeness.retained_range,
@@ -509,6 +687,20 @@ impl From<WireTraceCompleteness> for TraceCompleteness {
             evicted_snapshots: completeness.evicted_snapshots,
             retained_external_inputs: completeness.retained_external_inputs,
             evicted_external_inputs: completeness.evicted_external_inputs,
+            retained_backend_states: completeness.retained_backend_states,
+        }
+    }
+}
+
+impl From<WireTraceCompletenessV3> for TraceCompleteness {
+    fn from(completeness: WireTraceCompletenessV3) -> Self {
+        Self {
+            retained_range: completeness.retained_range,
+            retained_snapshots: completeness.retained_snapshots,
+            evicted_snapshots: completeness.evicted_snapshots,
+            retained_external_inputs: completeness.retained_external_inputs,
+            evicted_external_inputs: completeness.evicted_external_inputs,
+            retained_backend_states: None,
         }
     }
 }
@@ -710,6 +902,7 @@ mod tests {
             evicted_snapshots: Some(7),
             retained_external_inputs: Some(3),
             evicted_external_inputs: Some(2),
+            retained_backend_states: None,
         };
         let archive = TraceArchive::with_history(
             manifest(),
@@ -733,6 +926,49 @@ mod tests {
                 .emitted_external_input_history_retained(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn archive_v4_round_trips_versioned_backend_snapshot_states() {
+        let snapshots = archive().snapshots;
+        let states = vec![
+            BackendSnapshotState {
+                step_index: 4,
+                state_type: "test.backend-state".into(),
+                schema_version: 1,
+                payload: vec![1, 2, 3],
+            },
+            BackendSnapshotState {
+                step_index: 8,
+                state_type: "test.backend-state".into(),
+                schema_version: 1,
+                payload: vec![4, 5],
+            },
+        ];
+        let archive = TraceArchive::with_history_and_backend_states(
+            manifest(),
+            snapshots,
+            Vec::new(),
+            states.clone(),
+            TraceCompleteness {
+                retained_range: Some((4, 8)),
+                retained_snapshots: Some(2),
+                evicted_snapshots: Some(0),
+                retained_external_inputs: Some(0),
+                evicted_external_inputs: Some(0),
+                retained_backend_states: Some(2),
+            },
+        )
+        .unwrap()
+        .with_recording_id(0xAABB_CCDD);
+
+        let mut bytes = Vec::new();
+        archive.write_to(&mut bytes).unwrap();
+        let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
+
+        assert_eq!(restored.backend_states(), states);
+        assert_eq!(restored.backend_state_coverage_complete(), Some(true));
+        assert_eq!(restored.recording_id(), Some(0xAABB_CCDD));
     }
 
     #[test]
@@ -791,6 +1027,7 @@ mod tests {
                 evicted_snapshots: Some(0),
                 retained_external_inputs: Some(1),
                 evicted_external_inputs: Some(0),
+                retained_backend_states: None,
             }
             .into(),
         };
@@ -808,6 +1045,38 @@ mod tests {
     }
 
     #[test]
+    fn archive_v3_opens_with_backend_state_coverage_unknown() {
+        let snapshot_archive = archive();
+        let wire = WireArchiveV3 {
+            manifest: snapshot_archive.manifest.clone(),
+            snapshots: snapshot_archive.snapshots.iter().map(Into::into).collect(),
+            external_inputs: Vec::new(),
+            completeness: TraceCompleteness {
+                retained_range: Some((4, 8)),
+                retained_snapshots: Some(2),
+                evicted_snapshots: Some(0),
+                retained_external_inputs: Some(0),
+                evicted_external_inputs: Some(0),
+                retained_backend_states: None,
+            }
+            .into(),
+            recording_id: Some(42),
+        };
+        let payload = bincode_options().serialize(&wire).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&3u16.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
+        assert!(restored.backend_states().is_empty());
+        assert_eq!(restored.backend_state_coverage_complete(), None);
+        assert_eq!(restored.recording_id(), Some(42));
+    }
+
+    #[test]
     fn archive_rejects_invalid_external_input_history_and_completeness() {
         let snapshots = archive().snapshots;
         let completeness = TraceCompleteness {
@@ -816,6 +1085,7 @@ mod tests {
             evicted_snapshots: Some(0),
             retained_external_inputs: Some(2),
             evicted_external_inputs: Some(0),
+            retained_backend_states: None,
         };
 
         assert!(
