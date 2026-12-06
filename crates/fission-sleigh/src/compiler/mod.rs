@@ -1249,62 +1249,51 @@ mod tests {
             .map(|(_, entry)| entry)
             .collect();
 
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let failures = std::sync::Mutex::new(Vec::new());
-        // Capped: nextest already runs the shards (and every other test) in
-        // parallel on a shared machine.
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(2));
-        std::thread::scope(|scope| {
-            for _ in 0..threads {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((arch, id)) = entries.get(i) else {
-                        break;
-                    };
-                    let entry = format!("{arch}/{id}");
-                    let outcome = (|| -> Result<Option<String>> {
-                        let spec = discovered
-                            .get(&(arch.clone(), id.clone()))
-                            .ok_or_else(|| anyhow!("compiled but not discovered"))?;
-                        let slaspec = &spec.path;
-                        let sla = sla_image_for_language(arch, id)?;
-                        let from_sla = compile_frontend_uncached(slaspec, |compiled| {
-                            apply_sla_overlay(compiled, &sla.path, &sla.image)
-                        })?;
-                        if from_sla.arch != spec.arch || from_sla.entry_spec != spec.entry_spec {
-                            return Ok(Some(format!(
-                                "compiled as {}/{}, discovered as {}/{}",
-                                from_sla.arch, from_sla.entry_spec, spec.arch, spec.entry_spec
-                            )));
-                        }
-                        if !from_sla
-                            .subtables
-                            .values()
-                            .any(|subtable| !subtable.constructors.is_empty())
-                        {
-                            return Ok(Some("no executable constructor inventory".to_owned()));
-                        }
-                        let from_source = compile_frontend_for_entry_spec_from_source(slaspec)?;
-                        Ok((from_sla != from_source).then(|| {
-                            format!(
-                                "frontends differ ({} vs {} subtables)",
-                                from_sla.subtables.len(),
-                                from_source.subtables.len()
-                            )
-                        }))
-                    })();
-                    let failure = match outcome {
-                        Ok(None) => None,
-                        Ok(Some(diff)) => Some(format!("{entry}: {diff}")),
-                        Err(e) => Some(format!("{entry}: {e:#}")),
-                    };
-                    if let Some(failure) = failure {
-                        failures.lock().expect("failures").push(failure);
-                    }
-                });
+        // One thread: nextest already runs as many tests as the runner has
+        // cores, and a shard that spawned more starved the others.
+        let mut failures = Vec::new();
+        for (arch, id) in &entries {
+            let entry = format!("{arch}/{id}");
+            let outcome = (|| -> Result<Option<String>> {
+                let spec = discovered
+                    .get(&(arch.clone(), id.clone()))
+                    .ok_or_else(|| anyhow!("compiled but not discovered"))?;
+                let slaspec = &spec.path;
+                let sla = sla_image_for_language(arch, id)?;
+                let from_sla = compile_frontend_uncached(slaspec, |compiled| {
+                    apply_sla_overlay(compiled, &sla.path, &sla.image)
+                })?;
+                if from_sla.arch != spec.arch || from_sla.entry_spec != spec.entry_spec {
+                    return Ok(Some(format!(
+                        "compiled as {}/{}, discovered as {}/{}",
+                        from_sla.arch, from_sla.entry_spec, spec.arch, spec.entry_spec
+                    )));
+                }
+                if !from_sla
+                    .subtables
+                    .values()
+                    .any(|subtable| !subtable.constructors.is_empty())
+                {
+                    return Ok(Some("no executable constructor inventory".to_owned()));
+                }
+                let from_source = compile_frontend_for_entry_spec_from_source(slaspec)?;
+                Ok((from_sla != from_source).then(|| {
+                    format!(
+                        "frontends differ ({} vs {} subtables)",
+                        from_sla.subtables.len(),
+                        from_source.subtables.len()
+                    )
+                }))
+            })();
+            let failure = match outcome {
+                Ok(None) => None,
+                Ok(Some(diff)) => Some(format!("{entry}: {diff}")),
+                Err(e) => Some(format!("{entry}: {e:#}")),
+            };
+            if let Some(failure) = failure {
+                failures.push(failure);
             }
-        });
-        let mut failures = failures.into_inner().expect("failures");
+        }
         failures.sort();
         assert!(
             failures.is_empty(),
