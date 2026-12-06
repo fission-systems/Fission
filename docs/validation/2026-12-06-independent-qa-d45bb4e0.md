@@ -200,6 +200,7 @@ The same binaries report 214 fewer `equivalent` and 218 more `inconclusive` on `
 ```bash
 cargo build --profile quick-release -p fission-cli
 docs/validation/2026-12-06-independent-qa/build-and-verify.sh "$PWD/target/quick-release/fission_cli" /tmp/fission-qa
+docs/validation/2026-12-06-independent-qa/negative-controls.sh "$PWD/target/quick-release/fission_cli" /tmp/fission-negctl
 ```
 
-Each issue also carries its own minimal source file, build line and `verify` command.
+Each issue also carries its own minimal source file, build line and `verify` command. `negative-controls.sh` builds the 31 known-wrong functions in the tables above from `repro/` (plus `qa1.c`, `qa2.c`). It finds each one by symbol name and checks its `verify` verdict: `diverged`, or `equivalent` for the #1981 blind spot. It exits 1 if any verdict moved. A PR that fixes one of these issues should move its control and say so. A verifier PR should move none. On `main` 58e8fbe5 it gives 31/31 from a fresh build. On PR #1995 at ae3cf083 it gives 30/31 and exits 1, the #2012 AArch64 control being the one that moves (gcc 13.3.0, clang/lld 18.1.3).

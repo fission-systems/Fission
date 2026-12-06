@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Negative controls of the 2026-12-06 independent QA pass: functions whose
+# printed output is known wrong under an open issue. Each must stay `diverged`
+# under any verifier change until its issue is fixed; a fix moves it, and the
+# PR that fixes it should say so. `store_bss` is the known blind spot (#1981):
+# it is expected `equivalent` (a false pass) until that issue is fixed.
+#
+# Usage: negative-controls.sh <fission_cli> <workdir>
+# Needs gcc 13, clang/ld.lld/lld-link 18 (the versions in the report). The
+# sources are in repro/ next to this script, plus qa1.c and qa2.c.
+# Functions are found by symbol name, so a different toolchain still finds them
+# (its code may differ, and then so may the verdict: say which toolchain you used).
+set -euo pipefail
+cli=$1
+work=$2
+here=$(cd "$(dirname "$0")" && pwd)
+src=$here/repro
+mkdir -p "$work"
+cd "$work"
+
+x64() { # out cc opt src [extra...]
+  local out=$1 cc=$2 o=$3 s=$4; shift 4
+  $cc -$o -fno-inline -fcf-protection=none "$@" -o "$out" "$s"
+}
+a64() { # out opt src
+  clang --target=aarch64-linux-gnu -$2 -ffreestanding -fno-inline -fno-stack-protector -c "$3" -o "$1.o"
+  ld.lld -m aarch64linux -e main -o "$1" "$1.o"
+  rm -f "$1.o"
+}
+i386() { # out opt src
+  clang --target=i386-linux-gnu -$2 -ffreestanding -fno-inline -fno-stack-protector -c "$3" -o "$1.o"
+  ld.lld -m elf_i386 -e main --no-undefined -o "$1" "$1.o"
+  rm -f "$1.o"
+}
+
+x64 cmov clang O2 "$src/cmov.c"
+x64 setcc gcc O2 "$src/setcc.c"
+x64 udiv clang O2 "$src/udiv.c"
+x64 loop_O2 gcc O2 "$src/loop.c"
+x64 loop_Os gcc Os "$src/loop.c"
+gcc -O0 -fcf-protection=none -o fib "$src/fib.c"
+clang -O2 -o fib_O2 "$src/fib.c"
+x64 names gcc O1 "$src/names.c"
+x64 umulhi gcc O2 "$src/umulhi.c"
+clang -O0 -o bs16 "$src/bs16.c"
+clang --target=x86_64-pc-windows-msvc -O0 -fno-inline -fno-stack-protector -c "$src/w64v.c" -o w64v.obj
+lld-link /entry:main /subsystem:console /nodefaultlib /out:w64v.exe w64v.obj >/dev/null
+rm -f w64v.obj
+a64 a64g O2 "$src/a64g.c"
+a64 div O2 "$src/div.c"
+a64 a64z O2 "$src/a64z.c"
+a64 a64s_O0 O0 "$src/a64s.c"
+a64 a64s_O2 O2 "$src/a64s.c"
+i386 qa1_i386_O0 O0 "$here/qa1.c"
+i386 qa1_i386_O2 O2 "$here/qa1.c"
+i386 qa2_i386_O2 O2 "$here/qa2.c"
+x64 fm_gcc_O2 gcc O2 "$src/fm.c"
+a64 fm_a64_O2 O2 "$src/fm.c"
+x64 acc_gcc_O0 gcc O0 "$src/acc.c"
+x64 acc_gcc_Os gcc Os "$src/acc.c"
+x64 qa2_gcc_Os gcc Os "$here/qa2.c"
+x64 vec_clang_O2 clang O2 "$src/vec.c"
+
+python3 - "$cli" <<'EOF'
+import json, subprocess, sys
+cli = sys.argv[1]
+# binary, function (or @address where the binary has no symbols), issue, expected
+CTL = [
+    ('cmov', 'clamp', '#1968', 'diverged'),
+    ('setcc', 'nested', '#1969', 'diverged'),
+    ('udiv', 'mul3plus', '#1970', 'diverged'),
+    ('loop_O2', 'sum_to', '#1972', 'diverged'),
+    ('loop_Os', 'sum_to', '#1973', 'diverged'),
+    ('fib', 'fib_iter', '#1976', 'diverged'),
+    ('names', 'encrypt', '#1962', 'diverged'),
+    ('umulhi', 'umulhi', '#1964 (verifier false positive)', 'diverged'),
+    ('bs16', 'hi_byte', '#1985', 'diverged'),
+    ('bs16', 'bswap16', '#1985', 'diverged'),
+    ('fib_O2', 'fib_iter', '#1986', 'diverged'),
+    ('w64v.exe', '@0x140001000', '#1987 (bump; PE without symbols)', 'diverged'),
+    ('a64g', 'bump', '#1979', 'diverged'),
+    ('a64g', 'store_data', '#1980', 'diverged'),
+    ('a64g', 'store_bss', '#1981 (blind spot: false pass)', 'equivalent'),
+    ('div', 'sdiv7', '#1982', 'diverged'),
+    ('div', 'umod10', '#1982', 'diverged'),
+    ('a64z', 'popc', '#1988', 'diverged'),
+    ('a64s_O0', 'u8s16', '#1989', 'diverged'),
+    ('a64s_O2', 'u8s16', '#1989', 'diverged'),
+    ('qa1_i386_O2', 'imin', '#1968 (x86-32)', 'diverged'),
+    ('qa1_i386_O0', 'char_sign', '#2004', 'diverged'),
+    ('qa1_i386_O0', 'smod16', '#2005', 'diverged'),
+    ('qa2_i386_O2', 'call_in_loop', '#2006', 'diverged'),
+    ('qa1_i386_O0', 'bswap16', '#1985 (x86-32)', 'diverged'),
+    ('fm_gcc_O2', 'find_max', '#2012', 'diverged'),
+    ('fm_a64_O2', 'find_max', '#2012 (AArch64 NEON)', 'diverged'),
+    ('acc_gcc_Os', 'gcd', '#2015', 'diverged'),
+    ('qa2_gcc_Os', 'hash_str', '#2015', 'diverged'),
+    ('acc_gcc_O0', 'overflow_add', '#2016', 'diverged'),
+    ('vec_clang_O2', 'fact', '#2018', 'diverged'),
+]
+
+def addr_of(binary, fn):
+    if fn.startswith('@'):
+        return fn[1:]
+    out = subprocess.run(['nm', binary], capture_output=True, text=True, check=True).stdout
+    hits = {l.split()[0] for l in out.splitlines()
+            if len(l.split()) == 3 and l.split()[1] in 'tT' and l.split()[2] == fn}
+    if len(hits) != 1:
+        raise SystemExit(f'{binary}: {fn} resolves to {sorted(hits)}')
+    return hex(int(hits.pop(), 16))
+
+def ground_truth(o):
+    if isinstance(o, dict):
+        if 'category' in o and 'native_admissible_divergences' in o:
+            return o
+        o = list(o.values())
+    if isinstance(o, list):
+        for v in o:
+            g = ground_truth(v)
+            if g:
+                return g
+    return None
+
+bad = 0
+for binary, fn, issue, expected in CTL:
+    a = addr_of(binary, fn)
+    p = subprocess.run([cli, 'verify', binary, '--addr', a, '--tier', 'ground-truth', '--json'],
+                       capture_output=True, text=True)
+    try:
+        g = ground_truth(json.loads(p.stdout))
+        got = g['category']
+        extra = f"checked={g.get('checked')} native_div={g.get('native_admissible_divergences')}"
+    except Exception:
+        got, extra = 'ERROR', (p.stderr.strip().splitlines() or ['no output'])[-1][:80]
+    ok = got == expected
+    bad += not ok
+    print(f"{'OK ' if ok else 'BAD'} {binary:14s} {fn:14s} {a:12s} {issue:34s} {got:12s} {extra}")
+print(f'{len(CTL) - bad}/{len(CTL)} as expected')
+sys.exit(1 if bad else 0)
+EOF
