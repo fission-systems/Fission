@@ -336,21 +336,51 @@ pub fn run_mcp() -> Result<()> {
             ),
         },
     };
-    server.serve_stdio()
+    server.serve(std::io::stdin().lock(), std::io::stdout())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fission_mcp::tool_result;
+    use fission_mcp::{Action, Protocol, tool_result};
 
     fn arguments(value: Value) -> Map<String, Value> {
         value.as_object().expect("object").clone()
     }
 
+    fn reply(line: &str) -> Value {
+        let protocol = Protocol {
+            info: server_info(),
+            tools: FissionTools.tools(),
+        };
+        match protocol.dispatch(line) {
+            Action::Reply(reply) => reply,
+            other => panic!("expected a reply to {line}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn initialize_names_the_server_and_points_at_the_skill() {
+        let reply = reply(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+        assert_eq!(reply["result"]["serverInfo"]["name"], "fission");
+        assert_eq!(
+            reply["result"]["serverInfo"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(
+            reply["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("fission_cli skill")
+        );
+    }
+
     #[test]
     fn tools_list_names_the_five_tools_with_object_schemas() {
-        let tools = tool_definitions();
+        let tools = reply(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)["result"]["tools"]
+            .as_array()
+            .expect("tools")
+            .clone();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(
             names,
