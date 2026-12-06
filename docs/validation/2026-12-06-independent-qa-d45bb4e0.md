@@ -14,7 +14,7 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 | area | grade | basis |
 |---|---|---|
 | Build & CI | **PASS** | All non-skipped checks on `d45bb4e0` are green: Linux core 1/2 and 2/2, extras, macOS, lint, wasm, verify-gate, decomp-corpus, CLI smoke and security. The local quick-release build was clean. |
-| Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. The local run of core crate suites is listed under "Not evaluated / partial". |
+| Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. Locally, `cargo test --lib --tests` on `fission-dir`, `fission-midend-{core,prehir,normalize,structuring}` and `fission-pcode` ran 11 test binaries: 3,445 passed, 0 failed, 13 ignored (3 min 24 s wall). Doctests and the other crates were not run locally. |
 | Correctness (x86-64 ELF, promised) | **FAIL** | 10 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below). |
 | Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | No ground truth on any 32-bit ELF (#1978). #1982 reproduces on PE x86, and #1987 on PE x64. |
 | Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). |
@@ -112,7 +112,7 @@ The same binaries report 214 fewer `equivalent` and 218 more `inconclusive` on `
 - Installation from release archives; `resources status` against the installed FID bundle.
 - Symbolic tier (`--tier symbolic`). Only ground truth was swept.
 - FreshBench M1 (285,875 rows). This pass makes no similarity claim.
-- Core crate test suites locally (`cargo test -p fission-dir -p fission-midend-* -p fission-pcode`). The result is recorded in the PR that adds this report, not here.
+- Local tests beyond the six core crates above, doctests (`cargo test --doc`) and the optional-feature suites CI runs.
 - Large or real-world binaries, and long-run, cancellation and timeout behaviour beyond the malformed-input runs.
 
 ## Reproduce
