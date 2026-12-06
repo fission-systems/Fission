@@ -2655,8 +2655,10 @@ with and without <code>--features fuzz</code>, same tree):</p>
 <li>1 stopped on unmodelled calls; it was a timeout before this rule.</li>
 </ul>
 </li>
-<li><strong>Default feature.</strong> Whether <code>fuzz</code> becomes default is the owner's call,
-  once the size numbers are in.</li>
+<li><strong>Default feature.</strong> Decided: <code>fuzz</code> is a default feature of
+  <code>fission-cli</code>. The owner accepted the measured +0.60% binary size (§12).
+  <code>--no-default-features</code> still builds without it, and CI checks that
+  build.</li>
 </ul>
 
 

@@ -3277,11 +3277,11 @@ its argument registers are recorded in <code>calls</code>, VALUE is returned, an
 byte stored outside the function's frame is listed in <code>writes</code>. This executes
 the binary's code in the emulator; use it only on binaries you may run.</p>
 <h2 id="fuzz-command">Fuzz Command<a class="headerlink" href="#fuzz-command" title="Permanent link">&para;</a></h2>
-<p><code>fuzz</code> is <strong>experimental</strong> and only in builds with the <code>fuzz</code> cargo feature
-(<code>cargo build -p fission-cli --release --features fuzz</code>); other builds parse
-it and answer that it is not compiled in. It searches for inputs that crash a
-function or a whole program, running every execution in the emulator, guided
-by block-edge coverage. Design: <code>docs/proposals/2026-12-04-fission-fuzz.md</code>.</p>
+<p><code>fuzz</code> is <strong>experimental</strong>. It is in the default build (the <code>fuzz</code> cargo
+feature, on by default); a build with <code>--no-default-features</code> and without
+<code>--features fuzz</code> parses it and answers that it is not compiled in. It
+searches for inputs that crash a function or a whole program, running every
+execution in the emulator, guided by block-edge coverage. Design: <code>docs/proposals/2026-12-04-fission-fuzz.md</code>.</p>
 <div class="language-sh highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--name<span class="w"> </span>parse<span class="w"> </span>--execs<span class="w"> </span><span class="m">50000</span><span class="w"> </span>--out<span class="w"> </span>fuzz-out<span class="w"> </span>--json
 </span><span id="__span-42-2"><a id="__codelineno-42-2" name="__codelineno-42-2" href="#__codelineno-42-2"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--addr<span class="w"> </span>0x401000<span class="w"> </span>--arg<span class="w"> </span>ptr<span class="w"> </span>--arg<span class="w"> </span>len<span class="w"> </span>--seed<span class="w"> </span><span class="m">7</span><span class="w"> </span>--stop-on-crash<span class="w"> </span>--json
 </span><span id="__span-42-3"><a id="__codelineno-42-3" name="__codelineno-42-3" href="#__codelineno-42-3"></a>fission_cli<span class="w"> </span>fuzz<span class="w"> </span>app.elf<span class="w"> </span>--stdin<span class="w"> </span>--execs<span class="w"> </span><span class="m">20000</span><span class="w"> </span>--json
