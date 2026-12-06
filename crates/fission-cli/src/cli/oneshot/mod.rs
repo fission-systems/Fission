@@ -1237,6 +1237,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         return Ok(());
     }
 
+    anyhow::ensure!(
+        args.ttd_read.is_empty() || args.ttd_seek.is_some() || args.ttd_replay_checkpoint.is_some(),
+        "--ttd-read requires --ttd-seek or --ttd-replay-checkpoint"
+    );
+
     let binary_path = args.binary.as_ref().ok_or_else(|| {
         anyhow::anyhow!("sandbox requires BINARY (or use --srd-diff LEFT RIGHT for offline SRD)")
     })?;
@@ -1510,7 +1515,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         tracing::info!("PC after reverse-step: 0x{:X}", emu.pc);
         ttd_state = Some(emu.machine_state_report(&[]));
     } else if args.ttd_replay_to.is_some() {
-        ttd_state = Some(emu.machine_state_report(&[]));
+        ttd_state = Some(emu.machine_state_report(&args.ttd_read));
     }
 
     if let Some(path) = &args.snapshot_out {

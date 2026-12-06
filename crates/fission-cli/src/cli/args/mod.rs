@@ -999,9 +999,9 @@ pub struct SandboxArgs {
     #[arg(long, requires = "ttd_record", conflicts_with = "ttd_seek")]
     pub ttd_reverse_step: bool,
 
-    /// Memory to report after `--ttd-seek`, as `ADDR:SIZE` (hex address,
-    /// decimal size); repeatable
-    #[arg(long, value_name = "ADDR:SIZE", value_parser = parse_memory_range, requires = "ttd_seek")]
+    /// Memory to report after `--ttd-seek` or checkpoint replay, as
+    /// `ADDR:SIZE` (hex address, decimal size); repeatable
+    #[arg(long, value_name = "ADDR:SIZE", value_parser = parse_memory_range)]
     pub ttd_read: Vec<(u64, usize)>,
 
     /// Enable concolic/symbolic path exploration on TTD (fork on CBranch)

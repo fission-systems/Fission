@@ -666,12 +666,14 @@ fission_cli sandbox ./guest.elf --ttd-record 1 --ttd-seek 8 --ttd-read 0x400078:
 fission_cli sandbox ./guest.elf --ttd-record 1 --ttd-reverse-step --json
 fission_cli sandbox ./guest.elf --ttd-record 1 --ttd-checkpoint-out start.ttdcp --ttd-archive-out run.ttd
 fission_cli sandbox ./guest.elf --ttd-replay-checkpoint start.ttdcp --ttd-replay-archive run.ttd --ttd-replay-to 5000
+fission_cli sandbox ./guest.elf --ttd-replay-checkpoint start.ttdcp --ttd-replay-archive run.ttd --ttd-replay-to 5000 --ttd-read 0x400078:4 --json
 fission_cli sandbox ./guest.elf --snapshot-at 0x401000 --snapshot-out at_main.snapshot
 fission_cli sandbox ./guest.elf --restore-snapshot at_main.snapshot --json
 ```
 
-After `--ttd-seek` the report's `ttd_state` holds the step, the PC, the general
-registers and every `--ttd-read ADDR:SIZE` range. A seek before the first
+After `--ttd-seek` or checkpoint replay, the report's `ttd_state` holds the
+step, the PC, the general registers and every requested `--ttd-read ADDR:SIZE`
+range. A seek before the first
 recorded snapshot fails rather than guessing. `--ttd-reverse-step` returns the
 machine to the immediately preceding instruction and reports the same
 `ttd_state` shape; it fails at the oldest retained position. Whenever a TTD flag is used,

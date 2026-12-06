@@ -248,6 +248,74 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
     );
 }
 
+/// Replay reports the same guest registers and memory as an in-memory seek to
+/// that position, including a byte read from initialized stdin state.
+#[test]
+fn ttd_checkpoint_replay_reports_and_matches_guest_memory() {
+    let checkpoint = scratch("memory-replay.ttdcp");
+    let archive = scratch("memory-replay.ttd");
+    let recorded = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-checkpoint-out",
+        checkpoint.to_str().unwrap(),
+        "--ttd-archive-out",
+        archive.to_str().unwrap(),
+        "--ttd-seek",
+        "8",
+        "--json",
+    ]);
+    let stack_pointer = recorded["ttd_state"]["registers"]["rsp"]
+        .as_u64()
+        .expect("replayed position has a stack pointer");
+    let range = format!("0x{stack_pointer:x}:1");
+
+    let seek = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-seek",
+        "8",
+        "--ttd-read",
+        &range,
+        "--json",
+    ]);
+    let replay = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+        "--ttd-read",
+        &range,
+        "--json",
+    ]);
+
+    assert_eq!(replay["ttd_state"], seek["ttd_state"]);
+    assert_eq!(replay["ttd_state"]["memory"][0]["bytes"], "41");
+}
+
+#[test]
+fn ttd_read_requires_a_seek_or_checkpoint_replay_target() {
+    let out = run(&["sandbox", CONCOLIC, "--ttd-read", "0x400078:1"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("--ttd-read requires --ttd-seek or --ttd-replay-checkpoint"),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn ttd_archive_replay_restores_solver_local_shadow_history() {
     let checkpoint = scratch("shadow-run.ttdcp");
