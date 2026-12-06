@@ -78,6 +78,8 @@ pub struct RegisterModel {
 }
 
 impl RegisterModel {
+    /// Return the lowercase register name for `(offset, size)`, falling back to the smallest
+    /// covering register at `offset` with width `>= size`.
     pub fn name_for(&self, offset: u64, size: u32) -> Option<&str> {
         self.exact_name_for(offset, size).or_else(|| {
             // Wider covering register (e.g. RAX covers EAX at same offset).
@@ -93,34 +95,42 @@ impl RegisterModel {
         })
     }
 
+    /// Return the lowercase register name matching `(offset, size)` exactly.
     pub fn exact_name_for(&self, offset: u64, size: u32) -> Option<&str> {
         self.by_offset.get(&(offset, size)).map(String::as_str)
     }
 
+    /// Return the alias-family index for `name` (case-insensitive), if known.
     pub fn family_index(&self, name: &str) -> Option<usize> {
         self.family_by_name.get(&name.to_ascii_lowercase()).copied()
     }
 
+    /// Return the widest representative `(offset, size)` pair recorded for `family`.
     pub fn family_repr(&self, family: usize) -> Option<(u64, u32)> {
         self.family_repr.get(&family).copied()
     }
 
+    /// Return the configured return-value register offset, if set.
     pub fn return_offset(&self) -> Option<u64> {
         self.return_offset
     }
 
+    /// Return the detected link-register `(offset, size)` pair, if known.
     pub fn return_target_offset(&self) -> Option<(u64, u32)> {
         self.return_target_offset
     }
 
+    /// Clone the name-to-`(offset, size)` register map in SLA map format.
     pub fn to_sla_register_map(&self) -> SlaRegisterMap {
         self.name_index.clone()
     }
 
+    /// Clone the `(offset, size)`-to-name register map.
     pub fn to_offset_map(&self) -> HashMap<(u64, u32), String> {
         self.by_offset.clone()
     }
 
+    /// Look up `(offset, size)` for a register `name`, falling back to uppercase and lowercase.
     pub fn lookup_name(&self, name: &str) -> Option<(u64, u32)> {
         self.name_index
             .get(name)
@@ -129,6 +139,8 @@ impl RegisterModel {
             .copied()
     }
 
+    /// Build a [`RegisterModel`] with alias families and link-register detection from parsed
+    /// registers.
     pub fn build_from_parsed(parsed: &[ParsedRegister]) -> Self {
         let mut by_offset = HashMap::default();
         let mut name_index = SlaRegisterMap::default();
@@ -175,6 +187,7 @@ impl RegisterModel {
         }
     }
 
+    /// Return this model with `return_offset` updated.
     pub fn with_return_offset(mut self, offset: Option<u64>) -> Self {
         self.return_offset = offset;
         self
@@ -263,6 +276,7 @@ pub fn register_model_for_language(language_id: &str) -> Option<Arc<RegisterMode
     model
 }
 
+/// Build an uncached [`RegisterModel`] directly from the `.slaspec` for `language_id`.
 pub fn build_register_model_for_language(language_id: &str) -> Option<Arc<RegisterModel>> {
     let languages_root = sleigh_languages_root();
     let slaspec = global_language_slaspec_index(&languages_root)
@@ -416,6 +430,7 @@ fn sla_maps_for_abi(abi: CallingConvention) -> SlaMaps {
     maps
 }
 
+/// Construct a [`RegisterNamer`] for `abi` populated with its cached model and SLA register map.
 pub fn register_namer_for_abi(abi: CallingConvention) -> RegisterNamer {
     let model = register_model_for_abi(abi);
     let (sla_map, sla_map_by_offset) = sla_maps_for_abi(abi);
@@ -436,6 +451,7 @@ pub fn register_namer_for_abi(abi: CallingConvention) -> RegisterNamer {
     }
 }
 
+/// Construct a [`RegisterNamer`] from `options` (delegates to [`RegisterNamer::from_options`]).
 pub fn register_namer_from_options(options: &crate::NirRenderOptions) -> RegisterNamer {
     RegisterNamer::from_options(options)
 }
@@ -463,7 +479,9 @@ pub fn apply_register_model_for_options(options: &mut crate::NirRenderOptions) -
 /// Space-aware SLA-first register naming helper.
 #[derive(Debug, Clone)]
 pub struct RegisterNamer {
+    /// Active calling convention used for ABI fallback naming and width rules.
     pub abi: CallingConvention,
+    /// Optional `(offset, size)`-to-name register map extracted from the `.sla` artifact.
     pub sla_map: Option<std::sync::Arc<HashMap<(u64, u32), String>>>,
     /// `sla_map` grouped by offset, built once alongside it. `hw_name_at`'s
     /// "any size >= prefer_size at this offset" fallback used to do
@@ -472,22 +490,29 @@ pub struct RegisterNamer {
     /// the deep SESE-region-search recursion). Grouping by offset up front
     /// turns that into an O(variants at this offset) scan instead.
     sla_map_by_offset: Option<std::sync::Arc<HashMap<u64, Vec<(u32, String)>>>>,
+    /// Ordered integer parameter register offsets in REGISTER space.
     pub int_param_offsets: Vec<u64>,
     /// Float parameter register offsets from `.cspec`. See
     /// `ResolvedPrototype::float_param_offsets`.
     pub float_param_offsets: Vec<u64>,
     /// True when `<group>` pairs the float and integer lists slot-for-slot.
     pub float_shares_int_slots: bool,
+    /// Primary integer return register offset in REGISTER space, if known.
     pub return_offset: Option<u64>,
     /// Float/double return register offset (e.g. x86's `ST0`) from `.cspec`,
     /// when the active prototype declares one. See
     /// `ResolvedPrototype::float_return_offset` for why this is distinct
     /// from `return_offset`.
     pub float_return_offset: Option<u64>,
+    /// Link-register `(offset, size)` pair when known.
     pub return_target: Option<(u64, u32)>,
+    /// Stack pointer offset in REGISTER space, if configured.
     pub stack_pointer_offset: Option<u64>,
+    /// The target stores multi-byte values most-significant byte first.
     pub is_big_endian: bool,
+    /// Resolved [`RegisterModel`] for alias families and register lookups.
     pub model: Option<Arc<RegisterModel>>,
+    /// Target pointer width in bytes used for default register sizing.
     pub pointer_size: u32,
 }
 

@@ -252,7 +252,7 @@ pub struct Emulator {
     /// Linux signal pending/actions/blocked mask (user-mode).
     pub signals: crate::os::linux::signal::SignalState,
 
-    /// Windows `GetLastError` / `SetLastError` thread state (deterministic HLE).
+    /// Windows `GetLastError` / `SetLastError` state of the running guest thread.
     pub win_last_error: u32,
 
     /// If set, the next TB exit / outer PC update uses this instead of the
@@ -2368,7 +2368,7 @@ impl Emulator {
     /// registers a machine has.
     pub fn register_state(&mut self) -> RegisterState {
         let names = std::mem::take(&mut self.snapshot_registers);
-        let mut state = RegisterState::at(self.pc);
+        let mut state = RegisterState::from_register_storage(self.pc);
         for name in &names {
             let Ok((space, offset, size)) = self.register_location(name) else {
                 continue;

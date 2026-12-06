@@ -279,12 +279,26 @@ impl<'a> PreviewBuilder<'a> {
             | PcodeOpcode::FloatNotEqual
             | PcodeOpcode::FloatLess
             | PcodeOpcode::FloatLessEqual => self.lower_binary_op(op, visiting),
-            PcodeOpcode::FloatInt2Float | PcodeOpcode::FloatFloat2Float => {
+            PcodeOpcode::FloatInt2Float => {
                 let output = op
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                Ok(PreHirExpr::Cast {
+                    ty: float_type_from_size(output.size),
+                    expr: Box::new(expr),
+                })
+            }
+            PcodeOpcode::FloatFloat2Float => {
+                let output = op
+                    .output
+                    .as_ref()
+                    .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
+                let expr = coerce_float_const_operand(
+                    self.lower_varnode(&op.inputs[0], visiting)?,
+                    &op.inputs[0],
+                );
                 Ok(PreHirExpr::Cast {
                     ty: float_type_from_size(output.size),
                     expr: Box::new(expr),
@@ -300,7 +314,10 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                let expr = coerce_float_const_operand(
+                    self.lower_varnode(&op.inputs[0], visiting)?,
+                    &op.inputs[0],
+                );
                 Ok(PreHirExpr::Cast {
                     ty: type_from_size(output.size, true),
                     expr: Box::new(expr),
@@ -311,7 +328,10 @@ impl<'a> PreviewBuilder<'a> {
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprVarnodeLowering)?;
-                let expr = self.lower_varnode(&op.inputs[0], visiting)?;
+                let expr = coerce_float_const_operand(
+                    self.lower_varnode(&op.inputs[0], visiting)?,
+                    &op.inputs[0],
+                );
                 self.note_operand_metatypes(op.opcode, &[&expr]);
                 Ok(PreHirExpr::Unary {
                     op: PreHirUnaryOp::Neg,
@@ -946,6 +966,11 @@ impl<'a> PreviewBuilder<'a> {
                 self.coerce_varnode_storage_view(lhs, &op.inputs[0], signed),
                 self.coerce_varnode_storage_view(rhs, &op.inputs[1], signed),
             )
+        } else if matches!(pcode_input_metatype(op.opcode), Some(InputMetatype::Float)) {
+            (
+                coerce_float_const_operand(lhs, &op.inputs[0]),
+                coerce_float_const_operand(rhs, &op.inputs[1]),
+            )
         } else {
             (lhs, rhs)
         };
@@ -1370,4 +1395,15 @@ impl<'a> PreviewBuilder<'a> {
         }
         false
     }
+}
+
+/// Retype an integer/untyped constant varnode to IEEE float when consumed by a
+/// floating-point p-code operation whose operand width is 32 or 64 bits.
+pub(super) fn coerce_float_const_operand(expr: PreHirExpr, vn: &Varnode) -> PreHirExpr {
+    if matches!(vn.size, 4 | 8)
+        && let PreHirExpr::Const(bits, NirType::Int { .. } | NirType::Unknown) = expr
+    {
+        return PreHirExpr::Const(bits, float_type_from_size(vn.size));
+    }
+    expr
 }
