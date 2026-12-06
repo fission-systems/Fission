@@ -127,6 +127,7 @@ enum TaskStatus {
     Exited(u32),
 }
 
+#[derive(Clone)]
 struct GuestTask {
     context: ThreadContext,
     status: TaskStatus,
@@ -218,7 +219,7 @@ impl Default for LinuxProcessCapabilities {
 /// Per-process cooperative thread state. `LinuxEnv` protects this with a
 /// mutex because its HLE interface is shared; guest execution itself remains
 /// single-host-thread and deterministic.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LinuxTaskScheduler {
     process_identity: GuestProcessIdentity,
     lifecycle: GuestProcessLifecycle,
@@ -254,6 +255,36 @@ impl LinuxTaskScheduler {
 
     pub fn process_pending_signals(&self) -> u64 {
         self.process_pending_signals
+    }
+
+    /// Validate that this Linux scheduler is within the single-task subset
+    /// that can be snapshotted and restored without cross-path contamination.
+    pub fn validate_concolic_snapshot_support(&self) -> Result<()> {
+        if self.tasks.len() > 1 {
+            anyhow::bail!(
+                "concolic state snapshot does not support multi-task Linux state ({} guest tasks)",
+                self.tasks.len()
+            );
+        }
+        if !self.futex_waiters.is_empty() {
+            anyhow::bail!(
+                "concolic state snapshot does not support active Linux futex wait queues"
+            );
+        }
+        Ok(())
+    }
+
+    /// Capture a complete single-task scheduler snapshot for concolic forking.
+    pub fn capture_concolic_snapshot(&self) -> Result<Self> {
+        self.validate_concolic_snapshot_support()?;
+        Ok(self.clone())
+    }
+
+    /// Restore scheduler state from a validated concolic snapshot.
+    pub fn restore_concolic_snapshot(&mut self, snapshot: &Self) -> Result<()> {
+        snapshot.validate_concolic_snapshot_support()?;
+        *self = snapshot.clone();
+        Ok(())
     }
     /// Handle the Linux `clone` thread subset. Process-creation flags, unknown
     /// flags, `clone3`, and architectures without a declared clone ABI return

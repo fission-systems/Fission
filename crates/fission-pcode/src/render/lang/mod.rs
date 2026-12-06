@@ -39,7 +39,11 @@ mod tests;
 mod types;
 mod walk;
 
+pub(super) use common::for_each_expr;
+
 use super::{HirFunction, MlilPreviewOptions, RecoveredLineMapping};
+pub(super) use common::decode_string_literal;
+pub(crate) use common::for_each_expr_in_function;
 use fission_midend_core::ir::NirTypeContext;
 pub use fission_midend_core::ir::OutputLanguage;
 use std::collections::HashMap;

@@ -130,7 +130,7 @@ fn has_low_bit_code_mode(architecture: &ArchitectureDescriptor) -> bool {
 ///
 /// A language ID's size is not always that of its code space. Word-addressed
 /// and wider-than-word parts are listed with the `define space ... default`
-/// line of their spec (`utils/sleigh-specs/languages/`): bytes = 2^(8 * size)
+/// line of their spec (`crates/fission-sleigh/specs/languages/`): bytes = 2^(8 * size)
 /// * wordsize.
 fn address_space_limit(architecture: &ArchitectureDescriptor) -> Option<u64> {
     let bits = u32::from(architecture.bitness);

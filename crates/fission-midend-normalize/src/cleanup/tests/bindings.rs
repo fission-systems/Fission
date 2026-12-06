@@ -32,16 +32,19 @@ fn constant_ptr_recovery_recovers_symbolic_addresses() {
         body: vec![
             // Exact match
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p1".to_string()),
                 rhs: PreHirExpr::Const(0x140004000, int(64)),
             },
             // Inside bounds (offset 8)
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p2".to_string()),
                 rhs: PreHirExpr::Const(0x140003008, int(64)),
             },
             // Outside any bounds / no match
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("p3".to_string()),
                 rhs: PreHirExpr::Const(0x140005000, int(64)),
             },
@@ -95,10 +98,14 @@ fn rescue_undeclared_bindings_declares_stack_local_names() {
         locals: vec![],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_0".to_string()),
                 rhs: PreHirExpr::Var("param_2".to_string()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("local_0".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("local_0".to_string())),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -132,10 +139,11 @@ fn rescue_undeclared_bindings_leaves_globals_to_file_scope() {
             name: "f".to_string(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rl_point".to_string()),
                     rhs: PreHirExpr::Var("rbx".to_string()),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..Default::default()
         };
@@ -157,18 +165,22 @@ fn rescue_undeclared_bindings_declares_simd_lane_names() {
         name: "f".to_string(),
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xmm1_wh".to_string()),
                 rhs: PreHirExpr::Const(0x1234, int(16)),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("ymm2_db".to_string()),
                 rhs: PreHirExpr::Const(0x1234_5678, int(32)),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("zmm3_qword_1".to_string()),
                 rhs: PreHirExpr::Const(0x1234_5678, int(64)),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xmm_register".to_string()),
                 rhs: PreHirExpr::Const(0, int(32)),
             },
@@ -242,16 +254,20 @@ fn prune_unused_dead_local_bindings_then_rescue_redeclares_write_only_stack_home
         }],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_18".to_string()),
                 rhs: PreHirExpr::Var("param_3".to_string()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            ))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -288,9 +304,10 @@ fn canonicalize_orphaned_stack_slot_name_renames_binding_and_uses() {
     claimant.initializer = Some(PreHirExpr::Var("local_8_7".to_string()));
     let mut func = PreHirFunction {
         locals: vec![claimant],
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-            "local_8_7".to_string(),
-        )))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("local_8_7".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -302,7 +319,7 @@ fn canonicalize_orphaned_stack_slot_name_renames_binding_and_uses() {
     ));
     assert!(matches!(
         func.body.as_slice(),
-        [PreHirStmt::Return(Some(PreHirExpr::Var(name)))] if name == "local_8"
+        [PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)] if name == "local_8"
     ));
 }
 

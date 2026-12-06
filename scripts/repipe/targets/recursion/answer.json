@@ -1,0 +1,17 @@
+{
+  "accepts": [
+    "27",
+    "6147",
+    "36936"
+  ],
+  "rejects": [
+    "26",
+    "28",
+    "54",
+    "1000",
+    "x",
+    ""
+  ],
+  "success_text": "fixed point found",
+  "note": "4 solutions below 100000: collatz steps 111, popcount 4, gcd with 1071 is 9"
+}

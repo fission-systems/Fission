@@ -282,6 +282,7 @@ fn redundant_adjacent_labels_are_folded_to_canonical_target() {
 fn normalize_removes_constant_false_and_empty_if_residue() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Unary {
                 op: PreHirUnaryOp::Not,
                 expr: Box::new(PreHirExpr::Var("reg".to_string())),
@@ -291,6 +292,7 @@ fn normalize_removes_constant_false_and_empty_if_residue() {
             else_body: Vec::new().into(),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Const(0, NirType::Bool),
             then_body: vec![PreHirStmt::Goto("block_aa0".to_string())].into(),
             else_body: Vec::new().into(),
@@ -307,12 +309,13 @@ fn normalize_removes_constant_false_and_empty_if_residue() {
 fn normalize_removes_if_goto_immediate_next_label() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_join".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string())), Default::default()),
     ];
 
     normalize_function_body(&mut body);
@@ -321,7 +324,7 @@ fn normalize_removes_if_goto_immediate_next_label() {
         body,
         vec![
             PreHirStmt::Label("block_join".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string())), Default::default()),
         ]
     );
 }
@@ -330,26 +333,33 @@ fn normalize_removes_if_goto_immediate_next_label() {
 fn normalize_rewrites_two_way_branch_with_fallthrough_target_to_one_way_branch() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_exit".to_string())].into(),
             else_body: vec![PreHirStmt::Goto("block_fallthrough".to_string())].into(),
         },
         PreHirStmt::Label("block_fallthrough".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        ))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            Default::default(),
+        ),
         PreHirStmt::Label("block_exit".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Const(
-            1,
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        ))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            Default::default(),
+        ),
     ];
 
     normalize_function_body(&mut body);
@@ -358,28 +368,35 @@ fn normalize_rewrites_two_way_branch_with_fallthrough_target_to_one_way_branch()
         body,
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("reg".to_string())),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
+                then_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(
+                        0,
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    Default::default()
+                )]
+                .into(),
+                else_body: Vec::new().into(),
+            },
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    1,
                     NirType::Int {
                         bits: 32,
                         signed: false,
                     },
-                )))]
-                .into(),
-                else_body: Vec::new().into(),
-            },
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                1,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ))),
+                )),
+                Default::default()
+            ),
         ]
     );
 }
@@ -388,14 +405,17 @@ fn normalize_rewrites_two_way_branch_with_fallthrough_target_to_one_way_branch()
 fn normalize_removes_unreferenced_leading_entry_label() {
     let mut body = vec![
         PreHirStmt::Label("block_entry".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("reg".to_string())),
-        PreHirStmt::Return(Some(PreHirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        ))),
+        PreHirStmt::Expr(PreHirExpr::Var("reg".to_string()), Default::default()),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            Default::default(),
+        ),
     ];
 
     normalize_function_body(&mut body);
@@ -403,14 +423,17 @@ fn normalize_removes_unreferenced_leading_entry_label() {
     assert_eq!(
         body,
         vec![
-            PreHirStmt::Expr(PreHirExpr::Var("reg".to_string())),
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ))),
+            PreHirStmt::Expr(PreHirExpr::Var("reg".to_string()), Default::default()),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+                Default::default()
+            ),
         ]
     );
 }
@@ -419,11 +442,13 @@ fn normalize_removes_unreferenced_leading_entry_label() {
 fn normalize_fuses_single_predecessor_boundary_segment_under_negated_if() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_join".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("tmp_1".to_string()),
             rhs: PreHirExpr::Const(
                 1,
@@ -433,9 +458,9 @@ fn normalize_fuses_single_predecessor_boundary_segment_under_negated_if() {
                 },
             ),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("tmp_1".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("tmp_1".to_string()), Default::default()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string())), Default::default()),
     ];
 
     normalize_function_body(&mut body);
@@ -444,6 +469,7 @@ fn normalize_fuses_single_predecessor_boundary_segment_under_negated_if() {
         body,
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("reg".to_string())),
@@ -451,6 +477,7 @@ fn normalize_fuses_single_predecessor_boundary_segment_under_negated_if() {
                 },
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("tmp_1".to_string()),
                         rhs: PreHirExpr::Const(
                             1,
@@ -460,12 +487,12 @@ fn normalize_fuses_single_predecessor_boundary_segment_under_negated_if() {
                             },
                         ),
                     },
-                    PreHirStmt::Expr(PreHirExpr::Var("tmp_1".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("tmp_1".to_string()), Default::default()),
                 ]
                 .into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string())), Default::default()),
         ]
     );
 }
@@ -474,18 +501,24 @@ fn normalize_fuses_single_predecessor_boundary_segment_under_negated_if() {
 fn normalize_fuses_boundary_segment_with_nested_if() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("reg".to_string()),
             then_body: vec![PreHirStmt::Goto("block_join".to_string())].into(),
             else_body: Vec::new().into(),
         },
-        PreHirStmt::Expr(PreHirExpr::Var("pre".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("pre".to_string()), Default::default()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("flag".to_string()),
-            then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("body".to_string()))].into(),
+            then_body: vec![PreHirStmt::Expr(
+                PreHirExpr::Var("body".to_string()),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string())), Default::default()),
     ];
 
     normalize_function_body(&mut body);
@@ -494,24 +527,29 @@ fn normalize_fuses_boundary_segment_with_nested_if() {
         body,
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("reg".to_string())),
                     ty: NirType::Bool,
                 },
                 then_body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Var("pre".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("pre".to_string()), Default::default()),
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("flag".to_string()),
-                        then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("body".to_string()))]
-                            .into(),
+                        then_body: vec![PreHirStmt::Expr(
+                            PreHirExpr::Var("body".to_string()),
+                            Default::default()
+                        )]
+                        .into(),
                         else_body: Vec::new().into(),
                     },
                 ]
                 .into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("reg".to_string())), Default::default()),
         ]
     );
 }
@@ -520,25 +558,30 @@ fn normalize_fuses_boundary_segment_with_nested_if() {
 fn normalize_promotes_guarded_jump_target_tail() {
     let mut body = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond_a".to_string()),
             then_body: vec![PreHirStmt::Goto("block_body".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond_b".to_string()),
             then_body: vec![PreHirStmt::Goto("block_join".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Label("block_body".to_string()),
-        PreHirStmt::Expr(PreHirExpr::Var("body".to_string())),
+        PreHirStmt::Expr(PreHirExpr::Var("body".to_string()), Default::default()),
         PreHirStmt::Label("block_join".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Const(
-            0,
-            NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        ))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Const(
+                0,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            )),
+            Default::default(),
+        ),
     ];
 
     normalize_function_body(&mut body);
@@ -547,6 +590,7 @@ fn normalize_promotes_guarded_jump_target_tail() {
         body,
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::LogicalOr,
                     lhs: Box::new(PreHirExpr::Var("cond_a".to_string())),
@@ -557,16 +601,23 @@ fn normalize_promotes_guarded_jump_target_tail() {
                     }),
                     ty: NirType::Bool,
                 },
-                then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("body".to_string()))].into(),
+                then_body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Var("body".to_string()),
+                    Default::default()
+                )]
+                .into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+                Default::default()
+            ),
         ]
     );
 }
@@ -791,7 +842,7 @@ fn match_fold_keeps_the_return_of_a_terminal_block() {
         .expect("the graph folds to a single node");
 
     assert!(
-        matches!(body.last(), Some(PreHirStmt::Return(_))),
+        matches!(body.last(), Some(PreHirStmt::Return(_, _))),
         "the terminal block's return must survive the fold, got: {body:#?}"
     );
     assert!(

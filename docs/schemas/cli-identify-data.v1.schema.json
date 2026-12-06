@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-identify-data.v1.schema.json",
+  "title": "fission_cli identify data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli identify --json` and `fission_cli --contract v1 identify`.",
+  "oneOf": [
+    {
+      "description": "Every non-import function, matched against the FID databases (no `--function`).",
+      "type": "object",
+      "required": [
+        "functions_considered",
+        "functions_matched",
+        "matches"
+      ],
+      "properties": {
+        "functions_considered": {
+          "type": "integer"
+        },
+        "functions_matched": {
+          "type": "integer"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "address",
+              "code_unit_count",
+              "fission_name",
+              "full_hash",
+              "library_family",
+              "name",
+              "score",
+              "specific_matched"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]+$"
+              },
+              "code_unit_count": {
+                "type": "integer"
+              },
+              "fission_name": {
+                "description": "The name Fission had for the function before the match.",
+                "type": "string"
+              },
+              "full_hash": {
+                "type": "string",
+                "pattern": "^0x[0-9a-f]+$"
+              },
+              "library_family": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "score": {
+                "type": "number"
+              },
+              "specific_matched": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    {
+      "description": "`--function`: the function matched a FID record.",
+      "type": "object",
+      "required": [
+        "address",
+        "code_unit_count",
+        "full_hash",
+        "library_family",
+        "matched",
+        "name",
+        "score",
+        "specific_matched"
+      ],
+      "properties": {
+        "address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "code_unit_count": {
+          "type": "integer"
+        },
+        "full_hash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "library_family": {
+          "type": "string"
+        },
+        "matched": {
+          "const": true
+        },
+        "name": {
+          "type": "string"
+        },
+        "score": {
+          "type": "number"
+        },
+        "specific_matched": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true,
+      "not": {
+        "required": [
+          "hashed"
+        ]
+      }
+    },
+    {
+      "description": "`--function`: the function hashed but matched no record; the hashes are what a signature would have to carry.",
+      "type": "object",
+      "required": [
+        "address",
+        "code_unit_count",
+        "full_hash",
+        "matched",
+        "specific_hash"
+      ],
+      "properties": {
+        "address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "code_unit_count": {
+          "type": "integer"
+        },
+        "full_hash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "matched": {
+          "const": false
+        },
+        "specific_hash": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        }
+      },
+      "additionalProperties": true,
+      "not": {
+        "required": [
+          "hashed"
+        ]
+      }
+    },
+    {
+      "description": "`--function`: no FID hash could be computed for the function.",
+      "type": "object",
+      "required": [
+        "address",
+        "hashed",
+        "matched",
+        "reason"
+      ],
+      "properties": {
+        "address": {
+          "type": "string",
+          "pattern": "^0x[0-9a-f]+$"
+        },
+        "hashed": {
+          "const": false
+        },
+        "matched": {
+          "const": false
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    }
+  ]
+}

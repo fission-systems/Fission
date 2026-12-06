@@ -2,24 +2,660 @@
   "compiler": "zig 0.15.2",
   "targets": {
     "serial_check": {
+      "base": "serial_check",
+      "variant": "base",
+      "arch": "x86_64",
       "file": "serial_check/serial_check.elf",
       "sha256": "90720aa58e5f6fb2849921ed21d5a080f220f0f75a1cc11108119fc281737510",
       "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O2"
     },
     "vault": {
+      "base": "vault",
+      "variant": "base",
+      "arch": "x86_64",
       "file": "vault/vault.elf",
       "sha256": "ec8ebd946c445d2c50a57202711351e877f5ae8f6b4dc258e13fe4bacef94d1b",
       "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O1"
     },
     "frame_parser": {
+      "base": "frame_parser",
+      "variant": "base",
+      "arch": "x86_64",
       "file": "frame_parser/frame_parser.elf",
       "sha256": "f9e5571b76a7c65577196b54dd7c63b585052ef3ad066a72afa279dedc1f55ca",
       "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O2"
     },
     "tiny_vm": {
+      "base": "tiny_vm",
+      "variant": "base",
+      "arch": "x86_64",
       "file": "tiny_vm/tiny_vm.elf",
       "sha256": "f22203ec583fc878ff30bbdb20aaecc5a5fc0f7cd3fd51e3d95c8487717253ae",
       "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -O2"
+    },
+    "serial_check.O0.x86_64": {
+      "base": "serial_check",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "serial_check/serial_check.O0.x86_64.elf",
+      "sha256": "1905479071bc1d9ea238ee7d113966b4ff2349e77c1588bcc4671b23e3b0a430",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "serial_check.O0.aarch64": {
+      "base": "serial_check",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "serial_check/serial_check.O0.aarch64.elf",
+      "sha256": "38359278d5bdc1f351b53672bd9343bb3e0ad89ffde96e3d8611c16a79cfebb2",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "serial_check.O2.x86_64": {
+      "base": "serial_check",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "serial_check/serial_check.O2.x86_64.elf",
+      "sha256": "90720aa58e5f6fb2849921ed21d5a080f220f0f75a1cc11108119fc281737510",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "serial_check.O2.aarch64": {
+      "base": "serial_check",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "serial_check/serial_check.O2.aarch64.elf",
+      "sha256": "af57a4c633703dbbb2c6c4a0db16c3fe6696aa265f940c3738c1ae09e970388c",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "serial_check.Os.x86_64": {
+      "base": "serial_check",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "serial_check/serial_check.Os.x86_64.elf",
+      "sha256": "c7ea42c4c33ce5c5cb8c35ef013c28e55548a15e29c8d69bb97acc87370cf9b7",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "serial_check.Os.aarch64": {
+      "base": "serial_check",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "serial_check/serial_check.Os.aarch64.elf",
+      "sha256": "ff34e4b835b55a9b78ad9b9dcf39517079a1327cd18636322da7b205cae1e410",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "vault.O0.x86_64": {
+      "base": "vault",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "vault/vault.O0.x86_64.elf",
+      "sha256": "7de6e0944390c9cb0d58774f2416bc1d2c3bb91c4956c4572c324b5f25ff17ac",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "vault.O0.aarch64": {
+      "base": "vault",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "vault/vault.O0.aarch64.elf",
+      "sha256": "3972d6863c510241108ecad0ed17cc80e23d903a0304beba8ff02462aba0b74b",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "vault.O2.x86_64": {
+      "base": "vault",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "vault/vault.O2.x86_64.elf",
+      "sha256": "ec8ebd946c445d2c50a57202711351e877f5ae8f6b4dc258e13fe4bacef94d1b",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "vault.O2.aarch64": {
+      "base": "vault",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "vault/vault.O2.aarch64.elf",
+      "sha256": "0e7e26b916936ae7ecd84d8f2ca627ff3e00c49c7e38ac5cb765dca0e302c16d",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "vault.Os.x86_64": {
+      "base": "vault",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "vault/vault.Os.x86_64.elf",
+      "sha256": "a1032282a52b45226b2a70be0dc67e61b6d4b9f31ca0fd781140a8654bd88508",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "vault.Os.aarch64": {
+      "base": "vault",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "vault/vault.Os.aarch64.elf",
+      "sha256": "b959bf984765abe414c799757b63de22c990442b863d407b4d16fab336c9bfbd",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "frame_parser.O0.x86_64": {
+      "base": "frame_parser",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "frame_parser/frame_parser.O0.x86_64.elf",
+      "sha256": "0cf9aceed895d83b8be7aa0e2d958545127b103117dd3af1967751940da2a6e2",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "frame_parser.O0.aarch64": {
+      "base": "frame_parser",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "frame_parser/frame_parser.O0.aarch64.elf",
+      "sha256": "be870ec23df5950b141a276ae8b1089947e3c3d20e900a8ae600a6c489e7b77e",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "frame_parser.O2.x86_64": {
+      "base": "frame_parser",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "frame_parser/frame_parser.O2.x86_64.elf",
+      "sha256": "f9e5571b76a7c65577196b54dd7c63b585052ef3ad066a72afa279dedc1f55ca",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "frame_parser.O2.aarch64": {
+      "base": "frame_parser",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "frame_parser/frame_parser.O2.aarch64.elf",
+      "sha256": "12b996c4e71e4f88a9d33868c617ae134a1f7970902bfd1f7a68634a66398d10",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "frame_parser.Os.x86_64": {
+      "base": "frame_parser",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "frame_parser/frame_parser.Os.x86_64.elf",
+      "sha256": "dd1d30badcaf168bb73d1a902e147b6864c30e0b8268e12ffe390e881b7d1a03",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "frame_parser.Os.aarch64": {
+      "base": "frame_parser",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "frame_parser/frame_parser.Os.aarch64.elf",
+      "sha256": "aad48624ed391750537f62882fbcadc321c5e3c44b7aea23d7fdfd7350be6d0f",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "tiny_vm.O0.x86_64": {
+      "base": "tiny_vm",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "tiny_vm/tiny_vm.O0.x86_64.elf",
+      "sha256": "86d6bca4d5a11eb34a15f7cec542d2687363060b20ed31522415e377af947426",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "tiny_vm.O0.aarch64": {
+      "base": "tiny_vm",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "tiny_vm/tiny_vm.O0.aarch64.elf",
+      "sha256": "a214335df003ce7b5b30577e91fb3d6813a534d0da99f3fab62013030789c88b",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "tiny_vm.O2.x86_64": {
+      "base": "tiny_vm",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "tiny_vm/tiny_vm.O2.x86_64.elf",
+      "sha256": "f22203ec583fc878ff30bbdb20aaecc5a5fc0f7cd3fd51e3d95c8487717253ae",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "tiny_vm.O2.aarch64": {
+      "base": "tiny_vm",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "tiny_vm/tiny_vm.O2.aarch64.elf",
+      "sha256": "5478decc114338fb3b42d01267366d0c116acc9df0f4080f70da4f1d49cc98cd",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "tiny_vm.Os.x86_64": {
+      "base": "tiny_vm",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "tiny_vm/tiny_vm.Os.x86_64.elf",
+      "sha256": "d14ce4317e3647b18a41a2411d114538ad39f33ca9408bede8683459e53453a1",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "tiny_vm.Os.aarch64": {
+      "base": "tiny_vm",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "tiny_vm/tiny_vm.Os.aarch64.elf",
+      "sha256": "571cf5729b7c8850e6400727645e4a7f2f1bc0be00a360b9f0d9de7c12c4035a",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "switch_router.O0.x86_64": {
+      "base": "switch_router",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "switch_router/switch_router.O0.x86_64.elf",
+      "sha256": "059a03de21ac1c8353cd67767f41588a85814a26de641463b8fbdefc6bd0a58b",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "switch_router.O0.aarch64": {
+      "base": "switch_router",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "switch_router/switch_router.O0.aarch64.elf",
+      "sha256": "630ad14153a96ed055a3d937d758f14202876ba66524b6c82437ff762e0235bf",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "switch_router.O2.x86_64": {
+      "base": "switch_router",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "switch_router/switch_router.O2.x86_64.elf",
+      "sha256": "ef878c994e64a99c1464926589de957314b817763cbbe7bbe3d7070e607d8c17",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "switch_router.O2.aarch64": {
+      "base": "switch_router",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "switch_router/switch_router.O2.aarch64.elf",
+      "sha256": "e8cb0cdc21d0b3c7678fb90c45b9e831810ed82bbd4e55e06e013f107bb9df8e",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "switch_router.Os.x86_64": {
+      "base": "switch_router",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "switch_router/switch_router.Os.x86_64.elf",
+      "sha256": "57183391022ce6c1b55def97d3951f0e0728a6cb00534cd9e7cc3ec11f701f3e",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "switch_router.Os.aarch64": {
+      "base": "switch_router",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "switch_router/switch_router.Os.aarch64.elf",
+      "sha256": "95fd32f0873a251abec27564a7c336895c55f1a44cc4b675bf6b616883298456",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "dispatch_table.O0.x86_64": {
+      "base": "dispatch_table",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "dispatch_table/dispatch_table.O0.x86_64.elf",
+      "sha256": "ac2fc84b556eb00b8f06163ff6cad933acf460018b9bbd0a04b28bdf4de3a000",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "dispatch_table.O0.aarch64": {
+      "base": "dispatch_table",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "dispatch_table/dispatch_table.O0.aarch64.elf",
+      "sha256": "87607be38e88cf9474a022347e85cd95d39f34ec4fe7b0968d8101bbead963e1",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "dispatch_table.O2.x86_64": {
+      "base": "dispatch_table",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "dispatch_table/dispatch_table.O2.x86_64.elf",
+      "sha256": "7f2e4548cb597bae98137e541192b2a2fc116b96b0b91707f0e809dad5a9b639",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "dispatch_table.O2.aarch64": {
+      "base": "dispatch_table",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "dispatch_table/dispatch_table.O2.aarch64.elf",
+      "sha256": "10288e0d9d38107b07b4f4d4c543ea0b7c5bbf99bff4def5d5fa9d63990655b3",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "dispatch_table.Os.x86_64": {
+      "base": "dispatch_table",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "dispatch_table/dispatch_table.Os.x86_64.elf",
+      "sha256": "c3849e9a8033c65a77eaedbb3bd9b32b455b018892b0beef5fa37cfd6ca23b2e",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "dispatch_table.Os.aarch64": {
+      "base": "dispatch_table",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "dispatch_table/dispatch_table.Os.aarch64.elf",
+      "sha256": "303be295e31c57bfe403705c5531882ae2499f8be63e406ff45b08b66144e112",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "struct_union.O0.x86_64": {
+      "base": "struct_union",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "struct_union/struct_union.O0.x86_64.elf",
+      "sha256": "50ced8078cd6705610b63fcb061a54acff6a94b5cd47a96dcccea3bffa87dffa",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "struct_union.O0.aarch64": {
+      "base": "struct_union",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "struct_union/struct_union.O0.aarch64.elf",
+      "sha256": "eca6fdca5065e272a09c76898777b53f389ea5934f1da307109a3c80c32caae6",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "struct_union.O2.x86_64": {
+      "base": "struct_union",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "struct_union/struct_union.O2.x86_64.elf",
+      "sha256": "d41ed01b5ec372bcc0b09cb8af96042efef58a8e08f72baff016a506e1c10776",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "struct_union.O2.aarch64": {
+      "base": "struct_union",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "struct_union/struct_union.O2.aarch64.elf",
+      "sha256": "35839b9d6b3f4cb5a722dfbad6ece8934520a6499084d8b7bad72e3699e921c3",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "struct_union.Os.x86_64": {
+      "base": "struct_union",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "struct_union/struct_union.Os.x86_64.elf",
+      "sha256": "fc4b90da0fea4113133f214c9c73a52bb53c7f713ee374cbf04fb2432e5b57c7",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "struct_union.Os.aarch64": {
+      "base": "struct_union",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "struct_union/struct_union.Os.aarch64.elf",
+      "sha256": "dd77270b62b58468946809dc1c575305bfff05ecf6a67447894d26b56ae68364",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "float_gate.O0.x86_64": {
+      "base": "float_gate",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "float_gate/float_gate.O0.x86_64.elf",
+      "sha256": "12b8b503caa78900f2b34383f3b14b14ceb82d66de04340a6a065fd0ab4964a3",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "float_gate.O0.aarch64": {
+      "base": "float_gate",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "float_gate/float_gate.O0.aarch64.elf",
+      "sha256": "25c2e12620ceb80ded974ddeff0089c8f3376c9c4a38d7dc2a101b28e6347f66",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "float_gate.O2.x86_64": {
+      "base": "float_gate",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "float_gate/float_gate.O2.x86_64.elf",
+      "sha256": "64fc53e0c5ac1eafc0d8e156b04790351bc5f99a01cd5a3625e7e7cc838afde4",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "float_gate.O2.aarch64": {
+      "base": "float_gate",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "float_gate/float_gate.O2.aarch64.elf",
+      "sha256": "a26750a12d0cbf3fbeda8d9204f4e3d690fc99dcc0d1e7a31604d26645823044",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "float_gate.Os.x86_64": {
+      "base": "float_gate",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "float_gate/float_gate.Os.x86_64.elf",
+      "sha256": "ae0ea01036ef306a27e0bc21c77a950a1d6b2f1f60066c2b79ece257a29f98bf",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "float_gate.Os.aarch64": {
+      "base": "float_gate",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "float_gate/float_gate.Os.aarch64.elf",
+      "sha256": "cb84ad02a5d0e52358c267f4ccf3f2ff9f69bd2d87ec226e85d3d298ef7c5c8d",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "recursion.O0.x86_64": {
+      "base": "recursion",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "recursion/recursion.O0.x86_64.elf",
+      "sha256": "14bee039fea02edc822a5c7025f60548a3925fe5651f4843433bf9fdef6483f1",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "recursion.O0.aarch64": {
+      "base": "recursion",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "recursion/recursion.O0.aarch64.elf",
+      "sha256": "1bd3c00be34c1bc6a8bd05fff65101fd33e7d1098a8a2eb9b71b30655d234e72",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "recursion.O2.x86_64": {
+      "base": "recursion",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "recursion/recursion.O2.x86_64.elf",
+      "sha256": "a2a87d5c64f58615fbfbfc2f6dcb3704940e454607a061e04c9dc5aa530eb140",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "recursion.O2.aarch64": {
+      "base": "recursion",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "recursion/recursion.O2.aarch64.elf",
+      "sha256": "6575c0bfb9a1c0a4bbcebd1a34013292a5e363d8b0d2b3fd518e3679d727d611",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "recursion.Os.x86_64": {
+      "base": "recursion",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "recursion/recursion.Os.x86_64.elf",
+      "sha256": "abbb8a4ea684c3e6f62416b702b2277b3b98e94b0278f227a3ff63c12efa75f8",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "recursion.Os.aarch64": {
+      "base": "recursion",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "recursion/recursion.Os.aarch64.elf",
+      "sha256": "a238c8bbc100f93167dac581358eadf85150231f2692baf9cf26ff140c73e408",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "strobf.O0.x86_64": {
+      "base": "strobf",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "strobf/strobf.O0.x86_64.elf",
+      "sha256": "283c431c29010acc3bd66736d853113f5883b8e2e9209c27e42c74e6abeef40b",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "strobf.O0.aarch64": {
+      "base": "strobf",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "strobf/strobf.O0.aarch64.elf",
+      "sha256": "9f4f54edee3b9272d74483b5a1509adcb9a1cc9921fe759df8b3e6d3bb9cc7a1",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "strobf.O2.x86_64": {
+      "base": "strobf",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "strobf/strobf.O2.x86_64.elf",
+      "sha256": "e52473e9a33fc1f8d5b25cb3ba7c74379b9e9727f9039399bc31a3e2afe568bf",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "strobf.O2.aarch64": {
+      "base": "strobf",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "strobf/strobf.O2.aarch64.elf",
+      "sha256": "59e6c3578a04604c296c3ecb46a1e6ea296b1accb306bb700ea8c3a71c94f6ca",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "strobf.Os.x86_64": {
+      "base": "strobf",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "strobf/strobf.Os.x86_64.elf",
+      "sha256": "87a643255b533bf875a4685e944c3121f30aeaed89fc6caac6912e5dec23f7ba",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "strobf.Os.aarch64": {
+      "base": "strobf",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "strobf/strobf.Os.aarch64.elf",
+      "sha256": "1ab1910580522835a739f84504a6735a93c399caf8016bfdd54aeda1c8f4b9dc",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "crc_gate.O0.x86_64": {
+      "base": "crc_gate",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "crc_gate/crc_gate.O0.x86_64.elf",
+      "sha256": "cc2e32c9b1fbce236062734c468a8e1087132d3d24751420b7995cc6aa582d32",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "crc_gate.O0.aarch64": {
+      "base": "crc_gate",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "crc_gate/crc_gate.O0.aarch64.elf",
+      "sha256": "5c51f0d13ea974a14bf177537bf98492ebf2f7272a41e5b0942eaebc16ec22eb",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "crc_gate.O2.x86_64": {
+      "base": "crc_gate",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "crc_gate/crc_gate.O2.x86_64.elf",
+      "sha256": "22037163efdac7c9e5ad6e71c4bdb4661c21b42a72795c6140870b53b8cb2c46",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "crc_gate.O2.aarch64": {
+      "base": "crc_gate",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "crc_gate/crc_gate.O2.aarch64.elf",
+      "sha256": "e103fe25cd35d64625e13bd7c88359b69c3d5c980a3e90a643d14a3232bd7899",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "crc_gate.Os.x86_64": {
+      "base": "crc_gate",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "crc_gate/crc_gate.Os.x86_64.elf",
+      "sha256": "478763f5f40b3a017e9983f3c78745fd2a57499a8008236a9ce341bc19a628cd",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "crc_gate.Os.aarch64": {
+      "base": "crc_gate",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "crc_gate/crc_gate.Os.aarch64.elf",
+      "sha256": "628014f64da535f497cca498f4ed0890c2ac6e7c833774ecd04e088c3cf2f65d",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "state_machine.O0.x86_64": {
+      "base": "state_machine",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "state_machine/state_machine.O0.x86_64.elf",
+      "sha256": "bbb44f75837ff8645fbc50d16f0520366aa63d3d82b1a58a7368e989ee2075f9",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "state_machine.O0.aarch64": {
+      "base": "state_machine",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "state_machine/state_machine.O0.aarch64.elf",
+      "sha256": "053df5e6b7c9961442a8fa78415f5660a05cc6309f454d5c87f8714b011040cd",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "state_machine.O2.x86_64": {
+      "base": "state_machine",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "state_machine/state_machine.O2.x86_64.elf",
+      "sha256": "8f69ef5fe9d532322d0a6ae78cacefb51d7a17c81a964fcf19af29dfdc679039",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "state_machine.O2.aarch64": {
+      "base": "state_machine",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "state_machine/state_machine.O2.aarch64.elf",
+      "sha256": "750e755e0ab3990ce03f741727cbe4d9d9e8e147d92f9180e8d7ceef061ad939",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "state_machine.Os.x86_64": {
+      "base": "state_machine",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "state_machine/state_machine.Os.x86_64.elf",
+      "sha256": "7f32129a79d83ef94836fc157d30cbce7e03c77180483d7a389f3012ecad3b7e",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "state_machine.Os.aarch64": {
+      "base": "state_machine",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "state_machine/state_machine.Os.aarch64.elf",
+      "sha256": "9bfe19dee42844bf5a81af27c8e1af0d11ba3d18a98548cad0e5e1650796652d",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "multi_fn.O0.x86_64": {
+      "base": "multi_fn",
+      "variant": "O0",
+      "arch": "x86_64",
+      "file": "multi_fn/multi_fn.O0.x86_64.elf",
+      "sha256": "eb64c66c5e506d112c9588ffba140027898b966594e1ce57952d816c4416ad73",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "multi_fn.O0.aarch64": {
+      "base": "multi_fn",
+      "variant": "O0",
+      "arch": "aarch64",
+      "file": "multi_fn/multi_fn.O0.aarch64.elf",
+      "sha256": "9a699072062042ecf5018c6e1df02ce7d609f8b629d4c9ad7fd2bbcd9b78b0c1",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O0"
+    },
+    "multi_fn.O2.x86_64": {
+      "base": "multi_fn",
+      "variant": "O2",
+      "arch": "x86_64",
+      "file": "multi_fn/multi_fn.O2.x86_64.elf",
+      "sha256": "37c71cfcb5114526673daadd5dffb05543e3559540d1613f9d5665926a54ef9f",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "multi_fn.O2.aarch64": {
+      "base": "multi_fn",
+      "variant": "O2",
+      "arch": "aarch64",
+      "file": "multi_fn/multi_fn.O2.aarch64.elf",
+      "sha256": "f073d00c2942554afd7d9d3a5d0f4f412cfac39421336c41c0231f39e9069152",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -O2"
+    },
+    "multi_fn.Os.x86_64": {
+      "base": "multi_fn",
+      "variant": "Os",
+      "arch": "x86_64",
+      "file": "multi_fn/multi_fn.Os.x86_64.elf",
+      "sha256": "5859cd305f65717be677f30282455a350ab1f9b8eaa50f0cdc4e91df424f57d5",
+      "flags": "-target x86_64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
+    },
+    "multi_fn.Os.aarch64": {
+      "base": "multi_fn",
+      "variant": "Os",
+      "arch": "aarch64",
+      "file": "multi_fn/multi_fn.Os.aarch64.elf",
+      "sha256": "906793c60464b35e41c580b703549a3b4df67c2989c5856e16ab7ca3ae2f0098",
+      "flags": "-target aarch64-linux-gnu.2.28 -fno-pie -no-pie -Wl,--build-id=none -fno-ident -g0 -fno-sanitize=undefined -Xclang -stack-protector -Xclang 0 -Os"
     }
   }
 }

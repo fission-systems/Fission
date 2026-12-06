@@ -64,7 +64,7 @@ error that comes from the shared SLEIGH input, Ghidra cannot.
    - A control: the unmodified spec recompiles to the checked-in `.sla` byte
      for byte, so the patch is the only difference.
    - A test that fails with the upstream `.sla` restored.
-   - An entry under "Local deviations from upstream" in `utils/sleigh-specs/README.md`.
+   - An entry under "Local deviations from upstream" in `crates/fission-sleigh/specs/README.md`.
 
 4. **"Raw p-code parity" means parity with Fission's previous output.** When a
    SLEIGH change is validated by row-level p-code comparison, the comparison

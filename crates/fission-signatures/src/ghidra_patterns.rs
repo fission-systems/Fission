@@ -288,26 +288,29 @@ pub fn load_ghidra_patterns(arch_tag: &str, compiler_id: Option<&str>) -> Vec<Gh
     };
 
     let provider = ResourceProvider::global();
-    let paths = provider.paths();
     let mut all: Vec<GhidraFuncPattern> = Vec::new();
 
     for &file in files {
-        let Some(path) = paths.get_pattern_file(file) else {
+        // The bundle's copy, else the one compiled into the binary.
+        let Some(source) = provider.pattern_file(file) else {
             continue;
         };
-        let xml = match std::fs::read_to_string(&path) {
+        let xml = match source.read_to_string() {
             Ok(s) => s,
             Err(e) => {
                 eprintln!(
                     "[fission-signatures] Failed to read {}: {e}",
-                    path.display()
+                    source.describe()
                 );
                 continue;
             }
         };
         match parse_ghidra_pattern_xml(&xml) {
             Ok(pats) => all.extend(pats),
-            Err(e) => eprintln!("[fission-signatures] Parse error {}: {e}", path.display()),
+            Err(e) => eprintln!(
+                "[fission-signatures] Parse error {}: {e}",
+                source.describe()
+            ),
         }
     }
 
@@ -1126,19 +1129,18 @@ mod tests {
 
     #[test]
     fn every_shipped_pattern_file_parses_without_dropping_a_pattern() {
-        // Parsing the checked-in files must never hit the malformed path: a
-        // dropped token is a pattern that silently stopped existing.
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../utils/signatures/patterns/ghidra");
-        let entries = std::fs::read_dir(&dir)
-            .unwrap_or_else(|e| panic!("committed {} unreadable: {e}", dir.display()));
+        // Parsing the shipped files -- the copies compiled into the binary --
+        // must never hit the malformed path: a dropped token is a pattern that
+        // silently stopped existing.
         let mut checked = 0;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("xml") {
+        for file in fission_core::resources::embedded_files() {
+            let fission_core::resources::ResourceFile::Embedded { path, .. } = &file else {
+                continue;
+            };
+            if !path.starts_with("signatures/patterns/ghidra/") || !path.ends_with(".xml") {
                 continue;
             }
-            let xml = strip_xml_comments(&std::fs::read_to_string(&path).unwrap());
+            let xml = strip_xml_comments(&file.read_to_string().unwrap());
             let mut tokens = 0;
             for chunk in xml.split("<data>").skip(1) {
                 let Some((data, _)) = chunk.split_once("</data>") else {
@@ -1152,8 +1154,7 @@ mod tests {
                     tokens += 1;
                     assert!(
                         !parse_data_string(side).is_empty(),
-                        "{} has a <data> side that does not parse: {side:?}",
-                        path.display()
+                        "{path} has a <data> side that does not parse: {side:?}"
                     );
                 }
             }

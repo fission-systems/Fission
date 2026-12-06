@@ -97,7 +97,7 @@ fn cse_stmt(
     non_value_representatives: &HashSet<String>,
 ) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             // Try to substitute rhs with a known equivalent variable.
             let mut changed = false;
             if let PreHirLValue::Var(target) = lhs {
@@ -132,6 +132,7 @@ fn cse_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             if expr_contains_call(cond) {
                 map.clear();
@@ -199,6 +200,7 @@ fn cse_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             if expr_contains_call(expr) {
                 map.clear();
@@ -230,12 +232,12 @@ fn cse_stmt(
             map,
             non_value_representatives,
         ),
-        PreHirStmt::Return(_)
+        PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::VaStart { .. } => {
             map.clear();
             false
@@ -290,6 +292,7 @@ mod tests {
 
     fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.to_owned()),
             rhs,
         }
@@ -368,6 +371,7 @@ mod tests {
             body: vec![
                 assign("uVar1", PreHirExpr::Var("param_1".to_owned())),
                 PreHirStmt::DoWhile {
+                    origin: Default::default(),
                     body: vec![assign(
                         "uVar1",
                         PreHirExpr::Binary {
@@ -431,12 +435,15 @@ mod tests {
                 assign("uVar2", PreHirExpr::Var("param_1".to_owned())),
                 PreHirStmt::Goto("L2".to_owned()),
                 assign("uVar3", PreHirExpr::Var("param_1".to_owned())),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "mutate".to_owned(),
-                    args: vec![PreHirExpr::AddressOfLocal("uVar3".to_owned())],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "mutate".to_owned(),
+                        args: vec![PreHirExpr::AddressOfLocal("uVar3".to_owned())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
                 assign("uVar4", PreHirExpr::Var("param_1".to_owned())),
             ],
             ..Default::default()

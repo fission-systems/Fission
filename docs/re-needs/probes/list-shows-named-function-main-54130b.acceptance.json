@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "list",
+    "{{BIN}}",
+    "--json"
+  ],
+  "contract": true,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "op": "not_contains",
+      "path": "data[*].kind",
+      "value": "eh_frame"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "multi_fn.O2.aarch64",
+  "timeout_s": 120
+}

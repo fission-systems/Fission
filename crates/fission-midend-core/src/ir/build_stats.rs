@@ -330,6 +330,20 @@ pub struct NirBuildStats {
     /// Spill temps renamed to `param_k` in the entry linear prefix (HIR normalize).
     #[serde(default)]
     pub entry_param_promotion_spill_rename_count: usize,
+    /// Register-named locals the value-web split examined (normalize
+    /// `split_register_named_variable_webs`).
+    #[serde(default)]
+    pub variable_split_candidate_count: usize,
+    /// Of those, names split into more than one variable.
+    #[serde(default)]
+    pub variable_split_name_count: usize,
+    /// Variables the value-web split introduced.
+    #[serde(default)]
+    pub variable_split_new_variable_count: usize,
+    /// Functions the value-web split left unchanged (graph or work budget, or
+    /// a jump the statement graph does not model).
+    #[serde(default)]
+    pub variable_split_declined_count: usize,
     /// Conservative folds / annotations for variadic tail stack-arg regions (ABI lattice).
     #[serde(default)]
     pub variadic_stack_region_fold_count: usize,
@@ -483,6 +497,15 @@ pub struct NirBuildStats {
     pub resource_varnode_lowering_work_peak: u64,
     #[serde(default)]
     pub resource_varnode_lowering_work_trip_count: usize,
+    /// Stage work charged to the function's work meter (see
+    /// `fission_core::work_budget`): totals over every attempt, not peaks of
+    /// a resettable counter. Read at the end of the render.
+    #[serde(default)]
+    pub resource_nir_build_work_peak: u64,
+    #[serde(default)]
+    pub resource_normalize_work_peak: u64,
+    #[serde(default)]
+    pub resource_render_work_peak: u64,
     /// Binding-initializer cleanup family invocations.
     #[serde(default)]
     pub cleanup_family_binding_init_count: usize,

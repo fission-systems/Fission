@@ -32,7 +32,8 @@ pub use arch::{ArchInfo, Endianness};
 pub use core::{Emulator, RunOutcome};
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,
-    MemoryReadReport, SandboxMetricsReport, SolvedInputReport, SymbolicExploreReport,
+    MemoryReadReport, ReportWarning, SandboxMetricsReport, SolvedInputReport,
+    SymbolicExploreReport,
 };
 pub use observe::{
     BehaviorArgPolicy, BehaviorEvent, BehaviorLog, CallOutcome, CallStatus, CodeRevisionId,

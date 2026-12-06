@@ -447,6 +447,49 @@ pub struct SandboxMetricsReport {
     /// The machine after a time-travel seek (`--ttd-seek`), when one ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttd_state: Option<MachineStateReport>,
+    /// Reasons the run's verdict may not be the program's. Absent when there
+    /// are none, so a clean run's report is unchanged. Same element shape as
+    /// the `--contract v1` envelope's `warnings`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<ReportWarning>,
+}
+
+/// One reason a sandbox verdict may be wrong.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReportWarning {
+    /// Stable identifier, e.g. `hle_miss`.
+    pub code: String,
+    pub message: String,
+}
+
+impl ReportWarning {
+    /// Warning code for a run that called libc / Win32 functions the
+    /// emulator has no model for.
+    pub const HLE_MISS: &'static str = "hle_miss";
+
+    /// The warning for `metrics.hle_misses`, or `None` when nothing missed.
+    ///
+    /// An unmodelled function returns a synthetic 0 and the run carries on,
+    /// so the exit code and output after it can be the emulator's, not the
+    /// program's: a `memcmp` that answers 0 makes every compare "equal".
+    pub fn for_hle_misses(hle_misses: &BTreeMap<String, u64>) -> Option<Self> {
+        if hle_misses.is_empty() {
+            return None;
+        }
+        let calls = hle_misses
+            .iter()
+            .map(|(name, count)| format!("{name} x{count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(Self {
+            code: Self::HLE_MISS.into(),
+            message: format!(
+                "the guest called functions the emulator does not model ({calls}); each returned \
+                 a synthetic 0, so the exit code and output may not be what the program would \
+                 produce"
+            ),
+        })
+    }
 }
 
 /// The outcome of a symbolic exploration: how far it went, how many states
@@ -562,6 +605,9 @@ impl SandboxMetricsReport {
                 },
             }
         });
+        let warnings = ReportWarning::for_hle_misses(&metrics.hle_misses)
+            .into_iter()
+            .collect();
         Self {
             binary: binary.into(),
             format: format.into(),
@@ -574,6 +620,7 @@ impl SandboxMetricsReport {
             guest_output: None,
             symbolic: None,
             ttd_state: None,
+            warnings,
         }
     }
 

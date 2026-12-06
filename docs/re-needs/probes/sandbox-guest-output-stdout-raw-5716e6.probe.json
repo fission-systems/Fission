@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "sandbox",
+    "{{BIN}}",
+    "--json",
+    "--",
+    "n0-w4y-b4ck-0ut"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "op": "exists",
+      "path": "guest_output.stdout"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "strobf.Os.aarch64",
+  "timeout_s": 120
+}

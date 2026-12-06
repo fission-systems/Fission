@@ -8,7 +8,7 @@
 //!
 //! | Build | Purpose |
 //! |-------|---------|
-//! | `--no-default-features` | Baseline: [`runtime_status()`], examples, unit tests (`default` features remain empty). |
+//! | `--no-default-features` | Baseline: [`runtime_status()`] and the portable [`debug`] layer -- the emulator backend, traits, types, timeline -- with no live debugger (builds for wasm32-wasip1). |
 //! | `--features interactive_runtime` | Full interactive stack (Tokio, plugin facade, OS helpers): **`nix` on Linux**, **`windows` on Windows**. Expect longer builds. |
 //! | `--features windows_native_debugger` | Interactive runtime plus the live Win32 debugger (Windows targets only). |
 //!
@@ -22,7 +22,6 @@ mod runtime_status;
 #[cfg(feature = "interactive_runtime")]
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
 pub mod app;
-#[cfg(feature = "interactive_runtime")]
 #[allow(
     clippy::too_many_lines,
     clippy::cognitive_complexity,

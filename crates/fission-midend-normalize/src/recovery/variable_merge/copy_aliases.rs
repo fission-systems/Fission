@@ -18,6 +18,7 @@ pub(super) fn collect_direct_copies(stmts: &[PreHirStmt]) -> crate::HashSet<(Str
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(lhs_name),
                     rhs: PreHirExpr::Var(rhs_name),
+                    ..
                 } if !under_control => {
                     copies.insert((lhs_name.clone(), rhs_name.clone()));
                     copies.insert((rhs_name.clone(), lhs_name.clone()));

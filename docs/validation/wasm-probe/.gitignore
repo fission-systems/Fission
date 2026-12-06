@@ -1,0 +1,4 @@
+Cargo.lock
+target/
+wasi-cache/
+wasi-paths-*.log

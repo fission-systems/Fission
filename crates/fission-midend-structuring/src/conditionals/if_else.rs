@@ -60,10 +60,10 @@ fn count_explicit_gotos_memo(
                     + count_explicit_gotos_memo(default, memo)
             }
             PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::VaStart { .. }
             | PreHirStmt::Label(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => 0,
         }
@@ -241,6 +241,8 @@ pub fn lower_virtual_exit_if_else_committed(
         cond,
         true_target,
         false_target: Some(false_target),
+        origin,
+        ..
     } = host.lower_block_terminator(idx)?
     else {
         return Ok(None);
@@ -290,6 +292,7 @@ pub fn lower_virtual_exit_if_else_committed(
     };
     // `cond` is normalized so true means the lexical fallthrough arm.
     let stmt = PreHirStmt::If {
+        origin,
         cond,
         then_body: first_body,
         else_body: second_body,
@@ -321,8 +324,8 @@ pub fn try_lower_return_chain_arm(
         }
         body.extend(host.lower_block_stmts(idx)?);
         match host.lower_block_terminator(idx)? {
-            LoweredTerminator::Return(expr) => {
-                body.push(PreHirStmt::Return(expr));
+            LoweredTerminator::Return(expr, origin) => {
+                body.push(PreHirStmt::Return(expr, origin));
                 return Ok(Some((body, follow_idx)));
             }
             LoweredTerminator::Fallthrough(Some(target)) | LoweredTerminator::Goto(target) => {
@@ -358,6 +361,8 @@ pub fn try_lower_if_else(
         cond,
         true_target,
         false_target: Some(false_target),
+        origin,
+        ..
     } = host.lower_block_terminator(idx)?
     else {
         return Ok(None);
@@ -396,6 +401,7 @@ pub fn try_lower_if_else(
         LinearExit::Return | LinearExit::End => then_skip.max(else_skip),
     };
     let stmt = PreHirStmt::If {
+        origin,
         cond,
         then_body,
         else_body,
@@ -431,6 +437,8 @@ pub fn try_reduce_if_else_with_follow(
         cond,
         true_target,
         false_target: Some(false_target),
+        origin,
+        ..
     } = host.lower_block_terminator(idx)?
     else {
         return Ok(None);
@@ -477,6 +485,7 @@ pub fn try_reduce_if_else_with_follow(
     };
 
     let stmt = PreHirStmt::If {
+        origin,
         cond,
         then_body,
         else_body,

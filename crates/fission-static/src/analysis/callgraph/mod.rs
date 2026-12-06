@@ -10,7 +10,9 @@ use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_signatures::CallGraphView;
 
 use super::external_symbol::ExternalSymbolIndex;
-use super::xref_index::{XrefIndex, XrefKind, resolve_enclosing_function};
+use super::xref_index::{
+    XrefIndex, XrefKind, resolve_enclosing_function_ranges, sorted_function_ranges,
+};
 use super::xrefs::{XrefDatabase, XrefType};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,10 +21,24 @@ pub struct CallEdge {
     pub count: usize,
 }
 
+/// One call instruction behind a [`CallEdge`]: where it is and which
+/// function it sits in. Edges aggregate call sites by count; consumers that
+/// need per-instruction evidence (argument provenance, call-site counting)
+/// read these instead of re-deriving them from the xref index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CallSiteRef {
+    /// Address of the call instruction.
+    pub site: u64,
+    /// Entry of the function containing `site`.
+    pub caller: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CallGraph {
     callers: FxHashMap<u64, Vec<CallEdge>>,
     callees: FxHashMap<u64, Vec<CallEdge>>,
+    /// Callee -> its call sites, sorted by `(site, caller)`.
+    call_sites: FxHashMap<u64, Vec<CallSiteRef>>,
     total_call_sites: usize,
 }
 
@@ -181,17 +197,25 @@ impl CallGraph {
         self.total_call_sites
     }
 
+    /// Every indexed call instruction whose target resolves to `callee`,
+    /// sorted by call-site address. Empty means no *indexed* call site, not
+    /// proof that nothing calls `callee`.
+    pub fn call_sites_to(&self, callee: u64) -> &[CallSiteRef] {
+        self.call_sites
+            .get(&callee)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+    }
+
     pub fn build_from_xrefs(
         functions: &[FunctionInfo],
         xref_db: &XrefDatabase,
         fallback_range: u64,
     ) -> Self {
-        let mut functions = functions.to_vec();
-        functions.sort_by_key(|func| func.address);
-
+        let func_ranges = sorted_function_ranges(functions);
         let fallback_range = fallback_range.max(1);
-        let mut callers_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
-        let mut callees_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
+        let mut edge_counts: FxHashMap<(u64, u64), usize> = FxHashMap::default();
+        let mut call_sites: FxHashMap<u64, Vec<CallSiteRef>> = FxHashMap::default();
         let mut total_call_sites = 0usize;
 
         for xref in xref_db.iter() {
@@ -199,37 +223,29 @@ impl CallGraph {
                 continue;
             }
 
-            let caller = match find_function_addr(&functions, xref.from_addr, fallback_range) {
-                Some(addr) => addr,
-                None => continue,
+            let Some(caller) =
+                resolve_enclosing_function_ranges(&func_ranges, xref.from_addr, fallback_range)
+            else {
+                continue;
             };
+            let callee =
+                resolve_enclosing_function_ranges(&func_ranges, xref.to_addr, fallback_range)
+                    .unwrap_or(xref.to_addr);
+            call_sites.entry(callee).or_default().push(CallSiteRef {
+                site: xref.from_addr,
+                caller,
+            });
 
-            let callee = find_function_addr(&functions, xref.to_addr, fallback_range)
-                .unwrap_or(xref.to_addr);
-
-            callers_map
-                .entry(callee)
-                .or_default()
-                .entry(caller)
-                .and_modify(|count| *count += 1)
-                .or_insert(1);
-
-            callees_map
-                .entry(caller)
-                .or_default()
-                .entry(callee)
-                .and_modify(|count| *count += 1)
-                .or_insert(1);
-
+            *edge_counts.entry((caller, callee)).or_default() += 1;
             total_call_sites += 1;
         }
 
-        let callers = finalize_edges(callers_map);
-        let callees = finalize_edges(callees_map);
+        let (callers, callees) = finalize_pair_edges(edge_counts);
 
         Self {
             callers,
             callees,
+            call_sites: finalize_call_sites(call_sites),
             total_call_sites,
         }
     }
@@ -245,13 +261,11 @@ impl CallGraph {
         index: &XrefIndex,
         fallback_range: u64,
     ) -> Self {
-        let mut functions = functions.to_vec();
-        functions.sort_by_key(|func| func.address);
-
+        let func_ranges = sorted_function_ranges(functions);
         let fallback_range = fallback_range.max(1);
-        let mut callers_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
-        let mut callees_map: FxHashMap<u64, FxHashMap<u64, usize>> = FxHashMap::default();
+        let mut edge_counts: FxHashMap<(u64, u64), usize> = FxHashMap::default();
         let mut seen_call_sites: FxHashSet<(u64, u64)> = FxHashSet::default();
+        let mut call_sites: FxHashMap<u64, Vec<CallSiteRef>> = FxHashMap::default();
         let mut total_call_sites = 0usize;
 
         for record in &index.refs {
@@ -265,58 +279,72 @@ impl CallGraph {
                 continue;
             }
 
-            let caller =
-                match resolve_enclosing_function(&functions, record.source.address, fallback_range)
-                {
-                    Some(addr) => addr,
-                    None => continue,
-                };
-            let callee =
-                resolve_enclosing_function(&functions, to_addr, fallback_range).unwrap_or(to_addr);
+            let Some(caller) = resolve_enclosing_function_ranges(
+                &func_ranges,
+                record.source.address,
+                fallback_range,
+            ) else {
+                continue;
+            };
+            let callee = resolve_enclosing_function_ranges(&func_ranges, to_addr, fallback_range)
+                .unwrap_or(to_addr);
+            call_sites.entry(callee).or_default().push(CallSiteRef {
+                site: record.source.address,
+                caller,
+            });
 
-            callers_map
-                .entry(callee)
-                .or_default()
-                .entry(caller)
-                .and_modify(|count| *count += 1)
-                .or_insert(1);
-
-            callees_map
-                .entry(caller)
-                .or_default()
-                .entry(callee)
-                .and_modify(|count| *count += 1)
-                .or_insert(1);
-
+            *edge_counts.entry((caller, callee)).or_default() += 1;
             total_call_sites += 1;
         }
 
-        let callers = finalize_edges(callers_map);
-        let callees = finalize_edges(callees_map);
+        let (callers, callees) = finalize_pair_edges(edge_counts);
 
         Self {
             callers,
             callees,
+            call_sites: finalize_call_sites(call_sites),
             total_call_sites,
         }
     }
 }
 
-fn finalize_edges(map: FxHashMap<u64, FxHashMap<u64, usize>>) -> FxHashMap<u64, Vec<CallEdge>> {
-    let mut out = FxHashMap::default();
-    for (addr, edges) in map {
-        let mut list: Vec<CallEdge> = edges
-            .into_iter()
-            .map(|(addr, count)| CallEdge { addr, count })
-            .collect();
-        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.addr.cmp(&b.addr)));
-        out.insert(addr, list);
+fn finalize_pair_edges(
+    edge_counts: FxHashMap<(u64, u64), usize>,
+) -> (FxHashMap<u64, Vec<CallEdge>>, FxHashMap<u64, Vec<CallEdge>>) {
+    let mut callers: FxHashMap<u64, Vec<CallEdge>> = FxHashMap::default();
+    let mut callees: FxHashMap<u64, Vec<CallEdge>> = FxHashMap::default();
+    for ((caller, callee), count) in edge_counts {
+        callers.entry(callee).or_default().push(CallEdge {
+            addr: caller,
+            count,
+        });
+        callees.entry(caller).or_default().push(CallEdge {
+            addr: callee,
+            count,
+        });
     }
-    out
+    for list in callers.values_mut() {
+        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.addr.cmp(&b.addr)));
+    }
+    for list in callees.values_mut() {
+        list.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.addr.cmp(&b.addr)));
+    }
+    (callers, callees)
 }
 
+fn finalize_call_sites(
+    mut map: FxHashMap<u64, Vec<CallSiteRef>>,
+) -> FxHashMap<u64, Vec<CallSiteRef>> {
+    for sites in map.values_mut() {
+        sites.sort_unstable();
+        sites.dedup();
+    }
+    map
+}
+
+#[cfg(test)]
 fn find_function_addr(functions: &[FunctionInfo], addr: u64, fallback_range: u64) -> Option<u64> {
-    resolve_enclosing_function(functions, addr, fallback_range)
+    super::xref_index::resolve_enclosing_function(functions, addr, fallback_range)
 }
 
 #[cfg(test)]
@@ -380,6 +408,38 @@ mod tests {
         let validation = fission_signatures::validate_relation(&signature, 0x1000, &view);
         assert!(validation.passed);
         assert_eq!(validation.matched_callees, vec!["callee"]);
+    }
+
+    #[test]
+    fn call_sites_to_keeps_every_call_instruction() {
+        let mut db = XrefDatabase::new();
+        for from_addr in [0x1010, 0x1004] {
+            db.add_xref(Xref {
+                from_addr,
+                to_addr: 0x2000,
+                xref_type: XrefType::Call,
+                operand_index: OPERAND_INDEX_MNEMONIC,
+                sleigh_kind: None,
+                flow_kind: Some(DecodedFlowKind::Call),
+            });
+        }
+        let g = CallGraph::build_from_xrefs(&sample_functions(), &db, 0x40);
+        // The edge aggregates both calls; the sites stay individually addressable.
+        assert_eq!(g.callees_of(0x1000)[0].count, 2);
+        assert_eq!(
+            g.call_sites_to(0x2000),
+            &[
+                CallSiteRef {
+                    site: 0x1004,
+                    caller: 0x1000
+                },
+                CallSiteRef {
+                    site: 0x1010,
+                    caller: 0x1000
+                },
+            ]
+        );
+        assert!(g.call_sites_to(0x1000).is_empty());
     }
 
     #[test]
@@ -505,5 +565,116 @@ mod tests {
         assert_eq!(g.total_call_sites(), 1);
         assert_eq!(g.callees_of(0x1000)[0].count, 1);
         assert_eq!(g.callers_of(0x2000)[0].count, 1);
+    }
+
+    #[test]
+    fn resolve_enclosing_function_ranges_matches_full_scan() {
+        use super::super::xref_index::resolve_enclosing_function;
+
+        let funcs = vec![
+            FunctionInfo {
+                name: "dup_unsized".into(),
+                address: 0x2000,
+                size: 0,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "unsized_mid".into(),
+                address: 0x1500,
+                size: 0,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "dup_sized".into(),
+                address: 0x2000,
+                size: 0x30,
+                ..Default::default()
+            },
+            FunctionInfo {
+                name: "tail".into(),
+                address: 0x3000,
+                size: 0,
+                ..Default::default()
+            },
+        ];
+        let mut sorted = funcs.clone();
+        sorted.sort_by_key(|f| f.address);
+        let ranges = sorted_function_ranges(&funcs);
+
+        for probe in [
+            0x1000, 0x1500, 0x1520, 0x1fff, 0x2000, 0x202f, 0x2030, 0x2500, 0x3000, 0x303f, 0x3040,
+        ] {
+            assert_eq!(
+                resolve_enclosing_function_ranges(&ranges, probe, 0x40),
+                resolve_enclosing_function(&sorted, probe, 0x40),
+                "mismatch at probe {probe:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn xref_index_summary_counts_all_kinds_and_layers() {
+        use super::super::xref_index::{
+            XrefEvidence, XrefIndexBuilder, XrefKind, XrefSource, XrefSourceCategory,
+            XrefSourceLayer, XrefTarget,
+        };
+
+        let mut builder = XrefIndexBuilder::new();
+        let cases = [
+            (XrefKind::Call, XrefSourceLayer::Disassembly),
+            (XrefKind::Jump, XrefSourceLayer::Disassembly),
+            (XrefKind::ConditionalJump, XrefSourceLayer::Pcode),
+            (XrefKind::DataRead, XrefSourceLayer::Pcode),
+            (XrefKind::DataWrite, XrefSourceLayer::StaticAnalyzer),
+            (XrefKind::StringRef, XrefSourceLayer::Loader),
+            (XrefKind::ImportRef, XrefSourceLayer::Loader),
+            (XrefKind::ExportRef, XrefSourceLayer::SymbolTable),
+            (XrefKind::GlobalSymbol, XrefSourceLayer::DebugInfo),
+            (XrefKind::Relocation, XrefSourceLayer::Relocation),
+            (XrefKind::Unknown, XrefSourceLayer::Manual),
+        ];
+        for (i, (kind, layer)) in cases.into_iter().enumerate() {
+            builder.push_record(
+                XrefSource {
+                    address: 0x1000 + i as u64,
+                    category: XrefSourceCategory::Instruction {
+                        enclosing_function: Some(0x1000),
+                    },
+                },
+                XrefTarget {
+                    address: Some(0x2000),
+                    symbol: None,
+                },
+                kind,
+                fission_loader::Confidence::High,
+                XrefEvidence {
+                    layer,
+                    instruction_mnemonic: None,
+                    pcode_op: None,
+                    relocation_kind: None,
+                    relocation_type: None,
+                    relocation_size: None,
+                    relocation_addend: None,
+                    symbol_name: None,
+                    note: None,
+                },
+            );
+        }
+
+        let summary = builder.finish().summary();
+        assert_eq!(summary.total, 11);
+        assert_eq!(summary.calls, 1);
+        assert_eq!(summary.jumps, 2);
+        assert_eq!(summary.data, 2);
+        assert_eq!(summary.strings, 1);
+        assert_eq!(summary.imports, 1);
+        assert_eq!(summary.exports, 1);
+        assert_eq!(summary.globals, 1);
+        assert_eq!(summary.relocations, 1);
+        assert_eq!(summary.by_kind.get("conditional_jump"), Some(&1));
+        assert_eq!(summary.by_kind.get("unknown"), Some(&1));
+        assert_eq!(summary.by_layer.get("disassembly"), Some(&2));
+        assert_eq!(summary.by_layer.get("pcode"), Some(&2));
+        assert_eq!(summary.by_layer.get("manual"), Some(&1));
     }
 }

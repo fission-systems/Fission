@@ -4,6 +4,7 @@ use super::*;
 fn collapse_common_exit_guard_chain_wraps_body_and_preserves_exit_label() {
     let mut stmts = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::SLe,
                 lhs: Box::new(PreHirExpr::Var("rows".to_string())),
@@ -14,6 +15,7 @@ fn collapse_common_exit_guard_chain_wraps_body_and_preserves_exit_label() {
             else_body: Vec::new().into(),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::SLe,
                 lhs: Box::new(PreHirExpr::Var("cols".to_string())),
@@ -25,6 +27,7 @@ fn collapse_common_exit_guard_chain_wraps_body_and_preserves_exit_label() {
         },
         PreHirStmt::Label("loop".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
                 ty: int(32),
@@ -33,7 +36,7 @@ fn collapse_common_exit_guard_chain_wraps_body_and_preserves_exit_label() {
         },
         PreHirStmt::Goto("loop".to_string()),
         PreHirStmt::Label("exit".to_string()),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
 
     assert!(collapse_common_exit_guard_chain(&mut stmts));
@@ -42,6 +45,7 @@ fn collapse_common_exit_guard_chain_wraps_body_and_preserves_exit_label() {
         cond,
         then_body,
         else_body,
+        ..
     } = &stmts[0]
     else {
         panic!("expected wrapped body");
@@ -57,30 +61,33 @@ fn collapse_common_exit_guard_chain_wraps_body_and_preserves_exit_label() {
     assert_eq!(then_body.len(), 3);
     assert!(matches!(&then_body[0], PreHirStmt::Label(label) if label == "loop"));
     assert!(matches!(&stmts[1], PreHirStmt::Label(label) if label == "exit"));
-    assert!(matches!(&stmts[2], PreHirStmt::Return(None)));
+    assert!(matches!(&stmts[2], PreHirStmt::Return(None, _)));
 }
 
 #[test]
 fn collapse_common_exit_guard_chain_rejects_mixed_targets() {
     let original = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("a".to_string()),
             then_body: vec![PreHirStmt::Goto("exit_a".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("b".to_string()),
             then_body: vec![PreHirStmt::Goto("exit_b".to_string())].into(),
             else_body: Vec::new().into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: PreHirExpr::Const(1, int(32)),
         },
         PreHirStmt::Label("exit_a".to_string()),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
         PreHirStmt::Label("exit_b".to_string()),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
     let mut stmts = original.clone();
 
@@ -91,9 +98,11 @@ fn collapse_common_exit_guard_chain_rejects_mixed_targets() {
 #[test]
 fn rewrite_orphan_loop_gotos_to_continue_rewrites_missing_label() {
     let mut stmts = vec![PreHirStmt::While {
+        origin: Default::default(),
         cond: PreHirExpr::Const(1, int(32)),
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Le,
                     lhs: Box::new(PreHirExpr::Var("n".to_string())),
@@ -104,11 +113,12 @@ fn rewrite_orphan_loop_gotos_to_continue_rewrites_missing_label() {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("miss".to_string()),
                 then_body: vec![PreHirStmt::Goto("missing_continue".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("v".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("v".to_string())), Default::default()),
         ]
         .into(),
     }];
@@ -145,23 +155,24 @@ fn rewrite_orphan_loop_gotos_to_continue_rewrites_missing_label() {
 #[test]
 fn prune_unreachable_after_return_stops_at_label_boundary() {
     let mut stmts = vec![
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("dead".to_string()),
             rhs: PreHirExpr::Const(1, int(32)),
         },
         PreHirStmt::Goto("kept".to_string()),
         PreHirStmt::Label("kept".to_string()),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
 
     assert!(prune_unreachable_after_terminal(&mut stmts, None));
     assert_eq!(
         stmts,
         vec![
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
             PreHirStmt::Label("kept".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ]
     );
 }
@@ -169,9 +180,10 @@ fn prune_unreachable_after_return_stops_at_label_boundary() {
 #[test]
 fn prune_unreachable_after_terminal_keeps_protected_lsda_landing_pad() {
     let mut stmts = vec![
-        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         PreHirStmt::Label("landing_pad".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cleanup".to_string()),
             rhs: PreHirExpr::Const(1, int(32)),
         },
@@ -206,6 +218,7 @@ fn prune_unreachable_after_terminal_keeps_label_referenced_only_from_outer_scope
         PreHirStmt::Goto("block_8779".to_string()),
         PreHirStmt::Label("block_8d88".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("dead".to_string()),
             rhs: PreHirExpr::Const(1, int(32)),
         },
@@ -224,15 +237,16 @@ fn single_pred_label_inline_drains_unprotected_dead_zone() {
         PreHirStmt::Goto("a".to_string()),
         PreHirStmt::Label("dead".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("unreached".to_string()),
             rhs: PreHirExpr::Const(1, int(32)),
         },
         PreHirStmt::Label("a".to_string()),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
 
     assert!(single_pred_label_inline(&mut stmts));
-    assert_eq!(stmts, vec![PreHirStmt::Return(None)]);
+    assert_eq!(stmts, vec![PreHirStmt::Return(None, Default::default())]);
 }
 
 #[test]
@@ -241,11 +255,12 @@ fn single_pred_label_inline_keeps_protected_lsda_landing_pad_in_dead_zone() {
         PreHirStmt::Goto("a".to_string()),
         PreHirStmt::Label("landing_pad".to_string()),
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("cleanup".to_string()),
             rhs: PreHirExpr::Const(1, int(32)),
         },
         PreHirStmt::Label("a".to_string()),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
 
     crate::pipeline::PROTECTED_LSDA_LABELS.with(|protected| {
@@ -263,11 +278,12 @@ fn single_pred_label_inline_keeps_protected_lsda_landing_pad_in_dead_zone() {
             PreHirStmt::Goto("a".to_string()),
             PreHirStmt::Label("landing_pad".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cleanup".to_string()),
                 rhs: PreHirExpr::Const(1, int(32)),
             },
             PreHirStmt::Label("a".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ]
     );
 }
@@ -283,10 +299,12 @@ fn single_pred_label_inline_keeps_dead_zone_with_externally_referenced_nested_la
     let mut stmts = vec![
         PreHirStmt::Goto("a".to_string()),
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, int(32)),
             body: vec![
                 PreHirStmt::Label("inner".to_string()),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(1, int(32)),
                 },
@@ -295,7 +313,7 @@ fn single_pred_label_inline_keeps_dead_zone_with_externally_referenced_nested_la
         },
         PreHirStmt::Label("a".to_string()),
         PreHirStmt::Goto("inner".to_string()),
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
 
     single_pred_label_inline(&mut stmts);
@@ -318,15 +336,18 @@ fn single_pred_label_inline_keeps_dead_zone_with_externally_referenced_nested_la
 /// the other `goto` without a target.
 fn nested_single_pred_candidate(with_outside_reference: bool) -> Vec<PreHirStmt> {
     let mut stmts = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Var("c".to_string()),
         then_body: vec![
             PreHirStmt::Goto("latch".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("unreached".to_string()),
                 rhs: PreHirExpr::Const(1, int(32)),
             },
             PreHirStmt::Label("latch".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_string()),
                 rhs: PreHirExpr::Const(2, int(32)),
             },
@@ -337,7 +358,7 @@ fn nested_single_pred_candidate(with_outside_reference: bool) -> Vec<PreHirStmt>
     if with_outside_reference {
         stmts.push(PreHirStmt::Goto("latch".to_string()));
     } else {
-        stmts.push(PreHirStmt::Return(None));
+        stmts.push(PreHirStmt::Return(None, Default::default()));
     }
     stmts
 }
@@ -382,13 +403,14 @@ fn fuse_if_goto_allows_returns_in_segment() {
     // → if (!c) { return 1; } L: return 0;
     let mut stmts = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
             else_body: vec![].into(),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Const(1, int(32)))),
+        PreHirStmt::Return(Some(PreHirExpr::Const(1, int(32))), Default::default()),
         PreHirStmt::Label("L".to_string()),
-        PreHirStmt::Return(Some(PreHirExpr::Const(0, int(32)))),
+        PreHirStmt::Return(Some(PreHirExpr::Const(0, int(32))), Default::default()),
     ];
     assert!(
         fuse_single_predecessor_boundaries(&mut stmts),
@@ -404,9 +426,9 @@ fn fuse_if_goto_allows_returns_in_segment() {
                     ..
                 },
                 PreHirStmt::Label(l),
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, _))),
+                PreHirStmt::Return(Some(PreHirExpr::Const(0, _)), _),
             ] if else_body.is_empty()
-                && matches!(then_body.as_slice(), [PreHirStmt::Return(Some(PreHirExpr::Const(1, _)))])
+                && matches!(then_body.as_slice(), [PreHirStmt::Return(Some(PreHirExpr::Const(1, _)), _)])
                 && l == "L"
         ),
         "unexpected shape: {stmts:?}"
@@ -433,9 +455,9 @@ fn fuse_single_predecessor_boundaries_reference(stmts: &mut Vec<PreHirStmt>) -> 
     fn linear(stmt: &PreHirStmt) -> bool {
         match stmt {
             PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Return(_) => true,
+            | PreHirStmt::Return(_, _) => true,
             PreHirStmt::Block(body) => body.iter().all(linear),
             PreHirStmt::If {
                 then_body,
@@ -462,8 +484,10 @@ fn fuse_single_predecessor_boundaries_reference(stmts: &mut Vec<PreHirStmt>) -> 
                 cond,
                 then_body,
                 else_body,
+                ..
             } if lone_goto(then_body, &label_name) && else_body.is_empty() => {
                 Some(PreHirStmt::If {
+                    origin: Default::default(),
                     cond: fission_midend_prehir::util::negate_expr(cond.clone()),
                     then_body: fused_segment.clone().into(),
                     else_body: Vec::new().into(),
@@ -473,8 +497,10 @@ fn fuse_single_predecessor_boundaries_reference(stmts: &mut Vec<PreHirStmt>) -> 
                 cond,
                 then_body,
                 else_body,
+                ..
             } if then_body.is_empty() && lone_goto(else_body, &label_name) => {
                 Some(PreHirStmt::If {
+                    origin: Default::default(),
                     cond: cond.clone(),
                     then_body: fused_segment.clone().into(),
                     else_body: Vec::new().into(),
@@ -509,6 +535,7 @@ fn fuse_if_goto_agrees_with_the_implementation_it_replaced() {
     let guard = |label: String, in_then: bool| {
         let goto: Vec<PreHirStmt> = vec![PreHirStmt::Goto(label)];
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             then_body: if in_then { goto.clone() } else { Vec::new() }.into(),
             else_body: if in_then { Vec::new() } else { goto }.into(),
@@ -521,17 +548,24 @@ fn fuse_if_goto_agrees_with_the_implementation_it_replaced() {
             .map(|_| match next() % 9 {
                 0 | 1 => guard(format!("L{}", next() % 3), next() % 2 == 0),
                 2 | 3 => PreHirStmt::Label(format!("L{}", next() % 3)),
-                4 => PreHirStmt::Return(Some(PreHirExpr::Const(1, int(32)))),
+                4 => PreHirStmt::Return(Some(PreHirExpr::Const(1, int(32))), Default::default()),
                 5 => PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("w".to_string()),
                     body: Vec::new().into(),
                 },
                 6 => PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("d".to_string()),
-                    then_body: vec![PreHirStmt::Expr(PreHirExpr::Var("x".to_string()))].into(),
+                    then_body: vec![PreHirStmt::Expr(
+                        PreHirExpr::Var("x".to_string()),
+                        Default::default(),
+                    )]
+                    .into(),
                     else_body: Vec::new().into(),
                 },
                 _ => PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(format!("v{}", next() % 4)),
                     rhs: PreHirExpr::Const((next() % 7) as i64, int(32)),
                 },

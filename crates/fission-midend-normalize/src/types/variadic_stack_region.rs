@@ -85,7 +85,7 @@ fn recover_in_stmt(
     va_starts: &mut usize,
 ) -> bool {
     match stmt {
-        PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => {
+        PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => {
             if call_tail_uses_home_slot(args, home_slots) {
                 *folds += 1;
                 if last_named_param.is_some() && call_last_arg_is_va_region(args, home_slots) {
@@ -157,7 +157,7 @@ fn recover_in_stmt(
         }
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
         _ => false,
@@ -175,7 +175,7 @@ fn recover_in_stmts(
     let mut idx = 0usize;
     while idx < stmts.len() {
         let call_last_arg = match &stmts[idx] {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => args.last().cloned(),
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => args.last().cloned(),
             PreHirStmt::Assign {
                 rhs: PreHirExpr::Call { args, .. },
                 ..
@@ -287,6 +287,7 @@ mod tests {
                 },
             ],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("len".into()),
                 rhs: PreHirExpr::Call {
                     origin: None,

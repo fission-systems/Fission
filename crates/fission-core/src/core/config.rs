@@ -67,6 +67,9 @@ pub struct WorkLimitOverrides {
     pub condition_recovery_subcalls: Option<usize>,
     pub sese_region_proof_calls: Option<u64>,
     pub varnode_lowering_work: Option<u64>,
+    pub nir_build_work: Option<u64>,
+    pub normalize_work: Option<u64>,
+    pub render_work: Option<u64>,
 }
 
 /// Decompiler configuration

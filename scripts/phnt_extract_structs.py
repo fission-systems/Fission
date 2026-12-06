@@ -25,8 +25,8 @@ on exact byte offsets, so a wrong offset is worse than a missing struct.
 Usage:
     python3 scripts/phnt_extract_structs.py \
         vendor/systeminformer-3.2.25011.2103/phnt/include \
-        utils/signatures/typeinfo/win32/base_types.json \
-        --output utils/signatures/typeinfo/win32/phnt_structures.json
+        crates/fission-resources/data/signatures/typeinfo/win32/base_types.json \
+        --output crates/fission-resources/data/signatures/typeinfo/win32/phnt_structures.json
 """
 
 import argparse

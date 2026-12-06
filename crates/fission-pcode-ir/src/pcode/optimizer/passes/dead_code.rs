@@ -9,7 +9,7 @@ use crate::pcode::{
 };
 use crate::space::{
     REGISTER_SPACE_ID, RUST_SLEIGH_ALT_REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID,
-    RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID,
+    RUST_SLEIGH_UNIQUE_SPACE_ID, UNIQUE_SPACE_ID, is_register_space_id,
 };
 use std::collections::HashMap;
 
@@ -41,17 +41,127 @@ fn output_has_observable_effect(out: &Varnode, unique_space_id: Option<u64>) -> 
     }
 }
 
+fn merge_ranges_by_space(ranges_by_space: &mut HashMap<u64, Vec<(u64, u64)>>) {
+    for ranges in ranges_by_space.values_mut() {
+        ranges.sort_unstable_by_key(|&(start, end)| (start, end));
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges.drain(..) {
+            if let Some((_, prev_end)) = merged.last_mut()
+                && start <= *prev_end
+            {
+                *prev_end = (*prev_end).max(end);
+                continue;
+            }
+            merged.push((start, end));
+        }
+        *ranges = merged;
+    }
+}
+
+pub(super) fn function_has_exit(func: &PcodeFunction) -> bool {
+    func.blocks.iter().any(|block| {
+        block.ops.iter().any(|op| op.opcode == PcodeOpcode::Return)
+            || (block.successors.is_empty()
+                && block.ops.last().is_some_and(|op| {
+                    matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::BranchInd)
+                }))
+    })
+}
+
+pub(super) fn resolve_live_out_ranges(
+    func: &PcodeFunction,
+    live_out_varnodes: &[Varnode],
+    unique_space_id: Option<u64>,
+) -> HashMap<u64, Vec<(u64, u64)>> {
+    let mut ranges_by_space: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
+    if live_out_varnodes.is_empty() || !function_has_exit(func) {
+        return ranges_by_space;
+    }
+
+    let mut has_runtime_reg = false;
+    let mut has_runtime_alt_reg = false;
+    for op in func.blocks.iter().flat_map(|block| &block.ops) {
+        for vn in op.output.iter().chain(op.inputs.iter()) {
+            if vn.is_constant {
+                continue;
+            }
+            if vn.space_id == RUST_SLEIGH_REGISTER_SPACE_ID {
+                has_runtime_reg = true;
+            } else if vn.space_id == RUST_SLEIGH_ALT_REGISTER_SPACE_ID {
+                has_runtime_alt_reg = true;
+            }
+        }
+    }
+
+    for vn in live_out_varnodes {
+        if vn.is_constant {
+            continue;
+        }
+        let end = vn.offset.saturating_add(u64::from(vn.size.max(1)));
+        let range = (vn.offset, end);
+        if is_register_space_id(vn.space_id) {
+            match unique_space_id {
+                Some(RUST_SLEIGH_UNIQUE_SPACE_ID) => {
+                    if has_runtime_reg || !has_runtime_alt_reg {
+                        ranges_by_space
+                            .entry(RUST_SLEIGH_REGISTER_SPACE_ID)
+                            .or_default()
+                            .push(range);
+                    }
+                    if has_runtime_alt_reg || vn.space_id == RUST_SLEIGH_ALT_REGISTER_SPACE_ID {
+                        ranges_by_space
+                            .entry(RUST_SLEIGH_ALT_REGISTER_SPACE_ID)
+                            .or_default()
+                            .push(range);
+                    }
+                }
+                Some(UNIQUE_SPACE_ID) => {
+                    ranges_by_space
+                        .entry(REGISTER_SPACE_ID)
+                        .or_default()
+                        .push(range);
+                }
+                _ => {
+                    ranges_by_space.entry(vn.space_id).or_default().push(range);
+                }
+            }
+        } else if vn.space_id == UNIQUE_SPACE_ID {
+            // Never treat legacy x86 UNIQUE_SPACE_ID (3) return candidates as
+            // runtime RAM (also space 3) under Rust-Sleigh numbering.
+            if unique_space_id == Some(UNIQUE_SPACE_ID) {
+                ranges_by_space
+                    .entry(UNIQUE_SPACE_ID)
+                    .or_default()
+                    .push(range);
+            }
+        } else {
+            ranges_by_space.entry(vn.space_id).or_default().push(range);
+        }
+    }
+
+    merge_ranges_by_space(&mut ranges_by_space);
+    ranges_by_space
+}
+
+pub(super) fn ranges_overlap(
+    ranges_by_space: &HashMap<u64, Vec<(u64, u64)>>,
+    space_id: u64,
+    offset: u64,
+    size: u32,
+) -> bool {
+    let Some(ranges) = ranges_by_space.get(&space_id) else {
+        return false;
+    };
+    let end = offset.saturating_add(u64::from(size.max(1)));
+    let idx = ranges.partition_point(|&(start, _)| start < end);
+    idx > 0 && ranges[idx - 1].1 > offset
+}
+
 fn is_varnode_used(used_ranges_by_space: &HashMap<u64, Vec<(u64, u64)>>, out: &Varnode) -> bool {
     if out.is_constant {
         return false;
     }
-    let Some(ranges) = used_ranges_by_space.get(&out.space_id) else {
-        return false;
-    };
-    let out_start = out.offset;
-    let out_end = out.offset.saturating_add(u64::from(out.size.max(1)));
-    let idx = ranges.partition_point(|&(start, _)| start < out_end);
-    idx > 0 && ranges[idx - 1].1 > out_start
+    ranges_overlap(used_ranges_by_space, out.space_id, out.offset, out.size)
 }
 
 impl DeadCodeEliminator {
@@ -79,9 +189,24 @@ impl DeadCodeEliminator {
         modified: &mut bool,
         intrinsics: Option<(&IntrinsicRegistry, &IntrinsicScope)>,
     ) {
+        self.eliminate_with_context(func, modified, intrinsics, &[]);
+    }
+
+    /// Eliminate dead operations while preserving `live_out_varnodes` (such as ABI
+    /// return-value registers whose reads are implicit on `RETURN`).
+    pub fn eliminate_with_context(
+        &self,
+        func: &mut PcodeFunction,
+        modified: &mut bool,
+        intrinsics: Option<(&IntrinsicRegistry, &IntrinsicScope)>,
+        live_out_varnodes: &[Varnode],
+    ) {
+        let unique_space_id = function_unique_space_id(func);
+
         // Record half-open `[start, end)` byte intervals per address space so
         // reading a sub-register or super-register preserves the overlapping def.
-        let mut used_ranges_by_space: HashMap<u64, Vec<(u64, u64)>> = HashMap::new();
+        let mut used_ranges_by_space =
+            resolve_live_out_ranges(func, live_out_varnodes, unique_space_id);
 
         for block in &func.blocks {
             for op in &block.ops {
@@ -97,22 +222,7 @@ impl DeadCodeEliminator {
             }
         }
 
-        for ranges in used_ranges_by_space.values_mut() {
-            ranges.sort_unstable_by_key(|&(start, end)| (start, end));
-            let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
-            for (start, end) in ranges.drain(..) {
-                if let Some((_, prev_end)) = merged.last_mut()
-                    && start <= *prev_end
-                {
-                    *prev_end = (*prev_end).max(end);
-                    continue;
-                }
-                merged.push((start, end));
-            }
-            *ranges = merged;
-        }
-
-        let unique_space_id = function_unique_space_id(func);
+        merge_ranges_by_space(&mut used_ranges_by_space);
 
         // Remove operations with unused outputs or preserve observable memory writes
         for block in &mut func.blocks {
@@ -389,5 +499,121 @@ mod tests {
         DeadCodeEliminator::new().eliminate(&mut func, &mut modified);
         assert!(!modified);
         assert_eq!(func.blocks[0].ops[0].output, Some(space3));
+    }
+
+    #[test]
+    fn live_out_return_register_preserved_under_runtime_numbering_while_dead_non_return_and_temp_dropped()
+     {
+        let eax = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+        let ecx = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 8, 4);
+        let rip = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x288, 8);
+        let dead_temp = vn(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x100, 4);
+        // cspec return slot spelled in legacy REGISTER_SPACE_ID (space 1) + a legacy
+        // UNIQUE_SPACE_ID (space 3) candidate, just as RegisterNamer::return_registers() emits.
+        let cspec_ret = vn(REGISTER_SPACE_ID, 0, 8);
+        let legacy_x86_unique_candidate = vn(UNIQUE_SPACE_ID, 0, 8);
+        let fake_ram_at_0 = vn(RUNTIME_RAM_SPACE_ID, 0, 8);
+
+        let mut func = func_with_ops(vec![
+            op(
+                0,
+                PcodeOpcode::Copy,
+                Some(dead_temp),
+                vec![Varnode::constant(1, 4)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(ecx),
+                vec![Varnode::constant(2, 4)],
+            ),
+            op(
+                2,
+                PcodeOpcode::Copy,
+                Some(eax.clone()),
+                vec![Varnode::constant(5, 4)],
+            ),
+            op(3, PcodeOpcode::Return, None, vec![rip]),
+        ]);
+
+        // Without live-out return slots, DCE drops EAX (old bug).
+        let mut without_live_outs = func.clone();
+        let mut modified = false;
+        DeadCodeEliminator::new().eliminate(&mut without_live_outs, &mut modified);
+        assert!(modified);
+        assert_eq!(without_live_outs.blocks[0].ops.len(), 1);
+
+        // With live-out return slots mapped into runtime register space 4, EAX is kept,
+        // while ECX and unique temp are dropped.
+        let mut dce_only = func.clone();
+        modified = false;
+        DeadCodeEliminator::new().eliminate_with_context(
+            &mut dce_only,
+            &mut modified,
+            None,
+            &[cspec_ret.clone(), legacy_x86_unique_candidate.clone()],
+        );
+        assert!(modified);
+        assert_eq!(dce_only.blocks[0].ops.len(), 2);
+        assert_eq!(dce_only.blocks[0].ops[0].output, Some(eax.clone()));
+        assert_eq!(dce_only.blocks[0].ops[1].opcode, PcodeOpcode::Return);
+
+        // Legacy UNIQUE_SPACE_ID (3) return candidate must NOT mark runtime RAM space 3 as live.
+        let resolved = resolve_live_out_ranges(
+            &func,
+            &[cspec_ret.clone(), legacy_x86_unique_candidate],
+            Some(RUST_SLEIGH_UNIQUE_SPACE_ID),
+        );
+        assert!(!is_varnode_used(&resolved, &fake_ram_at_0));
+
+        // Full PcodeOptimizer preserves the return write when Return reads only RIP.
+        PcodeOptimizer::new(PcodeOptimizerConfig::default())
+            .with_live_out_varnodes(vec![cspec_ret])
+            .optimize(&mut func);
+        assert!(
+            func.blocks[0]
+                .ops
+                .iter()
+                .any(|o| o.output.as_ref() == Some(&eax)),
+            "optimizer must retain EAX return write: {:?}",
+            func.blocks[0].ops
+        );
+    }
+
+    #[test]
+    fn optimizer_preserves_upper_bits_of_live_out_return_register_when_low_byte_used_internally() {
+        let rax = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+        let al = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 1);
+        let rdx = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+        let rbx = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+        let rip = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x288, 8);
+        let cspec_rax = vn(REGISTER_SPACE_ID, 0, 8);
+
+        let mut func = func_with_ops(vec![
+            op(
+                0,
+                PcodeOpcode::IntAnd,
+                Some(rax.clone()),
+                vec![rdx.clone(), Varnode::constant(0x1_0001, 8)],
+            ),
+            op(1, PcodeOpcode::Copy, Some(rbx), vec![al]),
+            op(2, PcodeOpcode::Return, None, vec![rip]),
+        ]);
+
+        let mut tracker = crate::optimizer::DefUseTracker::new();
+        tracker.build_with_live_outs(&func, std::slice::from_ref(&cspec_rax));
+        assert_eq!(tracker.get_consume_mask(&rax), u64::MAX);
+
+        PcodeOptimizer::new(PcodeOptimizerConfig::default())
+            .with_live_out_varnodes(vec![cspec_rax])
+            .optimize(&mut func);
+
+        // The 0x1_0001 mask on RAX must NOT be narrowed to & 0x1 just because RBX is dead or reads AL.
+        let int_and = func.blocks[0]
+            .ops
+            .iter()
+            .find(|o| o.opcode == PcodeOpcode::IntAnd)
+            .expect("IntAnd return def retained");
+        assert_eq!(int_and.inputs[1].constant_val, 0x1_0001);
     }
 }

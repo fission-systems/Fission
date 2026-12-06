@@ -11,6 +11,7 @@ fn recovers_32_bit_pointer_array_stride() {
     let element_ptr_ty = NirType::Ptr(Box::new(pointee_ty));
     let table_ty = NirType::Ptr(Box::new(element_ptr_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {
@@ -62,6 +63,7 @@ fn uses_32_bit_pointer_width_for_pointer_to_integer_casts() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("diff".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
@@ -115,6 +117,7 @@ fn preserves_aggregate_add_const_as_ptr_offset() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -153,6 +156,7 @@ fn preserves_pointer_typed_aggregate_add_const_as_ptr_offset() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -186,6 +190,7 @@ fn ptr_offset_byte_unit_survives_later_pointee_refinement() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::PtrOffset {
             base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -215,6 +220,7 @@ fn preserves_scalar_add_const_as_byte_offset() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -260,6 +266,7 @@ fn recovers_reversed_scalar_pointer_add_as_byte_offset() {
         signed: true,
     };
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("cursor".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -314,6 +321,7 @@ fn recovers_byte_affine_last_element_offset() {
             make_binding_with_ty("index", index_ty),
         ],
         vec![PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("value".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(address),
@@ -355,6 +363,7 @@ fn converts_add_stride_to_pointer_add() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty.clone()));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -411,6 +420,7 @@ fn rescales_byte_cast_const_offset_to_typed_pointer_add() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -458,6 +468,7 @@ fn casts_pointer_rhs_in_integer_subtraction() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("diff".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
@@ -511,6 +522,7 @@ fn casts_both_pointer_operands_in_integer_subtraction() {
     };
     let p_ty = NirType::Ptr(Box::new(elem_ty));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("diff".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Sub,
@@ -562,6 +574,7 @@ fn byte_cast_sub_element_const_preserves_unscaled_byte_offset() {
         signed: false,
     }));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("q".to_owned()),
         rhs: PreHirExpr::Binary {
             op: PreHirBinaryOp::Add,
@@ -603,4 +616,58 @@ fn byte_cast_sub_element_const_preserves_unscaled_byte_offset() {
         } => {}
         other => panic!("expected PtrOffset(+1), got {other:?}"),
     }
+}
+
+/// `lea eax, [rax + rax*4 + 3]` with `rax` bound to `uint32_t *`: pointer
+/// recovery turns `(3 + p) + p * 4` into `p + p` element-indexed (`p` plus
+/// `4 * p` bytes) at byte offset 3. Expression normalization must keep that
+/// scale; folding `p + p` into `p << 1` printed `2 * p + 3` for `5 * p + 3`.
+#[test]
+fn an_index_equal_to_its_own_pointer_keeps_the_element_scale() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let p_ty = NirType::Ptr(Box::new(NirType::Int {
+        bits: 32,
+        signed: false,
+    }));
+    let p = || Box::new(PreHirExpr::Var("p".to_owned()));
+    let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var("result".to_owned()),
+        rhs: PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Const(3, u64_ty.clone())),
+                rhs: p(),
+                ty: u64_ty.clone(),
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Mul,
+                lhs: p(),
+                rhs: Box::new(PreHirExpr::Const(4, u64_ty.clone())),
+                ty: u64_ty.clone(),
+            }),
+            ty: u64_ty,
+        },
+    }];
+    let mut func = make_func(vec![make_binding_with_ty("p", p_ty.clone())], body);
+    assert!(apply_ptr_arith_recovery_pass(&mut func));
+    let PreHirStmt::Assign { rhs, .. } = &mut func.body[0] else {
+        panic!("expected assign");
+    };
+    let element_indexed = PreHirExpr::PtrOffset {
+        base: Box::new(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: p(),
+            rhs: p(),
+            ty: p_ty,
+        }),
+        offset: 3,
+    };
+    assert_eq!(*rhs, element_indexed);
+    crate::pipeline::normalize_expr(rhs);
+    assert_eq!(*rhs, element_indexed);
 }

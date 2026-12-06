@@ -49,6 +49,7 @@ fn collect(stmts: &[HirStmt], depth: usize, out: &mut Vec<(String, usize)>) {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(name) = update
                     .as_deref()
@@ -60,13 +61,13 @@ fn collect(stmts: &[HirStmt], depth: usize, out: &mut Vec<(String, usize)>) {
                 }
                 collect(body, depth + 1, out);
             }
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 if let Some(name) = counter_from_cond(cond) {
                     out.push((name, depth));
                 }
                 collect(body, depth + 1, out);
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 if let Some(name) = counter_from_cond(cond) {
                     out.push((name, depth));
                 }
@@ -97,6 +98,7 @@ fn counter_from_update(update: &HirStmt) -> Option<String> {
     let HirStmt::Assign {
         lhs: HirLValue::Var(name),
         rhs: HirExpr::Binary { op, lhs, rhs, .. },
+        ..
     } = update
     else {
         return None;
@@ -114,6 +116,7 @@ fn counter_from_init(init: &HirStmt) -> Option<String> {
         HirStmt::Assign {
             lhs: HirLValue::Var(name),
             rhs: HirExpr::Const(_, _),
+            ..
         } => Some(name.clone()),
         _ => None,
     }

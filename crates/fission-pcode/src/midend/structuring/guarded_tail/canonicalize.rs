@@ -134,16 +134,18 @@ mod tests {
     fn collapse_duplicate_guard_ladder_identical_cond_target() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let removed = PreviewBuilder::collapse_duplicate_top_level_guard_ladder(&mut body);
@@ -167,16 +169,18 @@ mod tests {
         };
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: cond.clone(),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond,
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let removed = PreviewBuilder::collapse_duplicate_top_level_guard_ladder(&mut body);
@@ -189,17 +193,19 @@ mod tests {
     fn collapse_duplicate_guard_ladder_allows_empty_block_gap() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Block(Vec::new().into()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let removed = PreviewBuilder::collapse_duplicate_top_level_guard_ladder(&mut body);
@@ -212,11 +218,13 @@ mod tests {
     fn collapse_duplicate_guard_ladder_rejects_different_cond() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c1".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c2".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -233,11 +241,13 @@ mod tests {
     fn collapse_duplicate_guard_ladder_rejects_different_target() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L1".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L2".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -254,11 +264,13 @@ mod tests {
     fn collapse_duplicate_guard_ladder_rejects_non_ignorable_gap() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("p".to_string())),
@@ -269,6 +281,7 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -285,14 +298,17 @@ mod tests {
     fn collapse_duplicate_guard_ladder_does_not_touch_nested_loop_body() {
         let mut body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loop_c".to_string()),
                 body: vec![
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("c".to_string()),
                         then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                         else_body: Vec::new().into(),
                     },
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("c".to_string()),
                         then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                         else_body: Vec::new().into(),
@@ -300,7 +316,7 @@ mod tests {
                 ]
                 .into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let removed = PreviewBuilder::collapse_duplicate_top_level_guard_ladder(&mut body);
@@ -314,7 +330,7 @@ mod tests {
         let mut body = vec![
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -322,7 +338,7 @@ mod tests {
             PreviewBuilder::collapse_top_level_sink_to_return_goto_chain(&mut body, &full_body);
 
         assert_eq!(rewritten, 1);
-        assert!(matches!(&body[0], PreHirStmt::Return(None)));
+        assert!(matches!(&body[0], PreHirStmt::Return(None, _)));
     }
 
     #[test]
@@ -330,8 +346,9 @@ mod tests {
         let mut body = vec![
             PreHirStmt::Goto("Lhop".to_string()),
             PreHirStmt::Label("Lhop".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("tmp".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("tmp".to_string()), Default::default()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -343,7 +360,7 @@ mod tests {
             },
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -351,7 +368,7 @@ mod tests {
             PreviewBuilder::collapse_top_level_sink_to_return_goto_chain(&mut body, &full_body);
 
         assert_eq!(rewritten, 1);
-        assert!(matches!(&body[0], PreHirStmt::Return(None)));
+        assert!(matches!(&body[0], PreHirStmt::Return(None, _)));
     }
 
     #[test]
@@ -359,12 +376,13 @@ mod tests {
         let mut body = vec![
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("Lret".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -380,9 +398,9 @@ mod tests {
         let mut body = vec![
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -398,13 +416,16 @@ mod tests {
         let mut body = vec![
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "FUN_0x140001000".to_string(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            }),
-            PreHirStmt::Return(None),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "FUN_0x140001000".to_string(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -421,10 +442,11 @@ mod tests {
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loop_c".to_string()),
                 body: vec![PreHirStmt::Break].into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -439,18 +461,20 @@ mod tests {
     fn collapse_guard_cluster_allows_sink_safe_trivial_gap() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -471,6 +495,7 @@ mod tests {
     fn collapse_guard_cluster_allows_empty_block_and_sink_safe_gaps() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -479,12 +504,13 @@ mod tests {
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Block(Vec::new().into()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -505,17 +531,22 @@ mod tests {
     fn collapse_guard_cluster_rejects_side_effectful_gap() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "FUN_0x140001000".to_string(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "FUN_0x140001000".to_string(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -534,20 +565,22 @@ mod tests {
     fn collapse_guard_cluster_rejects_ambiguous_sink_gap() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -562,18 +595,20 @@ mod tests {
     fn collapse_guard_cluster_rejects_label_crossing_gap() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("mid".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("A".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -588,22 +623,25 @@ mod tests {
     fn collapse_guard_cluster_rejects_loop_crossing_sink_gap() {
         let mut body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Goto("Lloop".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Goto("A".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("Lloop".to_string()),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loop_c".to_string()),
                 body: vec![PreHirStmt::Break].into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let full_body = body.clone();
 
@@ -620,7 +658,7 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Label("Lafter".to_string()),
             PreHirStmt::Goto("L".to_string()),
         ];
@@ -644,13 +682,13 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Label("Lafter".to_string()),
             PreHirStmt::Goto("L".to_string()),
             PreHirStmt::Block(Vec::new().into()),
             PreHirStmt::Goto("Lhop".to_string()),
             PreHirStmt::Label("Lhop".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let count = PreviewBuilder::count_sink_equivalent_top_level_after_label_refs(
@@ -672,7 +710,7 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("L".to_string()),
         ];
 
@@ -695,14 +733,17 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("L".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "FUN_0x140002000".to_string(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "FUN_0x140002000".to_string(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
         ];
 
         let count = PreviewBuilder::count_sink_equivalent_top_level_after_label_refs(
@@ -724,13 +765,13 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("L".to_string()),
             PreHirStmt::Goto("Lamb".to_string()),
             PreHirStmt::Label("Lamb".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Label("Lamb".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let count = PreviewBuilder::count_sink_equivalent_top_level_after_label_refs(
@@ -753,7 +794,7 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("L".to_string()),
         ];
 
@@ -776,19 +817,22 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("L".to_string()),
             PreHirStmt::Goto("Lother".to_string()),
             PreHirStmt::Label("Lother".to_string()),
             PreHirStmt::Goto("Ltail".to_string()),
             PreHirStmt::Label("Ltail".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                1,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    1,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+                Default::default(),
+            ),
         ];
 
         let count = PreviewBuilder::count_sink_equivalent_top_level_after_label_refs(
@@ -810,7 +854,7 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("L".to_string()),
         ];
 
@@ -833,17 +877,20 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Goto("Lret".to_string()),
             PreHirStmt::Label("Lret".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("L".to_string()),
             PreHirStmt::Goto("Lother".to_string()),
             PreHirStmt::Label("Lother".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                1,
-                NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            ))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    1,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+                Default::default(),
+            ),
         ];
 
         let count = PreviewBuilder::count_sink_equivalent_top_level_after_label_refs(

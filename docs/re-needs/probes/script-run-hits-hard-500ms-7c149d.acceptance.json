@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "script",
+    "run",
+    "{{BIN}}",
+    "--help"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "max-operations"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "dispatch_table.O0.x86_64",
+  "timeout_s": 120
+}

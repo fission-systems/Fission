@@ -80,6 +80,7 @@ fn is_entry_stack_scaffold_store(stmt: &PreHirStmt) -> bool {
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Deref { ptr, .. },
         rhs: PreHirExpr::Var(_),
+        ..
     } = stmt
     else {
         return false;
@@ -91,6 +92,7 @@ fn is_entry_stack_scaffold_alias_binding(stmt: &PreHirStmt) -> Option<&str> {
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(lhs),
         rhs,
+        ..
     } = stmt
     else {
         return None;
@@ -141,6 +143,7 @@ fn walking_scaffold_alias_binding<'a>(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(lhs),
         rhs,
+        ..
     } = stmt
     else {
         return None;
@@ -162,6 +165,7 @@ fn is_entry_walking_scaffold_store(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Deref { ptr, .. },
         rhs,
+        ..
     } = stmt
     else {
         return false;
@@ -193,6 +197,7 @@ fn entry_stack_slot_scaffold_name(stmt: &PreHirStmt) -> Option<&str> {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs,
+            ..
         } if looks_like_stack_slot_name(lhs) && var_name_through_cast(rhs).is_some() => {
             Some(lhs.as_str())
         }
@@ -205,8 +210,7 @@ fn is_entry_stack_slot_callee_saved_store(stmt: &PreHirStmt, cc: CallingConventi
         stmt,
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
-            rhs,
-        } if looks_like_stack_slot_name(lhs)
+            rhs, .. } if looks_like_stack_slot_name(lhs)
             && var_name_through_cast(rhs).is_some_and(|r| is_callee_saved(r, cc))
     )
 }
@@ -369,7 +373,7 @@ fn remove_entry_stack_scaffold_stores_from_body(
 ///
 /// Returns `(ptr_var_name, reg_name)` on success.
 fn match_prologue_save(stmt: &PreHirStmt, cc: CallingConvention) -> Option<(String, String)> {
-    let PreHirStmt::Assign { lhs, rhs } = stmt else {
+    let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
         return None;
     };
     let ptr_var = match lhs {
@@ -394,7 +398,7 @@ fn match_prologue_save(stmt: &PreHirStmt, cc: CallingConvention) -> Option<(Stri
 ///
 /// Returns `(ptr_var_name, reg_name)` on success.
 fn match_epilogue_restore(stmt: &PreHirStmt, cc: CallingConvention) -> Option<(String, String)> {
-    let PreHirStmt::Assign { lhs, rhs } = stmt else {
+    let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
         return None;
     };
     let reg = match lhs {
@@ -442,7 +446,7 @@ fn count_ptr_in_stmt(stmt: &PreHirStmt, name: &str) -> usize {
 
 fn count_ptr_in_stmt_inner(stmt: &PreHirStmt, name: &str) -> usize {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             let lhs_uses = match lhs {
                 // The write itself (`*p = ...`) does NOT count as an rvalue use
                 // of `p` for our purposes — we only care whether `p` is READ
@@ -457,21 +461,22 @@ fn count_ptr_in_stmt_inner(stmt: &PreHirStmt, name: &str) -> usize {
             };
             lhs_uses + count_ptr_in_expr(rhs, name)
         }
-        PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => count_ptr_in_expr(e, name),
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => count_ptr_in_expr(e, name),
         PreHirStmt::VaStart { va_list, .. } => count_ptr_in_expr(va_list, name),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_ptr_in_expr(cond, name)
                 + count_ptr_var_rvalue_uses(then_body, name)
                 + count_ptr_var_rvalue_uses(else_body, name)
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             count_ptr_in_expr(cond, name) + count_ptr_var_rvalue_uses(body, name)
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             count_ptr_var_rvalue_uses(body, name) + count_ptr_in_expr(cond, name)
         }
         PreHirStmt::For {
@@ -479,6 +484,7 @@ fn count_ptr_in_stmt_inner(stmt: &PreHirStmt, name: &str) -> usize {
             cond,
             update,
             body,
+            ..
         } => {
             let i = init
                 .as_ref()
@@ -499,6 +505,7 @@ fn count_ptr_in_stmt_inner(stmt: &PreHirStmt, name: &str) -> usize {
             expr,
             cases,
             default,
+            ..
         } => {
             let e = count_ptr_in_expr(expr, name);
             let c: usize = cases
@@ -508,7 +515,7 @@ fn count_ptr_in_stmt_inner(stmt: &PreHirStmt, name: &str) -> usize {
             let d = count_ptr_var_rvalue_uses(default, name);
             e + c + d
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Label(_)
@@ -817,7 +824,7 @@ fn match_slot_epilogue_restore(
     stmt: &PreHirStmt,
     cc: CallingConvention,
 ) -> Option<(String, String)> {
-    let PreHirStmt::Assign { lhs, rhs } = stmt else {
+    let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
         return None;
     };
     let reg = match lhs {
@@ -1092,6 +1099,7 @@ fn collect_callee_assign_targets_no_slot_rhs(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if is_callee_saved(name, cc) => {
                 let rhs_is_slot =
                     var_name_through_cast(rhs).is_some_and(looks_like_stack_slot_name);
@@ -1178,10 +1186,11 @@ fn remove_dead_callee_assigns_from_stmts(
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = stmt
         {
             if dead.contains(name) && expr_has_side_effects(rhs) {
-                *stmt = PreHirStmt::Expr(rhs.clone());
+                *stmt = PreHirStmt::Expr(rhs.clone(), Default::default());
                 *changed = true;
             }
         }
@@ -1265,6 +1274,7 @@ fn dst_fate_in_stmt(stmt: &PreHirStmt, dst: &str) -> DstFate {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } if name == dst => {
             if count_ptr_in_expr(rhs, dst) > 0 {
                 DstFate::Read
@@ -1307,6 +1317,7 @@ fn remove_entry_register_spills_in_stmts(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(dst),
             rhs,
+            ..
         } = stmt
         else {
             continue;
@@ -1451,6 +1462,7 @@ mod tests {
 
     fn scaffold_store(ptr: &str, rhs: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::PtrOffset {
                     base: Box::new(PreHirExpr::Var(ptr.to_owned())),
@@ -1464,6 +1476,7 @@ mod tests {
 
     fn spill_assign(dst: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.to_owned()),
             rhs,
         }
@@ -1498,6 +1511,7 @@ mod tests {
                 },
             ));
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("mult_addr".to_owned())),
                     ty: u32_ty(),
@@ -1511,7 +1525,10 @@ mod tests {
     #[test]
     fn removes_an_arm_multi_register_push() {
         let mut body = arm_multi_push(&["lr", "r6", "r5", "r4"]);
-        body.push(PreHirStmt::Return(Some(PreHirExpr::Var("r0".to_owned()))));
+        body.push(PreHirStmt::Return(
+            Some(PreHirExpr::Var("r0".to_owned())),
+            Default::default(),
+        ));
         let mut func = PreHirFunction {
             name: "memset".to_owned(),
             int_param_offsets: Vec::new(),
@@ -1535,7 +1552,10 @@ mod tests {
     #[test]
     fn keeps_an_arm_push_of_argument_registers() {
         let mut body = arm_multi_push(&["r3", "r2", "r1", "r0"]);
-        body.push(PreHirStmt::Return(Some(PreHirExpr::Var("r0".to_owned()))));
+        body.push(PreHirStmt::Return(
+            Some(PreHirExpr::Var("r0".to_owned())),
+            Default::default(),
+        ));
         let before = body.len();
         let mut func = PreHirFunction {
             name: "vprintf".to_owned(),
@@ -1553,9 +1573,10 @@ mod tests {
     #[test]
     fn keeps_a_walking_pointer_the_body_reads() {
         let mut body = arm_multi_push(&["r4"]);
-        body.push(PreHirStmt::Return(Some(PreHirExpr::Var(
-            "mult_addr".to_owned(),
-        ))));
+        body.push(PreHirStmt::Return(
+            Some(PreHirExpr::Var("mult_addr".to_owned())),
+            Default::default(),
+        ));
         let before = body.len();
         let mut func = PreHirFunction {
             name: "escapes".to_owned(),
@@ -1579,7 +1600,10 @@ mod tests {
             body: vec![
                 spill_assign("local_8", PreHirExpr::Var("rbp".to_owned())),
                 spill_assign("local_8", PreHirExpr::Const(0, u32_ty())),
-                PreHirStmt::Return(Some(PreHirExpr::Var("local_8".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("local_8".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1606,7 +1630,10 @@ mod tests {
             locals: vec![reg_binding("rbp"), reg_binding("local_8")],
             body: vec![
                 spill_assign("local_8", PreHirExpr::Var("rbp".to_owned())),
-                PreHirStmt::Return(Some(PreHirExpr::Var("local_8".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("local_8".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1633,7 +1660,10 @@ mod tests {
                     },
                 ),
                 spill_assign("xVar10", PreHirExpr::Const(0, u32_ty())),
-                PreHirStmt::Return(Some(PreHirExpr::Var("xVar10".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("xVar10".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1653,7 +1683,7 @@ mod tests {
                 spill_assign("rbx", PreHirExpr::Const(7, u32_ty())),
                 spill_assign("local_8", PreHirExpr::Var("rbx".to_owned())),
                 spill_assign("local_8", PreHirExpr::Const(0, u32_ty())),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..Default::default()
         };
@@ -1672,6 +1702,7 @@ mod tests {
             body: vec![
                 spill_assign("local_4", PreHirExpr::Var("ebp".to_owned())),
                 PreHirStmt::For {
+                    origin: Default::default(),
                     init: Some(Box::new(spill_assign(
                         "local_4",
                         PreHirExpr::Const(0, u32_ty()),
@@ -1680,7 +1711,7 @@ mod tests {
                     update: None,
                     body: std::rc::Rc::new(Vec::new()),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..Default::default()
         };
@@ -1696,13 +1727,16 @@ mod tests {
             body: vec![
                 scaffold_store("var_20", "var_38"),
                 scaffold_store("xVar0", "param_2"),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..Default::default()
         };
 
         assert!(remove_entry_stack_scaffold_stores(&mut func));
-        assert_eq!(func.body, vec![PreHirStmt::Return(None)]);
+        assert_eq!(
+            func.body,
+            vec![PreHirStmt::Return(None, Default::default())]
+        );
     }
 
     #[test]
@@ -1713,6 +1747,7 @@ mod tests {
             body: vec![
                 scaffold_store("sp", "x29"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::PtrOffset {
                             base: Box::new(PreHirExpr::Var("sp".to_owned())),
@@ -1723,6 +1758,7 @@ mod tests {
                     rhs: PreHirExpr::Var("x30".to_owned()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::PtrOffset {
                             base: Box::new(PreHirExpr::Var("sp".to_owned())),
@@ -1732,7 +1768,10 @@ mod tests {
                     },
                     rhs: PreHirExpr::Var("x20".to_owned()),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("param_1".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("param_1".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1740,9 +1779,10 @@ mod tests {
         assert!(remove_entry_stack_scaffold_stores(&mut func));
         assert_eq!(
             func.body,
-            vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "param_1".to_owned()
-            )))]
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("param_1".to_owned())),
+                Default::default()
+            )]
         );
     }
 
@@ -1753,6 +1793,7 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar2".to_owned()),
                     rhs: PreHirExpr::PtrOffset {
                         base: Box::new(PreHirExpr::Var("sp".to_owned())),
@@ -1760,13 +1801,17 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("xVar2".to_owned())),
                         ty: u64_ty(),
                     },
                     rhs: PreHirExpr::Var("x20".to_owned()),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("param_1".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("param_1".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1774,9 +1819,10 @@ mod tests {
         assert!(remove_entry_stack_scaffold_stores(&mut func));
         assert_eq!(
             func.body,
-            vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "param_1".to_owned()
-            )))]
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("param_1".to_owned())),
+                Default::default()
+            )]
         );
     }
 
@@ -1787,6 +1833,7 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("uVar0".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Sub,
@@ -1796,6 +1843,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("uVar0".to_owned())),
                         ty: u32_ty(),
@@ -1803,6 +1851,7 @@ mod tests {
                     rhs: PreHirExpr::Var("lr".to_owned()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("uVar1".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Sub,
@@ -1812,13 +1861,17 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("uVar1".to_owned())),
                         ty: u32_ty(),
                     },
                     rhs: PreHirExpr::Var("r11".to_owned()),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("param_1".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("param_1".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1826,9 +1879,10 @@ mod tests {
         assert!(remove_entry_stack_scaffold_stores(&mut func));
         assert_eq!(
             func.body,
-            vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "param_1".to_owned()
-            )))]
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("param_1".to_owned())),
+                Default::default()
+            )]
         );
     }
 
@@ -1839,6 +1893,7 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar2".to_owned()),
                     rhs: PreHirExpr::PtrOffset {
                         base: Box::new(PreHirExpr::Var("sp".to_owned())),
@@ -1846,13 +1901,14 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("xVar2".to_owned())),
                         ty: u64_ty(),
                     },
                     rhs: PreHirExpr::Var("x20".to_owned()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Var("xVar2".to_owned())),
+                PreHirStmt::Expr(PreHirExpr::Var("xVar2".to_owned()), Default::default()),
             ],
             ..Default::default()
         };
@@ -1868,20 +1924,25 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("home_0".to_owned()),
                     rhs: PreHirExpr::Var("r15".to_owned()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("home_0".to_owned()),
                     rhs: PreHirExpr::Var("param_1".to_owned()),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..Default::default()
         };
 
         assert!(remove_entry_stack_scaffold_stores(&mut func));
-        assert_eq!(func.body, vec![PreHirStmt::Return(None)]);
+        assert_eq!(
+            func.body,
+            vec![PreHirStmt::Return(None, Default::default())]
+        );
     }
 
     #[test]
@@ -1891,14 +1952,19 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("home_0".to_owned()),
                     rhs: PreHirExpr::Var("r15".to_owned()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_8".to_owned()),
                     rhs: PreHirExpr::Var("param_1".to_owned()),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("local_8".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("local_8".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1909,8 +1975,7 @@ mod tests {
             &func.body[0],
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
-                rhs: PreHirExpr::Var(rhs),
-            } if lhs == "local_8" && rhs == "param_1"
+                rhs: PreHirExpr::Var(rhs), .. } if lhs == "local_8" && rhs == "param_1"
         ));
     }
 
@@ -1922,14 +1987,16 @@ mod tests {
             body: vec![PreHirStmt::Block(
                 vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("home_0".to_owned()),
                         rhs: PreHirExpr::Var("r15".to_owned()),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("home_0".to_owned()),
                         rhs: PreHirExpr::Var("param_1".to_owned()),
                     },
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
             )],
@@ -1939,7 +2006,9 @@ mod tests {
         assert!(remove_entry_stack_scaffold_stores(&mut func));
         assert_eq!(
             func.body,
-            vec![PreHirStmt::Block(vec![PreHirStmt::Return(None)].into())]
+            vec![PreHirStmt::Block(
+                vec![PreHirStmt::Return(None, Default::default())].into()
+            )]
         );
     }
 
@@ -1950,10 +2019,11 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_8".to_owned()),
                     rhs: PreHirExpr::Var("param_1".to_owned()),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..Default::default()
         };
@@ -1978,12 +2048,15 @@ mod tests {
                     scaffold_store("sp", "lr"),
                     spill_assign("local_6", PreHirExpr::Var("param_2".to_owned())),
                 ])),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "callee".to_owned(),
-                    args: vec![PreHirExpr::Var("local_6".to_owned())],
-                    ty: u64_ty(),
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "callee".to_owned(),
+                        args: vec![PreHirExpr::Var("local_6".to_owned())],
+                        ty: u64_ty(),
+                    },
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -2011,9 +2084,10 @@ mod tests {
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Const(1, u64_ty())),
+                PreHirStmt::Expr(PreHirExpr::Const(1, u64_ty()), Default::default()),
                 scaffold_store("var_20", "var_38"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("param_1".to_owned())),
                         ty: u64_ty(),
@@ -2032,6 +2106,7 @@ mod tests {
 
     fn slot_restore(reg: &str, slot: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(reg.to_owned()),
             rhs: PreHirExpr::Var(slot.to_owned()),
         }
@@ -2043,9 +2118,9 @@ mod tests {
             name: "fill_matrix".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Const(42, u64_ty())),
+                PreHirStmt::Expr(PreHirExpr::Const(42, u64_ty()), Default::default()),
                 slot_restore("RDI", "home_0"),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             locals: vec![PreHirBinding {
                 name: "home_0".to_owned(),
@@ -2074,9 +2149,9 @@ mod tests {
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Const(42, u64_ty())),
+                PreHirStmt::Expr(PreHirExpr::Const(42, u64_ty()), Default::default()),
                 slot_restore("rbx", "home_0"),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             locals: vec![PreHirBinding {
                 name: "home_0".to_owned(),
@@ -2103,10 +2178,10 @@ mod tests {
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Const(1, u64_ty())),
+                PreHirStmt::Expr(PreHirExpr::Const(1, u64_ty()), Default::default()),
                 slot_restore("rbx", "home_0"),
                 slot_restore("rsi", "home_8"),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             locals: vec![
                 PreHirBinding {
@@ -2144,11 +2219,12 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("home_0".to_owned()),
                     rhs: PreHirExpr::Var("param_1".to_owned()),
                 },
                 slot_restore("rbx", "home_0"),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             locals: vec![PreHirBinding {
                 name: "home_0".to_owned(),
@@ -2176,11 +2252,12 @@ mod tests {
             int_param_offsets: Vec::new(),
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Const(1, u64_ty()),
                     then_body: vec![slot_restore("rsi", "home_0")].into(),
                     else_body: vec![].into(),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             locals: vec![PreHirBinding {
                 name: "home_0".to_owned(),
@@ -2205,6 +2282,7 @@ mod tests {
 
     fn assign_var(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.to_owned()),
             rhs,
         }
@@ -2220,13 +2298,19 @@ mod tests {
         let mut func = PreHirFunction {
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
-            body: vec![assign_var("rbx", var("param_3")), PreHirStmt::Return(None)],
+            body: vec![
+                assign_var("rbx", var("param_3")),
+                PreHirStmt::Return(None, Default::default()),
+            ],
             locals: vec![], // rbx has no PreHirBinding
             ..Default::default()
         };
 
         assert!(remove_callee_save_prologue_epilogue(&mut func));
-        assert_eq!(func.body, vec![PreHirStmt::Return(None)]);
+        assert_eq!(
+            func.body,
+            vec![PreHirStmt::Return(None, Default::default())]
+        );
     }
 
     #[test]
@@ -2238,8 +2322,9 @@ mod tests {
             body: vec![
                 assign_var("rsi", var("param_2")),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("rsi"),
-                    then_body: vec![PreHirStmt::Return(None)].into(),
+                    then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
                     else_body: vec![].into(),
                 },
             ],
@@ -2258,7 +2343,10 @@ mod tests {
         let mut func = PreHirFunction {
             name: "test".to_owned(),
             int_param_offsets: Vec::new(),
-            body: vec![assign_var("rbx", var("param_3")), PreHirStmt::Return(None)],
+            body: vec![
+                assign_var("rbx", var("param_3")),
+                PreHirStmt::Return(None, Default::default()),
+            ],
             locals: vec![PreHirBinding {
                 name: "rbx".to_owned(),
                 ty: u64_ty(),
@@ -2272,7 +2360,7 @@ mod tests {
         assert!(remove_callee_save_prologue_epilogue(&mut func));
         assert_eq!(
             func.body,
-            vec![PreHirStmt::Return(None)],
+            vec![PreHirStmt::Return(None, Default::default())],
             "dead assignment removed"
         );
         assert!(
@@ -2288,7 +2376,7 @@ mod tests {
         let mut func = PreHirFunction {
             name: "fill_matrix".to_owned(),
             int_param_offsets: Vec::new(),
-            body: vec![PreHirStmt::Return(None)],
+            body: vec![PreHirStmt::Return(None, Default::default())],
             locals: vec![PreHirBinding {
                 name: "rbx".to_owned(),
                 ty: u64_ty(),
@@ -2314,7 +2402,7 @@ mod tests {
             body: vec![
                 spill_assign("home_slot_1", PreHirExpr::Var("rdi".to_owned())),
                 spill_assign("home_slot_2", PreHirExpr::Var("rsi".to_owned())),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             ..Default::default()
         };
@@ -2338,10 +2426,11 @@ mod tests {
             name: "test_call".to_owned(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rbx".to_owned()),
                     rhs: call_expr.clone(),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             locals: vec![reg_binding("rbx")],
             ..Default::default()
@@ -2349,7 +2438,10 @@ mod tests {
         assert!(remove_dead_callee_saved_param_loads(&mut func));
         assert_eq!(
             func.body,
-            vec![PreHirStmt::Expr(call_expr), PreHirStmt::Return(None)],
+            vec![
+                PreHirStmt::Expr(call_expr, Default::default()),
+                PreHirStmt::Return(None, Default::default())
+            ],
             "call side effect must be preserved as an Expr statement"
         );
     }
@@ -2360,10 +2452,11 @@ mod tests {
             name: "test_unoverwritten".to_owned(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("local_8".to_owned()),
                     rhs: PreHirExpr::Var("rbp".to_owned()),
                 },
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
             locals: vec![reg_binding("local_8"), reg_binding("rbp")],
             ..Default::default()

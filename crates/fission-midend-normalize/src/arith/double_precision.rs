@@ -152,7 +152,7 @@ fn rewrite_recombine_exprs(
     let mut changed = false;
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 changed |= rewrite_lvalue(lhs, defs);
                 changed |= rewrite_expr(rhs, defs);
                 match lhs {
@@ -173,13 +173,13 @@ fn rewrite_recombine_exprs(
                     defs.retain(|_, expr| !expr_reads_memory(expr));
                 }
             }
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Expr(expr, _) => {
                 changed |= rewrite_expr(expr, defs);
                 if expr_reads_memory(expr) {
                     defs.retain(|_, expr| !expr_reads_memory(expr));
                 }
             }
-            PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Return(Some(expr), _) => {
                 changed |= rewrite_expr(expr, defs);
             }
             PreHirStmt::VaStart { va_list, .. } => {
@@ -192,7 +192,7 @@ fn rewrite_recombine_exprs(
                     counts,
                 );
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
                 let mut written = crate::HashSet::default();
                 collect_written_vars(body, &mut written);
                 for v in &written {
@@ -216,6 +216,7 @@ fn rewrite_recombine_exprs(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(i) = init {
                     changed |= rewrite_stmt(i.as_mut(), defs, counts);
@@ -250,6 +251,7 @@ fn rewrite_recombine_exprs(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 changed |= rewrite_expr(expr, defs);
                 let mut written = crate::HashSet::default();
@@ -278,6 +280,7 @@ fn rewrite_recombine_exprs(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed |= rewrite_expr(cond, defs);
                 let mut then_defs = defs.clone();
@@ -1037,6 +1040,7 @@ fn collapse_contiguous_mem_ops(
                             ptr: first_ptr,
                             ty: first_ty,
                         },
+                    ..
                 },
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(second_var),
@@ -1045,6 +1049,7 @@ fn collapse_contiguous_mem_ops(
                             ptr: second_ptr,
                             ty: second_ty,
                         },
+                    ..
                 },
             ) = (&stmts[i], &stmts[i + 1])
             {
@@ -1071,6 +1076,7 @@ fn collapse_contiguous_mem_ops(
                         initializer: None,
                     });
                     new_stmts.push(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var(temp_64_name.clone()),
                         rhs: PreHirExpr::Load {
                             ptr: base_ptr.clone(),
@@ -1101,6 +1107,7 @@ fn collapse_contiguous_mem_ops(
                             }
                         };
                         new_stmts.push(PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var(var.clone()),
                             rhs: PreHirExpr::Cast {
                                 ty: ty.clone(),
@@ -1125,6 +1132,7 @@ fn collapse_contiguous_mem_ops(
                             ty: first_ty,
                         },
                     rhs: first_val,
+                    ..
                 },
                 PreHirStmt::Assign {
                     lhs:
@@ -1133,6 +1141,7 @@ fn collapse_contiguous_mem_ops(
                             ty: second_ty,
                         },
                     rhs: second_val,
+                    ..
                 },
             ) = (&stmts[i], &stmts[i + 1])
             {
@@ -1154,6 +1163,7 @@ fn collapse_contiguous_mem_ops(
                     };
                     if let Some(val_64) = match_split_stores(lsw_val, msw_val) {
                         new_stmts.push(PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Deref {
                                 ptr: base_ptr.clone(),
                                 ty: u64_ty(),
@@ -1253,6 +1263,7 @@ mod tests {
 
     fn load_assign(dst: &str, ptr: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.to_string()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(ptr),
@@ -1263,6 +1274,7 @@ mod tests {
 
     fn store_assign(ptr: PreHirExpr, val: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(ptr),
                 ty: u32_ty(),
@@ -1300,6 +1312,7 @@ mod tests {
             if let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs: PreHirExpr::Cast { expr, .. },
+                ..
             } = stmt
                 && name == dst
             {
@@ -1662,10 +1675,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("lo".into()),
                     rhs: shl_expr(var("lo1"), 4),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("hi".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Or,
@@ -1676,6 +1691,7 @@ mod tests {
                 },
                 PreHirStmt::Label("join".into()),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("res".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Or,

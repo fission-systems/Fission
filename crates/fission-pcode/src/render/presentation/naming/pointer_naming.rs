@@ -65,15 +65,15 @@ fn record(info: &mut HashMap<String, Info>, name: &str, score: u32, linked_list:
 
 fn walk_stmt(stmt: &HirStmt, info: &mut HashMap<String, Info>) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             check_lvalue(lhs, info);
             check_expr(rhs, info);
             check_linked_list_self_update(lhs, rhs, info);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
             check_expr(e, info);
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
@@ -83,13 +83,13 @@ fn walk_stmt(stmt: &HirStmt, info: &mut HashMap<String, Info>) {
                 walk_stmt(s, info);
             }
         }
-        HirStmt::While { cond, body } => {
+        HirStmt::While { cond, body, .. } => {
             check_expr(cond, info);
             for s in body {
                 walk_stmt(s, info);
             }
         }
-        HirStmt::DoWhile { body, cond } => {
+        HirStmt::DoWhile { body, cond, .. } => {
             for s in body {
                 walk_stmt(s, info);
             }
@@ -99,6 +99,7 @@ fn walk_stmt(stmt: &HirStmt, info: &mut HashMap<String, Info>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             check_expr(cond, info);
             for s in then_body {
@@ -113,6 +114,7 @@ fn walk_stmt(stmt: &HirStmt, info: &mut HashMap<String, Info>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 walk_stmt(i, info);
@@ -131,6 +133,7 @@ fn walk_stmt(stmt: &HirStmt, info: &mut HashMap<String, Info>) {
             expr,
             cases,
             default,
+            ..
         } => {
             check_expr(expr, info);
             for case in cases {
