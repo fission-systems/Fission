@@ -78,8 +78,16 @@ pub fn apply_deindirect_pass(func: &mut PreHirFunction) -> bool {
     // 3. Build address-to-symbol mapping from the callee summaries in the function context.
     let mut addr_to_symbol = HashMap::<u64, String>::default();
     for (symbol, summary) in func.callee_summaries.iter() {
-        if let Some(addr) = summary.target.address {
-            addr_to_symbol.insert(addr, symbol.clone());
+        // `or_insert`: when two symbols claim one address, the earlier summary
+        // keeps it. The summaries are in symbol order, so which one that is does
+        // not depend on the process.
+        for addr in summary
+            .target
+            .address
+            .into_iter()
+            .chain(summary.alias_addresses.iter().copied())
+        {
+            addr_to_symbol.entry(addr).or_insert_with(|| symbol.clone());
         }
     }
 
@@ -369,6 +377,7 @@ mod tests {
         (
             name.to_string(),
             CallSummary {
+                alias_addresses: Vec::new(),
                 target: CallTargetRef {
                     address: Some(addr),
                     symbol: name.to_string(),
@@ -399,6 +408,41 @@ mod tests {
                 },
             },
         )
+    }
+
+    /// A symbol reachable at several addresses (an ARM PLT stub and the Thumb
+    /// trampoline in front of it) is called by name through every one of them,
+    /// not only through the address its summary happens to list as `target`.
+    #[test]
+    fn deindirect_resolves_a_call_through_an_alias_address() {
+        let (name, mut summary) = make_callee("printf", 0x2814);
+        summary.alias_addresses = vec![0x2818];
+        let mut summaries = IndexMap::new();
+        summaries.insert(name, summary);
+
+        for (address, resolves) in [(0x2814, true), (0x2818, true), (0x281c, false)] {
+            let mut func = PreHirFunction {
+                name: "caller".to_string(),
+                body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "__fission_callind_opaque".to_string(),
+                        args: vec![PreHirExpr::Const(address, NirType::Unknown)],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                )],
+                callee_summaries: summaries.clone().into(),
+                ..Default::default()
+            };
+            assert_eq!(apply_deindirect_pass(&mut func), resolves, "{address:#x}");
+            if resolves {
+                let PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _) = &func.body[0] else {
+                    panic!("call statement expected");
+                };
+                assert_eq!(target, "printf");
+            }
+        }
     }
 
     #[test]
