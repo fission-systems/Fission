@@ -25,6 +25,11 @@ fn check_in(fixture: &str, name: &str) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
+    check_at(&path, name)
+}
+
+fn check_at(path: &std::path::Path, name: &str) -> GroundTruthReport {
+    let path = path.to_path_buf();
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let address = {
         let inner = binary.inner();
@@ -98,6 +103,164 @@ fn a_local_array_and_a_literal_argument_are_checked() {
             "{name}: expected a verdict, got {outcome:?}"
         );
     }
+}
+
+/// `int x = a; bump(&x); return x + 1;` after a `push rax`: the call pushes
+/// its return address and the callee's `ret` pops it, so the load after the
+/// call reads the slot the store before it wrote. Counting the pushed word
+/// twice put the load a word below, at a local nothing wrote, and the
+/// returned value was read from it.
+///
+/// The frame object is the decompiler's inference here too, so runs are
+/// unknown rather than agreement (as for `give_local`); none diverges.
+#[test]
+fn a_local_read_after_a_call_is_the_slot_written_before_it() {
+    let report = check_in("ground_truth_fixture.elf", "pass_local");
+    assert_frame_agreement(report);
+}
+
+/// `volatile int v[4]; ... return v[i & 3];`: the tree reads
+/// `*(&local_18 + (i & 3) * 4)`, whose pointer reaches the slots beside
+/// `local_18`, which the tree also names (`local_14`, `local_10`, `local_c`)
+/// and assigns. Those names stand for the same frame bytes, so a read through
+/// the pointer must see what they were assigned.
+#[test]
+fn a_pointer_into_the_frame_reads_what_the_neighbouring_locals_hold() {
+    match check("pick_local") {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
+        other => panic!("pick_local: expected agreement, got {other:?}"),
+    }
+}
+
+/// `mov rdi, [rsp]` at entry reads the word the caller left there (the return
+/// address; `argc` for a real `_start`). The tree reads it as a local nothing
+/// assigns, which is the machine's bytes at that slot, not an undefined
+/// variable.
+#[test]
+fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-emulator/testdata/indirect_dispatch_x64.elf");
+    match check_at(&path, "_start").outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
+        other => panic!("_start: expected agreement, got {other:?}"),
+    }
+}
+
+/// `void dispatch(unsigned op)` (the binary's debug info says so) returns
+/// through a tail call, or on `op > 299` with whatever `rax` held. The printed
+/// code returns nothing, so the register is not part of what it computes.
+/// (Some runs stop where the harness cannot follow a jump-table target; those
+/// are skipped, never counted as agreement.)
+#[test]
+fn a_function_declared_void_has_no_return_value_to_compare() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+    let report = check_at(&path, "dispatch");
+    assert!(
+        !matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "dispatch: {:?}",
+        report.outcome
+    );
+    assert!(
+        report.denominators.checked_runs > 0,
+        "{:?}",
+        report.denominators
+    );
+
+    // The concrete tier compares PreHIR with HIR: PreHIR, built before the
+    // declaration applied, ends the `op > 299` path with `return rax;` for a
+    // register nothing bound, which is not an error in a function whose
+    // result nobody observes.
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let facts = FactStore::from_binary(&binary);
+    let address = {
+        let inner = binary.inner();
+        inner.functions[*inner.function_name_index.get("dispatch").expect("dispatch")].address
+    };
+    let func = FunctionInfo {
+        name: "dispatch".to_string(),
+        address,
+        ..Default::default()
+    };
+    let pair = decompile_one(&binary, &facts, &func).expect("decompile");
+    assert!(
+        pair.debug_info_declares_void,
+        "the fixture's DWARF declares `dispatch` void"
+    );
+    let samples = fission_dir::default_samples(pair.hir.params.len());
+    let concrete = fission_dir::diff_prehir_hir_declared(
+        &pair.prehir,
+        &pair.hir,
+        &samples,
+        pair.debug_info_declares_void,
+    );
+    assert_eq!(
+        concrete.counts.asymmetric_errors, 0,
+        "PreHIR and HIR err on different samples: {:?}",
+        concrete.counts
+    );
+    assert!(!matches!(concrete.outcome, VerifyOutcome::Diverged(_)));
+}
+
+/// A `void` the binary does not declare is the decompiler's own claim.
+/// `dispatch` is `void` in the fixture's DWARF and the machine leaves a value
+/// in `rax` on `op > 299`; the same printed code with that provenance taken
+/// away (as for a `void` the decompiler inferred from bare returns, or took
+/// from a runtime signature) is a function that drops a return value, and the
+/// register is compared again. The control: with the provenance it is not.
+#[test]
+fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let facts = FactStore::from_binary(&binary);
+    let address = {
+        let inner = binary.inner();
+        inner.functions[*inner.function_name_index.get("dispatch").expect("dispatch")].address
+    };
+    let func = FunctionInfo {
+        name: "dispatch".to_string(),
+        address,
+        ..Default::default()
+    };
+    let pair = decompile_one(&binary, &facts, &func).expect("decompile");
+    let declared = Grounding::for_function(&binary, address, &pair);
+    assert!(declared.debug_info_declares_void);
+    let inferred = Grounding {
+        debug_info_declares_void: false,
+        ..declared.clone()
+    };
+    let plan = RunPlan {
+        runs: RUNS,
+        ..RunPlan::default()
+    };
+    let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("harness");
+    let with_debug_info = check_ground_truth_report(
+        &mut harness,
+        address,
+        &pair.prehir,
+        &pair.hir,
+        &plan,
+        &declared,
+    );
+    assert!(
+        !matches!(with_debug_info.outcome, VerifyOutcome::Diverged(_)),
+        "{:?}",
+        with_debug_info.outcome
+    );
+    let without = check_ground_truth_report(
+        &mut harness,
+        address,
+        &pair.prehir,
+        &pair.hir,
+        &plan,
+        &inferred,
+    );
+    assert!(
+        matches!(without.outcome, VerifyOutcome::Diverged(_)),
+        "a `void` no debug info declares must not excuse the return register: {:?}",
+        without.outcome
+    );
 }
 
 /// An `-O0` frame (`testdata/ground_truth_fixture_o0.c`): the buffer passed
