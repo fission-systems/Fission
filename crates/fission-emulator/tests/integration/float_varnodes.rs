@@ -1036,21 +1036,31 @@ fn float2float_keeps_a_nan_payload_and_quiets_it() {
 /// is what every other lift relies on.
 #[test]
 fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
+    // (arch, 3e9, -3e9, NaN, +inf, 1e20). 3e9, -3e9 and NaN are the same under
+    // AArch64's modulo rule and the default; +inf and 1e20 (past `i64`) are
+    // where they differ, so those rows are what pins the AArch64 entry.
     let cases = [
         (
             ArchInfo::x86_64_sysv(),
-            0x8000_0000u32,
-            0x8000_0000u32,
-            0x8000_0000u32,
+            [
+                0x8000_0000u32,
+                0x8000_0000,
+                0x8000_0000,
+                0x8000_0000,
+                0x8000_0000,
+            ],
         ),
-        // AArch64's raw FLOAT_TRUNC serves only FJCVTZS: modulo 2^32, NaN 0.
-        (ArchInfo::aarch64(), 0xb2d0_5e00, 0x4d2f_a200, 0),
+        // AArch64's raw FLOAT_TRUNC serves only FJCVTZS: modulo 2^32, NaN and
+        // infinity 0. The default would give +inf and 1e20 0xffffffff.
+        (ArchInfo::aarch64(), [0xb2d0_5e00, 0x4d2f_a200, 0, 0, 0]),
     ];
-    for (arch, over, under, nan) in cases {
+    for (arch, [over, under, nan, inf, big]) in cases {
         for (value, want) in [
             (3e9f32, over),
             (-3e9, under),
             (f32::NAN, nan),
+            (f32::INFINITY, inf),
+            (1e20, big),
             (-7.9, 0xffff_fff9),
         ] {
             let mut state = MachineState::new();
@@ -1141,9 +1151,11 @@ fn arm32_vcvt(language: &str, insn: u32, src: u64) -> u32 {
     emu.read_register_u64("s0").unwrap() as u32
 }
 
-/// F6.1.61 VCVT with `FPToFixed(.., FPRounding_ZERO)` saturates: the unsigned
-/// result of 3e9 is 3000000000, not the signed-saturated 0x7FFFFFFF it became
-/// once a signed four-byte FLOAT_TRUNC saturated.
+/// F6.1.61 VCVT with `FPToFixed(.., FPRounding_ZERO)` saturates. The upstream
+/// signed forms are a raw `trunc`, so under the default rule 3e9 came out as
+/// 0xB2D05E00 (the first failure with the upstream spec is `vcvt.s32.f32 3e9`);
+/// the unsigned `vcvt.u32.f32 3e9` was right only through that mask, and
+/// 4.5e9, -1 and NaN were not.
 #[test]
 fn arm32_vcvt_to_integer_saturates_per_the_manual() {
     const V8: &str = "ARM:LE:32:v8";

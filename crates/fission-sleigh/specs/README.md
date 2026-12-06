@@ -374,8 +374,9 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   unhandled userops and leave 0), and the rounding mode `r` is still ignored by the signed forms.
   The `ARMv8.sinc` constructors exist only in the ARM8/ARM8m languages; ARM6/ARM7 move because of
   the `ARMneon.sinc` `s32.f16`/`s32.f32` edit. Evidence:
-  `float_varnodes::arm32_vcvt_to_integer_saturates_per_the_manual` (emulator, ARM:LE:32:v8; fails
-  with the upstream spec on `vcvt.u32.f32 3e9`: 2147483647). Re-apply with
+  `float_varnodes::arm32_vcvt_to_integer_saturates_per_the_manual` (emulator, ARM:LE:32:v8; first
+  failure with the upstream spec: `vcvt.s32.f32 3e9`, got 3000000000, want 2147483647; the unsigned
+  `vcvt.u32.f32 3e9` is right there only through the evaluator's low-bits mask). Re-apply with
   `scripts/sleigh/apply_arm_vcvt_to_int_guards.py`.
 - `PowerPC/ppc_instructions.sinc` (and the 18 `PowerPC/ppc_*` digests in `compiled.sha256`):
   `fctid`, `fctidz`, `fctiw`, `fctiwz` and their `.` forms select the result themselves
