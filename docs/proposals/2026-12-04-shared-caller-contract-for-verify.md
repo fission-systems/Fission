@@ -19,6 +19,16 @@ at that exact source commit measured the following using CLI SHA-256
 | `0x103dc` | `sel_zero` | Diverged, 49/49 compared, 12 disagreements | Equivalent, 256/256 agreed | `(0, 0x80000000)` |
 | `0x103e8` | `sel_two` | Diverged, 343/343 compared, 147 disagreements | Equivalent, 256/256 agreed | `(0, 0, 0xffffffff)` |
 
+All four D entries remain in the current main baseline. The exact source
+merge for #1916 is `8235603bf8384ae3ca21977a4499beef68e8cf4c`; its
+[`verify-gate / Semantic verification` check passed](https://github.com/fission-systems/Fission/actions/runs/47577903947/job/145855884596)
+after the V1–V3 changes. A source diff from that merge to current main
+(`ed17feb`) shows no later changes under `fission-dir`, `fission-decompiler`,
+`fission-pcode`, `fission-midend-*`, or `fission-emulator`; the later contract
+change is outside the verifier path. The counts above remain historical
+per-row measurements at `5d0c6e2`; this proposal does not claim new
+per-row denominators.
+
 The first concrete witness on each row has PreHIR return `4294967295`
 and HIR return `-1`. Machine checks on the symbolic inputs observed W0
 equal to `0x80000000` and `0xffffffff` respectively. Those checks and
