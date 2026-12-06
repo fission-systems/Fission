@@ -109,7 +109,8 @@ pub fn materialize(cache_base: &Path) -> io::Result<PathBuf> {
         }
         if std::fs::rename(staging.path(), &target).is_ok() {
             // The tree now lives at `target`; nothing left to clean up.
-            std::mem::forget(staging);
+            // (`keep`, not `mem::forget`: forgetting leaks the path buffer.)
+            let _ = staging.keep();
             return Ok(mark_verified(target));
         }
     }
