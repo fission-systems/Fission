@@ -2996,17 +2996,20 @@ impl Emulator {
         self
     }
 
+    fn ttd_effective_external_input_cursor(&self) -> usize {
+        if self.replaying_external_inputs || self.strict_external_input_replay {
+            self.external_input_cursor
+        } else {
+            self.ttd.external_inputs().len()
+        }
+    }
+
     /// Capture an in-memory checkpoint at the current instruction boundary.
     pub fn ttd_checkpoint(&self) -> Result<EmulatorCheckpoint> {
         // Capture the exact point in the input journal. Several input events
         // may share one instruction position, so a step-based partition would
         // replay already-consumed inputs when checkpointed between them.
-        let external_input_cursor =
-            if self.replaying_external_inputs || self.strict_external_input_replay {
-                self.external_input_cursor
-            } else {
-                self.ttd.external_inputs().len()
-            };
+        let external_input_cursor = self.ttd_effective_external_input_cursor();
         Ok(EmulatorCheckpoint {
             step_index: self.inst_count,
             pc: self.pc,
@@ -4011,7 +4014,12 @@ impl Emulator {
     /// then uses recorded snapshots and inputs; opaque OS state such as the
     /// allocator is not captured, while simulated VFS state is.
     pub fn ttd_discard_future(&mut self) {
+        let input_cursor = self.ttd_effective_external_input_cursor();
         self.ttd.truncate_after(self.inst_count);
+        self.ttd.truncate_external_inputs_from_cursor(input_cursor);
+        self.external_input_cursor = self.ttd.external_inputs().len();
+        self.replaying_external_inputs = false;
+        self.strict_external_input_replay = false;
         self.ttd_runtime_snapshots
             .retain(|step, _| *step <= self.inst_count);
     }
@@ -4100,13 +4108,7 @@ impl Emulator {
             TtdRuntimeSnapshot {
                 vfs: self.vfs.clone(),
                 stdin_buffer: self.stdin_buffer.clone(),
-                external_input_cursor: if self.replaying_external_inputs
-                    || self.strict_external_input_replay
-                {
-                    self.external_input_cursor
-                } else {
-                    self.ttd.external_inputs().len()
-                },
+                external_input_cursor: self.ttd_effective_external_input_cursor(),
                 tick_count: self.tick_count,
                 tsc_reads: self.tsc_reads,
                 win_last_error: self.win_last_error,
@@ -4172,6 +4174,11 @@ impl Emulator {
         if !self.ttd.is_recording() {
             return;
         }
+        let input_cursor = self.ttd_effective_external_input_cursor();
+        self.ttd.truncate_external_inputs_from_cursor(input_cursor);
+        self.external_input_cursor = self.ttd.external_inputs().len();
+        self.replaying_external_inputs = false;
+        self.strict_external_input_replay = false;
         let regs = self.register_state();
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
@@ -6525,6 +6532,66 @@ mod tests {
         );
         assert!(!emulator.strict_external_input_replay);
         assert_eq!(emulator.ttd_snapshot_interval, 5);
+    }
+
+    #[test]
+    fn discarding_ttd_future_truncates_same_step_inputs_at_the_cursor() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        for byte in [b'a', b'b'] {
+            assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+                step_index: 0,
+                source: "host_stdin".to_string(),
+                request_len: 1,
+                result: ExternalInputResult::Bytes(vec![byte]),
+            }));
+        }
+        emulator.external_input_cursor = 1;
+        emulator.replaying_external_inputs = true;
+        emulator.record_ttd_snapshot();
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 0;
+        emulator.ttd_discard_future();
+
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].result,
+            ExternalInputResult::Bytes(vec![b'a'])
+        );
+        assert_eq!(emulator.external_input_cursor, 1);
+        assert!(!emulator.replaying_external_inputs);
+    }
+
+    #[test]
+    fn hand_change_discards_unconsumed_same_step_inputs() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        for byte in [b'a', b'b'] {
+            assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+                step_index: 0,
+                source: "host_stdin".to_string(),
+                request_len: 1,
+                result: ExternalInputResult::Bytes(vec![byte]),
+            }));
+        }
+        emulator.external_input_cursor = 1;
+        emulator.replaying_external_inputs = true;
+        emulator.record_ttd_snapshot();
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 0;
+        emulator.ttd_commit_hand_change();
+
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].result,
+            ExternalInputResult::Bytes(vec![b'a'])
+        );
+        assert_eq!(emulator.external_input_cursor, 1);
+        assert!(!emulator.replaying_external_inputs);
     }
 
     #[test]

@@ -484,6 +484,21 @@ impl TTDRecorder {
         dropped
     }
 
+    /// Drop external inputs at and after a retained-journal cursor.
+    ///
+    /// Unlike [`Self::truncate_external_inputs_after`], this preserves exact
+    /// ordering between events that share one timeline position.
+    pub fn truncate_external_inputs_from_cursor(&mut self, cursor: usize) -> usize {
+        self.imported_completeness = None;
+        let keep = cursor.min(self.external_inputs.len());
+        let removed = self.external_inputs.split_off(keep);
+        let dropped = removed.len();
+        self.external_input_bytes = self
+            .external_input_bytes
+            .saturating_sub(removed.iter().map(external_input_size).sum::<usize>());
+        dropped
+    }
+
     /// Number of external input events evicted from the bounded journal.
     pub fn evicted_external_input_count(&self) -> u64 {
         self.evicted_external_inputs
