@@ -2723,6 +2723,7 @@ impl Emulator {
             self.ttd_import_trace_archive(archive)?;
         } else {
             self.ttd.replace_history_from_archive(archive)?;
+            self.ttd_runtime_snapshots.clear();
         }
         self.ttd_replay_from_checkpoint(checkpoint, target_step)
     }
@@ -4591,7 +4592,18 @@ impl TtdBackend for Emulator {
     }
 
     fn ttd_completeness(&self) -> TraceCompleteness {
-        self.ttd.ttd_completeness()
+        let mut completeness = self.ttd.ttd_completeness();
+        let retained_backend_states = self
+            .ttd
+            .snapshots()
+            .iter()
+            .filter(|snapshot| {
+                self.ttd_runtime_snapshots
+                    .contains_key(&snapshot.step_index)
+            })
+            .count();
+        completeness.retained_backend_states = Some(retained_backend_states as u64);
+        completeness
     }
 }
 
@@ -4648,6 +4660,24 @@ mod tests {
             CapabilitySupport::Partial
         );
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Partial);
+    }
+
+    #[test]
+    fn emulator_completeness_reports_retained_runtime_state_coverage() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let complete = emulator.ttd_completeness();
+        assert_eq!(complete.retained_snapshots, Some(1));
+        assert_eq!(complete.retained_backend_states, Some(1));
+        assert_eq!(complete.backend_state_coverage_complete(), Some(true));
+
+        let registers = emulator.register_state();
+        emulator.ttd.record_step(1, registers, 0);
+        let partial = emulator.ttd_completeness();
+        assert_eq!(partial.retained_snapshots, Some(2));
+        assert_eq!(partial.retained_backend_states, Some(1));
+        assert_eq!(partial.backend_state_coverage_complete(), Some(false));
     }
 
     #[test]
@@ -5189,6 +5219,35 @@ mod tests {
         );
         assert_eq!(emulator.ttd.external_inputs(), archive.external_inputs());
         assert_eq!(emulator.ttd_runtime_snapshots.len(), 2);
+    }
+
+    #[test]
+    fn archive_without_runtime_sidecars_clears_prior_runtime_snapshots() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let checkpoint = emulator.ttd_checkpoint();
+        assert_eq!(emulator.ttd_runtime_snapshots.len(), 1);
+
+        let archive = TraceArchive::with_history(
+            TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
+                architecture: Some(emulator.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+            },
+            vec![emulator.ttd.get_snapshot(0).unwrap().clone()],
+            Vec::new(),
+            emulator.ttd.ttd_completeness(),
+        )
+        .unwrap()
+        .with_recording_id(checkpoint.recording_id.unwrap());
+
+        emulator
+            .ttd_replay_from_checkpoint_with_archive(&checkpoint, &archive, 0)
+            .unwrap();
+        assert!(emulator.ttd_runtime_snapshots.is_empty());
+        assert_eq!(emulator.ttd_completeness().retained_backend_states, Some(0));
     }
 
     /// Counts translation-block entries, so a test can tell how far a run got.
