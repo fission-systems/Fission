@@ -1,3 +1,4 @@
+use crate::float_ops::{FloatBinOp, FloatUnOp, float_binop_bits, float_unop_bits};
 use crate::pcode::state::MachineState;
 use anyhow::Result;
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
@@ -53,6 +54,8 @@ pub struct Evaluator<'a> {
     pub unimplemented: Option<PcodeOpcode>,
     /// Architectural NaN payload propagation rule for binary float ops.
     pub nan_policy: crate::arch::NanPolicy,
+    /// The NaN an invalid float operation produces on the guest.
+    pub default_nan: crate::arch::DefaultNan,
     /// Whether `step` reads and writes the shadow layer itself, treating each
     /// shadow id as a solver node.
     ///
@@ -71,6 +74,7 @@ impl<'a> Evaluator<'a> {
             solver,
             unimplemented: None,
             nan_policy: crate::arch::NanPolicy::FirstOperand,
+            default_nan: crate::arch::DefaultNan::Negative,
             track_shadow: true,
         }
     }
@@ -86,6 +90,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_nan_policy(mut self, policy: crate::arch::NanPolicy) -> Self {
         self.nan_policy = policy;
+        self
+    }
+
+    pub fn with_default_nan(mut self, default_nan: crate::arch::DefaultNan) -> Self {
+        self.default_nan = default_nan;
         self
     }
 
@@ -723,55 +732,32 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Read a float value from a varnode.
-    fn read_varnode_f64(&mut self, vn: &Varnode) -> Result<f64> {
+    /// Read a float varnode as raw bits (2, 4, 8 or 10 bytes).
+    ///
+    /// A constant is the raw bits of a float of the varnode's size: a two- or
+    /// four-byte one is a half- or single-precision value, not the low bits of
+    /// a double (which reads as zero or a subnormal).
+    fn read_float_bits(&mut self, vn: &Varnode) -> Result<u128> {
         if vn.is_constant {
-            // The constant is the raw bits of a float of the varnode's size: a
-            // two- or four-byte one is a half- or single-precision value, not
-            // the low bits of a double (which reads as zero or a subnormal).
-            return Ok(match vn.size {
-                2 => f16_to_f64(vn.constant_val as u16),
-                4 => f32::from_bits(vn.constant_val as u32) as f64,
-                _ => f64::from_bits(vn.constant_val as u64),
-            });
+            let raw = vn.constant_val as u64;
+            return Ok(u128::from(match vn.size {
+                0..=7 => raw & ((1u64 << (vn.size * 8)) - 1),
+                _ => raw,
+            }));
         }
         let data = self
             .state
             .read_space(vn.space_id, vn.offset, vn.size as usize)?;
-        Ok(match vn.size {
-            2 => f16_to_f64(u16::from_le_bytes(data[..2].try_into().unwrap())),
-            4 => f32::from_bits(u32::from_le_bytes(data[..4].try_into().unwrap())) as f64,
-            8 => f64::from_bits(u64::from_le_bytes(data[..8].try_into().unwrap())),
-            10 => x87_to_f64(&data[..10]),
-            _ => {
-                tracing::warn!("read_varnode_f64: unsupported float size {}", vn.size);
-                0.0
-            }
-        })
+        let mut bytes = [0u8; 16];
+        let n = data.len().min(16);
+        bytes[..n].copy_from_slice(&data[..n]);
+        Ok(u128::from_le_bytes(bytes))
     }
 
-    fn write_varnode_f64(&mut self, vn: &Varnode, val: f64) -> Result<()> {
-        match vn.size {
-            2 => {
-                let bits = f64_to_f16(val).to_le_bytes();
-                self.state.write_space(vn.space_id, vn.offset, &bits)
-            }
-            4 => {
-                let bits = (val as f32).to_bits().to_le_bytes();
-                self.state.write_space(vn.space_id, vn.offset, &bits)
-            }
-            8 => {
-                let bits = val.to_bits().to_le_bytes();
-                self.state.write_space(vn.space_id, vn.offset, &bits)
-            }
-            10 => self
-                .state
-                .write_space(vn.space_id, vn.offset, &f64_to_x87(val)),
-            _ => {
-                tracing::warn!("write_varnode_f64: unsupported float size {}", vn.size);
-                Ok(())
-            }
-        }
+    fn write_float_bits(&mut self, vn: &Varnode, bits: u128) -> Result<()> {
+        let n = (vn.size as usize).min(16);
+        self.state
+            .write_space(vn.space_id, vn.offset, &bits.to_le_bytes()[..n])
     }
 
     // ── Main dispatch ─────────────────────────────────────────────────────────
@@ -1054,93 +1040,29 @@ impl<'a> Evaluator<'a> {
                 self.write_varnode_u64(out, res)?;
             }
 
-            // ── Float arithmetic ──────────────────────────────────────────────
-            PcodeOpcode::FloatAdd => {
-                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Add, |a, b| a + b)?;
-            }
-            PcodeOpcode::FloatSub => {
-                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Sub, |a, b| a - b)?;
-            }
-            PcodeOpcode::FloatMult => {
-                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Mul, |a, b| a * b)?;
-            }
-            PcodeOpcode::FloatDiv => {
-                self.eval_float_binop(op, crate::float_ops::FloatBinOp::Div, |a, b| a / b)?;
-            }
-            PcodeOpcode::FloatNeg => {
-                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Neg, |a| -a)?;
-            }
-            PcodeOpcode::FloatAbs => {
-                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Abs, |a| a.abs())?;
-            }
-            PcodeOpcode::FloatSqrt => {
-                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Sqrt, |a| a.sqrt())?;
-            }
-            PcodeOpcode::FloatCeil => {
-                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Ceil, |a| a.ceil())?;
-            }
-            PcodeOpcode::FloatFloor => {
-                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Floor, |a| a.floor())?;
-            }
-            PcodeOpcode::FloatRound => {
-                self.eval_float_unop(op, crate::float_ops::FloatUnOp::Round, |a| a.round())?;
-            }
-
-            // ── Float comparison ──────────────────────────────────────────────
-            PcodeOpcode::FloatEqual => {
-                let a = self.read_varnode_f64(&op.inputs[0])?;
-                let b = self.read_varnode_f64(&op.inputs[1])?;
-                let o = op.output.as_ref().expect("FLOAT_EQUAL must have output");
-                self.write_varnode_u64(o, bool_u64(a == b))?;
-            }
-            PcodeOpcode::FloatNotEqual => {
-                let a = self.read_varnode_f64(&op.inputs[0])?;
-                let b = self.read_varnode_f64(&op.inputs[1])?;
-                let o = op.output.as_ref().expect("FLOAT_NOTEQUAL must have output");
-                self.write_varnode_u64(o, bool_u64(a != b))?;
-            }
-            PcodeOpcode::FloatLess => {
-                let a = self.read_varnode_f64(&op.inputs[0])?;
-                let b = self.read_varnode_f64(&op.inputs[1])?;
-                let o = op.output.as_ref().expect("FLOAT_LESS must have output");
-                self.write_varnode_u64(o, bool_u64(a < b))?;
-            }
-            PcodeOpcode::FloatLessEqual => {
-                let a = self.read_varnode_f64(&op.inputs[0])?;
-                let b = self.read_varnode_f64(&op.inputs[1])?;
-                let o = op
-                    .output
-                    .as_ref()
-                    .expect("FLOAT_LESSEQUAL must have output");
-                self.write_varnode_u64(o, bool_u64(a <= b))?;
-            }
-            PcodeOpcode::FloatNan => {
-                let a = self.read_varnode_f64(&op.inputs[0])?;
-                let o = op.output.as_ref().expect("FLOAT_NAN must have output");
-                self.write_varnode_u64(o, bool_u64(a.is_nan()))?;
-            }
-
-            // ── Float ↔ Integer conversions ────────────────────────────────────
-            PcodeOpcode::FloatInt2Float => {
-                let val_raw = self.read_varnode_u64(&op.inputs[0])?;
-                let out = op.output.as_ref().expect("INT2FLOAT must have output");
-                let sz = op.inputs[0].size;
-                let ival = sign_extend(val_raw, sz);
-                self.write_varnode_f64(out, ival as f64)?;
-            }
-            PcodeOpcode::FloatFloat2Float => {
-                // Precision conversion (e.g. f32 → f64 or vice versa)
-                let val = self.read_varnode_f64(&op.inputs[0])?;
-                let out = op.output.as_ref().expect("FLOAT2FLOAT must have output");
-                self.write_varnode_f64(out, val)?;
-            }
-            PcodeOpcode::FloatTrunc => {
-                // Float → signed integer (truncate toward zero)
-                let val = self.read_varnode_f64(&op.inputs[0])?;
-                let out = op.output.as_ref().expect("TRUNC must have output");
-                let ival = val.trunc() as i64;
-                self.write_varnode_u64(out, ival as u64)?;
-            }
+            // ── Float arithmetic, comparison and conversion ───────────────────
+            // Every float op is computed by `float_ops` over raw bits; no host
+            // float instruction runs for guest values (#1930).
+            PcodeOpcode::FloatAdd => self.eval_float_binop(op, FloatBinOp::Add)?,
+            PcodeOpcode::FloatSub => self.eval_float_binop(op, FloatBinOp::Sub)?,
+            PcodeOpcode::FloatMult => self.eval_float_binop(op, FloatBinOp::Mul)?,
+            PcodeOpcode::FloatDiv => self.eval_float_binop(op, FloatBinOp::Div)?,
+            PcodeOpcode::FloatEqual => self.eval_float_binop(op, FloatBinOp::Equal)?,
+            PcodeOpcode::FloatNotEqual => self.eval_float_binop(op, FloatBinOp::NotEqual)?,
+            PcodeOpcode::FloatLess => self.eval_float_binop(op, FloatBinOp::Less)?,
+            PcodeOpcode::FloatLessEqual => self.eval_float_binop(op, FloatBinOp::LessEqual)?,
+            PcodeOpcode::FloatNeg => self.eval_float_unop(op, FloatUnOp::Neg)?,
+            PcodeOpcode::FloatAbs => self.eval_float_unop(op, FloatUnOp::Abs)?,
+            PcodeOpcode::FloatSqrt => self.eval_float_unop(op, FloatUnOp::Sqrt)?,
+            PcodeOpcode::FloatCeil => self.eval_float_unop(op, FloatUnOp::Ceil)?,
+            PcodeOpcode::FloatFloor => self.eval_float_unop(op, FloatUnOp::Floor)?,
+            PcodeOpcode::FloatRound => self.eval_float_unop(op, FloatUnOp::Round)?,
+            PcodeOpcode::FloatNan => self.eval_float_unop(op, FloatUnOp::Nan)?,
+            PcodeOpcode::FloatInt2Float => self.eval_float_unop(op, FloatUnOp::Int2Float)?,
+            // Precision conversion (e.g. f32 -> f64 or the reverse).
+            PcodeOpcode::FloatFloat2Float => self.eval_float_unop(op, FloatUnOp::Float2Float)?,
+            // Float -> signed integer, truncating toward zero.
+            PcodeOpcode::FloatTrunc => self.eval_float_unop(op, FloatUnOp::Trunc)?,
 
             // ── Control flow ──────────────────────────────────────────────────
             PcodeOpcode::Branch => {
@@ -1286,53 +1208,31 @@ impl<'a> Evaluator<'a> {
         Ok((a, b, out))
     }
 
-    fn eval_float_binop(
-        &mut self,
-        op: &PcodeOp,
-        fop: crate::float_ops::FloatBinOp,
-        fallback: impl FnOnce(f64, f64) -> f64,
-    ) -> Result<()> {
+    fn eval_float_binop(&mut self, op: &PcodeOp, fop: FloatBinOp) -> Result<()> {
         let out = op
             .output
             .as_ref()
             .expect("Float binary op must have output");
-        // Half, single and double precision go through the float helper, so
-        // the guest's NaN policy applies. Two bytes falling back to host
-        // `f64` arithmetic left fp16 NaN propagation to the host CPU's rule.
-        if matches!(out.size, 2 | 4 | 8)
-            && op.inputs[0].size == out.size
-            && op.inputs[1].size == out.size
-        {
-            let a_bits = self.read_varnode_u64(&op.inputs[0])?;
-            let b_bits = self.read_varnode_u64(&op.inputs[1])?;
-            let res = crate::float_ops::float_binop_with_policy(
-                fop as u32,
-                out.size,
-                self.nan_policy,
-                a_bits,
-                b_bits,
-            );
-            return self.write_varnode_u64(out, res);
-        }
-        let a = self.read_varnode_f64(&op.inputs[0])?;
-        let b = self.read_varnode_f64(&op.inputs[1])?;
-        self.write_varnode_f64(out, fallback(a, b))
+        let a = self.read_float_bits(&op.inputs[0])?;
+        let b = self.read_float_bits(&op.inputs[1])?;
+        let res = float_binop_bits(
+            fop,
+            out.size,
+            op.inputs[0].size,
+            op.inputs[1].size,
+            self.nan_policy,
+            self.default_nan,
+            a,
+            b,
+        );
+        self.write_float_bits(out, res)
     }
 
-    fn eval_float_unop(
-        &mut self,
-        op: &PcodeOp,
-        fop: crate::float_ops::FloatUnOp,
-        fallback: impl FnOnce(f64) -> f64,
-    ) -> Result<()> {
+    fn eval_float_unop(&mut self, op: &PcodeOp, fop: FloatUnOp) -> Result<()> {
         let out = op.output.as_ref().expect("Float unary op must have output");
-        if matches!(out.size, 2 | 4 | 8) && op.inputs[0].size == out.size {
-            let a_bits = self.read_varnode_u64(&op.inputs[0])?;
-            let res = crate::float_ops::float_unop(fop as u32, out.size, out.size, a_bits);
-            return self.write_varnode_u64(out, res);
-        }
-        let a = self.read_varnode_f64(&op.inputs[0])?;
-        self.write_varnode_f64(out, fallback(a))
+        let a = self.read_float_bits(&op.inputs[0])?;
+        let res = float_unop_bits(fop, op.inputs[0].size, out.size, self.default_nan, a);
+        self.write_float_bits(out, res)
     }
 }
 
@@ -1523,151 +1423,6 @@ fn size_mask_u64(size: u32) -> u64 {
     }
 }
 
-/// The low eight bytes, little-endian.
-///
-/// `take(8)` and not `enumerate` over everything: `read_varnode_u64`'s own
-/// documentation says it "stops at eight, which is right for arithmetic and
-/// wrong for anything that just moves data", and this is where it was
-/// supposed to stop. A wider varnode -- a sixteen-byte XMM register reaching
-/// here through the memory observer, which reads the output of a SIMD load to
-/// report its value -- shifted past sixty-three. In a debug build that panics;
-/// in a release build it wraps, and the observer reports a number that is
-/// quietly wrong.
-/// Decode an IEEE 754 binary16 (half-precision) value into `f64`.
-///
-/// Every binary16 value — including subnormals, signed zero, infinities, and
-/// NaN payloads — is exactly representable in `f64`.
-pub(crate) fn f16_to_f64(bits: u16) -> f64 {
-    let sign = u64::from(bits >> 15) << 63;
-    let exp = (bits >> 10) & 0x1f;
-    let frac = bits & 0x03ff;
-    if exp == 0 {
-        if frac == 0 {
-            return f64::from_bits(sign);
-        }
-        // Subnormal: normalize the 10-bit significand into IEEE binary64.
-        let shift = frac.leading_zeros() - 5;
-        let exp64 = u64::from(1023 - 14 - shift) << 52;
-        let frac64 = u64::from((frac << shift) & 0x03ff) << 42;
-        return f64::from_bits(sign | exp64 | frac64);
-    }
-    if exp == 0x1f {
-        let frac64 = if frac == 0 { 0 } else { u64::from(frac) << 42 };
-        return f64::from_bits(sign | (0x7ffu64 << 52) | frac64);
-    }
-    let exp64 = (u64::from(exp) + 1023 - 15) << 52;
-    let frac64 = u64::from(frac) << 42;
-    f64::from_bits(sign | exp64 | frac64)
-}
-
-/// Encode an `f64` as IEEE 754 binary16 (half-precision) using round-to-nearest,
-/// ties-to-even directly from `f64` (avoiding double rounding via `f32`).
-pub(crate) fn f64_to_f16(val: f64) -> u16 {
-    let bits = val.to_bits();
-    let sign = ((bits >> 48) as u16) & 0x8000;
-    let exp11 = ((bits >> 52) & 0x7ff) as i32;
-    let mant52 = bits & 0x000f_ffff_ffff_ffff;
-    if exp11 == 0x7ff {
-        if mant52 == 0 {
-            return sign | 0x7c00;
-        }
-        // Quiet NaN, preserving sign and the top 10 payload bits. Setting the
-        // quiet bit guarantees a NaN with only low payload bits stays NaN.
-        return sign | 0x7e00 | (((mant52 >> 42) as u16) & 0x03ff);
-    }
-    if exp11 == 0 {
-        // Zero and f64 subnormals underflow to signed binary16 zero.
-        return sign;
-    }
-    let unbiased = exp11 - 1023;
-    let exp16 = unbiased + 15;
-    if exp16 >= 31 {
-        return sign | 0x7c00;
-    }
-    if exp16 >= 1 {
-        let frac10 = (mant52 >> 42) as u16;
-        let rem = mant52 & ((1u64 << 42) - 1);
-        let half = 1u64 << 41;
-        let round_up = rem > half || (rem == half && (frac10 & 1) != 0);
-        let mag = ((exp16 as u16) << 10) | frac10;
-        return sign | if round_up { mag + 1 } else { mag };
-    }
-    if unbiased < -25 {
-        return sign;
-    }
-    // Subnormal binary16 (value = sig53 * 2^(unbiased - 52) -> frac10 * 2^-24).
-    let shift = (28 - unbiased) as u32;
-    let sig53 = (1u64 << 52) | mant52;
-    let frac10 = (sig53 >> shift) as u16;
-    let rem = sig53 & ((1u64 << shift) - 1);
-    let half = 1u64 << (shift - 1);
-    let round_up = rem > half || (rem == half && (frac10 & 1) != 0);
-    let mag = if round_up { frac10 + 1 } else { frac10 };
-    sign | mag
-}
-
-/// Decode an x87 80-bit extended value: a 64-bit significand with an explicit
-/// integer bit, then a sign bit and a 15-bit exponent (bias 16383). Values
-/// outside `f64`'s range become infinity or zero.
-fn x87_to_f64(data: &[u8]) -> f64 {
-    let frac = u64::from_le_bytes(data[..8].try_into().unwrap());
-    let sign_exp = u16::from_le_bytes(data[8..10].try_into().unwrap());
-    let negative = sign_exp >> 15 != 0;
-    let exp = (sign_exp & 0x7fff) as i32;
-    let magnitude = if exp == 0x7fff {
-        if frac << 1 == 0 {
-            f64::INFINITY
-        } else {
-            f64::NAN
-        }
-    } else if frac == 0 {
-        0.0
-    } else {
-        // value = frac * 2^(exp - 16383 - 63); a denormal has exponent 1.
-        let k = (if exp == 0 { 1 } else { exp }) - 16383 - 63;
-        // Two steps, so an intermediate power of two does not overflow or
-        // vanish while the product is still representable.
-        let half = k / 2;
-        (frac as f64) * 2f64.powi(half) * 2f64.powi(k - half)
-    };
-    if negative { -magnitude } else { magnitude }
-}
-
-/// Encode an `f64` as an x87 80-bit extended value. Every `f64` is exactly
-/// representable, subnormals included.
-fn f64_to_x87(val: f64) -> [u8; 10] {
-    let bits = val.to_bits();
-    let sign = ((bits >> 63) as u16) << 15;
-    let exp11 = ((bits >> 52) & 0x7ff) as i32;
-    let mant = bits & ((1u64 << 52) - 1);
-    let (exp15, frac): (u16, u64) = if exp11 == 0x7ff {
-        // Infinity has only the integer bit set; a NaN also sets the top
-        // fraction bit (a quiet NaN).
-        (
-            0x7fff,
-            if mant == 0 {
-                1 << 63
-            } else {
-                0xc000_0000_0000_0000
-            },
-        )
-    } else if exp11 == 0 {
-        if mant == 0 {
-            (0, 0)
-        } else {
-            // A subnormal double: normalise it into the wider format.
-            let lz = mant.leading_zeros() as i32;
-            ((63 - lz - 1074 + 16383) as u16, mant << lz)
-        }
-    } else {
-        ((exp11 - 1023 + 16383) as u16, (1u64 << 63) | (mant << 11))
-    };
-    let mut out = [0u8; 10];
-    out[..8].copy_from_slice(&frac.to_le_bytes());
-    out[8..].copy_from_slice(&(sign | exp15).to_le_bytes());
-    out
-}
-
 fn shift_left_bytes(a: &[u8], out_len: usize, shift: Option<usize>) -> Vec<u8> {
     let mut res = vec![0u8; out_len];
     let Some(shift) = shift else {
@@ -1758,123 +1513,4 @@ fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
         v |= (b as u64) << (i * 8);
     }
     v
-}
-
-#[cfg(test)]
-mod x87_tests {
-    use super::*;
-
-    #[test]
-    fn x87_encoding_round_trips_and_matches_known_values() {
-        // 1.0 is the integer bit alone at exponent 16383.
-        let one = f64_to_x87(1.0);
-        assert_eq!(u64::from_le_bytes(one[..8].try_into().unwrap()), 1 << 63);
-        assert_eq!(u16::from_le_bytes(one[8..].try_into().unwrap()), 0x3fff);
-        assert_eq!(f64_to_x87(-0.0)[9], 0x80);
-        for v in [
-            1.0,
-            -2.5,
-            0.1,
-            1e300,
-            -1e-300,
-            f64::MIN_POSITIVE,
-            f64::from_bits(1),
-            f64::MAX,
-            0.0,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ] {
-            assert_eq!(x87_to_f64(&f64_to_x87(v)).to_bits(), v.to_bits(), "{v:e}");
-        }
-        assert!(x87_to_f64(&f64_to_x87(f64::NAN)).is_nan());
-    }
-}
-
-#[cfg(test)]
-mod f16_tests {
-    use super::*;
-
-    #[test]
-    fn f16_exhaustive_round_trip() {
-        for bits in 0u16..=u16::MAX {
-            let val = f16_to_f64(bits);
-            let exp = (bits >> 10) & 0x1f;
-            let frac = bits & 0x03ff;
-            if exp == 0x1f && frac != 0 {
-                assert!(val.is_nan(), "0x{bits:04x} must decode as NaN");
-                assert_eq!(f64_to_f16(val), bits | 0x0200, "NaN 0x{bits:04x}");
-            } else {
-                assert_eq!(
-                    f64_to_f16(val),
-                    bits,
-                    "0x{bits:04x} ({val:e}) failed round-trip"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn f16_known_values_match_ieee_binary16() {
-        assert_eq!(f16_to_f64(0x0000).to_bits(), 0.0f64.to_bits());
-        assert_eq!(f16_to_f64(0x8000).to_bits(), (-0.0f64).to_bits());
-        assert_eq!(f16_to_f64(0x3c00), 1.0);
-        assert_eq!(f16_to_f64(0xbc00), -1.0);
-        assert_eq!(f16_to_f64(0x3e00), 1.5);
-        assert_eq!(f16_to_f64(0x7bff), 65504.0);
-        assert_eq!(f16_to_f64(0x0400), 2f64.powi(-14));
-        assert_eq!(f16_to_f64(0x0001), 2f64.powi(-24));
-        assert_eq!(f16_to_f64(0x03ff), 1023.0 * 2f64.powi(-24));
-        assert_eq!(f16_to_f64(0x7c00), f64::INFINITY);
-        assert_eq!(f16_to_f64(0xfc00), f64::NEG_INFINITY);
-
-        assert_eq!(f64_to_f16(0.0), 0x0000);
-        assert_eq!(f64_to_f16(-0.0), 0x8000);
-        assert_eq!(f64_to_f16(1.0), 0x3c00);
-        assert_eq!(f64_to_f16(-1.0), 0xbc00);
-        assert_eq!(f64_to_f16(1.5), 0x3e00);
-        assert_eq!(f64_to_f16(65504.0), 0x7bff);
-        assert_eq!(f64_to_f16(2f64.powi(-14)), 0x0400);
-        assert_eq!(f64_to_f16(2f64.powi(-24)), 0x0001);
-        assert_eq!(f64_to_f16(1023.0 * 2f64.powi(-24)), 0x03ff);
-        assert_eq!(f64_to_f16(f64::INFINITY), 0x7c00);
-        assert_eq!(f64_to_f16(f64::NEG_INFINITY), 0xfc00);
-    }
-
-    #[test]
-    fn f16_rounding_boundaries_and_nan_payloads() {
-        // Overflow threshold at 65520.0 (halfway between 65504 and 2^16).
-        assert_eq!(f64_to_f16(65520.0), 0x7c00);
-        assert_eq!(f64_to_f16(65519.999), 0x7bff);
-        assert_eq!(f64_to_f16(-65520.0), 0xfc00);
-        assert_eq!(f64_to_f16(-65519.999), 0xfbff);
-
-        // Underflow / subnormal ties-to-even.
-        let half_subnormal = 2f64.powi(-25);
-        assert_eq!(f64_to_f16(half_subnormal), 0x0000);
-        assert_eq!(
-            f64_to_f16(f64::from_bits(half_subnormal.to_bits() + 1)),
-            0x0001
-        );
-        assert_eq!(f64_to_f16(3.0 * half_subnormal), 0x0002);
-        assert_eq!(f64_to_f16(5.0 * half_subnormal), 0x0002);
-        assert_eq!(f64_to_f16(-2f64.powi(-26)), 0x8000);
-        assert_eq!(f64_to_f16(-f64::MIN_POSITIVE), 0x8000);
-
-        // Subnormal-to-normal carry at 2^-14 - 2^-25.
-        assert_eq!(f64_to_f16(2f64.powi(-14) - half_subnormal), 0x0400);
-        assert_eq!(
-            f64_to_f16(2f64.powi(-14) - half_subnormal - 2f64.powi(-26)),
-            0x03ff
-        );
-
-        // Direct f64 -> f16 must not double-round through f32.
-        let just_below_mid_even = 1.0 + 2f64.powi(-11) - 2f64.powi(-25);
-        let just_below_mid_odd = (1.0 + 2f64.powi(-10)) + 2f64.powi(-11) - 2f64.powi(-25);
-        assert_eq!(f64_to_f16(just_below_mid_even), 0x3c00);
-        assert_eq!(f64_to_f16(just_below_mid_odd), 0x3c01);
-
-        // A double NaN whose only set payload bit is below bit 42 must stay NaN.
-        assert_eq!(f64_to_f16(f64::from_bits(0x7ff0_0000_0000_0001)), 0x7e00);
-        assert_eq!(f64_to_f16(f64::from_bits(0xfff0_0000_0000_0001)), 0xfe00);
-    }
 }
