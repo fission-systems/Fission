@@ -103,12 +103,6 @@ pub(super) fn infer_entry_stack_layout(
     let mut frame_pointer_bias = 0_i64;
     let register_namer = RegisterNamer::from_options(options);
     let pointer_size = i64::from(options.pointer_size);
-    // x86 calls push their return address on the stack; link-register ISAs
-    // do not touch the stack pointer at a call.
-    let return_address_is_pushed = matches!(
-        options.calling_convention,
-        CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64 | CallingConvention::X86_32
-    );
 
     // Pure pcode-level tracking (independent of the asm-text-based
     // `frame_size`/`PUSH `/`SUB RSP,` scan below), used only to compute
@@ -231,8 +225,9 @@ pub(super) fn infer_entry_stack_layout(
     // parameter; with it, only the real home-slot access past the true
     // boundary does.
     let mut pending_rsp_add: Option<(VarnodeKey, i64)> = None;
-    // The constant the latest `Store` wrote: for a `call`, its return address.
-    let mut pushed_return_address: Option<u64> = None;
+    // The constant the previous op stored, and its width: for a call that
+    // pushes its return address, the address and size of the pushed word.
+    let mut pushed_return_address: Option<(u64, i64)> = None;
     for (op_idx, op) in entry.ops.iter().enumerate() {
         rsp_prologue_delta_table.insert(
             LoweringSite {
@@ -274,28 +269,35 @@ pub(super) fn infer_entry_stack_layout(
 
         // `call next` (the get-pc idiom) targets the very address it pushed,
         // so nothing `ret`s to pop that word: it stays on the stack.
+        let pushed_here = pushed_return_address.take();
         let target_is_return_address = matches!(op.opcode, PcodeOpcode::Call)
             && op
                 .inputs
                 .first()
                 .map(const_address)
-                .is_some_and(|target| pushed_return_address == Some(target));
+                .zip(pushed_here)
+                .is_some_and(|(target, (pushed, _))| pushed == target);
         if matches!(op.opcode, PcodeOpcode::Store)
             && let Some(value) = op.inputs.last().filter(|vn| vn.is_constant)
         {
-            pushed_return_address = Some(const_address(value));
+            pushed_return_address = Some((const_address(value), i64::from(value.size)));
         }
         if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-            && return_address_is_pushed
+            && let Some((_, pushed_size)) = pushed_here
             && !target_is_return_address
         {
-            // The call instruction lifts as `RSP = RSP - ptr; *RSP = next;
-            // call`, and the `IntSub` above already took the push into
-            // `rsp_delta`. The callee's `ret` pops that word before control
-            // reaches the next instruction, so the stack pointer the code
-            // after the call reads is the one from before the call. Without
-            // this every later site of the block resolved a pointer-sized
-            // step below the slot the instruction names.
+            // A call that pushes its return address lifts as `RSP = RSP -
+            // size; *RSP = next; call`, and the `IntSub` above already took
+            // the push into `rsp_delta`. The callee's `ret` pops that word
+            // before control reaches the next instruction, so the stack
+            // pointer the code after the call reads is the one from before
+            // the call. The pushed word is read off the p-code itself: a
+            // call that stores no return address (a link-register ISA)
+            // leaves the stack pointer alone, and the callee's own
+            // prototype (`cspec_extrapop`) says what *this* function's
+            // `ret` pops, not what the callee's does. Without this every
+            // later site of the block resolved a step below the slot the
+            // instruction names.
             let probe_size = (!options.is_64bit
                 && matches!(op.opcode, PcodeOpcode::Call)
                 && resolve_call_target_name(op)
@@ -318,7 +320,7 @@ pub(super) fn infer_entry_stack_layout(
                 // A probe whose size is unknown: the stack pointer is lost
                 // either way, so leave it as it was.
                 Some(None) => {}
-                None => rsp_delta += pointer_size,
+                None => rsp_delta += pushed_size,
             }
         }
 
@@ -1261,6 +1263,12 @@ mod tests {
                 vec![rsp.clone(), imm(8, 8)],
             ),
             op(
+                2,
+                PcodeOpcode::Store,
+                None,
+                vec![imm(3, 8), rsp.clone(), imm(0x1010, 8)],
+            ),
+            op(
                 3,
                 PcodeOpcode::Call,
                 None,
@@ -1380,9 +1388,22 @@ mod tests {
             // mov eax, probe_size
             op(1, PcodeOpcode::Copy, Some(eax), vec![imm(probe_size, 4)]),
             // call __chkstk (classic convention -- no explicit `sub esp,
-            // eax` follows; the callee itself adjusts esp)
+            // eax` follows; the callee itself adjusts esp): the instruction
+            // pushes its return address first, as every x86 call lifts.
             op(
                 2,
+                PcodeOpcode::IntSub,
+                Some(esp.clone()),
+                vec![esp.clone(), imm(4, 4)],
+            ),
+            op(
+                3,
+                PcodeOpcode::Store,
+                None,
+                vec![imm(3, 4), esp.clone(), imm(0x0040_1020, 4)],
+            ),
+            op(
+                4,
                 PcodeOpcode::Call,
                 None,
                 vec![Varnode {
@@ -1394,7 +1415,7 @@ mod tests {
                 }],
             ),
             // mov ebp, esp
-            op(3, PcodeOpcode::Copy, Some(ebp), vec![esp]),
+            op(5, PcodeOpcode::Copy, Some(ebp), vec![esp]),
         ];
 
         let mut type_context = NirTypeContext::default();
@@ -1412,10 +1433,10 @@ mod tests {
         let (_, established, bias, _) =
             infer_entry_stack_layout(&pcode(ops), &x86_32_options(), Some(&type_context));
         assert!(established);
-        // rsp_delta = -4 (push ebp) + (pointer_size(4) - probe_size) =
-        // -probe_size; bias = rsp_delta + pointer_size (direct-copy `mov
-        // ebp, esp` branch).
-        assert_eq!(bias, -probe_size + 4);
+        // rsp_delta = -4 (push ebp) - 4 (the call's push) + (pointer_size(4)
+        // - probe_size) = -4 - probe_size; bias = rsp_delta + pointer_size
+        // (direct-copy `mov ebp, esp` branch).
+        assert_eq!(bias, -probe_size);
     }
 
     /// `push rax; mov [rsp+4], edi; call f; mov eax, [rsp+4]`: the call
@@ -1426,6 +1447,13 @@ mod tests {
     #[test]
     fn stack_pointer_after_a_call_is_the_one_before_it() {
         let rsp = reg(0x20, 8);
+        let target = Varnode {
+            space_id: 3,
+            offset: 0x2000,
+            size: 8,
+            is_constant: true,
+            constant_val: 0x2000,
+        };
         let ops = vec![
             // push rax
             op(
@@ -1443,32 +1471,33 @@ mod tests {
             ),
             op(
                 2,
-                PcodeOpcode::Call,
+                PcodeOpcode::Store,
                 None,
-                vec![Varnode {
-                    space_id: 3,
-                    offset: 0x2000,
-                    size: 8,
-                    is_constant: true,
-                    constant_val: 0x2000,
-                }],
+                vec![imm(3, 8), rsp.clone(), imm(0x1010, 8)],
             ),
+            op(3, PcodeOpcode::Call, None, vec![target]),
             // ... and the first op after it.
             op(
-                3,
+                4,
                 PcodeOpcode::IntAdd,
                 Some(tmp(0x9000, 8)),
                 vec![imm(4, 8), rsp.clone()],
             ),
             op(
-                4,
+                5,
                 PcodeOpcode::IntSub,
                 Some(rsp.clone()),
                 vec![rsp.clone(), imm(8, 8)],
             ),
-            op(5, PcodeOpcode::CallInd, None, vec![tmp(0x9000, 8)]),
             op(
                 6,
+                PcodeOpcode::Store,
+                None,
+                vec![imm(3, 8), rsp.clone(), imm(0x1020, 8)],
+            ),
+            op(7, PcodeOpcode::CallInd, None, vec![tmp(0x9000, 8)]),
+            op(
+                8,
                 PcodeOpcode::IntAdd,
                 Some(tmp(0x9008, 8)),
                 vec![imm(4, 8), rsp],
@@ -1482,16 +1511,66 @@ mod tests {
             }]
         };
         assert_eq!(
-            at(2),
+            at(3),
             -16,
             "inside the call instruction the return address is pushed"
         );
         assert_eq!(
-            at(3),
+            at(4),
             -8,
             "after the callee returned only the `push rax` is left"
         );
-        assert_eq!(at(6), -8, "an indirect call pops its return address too");
+        assert_eq!(at(8), -8, "an indirect call pops its return address too");
+    }
+
+    /// A call that stores no return address (a link-register ISA's `bl`)
+    /// leaves the stack pointer where it was, whatever else the function
+    /// stored before it.
+    #[test]
+    fn a_call_that_pushes_nothing_pops_nothing() {
+        let rsp = reg(0x20, 8);
+        let ops = vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), imm(16, 8)],
+            ),
+            // A constant stored into the frame is not a pushed return address.
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![imm(3, 8), rsp.clone(), imm(7, 8)],
+            ),
+            op(2, PcodeOpcode::Copy, Some(tmp(0x9000, 8)), vec![imm(1, 8)]),
+            op(
+                3,
+                PcodeOpcode::Call,
+                None,
+                vec![Varnode {
+                    space_id: 3,
+                    offset: 0x2000,
+                    size: 8,
+                    is_constant: true,
+                    constant_val: 0x2000,
+                }],
+            ),
+            op(
+                4,
+                PcodeOpcode::IntAdd,
+                Some(tmp(0x9008, 8)),
+                vec![imm(4, 8), rsp],
+            ),
+        ];
+        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        assert_eq!(
+            table[&LoweringSite {
+                block_idx: 0,
+                op_idx: 4
+            }],
+            -16
+        );
     }
 
     /// `call next` pushes the address of the instruction it falls into and
