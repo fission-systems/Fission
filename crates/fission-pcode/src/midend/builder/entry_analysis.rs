@@ -56,6 +56,16 @@ pub(super) fn collect_entry_register_param_aliases(
     aliases
 }
 
+/// The address a constant varnode names: a code target keeps it in `offset`,
+/// a plain constant in `constant_val`.
+fn const_address(vn: &Varnode) -> u64 {
+    if vn.offset != 0 {
+        vn.offset
+    } else {
+        vn.constant_val as u64
+    }
+}
+
 pub(super) fn infer_entry_stack_layout(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
@@ -93,6 +103,12 @@ pub(super) fn infer_entry_stack_layout(
     let mut frame_pointer_bias = 0_i64;
     let register_namer = RegisterNamer::from_options(options);
     let pointer_size = i64::from(options.pointer_size);
+    // x86 calls push their return address on the stack; link-register ISAs
+    // do not touch the stack pointer at a call.
+    let return_address_is_pushed = matches!(
+        options.calling_convention,
+        CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64 | CallingConvention::X86_32
+    );
 
     // Pure pcode-level tracking (independent of the asm-text-based
     // `frame_size`/`PUSH `/`SUB RSP,` scan below), used only to compute
@@ -215,6 +231,8 @@ pub(super) fn infer_entry_stack_layout(
     // parameter; with it, only the real home-slot access past the true
     // boundary does.
     let mut pending_rsp_add: Option<(VarnodeKey, i64)> = None;
+    // The constant the latest `Store` wrote: for a `call`, its return address.
+    let mut pushed_return_address: Option<u64> = None;
     for (op_idx, op) in entry.ops.iter().enumerate() {
         rsp_prologue_delta_table.insert(
             LoweringSite {
@@ -254,20 +272,53 @@ pub(super) fn infer_entry_stack_layout(
             }
         }
 
-        if !options.is_64bit
-            && matches!(op.opcode, PcodeOpcode::Call)
-            && let Some(name) = resolve_call_target_name(op)
-            && chkstk32_targets.contains(&name.trim_start_matches('_'))
+        // `call next` (the get-pc idiom) targets the very address it pushed,
+        // so nothing `ret`s to pop that word: it stays on the stack.
+        let target_is_return_address = matches!(op.opcode, PcodeOpcode::Call)
+            && op
+                .inputs
+                .first()
+                .map(const_address)
+                .is_some_and(|target| pushed_return_address == Some(target));
+        if matches!(op.opcode, PcodeOpcode::Store)
+            && let Some(value) = op.inputs.last().filter(|vn| vn.is_constant)
         {
-            let eax = Varnode {
-                space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
-                offset: 0,
-                size: 4,
-                is_constant: false,
-                constant_val: 0,
-            };
-            if let Some(probe_size) = known_consts.get(&VarnodeKey::from(&eax)) {
-                rsp_delta += pointer_size - probe_size;
+            pushed_return_address = Some(const_address(value));
+        }
+        if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+            && return_address_is_pushed
+            && !target_is_return_address
+        {
+            // The call instruction lifts as `RSP = RSP - ptr; *RSP = next;
+            // call`, and the `IntSub` above already took the push into
+            // `rsp_delta`. The callee's `ret` pops that word before control
+            // reaches the next instruction, so the stack pointer the code
+            // after the call reads is the one from before the call. Without
+            // this every later site of the block resolved a pointer-sized
+            // step below the slot the instruction names.
+            let probe_size = (!options.is_64bit
+                && matches!(op.opcode, PcodeOpcode::Call)
+                && resolve_call_target_name(op)
+                    .is_some_and(|name| chkstk32_targets.contains(&name.trim_start_matches('_'))))
+            .then(|| {
+                let eax = Varnode {
+                    space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+                    offset: 0,
+                    size: 4,
+                    is_constant: false,
+                    constant_val: 0,
+                };
+                known_consts.get(&VarnodeKey::from(&eax)).copied()
+            });
+            match probe_size {
+                // `__alloca_probe` also moves the stack pointer itself (the
+                // `ESP + 4 - EAX` of its callfixup), and that net effect
+                // already includes the popped return address.
+                Some(Some(probe_size)) => rsp_delta += pointer_size - probe_size,
+                // A probe whose size is unknown: the stack pointer is lost
+                // either way, so leave it as it was.
+                Some(None) => {}
+                None => rsp_delta += pointer_size,
             }
         }
 
@@ -1200,9 +1251,17 @@ mod tests {
                 Some(rax.clone()),
                 vec![imm(probe_size, 8)],
             ),
-            // call ___chkstk_ms -- no output, doesn't touch rax or rsp
+            // call ___chkstk_ms: the instruction pushes its return address
+            // (`IntSub rsp,rsp,8`; the callee's `ret` pops it again), and the
+            // probe itself leaves rax and rsp alone.
             op(
                 2,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), imm(8, 8)],
+            ),
+            op(
+                3,
                 PcodeOpcode::Call,
                 None,
                 vec![Varnode {
@@ -1215,19 +1274,19 @@ mod tests {
             ),
             // sub rsp, rax
             op(
-                3,
+                4,
                 PcodeOpcode::IntSub,
                 Some(rsp.clone()),
                 vec![rsp.clone(), rax.clone()],
             ),
             // lea rbp, [rsp+K]
             op(
-                4,
+                5,
                 PcodeOpcode::IntAdd,
                 Some(lea_temp.clone()),
                 vec![rsp.clone(), imm(k, 8)],
             ),
-            op(5, PcodeOpcode::Copy, Some(rbp), vec![lea_temp]),
+            op(6, PcodeOpcode::Copy, Some(rbp), vec![lea_temp]),
         ];
 
         let (_, established, bias, _) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
@@ -1357,5 +1416,125 @@ mod tests {
         // -probe_size; bias = rsp_delta + pointer_size (direct-copy `mov
         // ebp, esp` branch).
         assert_eq!(bias, -probe_size + 4);
+    }
+
+    /// `push rax; mov [rsp+4], edi; call f; mov eax, [rsp+4]`: the call
+    /// pushes its return address (`IntSub rsp,rsp,8`) and the callee's `ret`
+    /// pops it, so the load after the call reads the same slot the store
+    /// before it wrote. The site table must hold the stack pointer's value
+    /// after the callee has returned, not the one inside it.
+    #[test]
+    fn stack_pointer_after_a_call_is_the_one_before_it() {
+        let rsp = reg(0x20, 8);
+        let ops = vec![
+            // push rax
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), imm(8, 8)],
+            ),
+            // call f: push the return address ...
+            op(
+                1,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), imm(8, 8)],
+            ),
+            op(
+                2,
+                PcodeOpcode::Call,
+                None,
+                vec![Varnode {
+                    space_id: 3,
+                    offset: 0x2000,
+                    size: 8,
+                    is_constant: true,
+                    constant_val: 0x2000,
+                }],
+            ),
+            // ... and the first op after it.
+            op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(tmp(0x9000, 8)),
+                vec![imm(4, 8), rsp.clone()],
+            ),
+            op(
+                4,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), imm(8, 8)],
+            ),
+            op(5, PcodeOpcode::CallInd, None, vec![tmp(0x9000, 8)]),
+            op(
+                6,
+                PcodeOpcode::IntAdd,
+                Some(tmp(0x9008, 8)),
+                vec![imm(4, 8), rsp],
+            ),
+        ];
+        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        let at = |op_idx| {
+            table[&LoweringSite {
+                block_idx: 0,
+                op_idx,
+            }]
+        };
+        assert_eq!(
+            at(2),
+            -16,
+            "inside the call instruction the return address is pushed"
+        );
+        assert_eq!(
+            at(3),
+            -8,
+            "after the callee returned only the `push rax` is left"
+        );
+        assert_eq!(at(6), -8, "an indirect call pops its return address too");
+    }
+
+    /// `call next` pushes the address of the instruction it falls into and
+    /// jumps there, so no `ret` pops it: the word stays below the stack
+    /// pointer, as the machine leaves it.
+    #[test]
+    fn a_call_to_the_next_instruction_leaves_its_return_address_pushed() {
+        let rsp = reg(0x20, 8);
+        let target = |address: u64| Varnode {
+            space_id: 3,
+            offset: address,
+            size: 8,
+            is_constant: true,
+            constant_val: address as i64,
+        };
+        let ops = vec![
+            op(
+                0,
+                PcodeOpcode::IntSub,
+                Some(rsp.clone()),
+                vec![rsp.clone(), imm(8, 8)],
+            ),
+            op(
+                1,
+                PcodeOpcode::Store,
+                None,
+                vec![imm(3, 8), rsp.clone(), imm(0x1843, 8)],
+            ),
+            op(2, PcodeOpcode::Call, None, vec![target(0x1843)]),
+            op(
+                3,
+                PcodeOpcode::IntAdd,
+                Some(tmp(0x9000, 8)),
+                vec![imm(4, 8), rsp],
+            ),
+        ];
+        let (_, _, _, table) = infer_entry_stack_layout(&pcode(ops), &x64_options(), None);
+        assert_eq!(
+            table[&LoweringSite {
+                block_idx: 0,
+                op_idx: 3
+            }],
+            -8
+        );
     }
 }

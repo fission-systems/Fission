@@ -25,6 +25,11 @@ fn check_in(fixture: &str, name: &str) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
+    check_at(&path, name)
+}
+
+fn check_at(path: &std::path::Path, name: &str) -> GroundTruthReport {
+    let path = path.to_path_buf();
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let address = {
         let inner = binary.inner();
@@ -98,6 +103,20 @@ fn a_local_array_and_a_literal_argument_are_checked() {
             "{name}: expected a verdict, got {outcome:?}"
         );
     }
+}
+
+/// `int x = a; bump(&x); return x + 1;` after a `push rax`: the call pushes
+/// its return address and the callee's `ret` pops it, so the load after the
+/// call reads the slot the store before it wrote. Counting the pushed word
+/// twice put the load a word below, at a local nothing wrote, and the
+/// returned value was read from it.
+///
+/// The frame object is the decompiler's inference here too, so runs are
+/// unknown rather than agreement (as for `give_local`); none diverges.
+#[test]
+fn a_local_read_after_a_call_is_the_slot_written_before_it() {
+    let report = check_in("ground_truth_fixture.elf", "pass_local");
+    assert_frame_agreement(report);
 }
 
 /// An `-O0` frame (`testdata/ground_truth_fixture_o0.c`): the buffer passed
