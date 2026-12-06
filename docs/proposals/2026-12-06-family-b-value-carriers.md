@@ -98,9 +98,36 @@ in the dynamic addition, even though the index stays correct. The
 register's frame identity and resolved byte coordinate must instead
 follow the current definition, using callee-save and loop-edge
 evidence where present. A conventional frame pointer and a conflicting
-reaching definition at a join are required controls. Confirm this
-call path dynamically before changing the resolver shared by fixed
-loads, stores and call arguments.
+reaching definition at a join are required controls. The resolver is shared by fixed loads,
+stores and call arguments.
+
+**Measured owner control.** From base `1622f3170`, a diagnostic
+quick-release build (CLI SHA-256
+`969f08fe4589755d5ba991a4f2fba338acfbb357273382a08c065f36193165d8`)
+logged the early substitution in `lower_varnode_inner` and allowed
+bypassing it for bare frame registers. At op 207 in both binaries,
+the log observed frame size 88, pointer size 8 and nominal bias 0,
+giving the substituted offset 80. With the bypass, the tree defined
+`rbp = stack_frame + 20` before the loop and stored through
+`rbp + index`. Both original and bypass runs checked 256/256 inputs
+and diverged once. The original reads unwritten byte
+`0x7fffffffee1f` at run 21. In the bypass, the read succeeds and both
+trees return -890936745 while the machine returns 0. Other call
+arguments also retain the nominal offset 80. This bypass is a
+diagnostic control. The two baseline entries remain.
+
+**Return carrier on the formatting edge.** Both exact raw lifts
+clear EAX after the formatting call at `0x11b3`. Ops 311–312
+compute zero and zero-extend it to RAX before the jump to the common
+epilogue. The original builder trace materializes both ops into
+`uVar133`. The bypass output still goes to the common return with
+the preceding helper result in the return binding that feeds
+`local_60` at the formatting join. The machine returns the
+post-call zero. The next owner proof needs to follow the return
+binding on the formatting-to-epilogue edge and preserve the
+separate explicit return of 2. The return mismatch is independent
+of which base the input-byte loop uses. The concrete failing witness
+remains run 21 on both fixtures.
 
 ## 3. Generality / Invariant Proof
 
