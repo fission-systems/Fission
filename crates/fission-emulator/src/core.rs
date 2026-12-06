@@ -4421,6 +4421,15 @@ impl Emulator {
             "emulator runtime input cursor exceeds the retained input journal at step {}",
             snap.step_index
         );
+        for (name, _) in snap.registers.iter_all() {
+            anyhow::ensure!(
+                self.register_map
+                    .keys()
+                    .any(|known| known.eq_ignore_ascii_case(name)),
+                "TTD snapshot at step {} contains unsupported register `{name}`",
+                snap.step_index
+            );
+        }
 
         // Restore OS-owned scheduler state before mutating the emulator core.
         // Unsupported or missing state is an error instead of a partial seek.
@@ -6003,6 +6012,56 @@ mod tests {
         assert_eq!(emulator.cortex_m.banked_sp, 0x7777_0000);
         assert!(emulator.cortex_m.process_stack_active);
         assert_eq!(emulator.cortex_m.exception_number, 11);
+    }
+
+    #[test]
+    fn seek_rejects_an_unknown_archive_register_before_mutating_machine_state() {
+        let mut producer = fixture_emulator();
+        producer.ttd.start_recording();
+        producer.record_ttd_snapshot();
+        let archive = producer
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(producer.binary.hash.clone()),
+                architecture: Some(producer.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let mut snapshots = archive.snapshots().to_vec();
+        snapshots[0]
+            .registers
+            .set("not_a_guest_register", 0xDEAD_BEEF);
+        let archive = TraceArchive::with_history_and_backend_states(
+            archive.manifest().clone(),
+            snapshots,
+            archive.external_inputs().to_vec(),
+            archive.backend_states().to_vec(),
+            archive.completeness(),
+        )
+        .unwrap()
+        .with_recording_id(archive.recording_id().expect("recording identity"));
+
+        let mut emulator = fixture_emulator();
+        emulator
+            .ttd_import_trace_archive(&archive)
+            .expect("archive history imports before target-specific register validation");
+        emulator.inst_count = 1;
+        emulator.tick_count = 99;
+        let expected_pc = emulator.pc.wrapping_add(4);
+        emulator.pc = expected_pc;
+
+        let error = emulator
+            .ttd_seek(0)
+            .expect_err("unknown archive register must reject the seek");
+
+        assert!(error.to_string().contains("not_a_guest_register"));
+        assert_eq!(emulator.inst_count, 1);
+        assert_eq!(emulator.tick_count, 99);
+        assert_eq!(emulator.pc, expected_pc);
     }
 
     #[test]
