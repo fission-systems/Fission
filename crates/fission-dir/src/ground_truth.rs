@@ -595,6 +595,19 @@ pub fn check_ground_truth_with(
 ) -> VerifyOutcome {
     check_ground_truth_report(harness, address, prehir, hir, plan, grounding).outcome
 }
+/// Why a run that reached an unanswered userop says nothing about the
+/// function, naming the userops.
+fn unhandled_userop_reason(userops: &BTreeMap<String, u64>) -> String {
+    let named: Vec<String> = userops
+        .iter()
+        .map(|(name, count)| format!("{name} x{count}"))
+        .collect();
+    format!(
+        "the machine reached a userop nothing in the environment answers ({}); it ran as a no-op \
+         returning 0, so the run is not evidence about the function",
+        named.join(", ")
+    )
+}
 
 /// Audited version of [`check_ground_truth_with`]: preserves initial-state
 /// policy, exact observation scope, full run denominators, and native-vs-
@@ -1475,6 +1488,42 @@ fn run_ground_truth_suite(
             call_sites: machine.calls.iter().map(|c| c.site).collect(),
             clobbers_enabled: state_opt.is_some(),
         };
+
+        // A userop nothing answers is run as a no-op returning 0. Whatever the
+        // machine computed after it rests on a value the environment made up,
+        // so this run is not evidence either way: Unknown, never a verdict.
+        if !machine.unhandled_userops.is_empty() {
+            let msg = unhandled_userop_reason(&machine.unhandled_userops);
+            denominators.unknown_runs += 1;
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: TerminationKind::Fault(msg.clone()),
+                    hir_termination: hir_term,
+                    prehir_termination: None,
+                    machine_return: None,
+                    hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: None,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
 
         let (machine_term, machine_ret, ended_in_noreturn) = match &machine.end {
             StubbedEnd::Returned(raw) => (TerminationKind::Returned, Some(*raw), false),

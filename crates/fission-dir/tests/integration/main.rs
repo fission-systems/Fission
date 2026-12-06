@@ -14,6 +14,7 @@ mod ground_truth_calls;
 mod ground_truth_initial_state;
 mod ground_truth_memory;
 mod ground_truth_undefined;
+mod ground_truth_unhandled_userop;
 mod metamorphic_relations;
 mod mutation_kill_rate;
 mod oracle_calibration;

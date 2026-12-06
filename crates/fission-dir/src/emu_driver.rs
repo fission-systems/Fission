@@ -299,6 +299,12 @@ pub struct StubbedRun {
     /// The first byte of the function's own frame, below its entry stack
     /// pointer, that it read before anything in this run wrote it.
     pub undefined_frame_read: Option<u64>,
+    /// Userops the run reached that the environment does not answer, by name
+    /// and count (`Emulator::metrics.unhandled_userops`, for this run only).
+    /// The emulator treats each as a no-op returning 0, so a run that reached
+    /// one computed with a value nothing defined: it is not evidence about
+    /// the function.
+    pub unhandled_userops: BTreeMap<String, u64>,
     pub exit_code: Option<u32>,
     pub exit_signal: Option<i32>,
     pub frame_audit: FrameExclusionAudit,
@@ -779,6 +785,20 @@ fn encode_word(value: u64, ptr_size: u8, endian: Endianness) -> Vec<u8> {
         Endianness::Little => value.to_le_bytes()[..size].to_vec(),
         Endianness::Big => value.to_be_bytes()[8 - size..].to_vec(),
     }
+}
+
+/// What `after` counts beyond `before`, by name.
+fn unhandled_userops_since(
+    before: &BTreeMap<String, u64>,
+    after: &BTreeMap<String, u64>,
+) -> BTreeMap<String, u64> {
+    after
+        .iter()
+        .filter_map(|(name, &count)| {
+            let new = count.saturating_sub(before.get(name).copied().unwrap_or(0));
+            (new > 0).then(|| (name.clone(), new))
+        })
+        .collect()
 }
 
 impl EmulatorHarness {
@@ -1263,6 +1283,9 @@ impl EmulatorHarness {
         flow: &crate::call_sites::MachineFlow,
         stub: &CallStub<'_>,
     ) -> Result<StubbedRun> {
+        // The counters live on the emulator for its whole life; this run's
+        // share is the difference.
+        let unhandled_before = self.emu.metrics.unhandled_userops.clone();
         let sp_reg = self.emu.arch.sp_reg;
         let pc_reg = self.emu.arch.pc_reg;
         let return_reg = self.emu.arch.cc.return_reg();
@@ -1562,6 +1585,10 @@ impl EmulatorHarness {
             writes,
             all_writes,
             undefined_frame_read,
+            unhandled_userops: unhandled_userops_since(
+                &unhandled_before,
+                &self.emu.metrics.unhandled_userops,
+            ),
             exit_code: self.emu.exit_code,
             exit_signal: self.emu.exit_signal,
             frame_audit,
