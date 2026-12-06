@@ -425,8 +425,17 @@ secondary one), unless the image already names that address. A function that is
 a vtable slot is named `Class::vfuncN` only when the primary vtables prove it:
 slot N of one class, or of a set of classes of which one is a base of all the
 others. A function shared by unrelated classes, found in different slots, or
-reachable only through a secondary vtable keeps `vfunc_<address>`. `list`,
-`disasm` and `decomp` show these names like any other loader name.
+reachable only through a secondary vtable keeps `vfunc_<address>`. `list` and
+`whatis` show these names as they are; `decomp` prints a `::` as `_x3A_`
+escapes in the code (`fission_symbol_C_x3A__x3A_vfunc1`, the way it already
+spells any name that is not a C identifier) and the real name in its header
+comment. Where a function stores a vtable address, `decomp` now writes the
+`Class::vftable` global instead of the bare integer.
+
+The recovery is checked against real compiler output: the x86-32 and x64
+fixtures under `crates/fission-loader/testdata/` (`msvc_rtti_vtables.cpp`,
+built with clang-cl and lld-link for the MSVC ABI) are compared with the PDB
+written beside each image, with and without the PDB present at load time.
 
 `disasm --json` rows carry `source: {file, line}` wherever a DWARF line table
 covers the instruction; a binary without one gets no `source` key at all.
