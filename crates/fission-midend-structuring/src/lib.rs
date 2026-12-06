@@ -9,6 +9,7 @@
 //! linear / switch / loop lowering still lives partly in pcode; new free-function
 //! work should take `&mut impl StructuringHost` instead of extending methods.
 
+#![forbid(unsafe_code)]
 #![allow(clippy::all)]
 #![allow(dead_code)]
 #![allow(unused_imports)]

@@ -330,9 +330,6 @@ mod native {
 
     /// Initialize logger from [`LogConfig`].
     pub fn init_from_config(config: &LogConfig) {
-        if let Some((key, value)) = config.get_cpp_log_file_env() {
-            unsafe { std::env::set_var(key, value) };
-        }
         init_with_options(LoggingOptions::from_config(config));
     }
 

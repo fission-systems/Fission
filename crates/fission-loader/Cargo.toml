@@ -24,7 +24,6 @@ rkyv = { version = "0.8", features = ["bytecheck"] }
 rustc-demangle = "0.1"
 cpp_demangle = "0.4"
 msvc-demangler = "0.9"
-memmap2 = "0.9"
 pdb = "0.8"
 rayon = "1.10"
 crc32fast = "1.5"

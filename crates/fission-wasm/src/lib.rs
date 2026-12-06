@@ -600,16 +600,20 @@ pub unsafe extern "C" fn fission_call(
     data_ptr: *const u8,
     data_len: usize,
 ) -> u32 {
-    // SAFETY: per the contract above.
-    let bytes = |ptr: *const u8, len: usize| -> &'static [u8] {
-        if ptr.is_null() || len == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(ptr, len) }
-        }
+    // SAFETY: per the contract above. The slices are only used inside this
+    // call, so they are given the lifetime of this frame, not `'static`.
+    let request_bytes: &[u8] = if request_ptr.is_null() || request_len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(request_ptr, request_len) }
     };
-    let response = match std::str::from_utf8(bytes(request_ptr, request_len)) {
-        Ok(request) => handle(request, bytes(data_ptr, data_len)),
+    let data_bytes: &[u8] = if data_ptr.is_null() || data_len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(data_ptr, data_len) }
+    };
+    let response = match std::str::from_utf8(request_bytes) {
+        Ok(request) => handle(request, data_bytes),
         Err(e) => json!({ "status": "error", "error": format!("request is not UTF-8: {e}") }),
     };
     let failed = response["status"] != "ok";
