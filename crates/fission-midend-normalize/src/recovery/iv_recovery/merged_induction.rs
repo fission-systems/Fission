@@ -21,6 +21,7 @@ pub(super) fn try_split_merged_dual_iv_tail(
             cond: None,
             update: None,
             body,
+            ..
         } => body.clone(),
         _ => return false,
     };
@@ -84,6 +85,7 @@ pub(super) fn try_split_merged_dual_iv_tail(
     );
 
     stmts[loop_idx] = PreHirStmt::For {
+        origin: stmts[loop_idx].origin(),
         init: None,
         cond: None,
         update: None,
@@ -91,6 +93,7 @@ pub(super) fn try_split_merged_dual_iv_tail(
     };
 
     let init_stmt = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(row_name),
         rhs: PreHirExpr::Const(0, row_ty),
     };
@@ -107,7 +110,7 @@ fn substitute_var_in_stmt(
     assign_lhs_only: bool,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             if let PreHirLValue::Var(name) = lhs {
                 if name == var {
                     *name = replacement.to_string();
@@ -149,7 +152,7 @@ fn substitute_var_in_stmt(
                 substitute_var_in_stmt(s, var, replacement, false);
             }
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             substitute_var_in_expr(expr, var, &PreHirExpr::Var(replacement.to_string()));
         }
         _ => {}

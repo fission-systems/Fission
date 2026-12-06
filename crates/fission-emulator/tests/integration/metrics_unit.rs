@@ -86,3 +86,31 @@ fn taint_report_adds_scope_completeness_without_breaking_older_json() {
     assert_eq!(json["control_tracking_complete"], false);
     assert_eq!(json["control_scopes_dropped"], 1);
 }
+
+/// An HLE miss is a warning on the report itself, not only a counter: the
+/// fallback value can decide the guest's verdict. A clean run's JSON has no
+/// `warnings` key at all, so its shape is what it was.
+#[test]
+fn sandbox_report_warns_on_hle_misses_and_only_then() {
+    use fission_emulator::{ReportWarning, SandboxMetricsReport};
+
+    let clean =
+        SandboxMetricsReport::from_run("b", "ELF", true, 0, EmulatorMetrics::default(), None);
+    assert!(clean.warnings.is_empty());
+    let json = clean.to_json_pretty().expect("json");
+    assert!(!json.contains("\"warnings\""), "{json}");
+
+    let mut m = EmulatorMetrics::default();
+    m.note_hle_miss("memcmp");
+    m.note_hle_miss("strchr");
+    m.note_hle_miss("strchr");
+    let missed = SandboxMetricsReport::from_run("b", "ELF", true, 0, m, None);
+    assert_eq!(missed.warnings.len(), 1);
+    let warning = &missed.warnings[0];
+    assert_eq!(warning.code, ReportWarning::HLE_MISS);
+    assert!(warning.message.contains("memcmp x1"), "{}", warning.message);
+    assert!(warning.message.contains("strchr x2"), "{}", warning.message);
+    let value: serde_json::Value =
+        serde_json::from_str(&missed.to_json_pretty().expect("json")).expect("parse");
+    assert_eq!(value["warnings"][0]["code"], "hle_miss");
+}

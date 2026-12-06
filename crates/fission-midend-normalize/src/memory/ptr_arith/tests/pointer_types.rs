@@ -7,36 +7,45 @@ use crate::prelude::*;
 fn refines_ptr_unknown_to_array_on_uniform_accesses() {
     let p_ty = NirType::Ptr(Box::new(NirType::Unknown));
     let body = vec![
-        PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::PtrOffset {
-                base: Box::new(PreHirExpr::Var("p".to_owned())),
-                offset: 0,
-            }),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+        PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::Var("p".to_owned())),
+                    offset: 0,
+                }),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }),
-        PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::PtrOffset {
-                base: Box::new(PreHirExpr::Var("p".to_owned())),
-                offset: 4,
-            }),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+            Default::default(),
+        ),
+        PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::Var("p".to_owned())),
+                    offset: 4,
+                }),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }),
-        PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::PtrOffset {
-                base: Box::new(PreHirExpr::Var("p".to_owned())),
-                offset: 8,
-            }),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+            Default::default(),
+        ),
+        PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::Var("p".to_owned())),
+                    offset: 8,
+                }),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }),
+            Default::default(),
+        ),
     ];
     let mut func = make_func(vec![make_binding_with_ty("p", p_ty)], body);
     let changed = apply_ptr_arith_recovery_pass(&mut func);
@@ -51,6 +60,7 @@ fn refines_ptr_unknown_to_array_on_uniform_accesses() {
 fn recovers_dynamic_index_scale_on_unknown_ptr() {
     let p_ty = NirType::Ptr(Box::new(NirType::Unknown));
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("result".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {
@@ -108,36 +118,45 @@ fn recovers_dynamic_index_scale_on_unknown_ptr() {
 fn preserves_aggregate_on_sparse_diverse_accesses() {
     let p_ty = NirType::Ptr(Box::new(NirType::Unknown));
     let body = vec![
-        PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::PtrOffset {
-                base: Box::new(PreHirExpr::Var("p".to_owned())),
-                offset: 4,
-            }),
-            ty: NirType::Int {
-                bits: 32,
-                signed: false,
+        PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::Var("p".to_owned())),
+                    offset: 4,
+                }),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
             },
-        }),
-        PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::PtrOffset {
-                base: Box::new(PreHirExpr::Var("p".to_owned())),
-                offset: 11,
-            }),
-            ty: NirType::Int {
-                bits: 8,
-                signed: false,
+            Default::default(),
+        ),
+        PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::Var("p".to_owned())),
+                    offset: 11,
+                }),
+                ty: NirType::Int {
+                    bits: 8,
+                    signed: false,
+                },
             },
-        }),
-        PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::PtrOffset {
-                base: Box::new(PreHirExpr::Var("p".to_owned())),
-                offset: 20,
-            }),
-            ty: NirType::Int {
-                bits: 64,
-                signed: false,
+            Default::default(),
+        ),
+        PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::Var("p".to_owned())),
+                    offset: 20,
+                }),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
             },
-        }),
+            Default::default(),
+        ),
     ];
     let mut func = make_func(vec![make_binding_with_ty("p", p_ty)], body);
     let changed = apply_ptr_arith_recovery_pass(&mut func);
@@ -157,10 +176,12 @@ fn mixed_scalar_then_pointer_assignment_does_not_promote_local_to_pointer() {
     let ptr_u32 = NirType::Ptr(Box::new(u32_ty.clone()));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_owned()),
             rhs: PreHirExpr::Const(0, u32_ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_owned()),
             rhs: PreHirExpr::Var("p".to_owned()),
         },

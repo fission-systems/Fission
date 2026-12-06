@@ -85,14 +85,14 @@ pub(super) fn replace_var_in_lvalue(lhs: &mut HirLValue, name: &str, replacement
 
 pub(super) fn replace_var_in_stmt(stmt: &mut HirStmt, name: &str, replacement: &HirExpr) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             replace_var_in_lvalue(lhs, name, replacement);
             replace_var_in_expr(rhs, name, replacement);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
             replace_var_in_expr(e, name, replacement)
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
@@ -102,7 +102,7 @@ pub(super) fn replace_var_in_stmt(stmt: &mut HirStmt, name: &str, replacement: &
                 replace_var_in_stmt(s, name, replacement);
             }
         }
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
             replace_var_in_expr(cond, name, replacement);
             for s in body {
                 replace_var_in_stmt(s, name, replacement);
@@ -112,6 +112,7 @@ pub(super) fn replace_var_in_stmt(stmt: &mut HirStmt, name: &str, replacement: &
             cond,
             then_body,
             else_body,
+            ..
         } => {
             replace_var_in_expr(cond, name, replacement);
             for s in then_body {
@@ -126,6 +127,7 @@ pub(super) fn replace_var_in_stmt(stmt: &mut HirStmt, name: &str, replacement: &
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 replace_var_in_stmt(i, name, replacement);
@@ -144,6 +146,7 @@ pub(super) fn replace_var_in_stmt(stmt: &mut HirStmt, name: &str, replacement: &
             expr,
             cases,
             default,
+            ..
         } => {
             replace_var_in_expr(expr, name, replacement);
             for case in cases {

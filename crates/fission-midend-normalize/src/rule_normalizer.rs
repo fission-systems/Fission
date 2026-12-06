@@ -568,12 +568,12 @@ fn apply_rules_to_stmt(
 
     // Recurse and apply to inner expressions/statements
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= apply_rules_to_lvalue(lhs, rules, type_map);
             changed |= apply_rules_to_expr(rhs, rules, type_map);
         }
-        PreHirStmt::Expr(expr)
-        | PreHirStmt::Return(Some(expr))
+        PreHirStmt::Expr(expr, _)
+        | PreHirStmt::Return(Some(expr), _)
         | PreHirStmt::VaStart { va_list: expr, .. } => {
             changed |= apply_rules_to_expr(expr, rules, type_map);
         }
@@ -584,7 +584,7 @@ fn apply_rules_to_stmt(
                 type_map,
             );
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             changed |= apply_rules_to_expr(cond, rules, type_map);
             changed |= apply_rules_to_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -597,6 +597,7 @@ fn apply_rules_to_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 changed |= apply_rules_to_stmt(init, rules, type_map);
@@ -617,6 +618,7 @@ fn apply_rules_to_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= apply_rules_to_expr(cond, rules, type_map);
             changed |= apply_rules_to_stmts(
@@ -634,6 +636,7 @@ fn apply_rules_to_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= apply_rules_to_expr(expr, rules, type_map);
             for case in cases {
@@ -764,36 +767,51 @@ mod tests {
         let mut func = PreHirFunction {
             name: "side_effects".to_string(),
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Mul,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
-                    ty: u32_ty.clone(),
-                }),
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
-                    ty: u32_ty.clone(),
-                }),
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalAnd,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
-                    ty: NirType::Bool,
-                }),
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalOr,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
-                    ty: NirType::Bool,
-                }),
-                PreHirStmt::Expr(PreHirExpr::Select {
-                    cond: Box::new(side_effect),
-                    then_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
-                    else_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
-                    ty: u32_ty,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Mul,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                        ty: u32_ty.clone(),
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                        ty: u32_ty.clone(),
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalAnd,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
+                        ty: NirType::Bool,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalOr,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
+                        ty: NirType::Bool,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Select {
+                        cond: Box::new(side_effect),
+                        then_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                        else_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                        ty: u32_ty,
+                    },
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -802,7 +820,7 @@ mod tests {
         assert!(
             func.body
                 .iter()
-                .all(|s| !matches!(s, PreHirStmt::Expr(PreHirExpr::Const(_, _))))
+                .all(|s| !matches!(s, PreHirStmt::Expr(PreHirExpr::Const(_, _), _)))
         );
     }
 
@@ -823,24 +841,33 @@ mod tests {
             name: "logical_bool_only".to_string(),
             locals: vec![binding("x", u32_ty.clone()), binding("b", NirType::Bool)],
             body: vec![
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalAnd,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
-                    ty: NirType::Bool,
-                })),
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalOr,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
-                    ty: NirType::Bool,
-                })),
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalAnd,
-                    lhs: Box::new(PreHirExpr::Var("b".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
-                    ty: NirType::Bool,
-                })),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalAnd,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
+                        ty: NirType::Bool,
+                    }),
+                    Default::default(),
+                ),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalOr,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
+                        ty: NirType::Bool,
+                    }),
+                    Default::default(),
+                ),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalAnd,
+                        lhs: Box::new(PreHirExpr::Var("b".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
+                        ty: NirType::Bool,
+                    }),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -848,21 +875,27 @@ mod tests {
         assert!(apply_rule_normalization(&mut func));
         assert!(matches!(
             &func.body[0],
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::LogicalAnd,
-                ..
-            }))
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalAnd,
+                    ..
+                }),
+                _
+            )
         ));
         assert!(matches!(
             &func.body[1],
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::LogicalOr,
-                ..
-            }))
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalOr,
+                    ..
+                }),
+                _
+            )
         ));
         assert_eq!(
             func.body[2],
-            PreHirStmt::Return(Some(PreHirExpr::Var("b".to_string())))
+            PreHirStmt::Return(Some(PreHirExpr::Var("b".to_string())), Default::default())
         );
     }
 
@@ -882,20 +915,25 @@ mod tests {
             name: "traversal".to_string(),
             body: vec![
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: add_zero("w"),
                     body: vec![].into(),
                 },
                 PreHirStmt::DoWhile {
+                    origin: Default::default(),
                     body: vec![].into(),
                     cond: add_zero("dw"),
                 },
                 PreHirStmt::For {
+                    origin: Default::default(),
                     init: Some(Box::new(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: add_zero("init_v"),
                     })),
                     cond: Some(add_zero("fc")),
                     update: Some(Box::new(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: add_zero("upd_v"),
                     })),
@@ -909,6 +947,7 @@ mod tests {
                     last_named_param: "n".to_string(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::PtrOffset {
                             base: Box::new(PreHirExpr::Var("obj".to_string())),
@@ -969,8 +1008,7 @@ mod tests {
             &func.body[4],
             PreHirStmt::Assign {
                 lhs: PreHirLValue::FieldAccess { base: lhs_base, .. },
-                rhs: PreHirExpr::FieldAccess { base: rhs_base, .. },
-            } if matches!(lhs_base.as_ref(), PreHirExpr::Var(l) if l == "obj")
+                rhs: PreHirExpr::FieldAccess { base: rhs_base, .. }, .. } if matches!(lhs_base.as_ref(), PreHirExpr::Var(l) if l == "obj")
                 && matches!(rhs_base.as_ref(), PreHirExpr::Var(r) if r == "src")
         ));
     }

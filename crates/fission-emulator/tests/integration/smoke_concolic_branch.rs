@@ -281,3 +281,34 @@ fn smoke_deadended_states_keep_their_path_constraints() {
         );
     }
 }
+
+/// A fork the solver cannot decide is kept in `undecided`: not pruned into
+/// `unsat` (it may be reachable), and not explored (a target reached on it
+/// would be reported as found on a path nobody showed to exist).
+///
+/// A lowering budget of no AIG nodes makes every branch query `Unknown`; the
+/// branches themselves are the ones the search above solves.
+#[test]
+fn explore_keeps_undecided_forks_out_of_unsat_and_found() {
+    use fission_emulator::sym::SimulationManager;
+    use fission_emulator::sym::exploration::DirectedSearch;
+
+    let mut emu = load_emu(b"B", true).unwrap_or_else(|e| panic!("{e:#}"));
+    emu.solver
+        .set_lowering_budget(fission_solver::aig::LoweringBudget {
+            max_aig_nodes: 0,
+            ..Default::default()
+        });
+    let mut mgr = SimulationManager::new(emu).with_max_steps(16);
+    mgr.use_technique(Box::new(DirectedSearch::new(0x4000a2, vec![0x4000ab])));
+    mgr.explore().unwrap_or_else(|e| panic!("explore: {e:#}"));
+
+    assert_eq!(mgr.stash_len("unsat"), 0, "an undecided fork was pruned");
+    assert_eq!(
+        mgr.stash_len("found"),
+        0,
+        "a target was found on an undecided path"
+    );
+    assert_eq!(mgr.stash_len("undecided"), 2);
+    assert_eq!(mgr.report(8).stashes.get("undecided"), Some(&2));
+}

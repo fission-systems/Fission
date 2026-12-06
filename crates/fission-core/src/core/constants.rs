@@ -192,8 +192,14 @@ pub const PLUGIN_DIR_NAME: &str = "plugins";
 // Decompiler Defaults
 // ============================================================================
 
-/// Default decompilation timeout in milliseconds (30 s)
-pub const DEFAULT_DECOMP_TIMEOUT_MS: u64 = 30_000;
+/// Default per-function watchdog in milliseconds (300 s).
+///
+/// It only stops a stuck render, reported as an infrastructure timeout; what a
+/// function prints is decided by the deterministic work limits. It is set well
+/// above any real function's time so machine load cannot reach it: the slowest
+/// of 13,276 FreshBench sample functions takes ~5 s alone and up to 45 s at
+/// load average 100-230, which flipped one of them under the former 30 s.
+pub const DEFAULT_DECOMP_TIMEOUT_MS: u64 = 300_000;
 
 /// Default in-memory (L1) LRU cache entry count for decompiler results
 pub const DEFAULT_L1_CACHE_SIZE: usize = 100;
@@ -224,8 +230,18 @@ pub const MAX_XREF_OUTGOING: usize = 4_000;
 // Analysis Defaults
 // ============================================================================
 
-/// Disassembly byte read window (1 KB)
+/// Disassembly byte read window floor (1 KB). A `disasm --count N` window is
+/// at least this large; it grows to `N * DISASM_MAX_INSTRUCTION_BYTES`.
 pub const DISASM_READ_WINDOW: usize = KB;
+
+/// Longest instruction the shipped SLEIGH specs decode, in bytes (x86 is 15).
+/// `disasm` sizes its byte window as `count * DISASM_MAX_INSTRUCTION_BYTES`,
+/// so `count` instructions always fit in it.
+pub const DISASM_MAX_INSTRUCTION_BYTES: usize = 16;
+
+/// Hard cap on the bytes one `disasm` window reads, however large `--count`
+/// is. A run that hits it says so in the CLI warning.
+pub const DISASM_MAX_READ_WINDOW: usize = 16 * MB;
 
 /// Minimum printable string length for string extraction
 pub const MIN_STRING_LENGTH: usize = 4;

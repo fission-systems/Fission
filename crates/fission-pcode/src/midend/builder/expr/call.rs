@@ -48,6 +48,8 @@ impl<'a> PreviewBuilder<'a> {
                 name
             } else if let Some(name) = self.resolve_constant_call_target_name(op, target) {
                 name
+            } else if let Some(name) = self.resolve_direct_call_target_identity(op, target) {
+                name
             } else {
                 match self.lower_varnode(target, visiting) {
                     Ok(PreHirExpr::Const(val, _)) => {

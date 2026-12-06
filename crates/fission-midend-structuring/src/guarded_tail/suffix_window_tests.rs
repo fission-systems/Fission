@@ -12,6 +12,7 @@ mod tests {
 
     fn test_if_goto(label: &str) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![PreHirStmt::Goto(label.to_string())].into(),
             else_body: std::rc::Rc::new(Vec::new()),
@@ -144,13 +145,13 @@ mod tests {
     fn earliest_owned_join_window_accepts_sink_safe_terminal_tail() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Goto("join1".to_string()),
             PreHirStmt::Label("join1".to_string()),
             PreHirStmt::Goto("sink".to_string()),
             PreHirStmt::Label("sink".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
 
@@ -163,12 +164,12 @@ mod tests {
     fn earliest_owned_join_window_accepts_empty_block_alias_tail() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Block(std::rc::Rc::new(Vec::new())),
             PreHirStmt::Goto("sink".to_string()),
             PreHirStmt::Label("sink".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
 
@@ -181,7 +182,7 @@ mod tests {
     fn earliest_owned_join_window_accepts_alias_redirect_only_suffix() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Goto("join1".to_string()),
             PreHirStmt::Label("join1".to_string()),
@@ -189,7 +190,7 @@ mod tests {
             PreHirStmt::Label("join2".to_string()),
             PreHirStmt::Goto("sink".to_string()),
             PreHirStmt::Label("sink".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
 
@@ -202,12 +203,12 @@ mod tests {
     fn earliest_owned_join_window_rejects_side_effectful_suffix() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("not_safe".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("not_safe".to_string()), Default::default()),
             PreHirStmt::Goto("sink".to_string()),
             PreHirStmt::Label("sink".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
 
@@ -221,11 +222,11 @@ mod tests {
         let body = vec![
             PreHirStmt::Goto("join0".to_string()),
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Goto("sink".to_string()),
             PreHirStmt::Label("sink".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
 
@@ -238,15 +239,16 @@ mod tests {
     fn earliest_owned_join_window_rejects_nested_nonlocal_suffix_ref() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("nested".to_string()),
                 then_body: vec![PreHirStmt::Goto("sink".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("sink".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
 
@@ -259,9 +261,9 @@ mod tests {
     fn earliest_owned_join_window_rejects_when_terminal_join_is_already_owned() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
 
@@ -274,12 +276,12 @@ mod tests {
     fn suffix_accepts_ignorable_and_empty_block_only() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Block(std::rc::Rc::new(Vec::new())),
             PreHirStmt::Goto("sink".to_string()),
             PreHirStmt::Label("sink".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_accepts(&body, 0, 2, 5);
@@ -290,9 +292,12 @@ mod tests {
         let body = vec![
             PreHirStmt::Goto("skip".to_string()),
             PreHirStmt::Label("alias".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string()), Default::default()),
             PreHirStmt::Label("skip".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("redirect_gap".to_string())),
+            PreHirStmt::Expr(
+                PreHirExpr::Var("redirect_gap".to_string()),
+                Default::default(),
+            ),
             PreHirStmt::Goto("alias".to_string()),
         ];
 
@@ -304,12 +309,18 @@ mod tests {
         let body = vec![
             PreHirStmt::Goto("skip".to_string()),
             PreHirStmt::Label("alias".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string()), Default::default()),
             PreHirStmt::Label("skip".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("redirect_gap".to_string())),
+            PreHirStmt::Expr(
+                PreHirExpr::Var("redirect_gap".to_string()),
+                Default::default(),
+            ),
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("done".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("done".to_string())),
+                Default::default(),
+            ),
         ];
 
         assert_classify_suffix_stmt_ok(&body, 0, 0, 6, "alias");
@@ -319,19 +330,20 @@ mod tests {
     fn suffix_accepts_self_terminal_join_goto_with_pure_tail() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Goto("terminal".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("pure_gap".to_string()), Default::default()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("tmp".to_string()),
                 rhs: PreHirExpr::Var("value".to_string()),
             },
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("next".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("after".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("after".to_string()), Default::default()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_accepts(&body, 0, 2, 9);
@@ -341,11 +353,11 @@ mod tests {
     fn suffix_budget_counts_candidate_internal_top_level_refs_inside_window() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Goto("join0".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_external_budget(
@@ -371,15 +383,16 @@ mod tests {
     fn suffix_budget_keeps_nested_candidate_ref_external() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("nested".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_external_budget(
@@ -405,10 +418,11 @@ mod tests {
     fn suffix_budget_internalizes_same_guard_family_nested_conditional_entry() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             test_if_goto("join0"),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -419,7 +433,7 @@ mod tests {
             },
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_external_budget(
@@ -445,14 +459,16 @@ mod tests {
     fn suffix_budget_does_not_internalize_different_guard_family_nested_entry() {
         let body = vec![
             test_if_goto("join0"),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("other_cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -463,7 +479,7 @@ mod tests {
             },
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_external_budget(
@@ -489,21 +505,23 @@ mod tests {
     fn suffix_budget_internalizes_paired_same_guard_nested_boundary() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("body".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("body".to_string()), Default::default()),
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_external_budget(
@@ -529,21 +547,23 @@ mod tests {
     fn suffix_budget_does_not_internalize_paired_nested_boundary_with_guard_mismatch() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("other".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("body".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("body".to_string()), Default::default()),
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_external_budget(
@@ -569,17 +589,18 @@ mod tests {
     fn suffix_budget_does_not_internalize_paired_boundary_when_ref_kind_is_not_nested() {
         let body = vec![
             PreHirStmt::Goto("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("body".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("body".to_string()), Default::default()),
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_suffix_external_budget(
@@ -606,11 +627,13 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("next".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -620,9 +643,9 @@ mod tests {
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("next".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("after".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("after".to_string()), Default::default()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_nested_suffix_shape_kind(
@@ -640,11 +663,13 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("other".to_string()),
                 then_body: vec![PreHirStmt::Goto("next".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -654,9 +679,9 @@ mod tests {
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("next".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("after".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("after".to_string()), Default::default()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_nested_suffix_shape_kind(
@@ -674,6 +699,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -683,9 +709,9 @@ mod tests {
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("next".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("after".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("after".to_string()), Default::default()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_nested_suffix_shape_kind(
@@ -703,6 +729,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -711,14 +738,15 @@ mod tests {
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_ok(&body, 1, 0, 4, "next");
@@ -729,12 +757,14 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: std::rc::Rc::new(Vec::new()),
                 else_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -744,7 +774,7 @@ mod tests {
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_ok(&body, 1, 0, 4, "next");
@@ -755,18 +785,20 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("other".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -784,11 +816,13 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("next".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -798,9 +832,9 @@ mod tests {
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("next".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("after".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("after".to_string()), Default::default()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -818,11 +852,17 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
-                else_body: vec![PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()))].into(),
+                else_body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Var("payload".to_string()),
+                    Default::default(),
+                )]
+                .into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -832,7 +872,7 @@ mod tests {
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -850,20 +890,25 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Call {
-                        origin: None,
-                        target: "helper".to_string(),
-                        args: vec![],
-                        ty: NirType::Unknown,
-                    }),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            origin: None,
+                            target: "helper".to_string(),
+                            args: vec![],
+                            ty: NirType::Unknown,
+                        },
+                        Default::default(),
+                    ),
                     PreHirStmt::Goto("terminal".to_string()),
                 ]
                 .into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(PreHirExpr::Var("cond".to_string())),
@@ -873,7 +918,7 @@ mod tests {
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -890,6 +935,7 @@ mod tests {
     fn suffix_side_effect_shape_classifies_memory_read_only_assign() {
         assert_suffix_side_effect_shape_kind(
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("xVar116".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("xVar43".to_string())),
@@ -906,12 +952,15 @@ mod tests {
     #[test]
     fn suffix_side_effect_shape_classifies_call_expr_side_effect() {
         assert_suffix_side_effect_shape_kind(
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "helper".to_string(),
-                args: vec![],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "helper".to_string(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             SuffixSideEffectShapeKind::CallExprSideEffect,
         );
     }
@@ -919,12 +968,15 @@ mod tests {
     #[test]
     fn suffix_call_effect_shape_classifies_void_unknown_call() {
         assert_suffix_call_effect_shape_kind(
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "helper".to_string(),
-                args: vec![],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "helper".to_string(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             SuffixCallEffectShapeKind::VoidUnknownCall,
         );
     }
@@ -932,15 +984,18 @@ mod tests {
     #[test]
     fn suffix_call_effect_shape_classifies_return_value_ignored_call() {
         assert_suffix_call_effect_shape_kind(
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "helper".to_string(),
-                args: vec![],
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "helper".to_string(),
+                    args: vec![],
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
                 },
-            }),
+                Default::default(),
+            ),
             SuffixCallEffectShapeKind::ReturnValueIgnoredCall,
         );
     }
@@ -949,6 +1004,7 @@ mod tests {
     fn suffix_call_effect_shape_classifies_return_value_assigned_local() {
         assert_suffix_call_effect_shape_kind(
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("tmp".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -968,6 +1024,7 @@ mod tests {
     fn suffix_call_effect_shape_classifies_pure_known_helper_call() {
         assert_suffix_call_effect_shape_kind(
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("tmp".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -988,6 +1045,7 @@ mod tests {
         for target in ["__carry", "__scarry", "__sborrow"] {
             assert_suffix_call_effect_shape_kind(
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("tmp".to_string()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -1034,18 +1092,21 @@ mod tests {
     #[test]
     fn suffix_call_effect_shape_classifies_memory_mutating_call() {
         assert_suffix_call_effect_shape_kind(
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "memcpy".to_string(),
-                args: vec![
-                    PreHirExpr::Var("dst".to_string()),
-                    PreHirExpr::Var("src".to_string()),
-                ],
-                ty: NirType::Ptr(Box::new(NirType::Int {
-                    bits: 8,
-                    signed: false,
-                })),
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "memcpy".to_string(),
+                    args: vec![
+                        PreHirExpr::Var("dst".to_string()),
+                        PreHirExpr::Var("src".to_string()),
+                    ],
+                    ty: NirType::Ptr(Box::new(NirType::Int {
+                        bits: 8,
+                        signed: false,
+                    })),
+                },
+                Default::default(),
+            ),
             SuffixCallEffectShapeKind::MemoryMutatingCall,
         );
     }
@@ -1053,12 +1114,15 @@ mod tests {
     #[test]
     fn suffix_call_effect_shape_classifies_control_effect_call() {
         assert_suffix_call_effect_shape_kind(
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "abort".to_string(),
-                args: vec![],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "abort".to_string(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             SuffixCallEffectShapeKind::ControlEffectCall,
         );
     }
@@ -1067,6 +1131,7 @@ mod tests {
     fn suffix_call_effect_shape_classifies_nested_call_as_unknown_effect() {
         assert_suffix_call_effect_shape_kind(
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("tmp".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Add,
@@ -1100,6 +1165,7 @@ mod tests {
     fn suffix_side_effect_shape_classifies_memory_write() {
         assert_suffix_side_effect_shape_kind(
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
                     ty: NirType::Int {
@@ -1116,21 +1182,24 @@ mod tests {
     #[test]
     fn suffix_side_effect_shape_classifies_volatile_or_unknown_load() {
         assert_suffix_side_effect_shape_kind(
-            PreHirStmt::Expr(PreHirExpr::Load {
-                ptr: Box::new(PreHirExpr::Call {
-                    origin: None,
-                    target: "addr_provider".to_string(),
-                    args: vec![],
-                    ty: NirType::Ptr(Box::new(NirType::Int {
+            PreHirStmt::Expr(
+                PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Call {
+                        origin: None,
+                        target: "addr_provider".to_string(),
+                        args: vec![],
+                        ty: NirType::Ptr(Box::new(NirType::Int {
+                            bits: 8,
+                            signed: false,
+                        })),
+                    }),
+                    ty: NirType::Int {
                         bits: 8,
                         signed: false,
-                    })),
-                }),
-                ty: NirType::Int {
-                    bits: 8,
-                    signed: false,
+                    },
                 },
-            }),
+                Default::default(),
+            ),
             SuffixSideEffectShapeKind::VolatileOrUnknownLoad,
         );
     }
@@ -1140,6 +1209,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("loaded".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
@@ -1150,12 +1220,13 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loaded".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_ok(&body, 1, 0, 3, "next");
@@ -1166,6 +1237,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("loaded".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::PtrOffset {
@@ -1178,13 +1250,16 @@ mod tests {
                     },
                 },
             },
-            PreHirStmt::Expr(PreHirExpr::Unary {
-                op: PreHirUnaryOp::Not,
-                expr: Box::new(PreHirExpr::Var("loaded".to_string())),
-                ty: NirType::Bool,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Unary {
+                    op: PreHirUnaryOp::Not,
+                    expr: Box::new(PreHirExpr::Var("loaded".to_string())),
+                    ty: NirType::Bool,
+                },
+                Default::default(),
+            ),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_ok(&body, 1, 0, 3, "next");
@@ -1195,6 +1270,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("loaded".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
@@ -1202,12 +1278,13 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loaded".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1225,6 +1302,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("loaded".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
@@ -1235,7 +1313,10 @@ mod tests {
                 },
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("loaded".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("loaded".to_string())),
+                Default::default(),
+            ),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1253,6 +1334,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("loaded".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Call {
@@ -1271,12 +1353,13 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loaded".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1294,6 +1377,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("loaded".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(PreHirExpr::Var("ptr".to_string())),
@@ -1304,6 +1388,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("loaded".to_string())),
                     ty: NirType::Int {
@@ -1314,7 +1399,7 @@ mod tests {
                 rhs: PreHirExpr::Var("value".to_string()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1332,6 +1417,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("count".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -1344,12 +1430,13 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("count".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_ok(&body, 1, 0, 3, "next");
@@ -1360,6 +1447,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("count".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -1371,23 +1459,26 @@ mod tests {
                     },
                 },
             },
-            PreHirStmt::Expr(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Var("count".to_string())),
-                rhs: Box::new(PreHirExpr::Const(
-                    1,
-                    NirType::Int {
+            PreHirStmt::Expr(
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("count".to_string())),
+                    rhs: Box::new(PreHirExpr::Const(
+                        1,
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    ty: NirType::Int {
                         bits: 32,
                         signed: false,
                     },
-                )),
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
                 },
-            }),
+                Default::default(),
+            ),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_ok(&body, 1, 0, 3, "next");
@@ -1398,6 +1489,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("count".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -1410,12 +1502,13 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("count".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1433,6 +1526,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("count".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -1453,12 +1547,13 @@ mod tests {
                 },
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("count".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1476,6 +1571,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("count".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -1488,7 +1584,10 @@ mod tests {
                 },
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("count".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("count".to_string())),
+                Default::default(),
+            ),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1506,6 +1605,7 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("count".to_string()),
                 rhs: PreHirExpr::Call {
                     origin: None,
@@ -1518,6 +1618,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("count".to_string())),
                     ty: NirType::Int {
@@ -1528,7 +1629,7 @@ mod tests {
                 rhs: PreHirExpr::Var("value".to_string()),
             },
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1545,17 +1646,20 @@ mod tests {
     fn suffix_rejects_known_pure_helper_call_with_ignored_result() {
         let body = vec![
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "__popcount".to_string(),
-                args: vec![PreHirExpr::Var("value".to_string())],
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "__popcount".to_string(),
+                    args: vec![PreHirExpr::Var("value".to_string())],
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
                 },
-            }),
+                Default::default(),
+            ),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1590,6 +1694,7 @@ mod tests {
     fn external_entry_kind_classifies_nested_conditional_goto() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join0".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -1612,6 +1717,7 @@ mod tests {
     fn external_entry_kind_classifies_loop_switch_derived_goto() {
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 body: vec![PreHirStmt::Goto("join0".to_string())].into(),
             },
@@ -1649,13 +1755,14 @@ mod tests {
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Goto("terminal".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("terminal".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
             },
             PreHirStmt::Label("next".to_string()),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1673,14 +1780,17 @@ mod tests {
         let body = vec![
             test_if_goto("join0"),
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "helper".to_string(),
-                args: vec![],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "helper".to_string(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             PreHirStmt::Label("terminal".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         assert_classify_suffix_stmt_rejection(
@@ -1700,7 +1810,7 @@ mod tests {
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::Goto("other".to_string()),
             PreHirStmt::Label("next".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("after".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("after".to_string()), Default::default()),
             PreHirStmt::Label("terminal".to_string()),
         ];
 
@@ -1723,6 +1833,7 @@ mod tests {
             test_if_goto("join0"),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("other".to_string())].into(),
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -1745,7 +1856,7 @@ mod tests {
         let body = vec![
             test_if_goto("join0"),
             PreHirStmt::Label("join0".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("payload".to_string()), Default::default()),
         ];
         let referenced = collect_referenced_label_counts(&body);
         let result =
@@ -1786,6 +1897,7 @@ mod tests {
             test_if_goto("join0"),
             PreHirStmt::Label("join0".to_string()),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 body: vec![].into(),
             },

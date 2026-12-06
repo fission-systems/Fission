@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-call-data.v1.schema.json",
+  "title": "fission_cli call data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli call --json` and `fission_cli --contract v1 call`.",
+  "type": "object",
+  "required": [
+    "address",
+    "args",
+    "outcome"
+  ],
+  "properties": {
+    "address": {
+      "description": "The function called (`--addr`, or the address `--name` stands for).",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "args": {
+      "description": "The arguments passed, in order.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^0x[0-9a-f]+$"
+      }
+    },
+    "at": {
+      "description": "Where a stubbed run stopped: the no-return call site, or the first address outside decoded code.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "calls": {
+      "description": "Present with `--stub-calls`: every call the function made, with its argument registers.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "args",
+          "site"
+        ],
+        "properties": {
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]+$"
+            }
+          },
+          "site": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]+$"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "outcome": {
+      "description": "How the call ended. `returned` carries `return_value`; `no_return_call` and `left_decoded_code` (stubbed runs only) carry `at`; `stopped` carries `reason`.",
+      "type": "string",
+      "enum": [
+        "returned",
+        "instruction_budget",
+        "process_exited",
+        "stopped",
+        "no_return_call",
+        "left_decoded_code"
+      ]
+    },
+    "reason": {
+      "description": "Why the emulator stopped, when `outcome` is `stopped`.",
+      "type": "string"
+    },
+    "return_value": {
+      "description": "The return register when `outcome` is `returned`.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "stub_return": {
+      "description": "Present with `--stub-calls`: the value every stubbed call returned.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "writes": {
+      "description": "Present with `--stub-calls`: every byte stored outside the function's own frame, one entry per byte.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "address",
+          "byte"
+        ],
+        "properties": {
+          "address": {
+            "type": "string",
+            "pattern": "^0x[0-9a-f]+$"
+          },
+          "byte": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}$"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "outcome": {
+            "const": "returned"
+          }
+        },
+        "required": [
+          "outcome"
+        ]
+      },
+      "then": {
+        "required": [
+          "return_value"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "stub_return"
+        ]
+      },
+      "then": {
+        "required": [
+          "calls",
+          "writes"
+        ]
+      }
+    }
+  ]
+}

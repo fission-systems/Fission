@@ -390,6 +390,7 @@ impl SubvarHirIndex {
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(name),
                     rhs,
+                    ..
                 } => {
                     if collect_defs {
                         let count = self.def_counts.entry(name.clone()).or_insert(0);
@@ -406,18 +407,18 @@ impl SubvarHirIndex {
                     self.index_expr_use(rhs, Some(name), &mut vars);
                     self.record_co_occurring(&vars);
                 }
-                PreHirStmt::Assign { lhs, rhs } => {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
                     let mut vars = Vec::new();
                     self.index_lvalue_use(lhs, &mut vars);
                     self.index_expr_use(rhs, None, &mut vars);
                     self.record_co_occurring(&vars);
                 }
-                PreHirStmt::Expr(expr) => {
+                PreHirStmt::Expr(expr, _) => {
                     let mut vars = Vec::new();
                     self.index_expr_use(expr, None, &mut vars);
                     self.record_co_occurring(&vars);
                 }
-                PreHirStmt::Return(Some(expr)) => {
+                PreHirStmt::Return(Some(expr), _) => {
                     if let PreHirExpr::Var(name) = expr {
                         self.push_use(name, UseContext::Return);
                     } else {
@@ -428,17 +429,17 @@ impl SubvarHirIndex {
                         self.record_co_occurring(&vars);
                     }
                 }
-                PreHirStmt::Return(None) => {}
+                PreHirStmt::Return(None, _) => {}
                 PreHirStmt::Block(body) => {
                     self.visit_stmts(body, collect_defs);
                 }
-                PreHirStmt::While { cond, body } => {
+                PreHirStmt::While { cond, body, .. } => {
                     let mut vars = Vec::new();
                     self.index_expr_use(cond, None, &mut vars);
                     self.record_co_occurring(&vars);
                     self.visit_stmts(body, collect_defs);
                 }
-                PreHirStmt::DoWhile { body, cond } => {
+                PreHirStmt::DoWhile { body, cond, .. } => {
                     self.visit_stmts(body, collect_defs);
                     let mut vars = Vec::new();
                     self.index_expr_use(cond, None, &mut vars);
@@ -449,6 +450,7 @@ impl SubvarHirIndex {
                     cond,
                     update,
                     body,
+                    ..
                 } => {
                     if let Some(i) = init {
                         self.visit_stmts(std::slice::from_ref(i.as_ref()), collect_defs);
@@ -467,6 +469,7 @@ impl SubvarHirIndex {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     let mut vars = Vec::new();
                     self.index_expr_use(cond, None, &mut vars);
@@ -478,6 +481,7 @@ impl SubvarHirIndex {
                     expr,
                     cases,
                     default,
+                    ..
                 } => {
                     let mut vars = Vec::new();
                     self.index_expr_use(expr, None, &mut vars);
@@ -1080,11 +1084,11 @@ fn rewrite_lvalue(lhs: &mut PreHirLValue, varmap: &HashMap<String, ReplaceVar>) 
 
 fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             rewrite_lvalue(lhs, varmap);
             rewrite_expr(rhs, varmap);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             rewrite_expr(expr, varmap);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -1093,11 +1097,11 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
         PreHirStmt::Block(body) => {
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), varmap);
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             rewrite_expr(cond, varmap);
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), varmap);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), varmap);
             rewrite_expr(cond, varmap);
         }
@@ -1106,6 +1110,7 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 rewrite_stmt(i.as_mut(), varmap);
@@ -1122,6 +1127,7 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rewrite_expr(cond, varmap);
             rewrite_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body), varmap);
@@ -1131,6 +1137,7 @@ fn rewrite_stmt(stmt: &mut PreHirStmt, varmap: &HashMap<String, ReplaceVar>) {
             expr,
             cases,
             default,
+            ..
         } => {
             rewrite_expr(expr, varmap);
             for case in cases {
@@ -1379,6 +1386,7 @@ mod tests {
         // y = a & 0xff;  z = y == 12;
         func.body = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -1388,6 +1396,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("z".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
@@ -1474,6 +1483,7 @@ mod tests {
         // y = x & 0xff;
         // z = y == 12;
         let stmt1 = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -1483,6 +1493,7 @@ mod tests {
             },
         };
         let stmt2 = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("y".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::And,
@@ -1492,6 +1503,7 @@ mod tests {
             },
         };
         let stmt3 = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("z".to_string()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Eq,
@@ -1541,6 +1553,7 @@ mod tests {
         };
         let var = |n: &str| Box::new(PreHirExpr::Var(n.to_string()));
         let assign = |lhs: &str, op, l: Box<PreHirExpr>, r: Box<PreHirExpr>| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.to_string()),
             rhs: PreHirExpr::Binary {
                 op,
@@ -1625,6 +1638,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1634,6 +1648,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,
@@ -1643,6 +1658,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("z".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Lt,
@@ -1669,6 +1685,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1678,6 +1695,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,
@@ -1687,6 +1705,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("z".to_string()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
@@ -1782,14 +1801,17 @@ mod tests {
             body: vec![
                 // Multi-def variable `m` must be rejected cleanly
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("m".into()),
                     rhs: PreHirExpr::Var("p0".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("m".into()),
                     rhs: PreHirExpr::Var("p1".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,
@@ -1801,6 +1823,7 @@ mod tests {
                 // Valid narrowing chain (`a -> c1 -> c2`) alongside an `If` branch containing
                 // nested binary/call/return expressions over unrelated local `r`.
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("a".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Xor,
@@ -1810,6 +1833,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("c1".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,
@@ -1819,6 +1843,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("c2".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
@@ -1828,27 +1853,31 @@ mod tests {
                     },
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Gt,
                         lhs: Box::new(PreHirExpr::Var("r".into())),
                         rhs: Box::new(PreHirExpr::Const(0, u64_ty())),
                         ty: NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                        target: "sink".into(),
-                        args: vec![PreHirExpr::Binary {
-                            op: PreHirBinaryOp::Add,
-                            lhs: Box::new(PreHirExpr::Var("r".into())),
-                            rhs: Box::new(PreHirExpr::Const(1, u64_ty())),
-                            ty: u64_ty(),
-                        }],
-                        ty: NirType::Unknown,
-                        origin: None,
-                    })]
+                    then_body: vec![PreHirStmt::Expr(
+                        PreHirExpr::Call {
+                            target: "sink".into(),
+                            args: vec![PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Add,
+                                lhs: Box::new(PreHirExpr::Var("r".into())),
+                                rhs: Box::new(PreHirExpr::Const(1, u64_ty())),
+                                ty: u64_ty(),
+                            }],
+                            ty: NirType::Unknown,
+                            origin: None,
+                        },
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("r".into()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("r".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -1890,6 +1919,7 @@ mod tests {
                 locals.push(b(&format!("y_{i}"), NirBindingOrigin::Temp));
                 locals.push(b(&format!("z_{i}"), NirBindingOrigin::Temp));
                 body.push(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(format!("y_{i}")),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,
@@ -1899,6 +1929,7 @@ mod tests {
                     },
                 });
                 body.push(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(format!("z_{i}")),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
@@ -1958,6 +1989,7 @@ mod tests {
                 let cur = format!("v_{i}");
                 locals.push(b(&cur, NirBindingOrigin::Temp));
                 body.push(PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(cur.clone()),
                     rhs: PreHirExpr::Var(prev),
                 });
@@ -1966,6 +1998,7 @@ mod tests {
             locals.push(b("y", NirBindingOrigin::Temp));
             locals.push(b("z", NirBindingOrigin::Temp));
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::And,
@@ -1975,6 +2008,7 @@ mod tests {
                 },
             });
             body.push(PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("z".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
@@ -2041,6 +2075,7 @@ mod tests {
 
     fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.into()),
             rhs,
         }
@@ -2240,6 +2275,7 @@ mod tests {
                 let stmt = assign(&dest, rhs);
                 if rng.next(5) == 0 {
                     body.push(PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var(pick(&mut rng)),
                         then_body: vec![stmt].into(),
                         else_body: Vec::new().into(),
@@ -2248,7 +2284,10 @@ mod tests {
                     body.push(stmt);
                 }
             }
-            body.push(PreHirStmt::Return(Some(PreHirExpr::Var(pick(&mut rng)))));
+            body.push(PreHirStmt::Return(
+                Some(PreHirExpr::Var(pick(&mut rng))),
+                Default::default(),
+            ));
             let func = PreHirFunction {
                 name: format!("fuzz_{case}"),
                 params,

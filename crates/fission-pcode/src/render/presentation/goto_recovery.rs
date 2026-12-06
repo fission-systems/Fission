@@ -31,6 +31,7 @@ fn if_is_single_goto(stmt: &HirStmt) -> Option<(&HirExpr, &str)> {
             cond,
             then_body,
             else_body,
+            ..
         } if else_body.is_empty() => match then_body.as_slice() {
             [HirStmt::Goto(label)] => Some((cond, label.as_str())),
             _ => None,
@@ -99,7 +100,7 @@ fn replace_goto_with_return(stmts: &mut [HirStmt], label: &str, ret: &Option<Hir
     for stmt in stmts.iter_mut() {
         match stmt {
             HirStmt::Goto(l) if l == label => {
-                *stmt = HirStmt::Return(ret.clone());
+                *stmt = HirStmt::Return(ret.clone(), Default::default());
                 changed = true;
             }
             HirStmt::Block(b)
@@ -172,7 +173,7 @@ pub(super) fn expand_goto_shared_returns(stmts: &mut Vec<HirStmt>) -> bool {
 
     let mut i = 0;
     while i + 1 < stmts.len() {
-        if let (HirStmt::Label(label), HirStmt::Return(ret)) = (&stmts[i], &stmts[i + 1]) {
+        if let (HirStmt::Label(label), HirStmt::Return(ret, _)) = (&stmts[i], &stmts[i + 1]) {
             let label = label.clone();
             let ret = ret.clone();
             if count_goto_refs(stmts, &label) > 0 {
@@ -318,7 +319,11 @@ fn try_recover_while_at(
 
     let mut rebuilt = Vec::with_capacity(stmts.len());
     rebuilt.extend_from_slice(&stmts[..i]);
-    rebuilt.push(HirStmt::While { cond, body });
+    rebuilt.push(HirStmt::While {
+        origin: Default::default(),
+        cond,
+        body,
+    });
     // Skip: goto Lcond, Lbody.., Label(Lcond), if (cond) goto Lbody
     rebuilt.extend_from_slice(&stmts[c_idx + 2..]);
     *stmts = rebuilt;
@@ -384,6 +389,7 @@ fn rewrite_goto_to_continue(stmts: &mut [HirStmt], label: &str) {
 pub(super) fn recover_if_else_from_gotos(
     stmts: &mut Vec<HirStmt>,
     global_goto_refs: &HashMap<String, usize>,
+    globals: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
@@ -392,21 +398,22 @@ pub(super) fn recover_if_else_from_gotos(
             | HirStmt::While { body: b, .. }
             | HirStmt::DoWhile { body: b, .. }
             | HirStmt::For { body: b, .. } => {
-                changed |= recover_if_else_from_gotos(b, global_goto_refs);
+                changed |= recover_if_else_from_gotos(b, global_goto_refs, globals);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= recover_if_else_from_gotos(then_body, global_goto_refs);
-                changed |= recover_if_else_from_gotos(else_body, global_goto_refs);
+                changed |= recover_if_else_from_gotos(then_body, global_goto_refs, globals);
+                changed |= recover_if_else_from_gotos(else_body, global_goto_refs, globals);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= recover_if_else_from_gotos(&mut case.body, global_goto_refs);
+                    changed |=
+                        recover_if_else_from_gotos(&mut case.body, global_goto_refs, globals);
                 }
-                changed |= recover_if_else_from_gotos(default, global_goto_refs);
+                changed |= recover_if_else_from_gotos(default, global_goto_refs, globals);
             }
             _ => {}
         }
@@ -414,7 +421,7 @@ pub(super) fn recover_if_else_from_gotos(
 
     let mut i = 0;
     while i < stmts.len() {
-        if try_recover_if_else_at(stmts, i, global_goto_refs) {
+        if try_recover_if_else_at(stmts, i, global_goto_refs, globals) {
             changed = true;
             // Restart from i so nested/adjacent patterns can fire.
             continue;
@@ -428,6 +435,7 @@ fn try_recover_if_else_at(
     stmts: &mut Vec<HirStmt>,
     i: usize,
     global_goto_refs: &HashMap<String, usize>,
+    globals: &HashSet<String>,
 ) -> bool {
     // After goto→return expansion: `if (C) return a; return b;` → if/else.
     if try_recover_if_return_else_fallthrough(stmts, i) {
@@ -484,6 +492,7 @@ fn try_recover_if_else_at(
                 let mut rebuilt = Vec::with_capacity(stmts.len());
                 rebuilt.extend_from_slice(&stmts[..i]);
                 rebuilt.push(HirStmt::If {
+                    origin: Default::default(),
                     cond,
                     then_body: then_for_c,
                     else_body: else_for_c,
@@ -510,7 +519,7 @@ fn try_recover_if_else_at(
     let then_terminal = then_body.last().is_some_and(|s| {
         matches!(
             s,
-            HirStmt::Return(_) | HirStmt::Goto(_) | HirStmt::Break | HirStmt::Continue
+            HirStmt::Return(_, _) | HirStmt::Goto(_) | HirStmt::Break | HirStmt::Continue
         )
     });
     if then_terminal {
@@ -526,6 +535,7 @@ fn try_recover_if_else_at(
             let mut rebuilt = Vec::with_capacity(stmts.len());
             rebuilt.extend_from_slice(&stmts[..i]);
             rebuilt.push(HirStmt::If {
+                origin: Default::default(),
                 cond,
                 then_body: else_body,
                 else_body: then_body,
@@ -555,12 +565,17 @@ fn try_recover_if_else_at(
             rebuilt.extend_from_slice(&stmts[..i]);
             if !fallthrough.is_empty() {
                 rebuilt.push(HirStmt::If {
+                    origin: Default::default(),
                     cond: invert_cond(cond),
                     then_body: fallthrough.to_vec(),
                     else_body: vec![],
                 });
-            } else if !super::expr_is_presentation_pure(&cond) {
-                rebuilt.push(HirStmt::Expr(cond));
+            } else if !super::expr_is_presentation_pure(&cond)
+                || super::expr_reads_global(&cond, globals)
+            {
+                // Nothing branches on the condition any more, but evaluating
+                // it is still a call, a load or a read of a global.
+                rebuilt.push(HirStmt::Expr(cond, Default::default()));
             }
             // Keep label for fallthrough join if still needed by others; if single
             // ref (this if, now removed), drop label.
@@ -583,6 +598,8 @@ fn try_recover_if_return_else_fallthrough(stmts: &mut Vec<HirStmt>, i: usize) ->
         cond,
         then_body,
         else_body,
+        origin,
+        ..
     } = &stmts[i]
     else {
         return false;
@@ -590,7 +607,7 @@ fn try_recover_if_return_else_fallthrough(stmts: &mut Vec<HirStmt>, i: usize) ->
     if !else_body.is_empty() {
         return false;
     }
-    let then_is_return = matches!(then_body.as_slice(), [HirStmt::Return(_)]);
+    let then_is_return = matches!(then_body.as_slice(), [HirStmt::Return(_, _)]);
     if !then_is_return {
         return false;
     }
@@ -602,20 +619,20 @@ fn try_recover_if_return_else_fallthrough(stmts: &mut Vec<HirStmt>, i: usize) ->
     while end < stmts.len() {
         match &stmts[end] {
             HirStmt::Label(_) => break,
-            HirStmt::Return(_) => {
+            HirStmt::Return(_, _) => {
                 end += 1;
                 break;
             }
-            HirStmt::Assign { .. } | HirStmt::Expr(_) => {
+            HirStmt::Assign { .. } | HirStmt::Expr(_, _) => {
                 end += 1;
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
-            } if matches!(then_body.as_slice(), [HirStmt::Return(_)])
+            } if matches!(then_body.as_slice(), [HirStmt::Return(_, _)])
                 && (else_body.is_empty()
-                    || matches!(else_body.as_slice(), [HirStmt::Return(_)])) =>
+                    || matches!(else_body.as_slice(), [HirStmt::Return(_, _)])) =>
             {
                 // Nested already-structured if-return may be part of else.
                 end += 1;
@@ -629,7 +646,7 @@ fn try_recover_if_return_else_fallthrough(stmts: &mut Vec<HirStmt>, i: usize) ->
     // Else must end terminal.
     if !matches!(
         stmts[end - 1],
-        HirStmt::Return(_) | HirStmt::Break | HirStmt::Continue
+        HirStmt::Return(_, _) | HirStmt::Break | HirStmt::Continue
     ) {
         return false;
     }
@@ -639,6 +656,7 @@ fn try_recover_if_return_else_fallthrough(stmts: &mut Vec<HirStmt>, i: usize) ->
     let mut rebuilt = Vec::with_capacity(stmts.len());
     rebuilt.extend_from_slice(&stmts[..i]);
     rebuilt.push(HirStmt::If {
+        origin: *origin,
         cond,
         then_body,
         else_body,
@@ -827,7 +845,7 @@ fn seq_exit(stmts: &[HirStmt]) -> SeqExit {
 
 fn stmt_exit(stmt: &HirStmt) -> SeqExit {
     match stmt {
-        HirStmt::Return(_) => SeqExit::Return,
+        HirStmt::Return(_, _) => SeqExit::Return,
         HirStmt::Goto(_) | HirStmt::Break | HirStmt::Continue => SeqExit::Other,
         HirStmt::Block(b) => seq_exit(b),
         HirStmt::If {

@@ -467,3 +467,104 @@ impl Theory for ArrayTheory {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(array: SymExpr, index: u64, value: u64, index_bits: u32, value_bits: u32) -> SymExpr {
+        SymExpr::ArrayStore {
+            array: Box::new(array),
+            index: Box::new(SymExpr::new_const(index, index_bits)),
+            value: Box::new(SymExpr::new_const(value, value_bits)),
+        }
+    }
+
+    fn select(array: SymExpr, index: SymExpr) -> SymExpr {
+        SymExpr::ArraySelect {
+            array: Box::new(array),
+            index: Box::new(index),
+        }
+    }
+
+    /// A store's own axiom, `select(store(a, i, v), i) == v`, is written for
+    /// an array of 1-to-64-bit indices and elements and for no other.
+    #[test]
+    fn axioms_are_written_only_for_scalar_arrays() {
+        for (index_bits, value_bits, supported) in [
+            (8, 8, true),
+            (64, 64, true),
+            (1, 1, true),
+            (65, 8, false),
+            (8, 65, false),
+            (0, 8, false),
+            (8, 0, false),
+        ] {
+            let a = SymExpr::new_array_var("a", index_bits, value_bits);
+            let st = store(a.clone(), 1, 1, index_bits.max(1), value_bits.max(1));
+            let mut theory = ArrayTheory::new();
+            theory.add_expr(&st);
+            let lemmas = theory.take_lemmas();
+            if supported {
+                let axiom = SymExpr::Eq(
+                    Box::new(select(st.clone(), SymExpr::new_const(1, index_bits))),
+                    Box::new(SymExpr::new_const(1, value_bits)),
+                );
+                assert_eq!(lemmas, vec![axiom], "{index_bits}/{value_bits}");
+            } else {
+                assert!(lemmas.is_empty(), "{index_bits}/{value_bits}: {lemmas:?}");
+            }
+
+            let read = select(st, SymExpr::new_var("k", index_bits.max(1)));
+            let mut theory = ArrayTheory::new();
+            theory.add_expr(&read);
+            assert_eq!(
+                theory.take_lemmas().is_empty(),
+                !supported,
+                "a read at {index_bits}/{value_bits}"
+            );
+        }
+    }
+
+    /// The counters: every node walked, every new term, every repeat.
+    #[test]
+    fn stats_count_visits_terms_and_cache_hits() {
+        let a = SymExpr::new_array_var("a", 8, 8);
+        let k = SymExpr::new_var("k", 8);
+        // select(store(a, 3, 42), k) == select(a, k): unwinding the left read
+        // synthesizes the right one, which is already interned.
+        let expr = SymExpr::Eq(
+            Box::new(select(store(a.clone(), 3, 42, 8, 8), k.clone())),
+            Box::new(select(a, k)),
+        );
+        let mut theory = ArrayTheory::new();
+        theory.add_expr(&expr);
+        // Ten nodes; four terms (both reads, the store, `a`); four hits: two
+        // bases looked up again and two synthesized reads that already exist
+        // (`select(a, k)` from unwinding, `select(store, k)` from the store
+        // recorded on `a`).
+        let first = theory.stats();
+        assert_eq!(
+            (
+                first.expr_visits,
+                first.terms_interned,
+                first.term_cache_hits,
+                first.lemmas_emitted
+            ),
+            (10, 4, 4, 4)
+        );
+        // The same expression again: ten more nodes, nothing new, and its three
+        // terms found in the cache.
+        theory.add_expr(&expr);
+        let second = theory.stats();
+        assert_eq!(
+            (
+                second.expr_visits,
+                second.terms_interned,
+                second.term_cache_hits,
+                second.lemmas_emitted
+            ),
+            (20, 4, 7, 4)
+        );
+    }
+}

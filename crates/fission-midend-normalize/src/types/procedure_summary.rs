@@ -27,7 +27,7 @@ fn summary_seed(target: &str) -> CallTargetRef {
 
 pub fn summarize_wrapper_hir_function(func: &PreHirFunction) -> Option<ProcedureSummary> {
     let (target, wrapper_class, forwarded_param_indices, confidence) = match func.body.as_slice() {
-        [PreHirStmt::Return(Some(PreHirExpr::Call { target, args, .. }))] => {
+        [PreHirStmt::Return(Some(PreHirExpr::Call { target, args, .. }), _)] => {
             let forwarded = args
                 .iter()
                 .map(|arg| match arg {
@@ -50,8 +50,9 @@ pub fn summarize_wrapper_hir_function(func: &PreHirFunction) -> Option<Procedure
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(temp),
                 rhs: PreHirExpr::Call { target, args, .. },
+                ..
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var(ret))),
+            PreHirStmt::Return(Some(PreHirExpr::Var(ret)), _),
         ] if temp == ret => {
             let forwarded = args
                 .iter()
@@ -131,12 +132,15 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Call {
-                origin: None,
-                target: "sub_140010000".to_string(),
-                args: vec![PreHirExpr::Var("param_1".to_string())],
-                ty: NirType::Unknown,
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Call {
+                    origin: None,
+                    target: "sub_140010000".to_string(),
+                    args: vec![PreHirExpr::Var("param_1".to_string())],
+                    ty: NirType::Unknown,
+                }),
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,

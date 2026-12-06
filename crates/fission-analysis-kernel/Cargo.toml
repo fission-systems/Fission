@@ -1,6 +1,6 @@
 [package]
 name = "fission-analysis-kernel"
-version = "0.6.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Thin orchestration over Fission engines: runtime evidence capture, import and evidence-aware views"

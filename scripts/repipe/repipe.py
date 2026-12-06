@@ -7,7 +7,9 @@ itself or loops.
 
     repipe.py preflight
     repipe.py targets-check                         # reproducible build + grader calibration
-    repipe.py round  --round 1 --usd-per-tester 1.00 [--targets a,b] [--confirm]
+    repipe.py round  --round 1 --usd-per-tester 1.00 [--targets a,b|all] [--variants O0,O2,Os]
+                     [--arch x86_64,aarch64] [--auth login|keychain]
+                     [--max-round-usd N] [--parallel N<=4] [--confirm]
     repipe.py gate   --round 1
     repipe.py cluster --round 1
     repipe.py report --round 1
@@ -23,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -52,7 +55,7 @@ def read_jsonl(path: Path) -> list:
 
 
 def cmd_preflight(a):
-    problems = arena_mod.preflight(a.cli)
+    problems = arena_mod.preflight(a.cli) + tester_mod.offered_tool_problems(a.model, a.auth)
     for tool in ("claude", "git"):
         if subprocess.run(["/usr/bin/which", tool], capture_output=True).returncode:
             problems.append(f"{tool} not on PATH")
@@ -60,24 +63,81 @@ def cmd_preflight(a):
     return 1 if problems else 0
 
 
+def select_targets(index: dict, targets: str, variants: str, arches: str,
+                   include_ungradeable: bool = False) -> list:
+    """Resolve a selection to manifest keys.
+
+    ``targets`` is ``all``, or a comma list whose items are either a manifest key
+    with a dot (``vault.O2.aarch64``: taken as is) or a program name (expanded
+    over ``variants`` x ``arches``, so ``vault`` with the defaults is round 1's
+    build). ``variants`` and ``arches`` are comma lists
+    or ``all``; the defaults (``base``, ``x86_64``) select round 1's four builds.
+    Entries the emulator cannot grade (``targets/ungradeable.json``) are left out
+    of an expansion unless ``include_ungradeable``; a manifest key named outright
+    is always honoured."""
+    programs = sorted({e["base"] for e in index.values()})
+    all_variants = sorted({e["variant"] for e in index.values()})
+    all_arches = sorted({e["arch"] for e in index.values()})
+    want_v = all_variants if variants == "all" else [v for v in variants.split(",") if v]
+    want_a = all_arches if arches == "all" else [x for x in arches.split(",") if x]
+    for kind, want, known in (("variant", want_v, all_variants), ("arch", want_a, all_arches)):
+        bad = [w for w in want if w not in known]
+        if bad:
+            raise SystemExit(f"unknown {kind}: {bad}; known: {known}")
+    items = programs if targets in ("", "all") else [t for t in targets.split(",") if t]
+    chosen = []
+    for item in items:
+        if item in index and "." in item:
+            chosen.append(item)
+        elif item in programs:
+            chosen += [k for k, e in index.items()
+                       if e["base"] == item and e["variant"] in want_v and e["arch"] in want_a
+                       and (e["gradeable"] or include_ungradeable)]
+        else:
+            raise SystemExit(f"unknown target: {item!r}; programs: {programs}")
+    return sorted(set(chosen))
+
+
+def calibrate(cli, name: str, t: dict) -> str:
+    key = grade_mod.load_answer(name)
+    return grade_mod.grade(cli, t["path"], t["sha256"], key, key["accepts"][0])["verdict"]
+
+
 def cmd_targets_check(a):
+    """Reproducible build, and every entry calibrated: the right answer accepted
+    and every wrong input rejected by the emulator, or the entry is listed in
+    ``targets/ungradeable.json`` and still fails to calibrate."""
     rc = subprocess.run([str(HERE / "targets" / "build.sh"), "--check"]).returncode
-    out = {"reproducible": rc == 0, "grader": {}}
-    for name, t in grade_mod.targets_index().items():
-        key = grade_mod.load_answer(name)
-        g = grade_mod.grade(a.cli, t["path"], t["sha256"], key, key["accepts"][0])
-        out["grader"][name] = g["verdict"]
+    index = grade_mod.targets_index()
+    known = grade_mod.ungradeable()
+    unknown = sorted(set(known) - set(index))
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        verdicts = dict(zip(sorted(index), pool.map(lambda n: calibrate(a.cli, n, index[n]), sorted(index))))
+    problems = []
+    for n, v in verdicts.items():
+        if n in known and v == "emulator-accepts":
+            problems.append(f"{n}: now calibrates; remove it from ungradeable.json")
+        elif n not in known and v != "emulator-accepts":
+            problems.append(f"{n}: {v}")
+    problems += [f"{n}: listed in ungradeable.json but not in manifest.json" for n in unknown]
+    out = {"reproducible": rc == 0, "entries": len(index),
+           "calibrated": sorted(n for n, v in verdicts.items() if v == "emulator-accepts"),
+           "known_ungradeable": {n: {"verdict": verdicts[n], "reason": known[n]}
+                                 for n in sorted(known) if n in verdicts},
+           "problems": problems}
+    out["calibrated"] = len(out["calibrated"])
     print(json.dumps(out, indent=2))
-    ok = rc == 0 and all(v == "emulator-accepts" for v in out["grader"].values())
-    return 0 if ok else 1
+    return 0 if rc == 0 and not problems else 1
 
 
 def cmd_round(a):
-    sel = a.targets.split(",") if a.targets else sorted(grade_mod.targets_index())
+    index = grade_mod.targets_index()
+    sel = select_targets(index, a.targets, a.variants, a.arch, a.include_ungradeable)
     prior = [m["meta"]["title"] for m in needs_mod.load_all(NEEDS).values()
              if m["meta"]["status"] == "closed"] if NEEDS.exists() else []
     res = tester_mod.run_round(a.round, sel, a.model, a.usd_per_tester, a.timeout, a.cli, REPO,
-                               a.state, round_dir(a.round), a.parallel, a.confirm, prior)
+                               a.state, round_dir(a.round), a.parallel, a.confirm, prior,
+                               auth=a.auth, max_round_usd=a.max_round_usd)
     print(json.dumps(res, indent=2))
     if res.get("dry_run"):
         print("\nDry run: nothing spent. Re-run with --confirm to start the testers.", file=sys.stderr)
@@ -200,15 +260,31 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--cli", type=Path, default=DEFAULT_CLI)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("preflight")
+    pf = sub.add_parser("preflight")
+    pf.add_argument("--model", choices=tester_mod.MODEL_ALIASES, default=tester_mod.TESTER_MODEL,
+                    help="fixed: testers run on Haiku 5.5 only")
+    pf.add_argument("--auth", choices=tester_mod.AUTH_MODES, default="login",
+                    help="keychain also checks, for free, that claude offers the tester its tools")
     sub.add_parser("targets-check")
     r = sub.add_parser("round")
     r.add_argument("--round", type=int, required=True)
     r.add_argument("--usd-per-tester", type=float, required=True)
-    r.add_argument("--targets", default="")
-    r.add_argument("--model", default="haiku")
+    r.add_argument("--targets", default="", help="'all', program names or manifest keys, comma-separated "
+                   "(default: round 1's four builds)")
+    r.add_argument("--variants", default="base", help="'base' (round 1's builds), O0, O2, Os or 'all'; comma list")
+    r.add_argument("--arch", default="x86_64", help="x86_64, aarch64 or 'all'; comma list")
+    r.add_argument("--include-ungradeable", action="store_true",
+                   help="also select entries the emulator cannot grade (see targets/ungradeable.json)")
+    r.add_argument("--model", choices=tester_mod.MODEL_ALIASES, default=tester_mod.TESTER_MODEL,
+                   help="fixed: testers run on Haiku 5.5 only")
+    r.add_argument("--auth", choices=tester_mod.AUTH_MODES, default="login",
+                   help="login: the operator's claude login (default); keychain: an API key read from the "
+                   f"macOS keychain item '{tester_mod.KEYCHAIN_SERVICE}' at run time")
+    r.add_argument("--max-round-usd", type=float, default=None,
+                   help="hard cap: the plan is refused if testers x --usd-per-tester exceeds it "
+                   "(required with --auth keychain)")
     r.add_argument("--timeout", type=int, default=1800, help="wall-clock seconds per tester")
-    r.add_argument("--parallel", type=int, default=1)
+    r.add_argument("--parallel", type=int, default=1, help="concurrent testers, 1-4")
     r.add_argument("--state", type=Path, default=DEFAULT_STATE)
     r.add_argument("--confirm", action="store_true", help="actually spend; otherwise print the plan")
     for name in ("gate", "cluster", "report"):

@@ -147,7 +147,7 @@ impl<'a> Walk<'a> {
 
     fn stmt(&mut self, stmt: &PreHirStmt, state: State) -> State {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 self.read(rhs, &state);
                 self.read_lvalue(lhs, &state);
                 match (lhs, state) {
@@ -158,7 +158,7 @@ impl<'a> Walk<'a> {
                     (_, state) => state,
                 }
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::VaStart { va_list: expr, .. } => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::VaStart { va_list: expr, .. } => {
                 self.read(expr, &state);
                 state
             }
@@ -167,6 +167,7 @@ impl<'a> Walk<'a> {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 self.read(cond, &state);
                 let then_out = self.stmts(then_body, state.clone());
@@ -177,6 +178,7 @@ impl<'a> Walk<'a> {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 self.read(expr, &state);
                 self.exits.push(Exits::default());
@@ -194,8 +196,10 @@ impl<'a> Walk<'a> {
                 }
                 out
             }
-            PreHirStmt::While { cond, body } => self.walk_loop(state, Some(cond), None, body, true),
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } => {
+                self.walk_loop(state, Some(cond), None, body, true)
+            }
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 self.walk_loop(state, Some(cond), None, body, false)
             }
             PreHirStmt::For {
@@ -203,6 +207,7 @@ impl<'a> Walk<'a> {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let state = match init {
                     Some(init) => self.stmt(init, state),
@@ -224,7 +229,7 @@ impl<'a> Walk<'a> {
                 self.jump(label, &state);
                 State::Unreachable
             }
-            PreHirStmt::Return(expr) => {
+            PreHirStmt::Return(expr, _) => {
                 if let Some(expr) = expr {
                     self.read(expr, &state);
                 }
@@ -358,13 +363,14 @@ mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs,
         }
     }
 
     fn use_of(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(var(name))
+        PreHirStmt::Expr(var(name), Default::default())
     }
 
     fn exposed(body: &[PreHirStmt]) -> Vec<String> {
@@ -386,6 +392,7 @@ mod tests {
     fn a_write_on_one_arm_does_not_cover_the_join() {
         let body = [
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: var("c"),
                 then_body: Rc::new(vec![assign("x", one())]),
                 else_body: Rc::new(vec![]),
@@ -425,6 +432,7 @@ mod tests {
     #[test]
     fn a_loop_body_read_before_its_write_sees_the_entry_value() {
         let body = [PreHirStmt::While {
+            origin: Default::default(),
             cond: var("c"),
             body: Rc::new(vec![use_of("x"), assign("x", one())]),
         }];

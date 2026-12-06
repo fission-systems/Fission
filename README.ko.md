@@ -1,12 +1,23 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo-dark.svg" />
+  <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
+</picture>
 
-**에이전트와 스크립트를 위해 만든 바이너리 분석·디컴파일 CLI.**
+**에이전트와 스크립트를 위해 만든 디컴파일러 CLI.**
+
+ELF·PE·Mach-O를 C로 · 버전 관리되는 JSON 계약과 MCP 서버 · 실행해서 검사한 출력
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![브라우저에서 써 보기](https://img.shields.io/badge/try_it-in_your_browser-7059F6)](https://studio.fission-systems.dev)
+[![Discussions](https://img.shields.io/github/discussions/fission-systems/Fission?color=7059F6)](https://github.com/fission-systems/Fission/discussions)
+[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/grDMvFfDRx)
+[![Patreon](https://img.shields.io/badge/Patreon-support-F96854?logo=patreon&logoColor=white)](https://www.patreon.com/c/Fissionsystem)
+
+[**웹사이트**](https://fission-systems.dev) · [**문서**](https://docs.fission-systems.dev) · [**Studio**](https://studio.fission-systems.dev) · [**블로그**](https://fission-systems.dev/blog/) · [**FreshBench**](https://bench.fission-systems.dev) · [**Discussions**](https://github.com/fission-systems/Fission/discussions) · [**Discord**](https://discord.gg/grDMvFfDRx) · [**Patreon**](https://www.patreon.com/c/Fissionsystem)
 
 [English](README.md) · **한국어** · [日本語](README.ja.md) · [简体中文](README.zh-CN.md)
 
@@ -18,16 +29,49 @@
 
 Fission은 ELF, PE, Mach-O 바이너리를 C로 디컴파일합니다. 기계어는 Ghidra의
 Sleigh 프로세서 명세로 lift하고, 그 이후(IR, 타입 복원, 제어 흐름 구조화,
-C 출력)는 모두 Fission 자체의 Rust 코드가 처리합니다. 인터페이스는
-`fission_cli` 명령줄 하나뿐이며, 에이전트와 스크립트를 위한 버전 관리되는
-JSON 계약을 제공합니다. GUI는 의도적으로 두지 않습니다.
+C 출력)는 모두 Fission 자체의 Rust 코드가 처리합니다. 주 인터페이스는
+`fission_cli` 명령줄이며, 에이전트와 스크립트를 위한 버전 관리되는 JSON 계약을
+제공합니다. 네이티브 데스크톱 GUI는 의도적으로 두지 않습니다.
+[Fission Studio](https://studio.fission-systems.dev)는 같은 엔진을 WebAssembly로
+컴파일해 브라우저에서 실행합니다.
 
 <p align="center">
-  <img src="docs/assets/demo/fission-demo.gif" alt="작은 x86-64 Linux 샘플에 대한 fission_cli 실행: info, list, switch·구조체 접근·루프 디컴파일, 같은 호출의 JSON 출력" width="900" />
+  <img src="docs/assets/demo/fission-demo.gif" alt="작은 x86-64 Linux 샘플에 대한 fission_cli 실행: 함수 목록, 소스와 나란히 놓은 switch 디컴파일, 같은 호출의 JSON 계약 출력, 에뮬레이터에서 결과를 검사하는 verify" width="900" />
 </p>
 
-현재 CLI를 편집 없이 실제로 실행한 화면입니다. 샘플 소스, 빌드 스크립트, 녹화
-스크립트는 [`docs/assets/demo/`](docs/assets/demo/)에 있습니다.
+영상 속 모든 명령과 출력은 현재 CLI를 실제로 실행해 스크립트로 캡처한 것이고,
+Remotion으로 애니메이션만 입혔습니다. 다시 입력하거나 편집한 내용은 없습니다.
+샘플, 캡처 스크립트, 영상 소스는 [`docs/assets/demo/`](docs/assets/demo/)에
+있습니다([MP4](docs/assets/demo/fission-demo.mp4)로도 볼 수 있습니다).
+
+## 특징
+
+- **에이전트를 위해 만들었습니다.** `--contract v1 --json`은 JSON 봉투 하나와
+  타입이 정해진 종료 코드를 돌려줍니다. `fission_cli schema`는 그 JSON Schema를,
+  `fission_cli skill`은 바이너리에 컴파일된 사용 가이드를 출력하고,
+  `fission_cli mcp`는 Claude Code, Codex 등을 위한
+  [MCP 서버](#claude-code-codex-및-기타-mcp-클라이언트)입니다.
+- **실행해서 검사합니다.** `fission_cli verify`는 디컴파일된 함수를 해석 실행하고
+  원래 기계어를 Fission 자체 에뮬레이터에서 같은 입력으로 실행한 뒤, 반환값·호출·
+  저장을 비교합니다. 결과는 Equivalent 또는 Diverged이며, 검사한 실행 횟수를 함께
+  보고합니다([동작 방식](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html)).
+- **자체 Rust 파이프라인.** Sleigh 프로세서 명세는 데이터로 읽고, lift 이후는
+  모두 Fission 자체 코드입니다. Ghidra를 실행하지 않습니다.
+- **디컴파일러 그 이상.** 디스어셈블리, 상호 참조, 호출 그래프, 패치, 스크립팅,
+  에뮬레이터 샌드박스, 디버거, 그리고 실행 취소·다시 실행을 지원하는 분석
+  프로젝트(이름, 시그니처, 메모).
+- **어디서나 실행됩니다.** Linux, macOS, Windows, Android(Termux), 그리고
+  브라우저. Homebrew, deb/rpm, Nix, Cargo, 설치 스크립트로 설치합니다.
+- **공개적으로 측정합니다.** 출력 품질은 어떤 디컴파일러도 튜닝에 쓰지 않은 C
+  프로젝트 코퍼스인 [FreshBench](https://bench.fission-systems.dev)로 채점하고,
+  정확성은 실행으로 따로 측정합니다.
+
+## 설치 없이 써 보기
+
+[Fission Studio](https://studio.fission-systems.dev)는 브라우저에서 돌아가는 같은
+엔진입니다. 작은 ELF나 PE 파일을 끌어다 놓거나 내장 샘플을 열면 함수 목록,
+디컴파일된 C, `verify`의 판정을 볼 수 있습니다. 파일은 탭 안에만 있습니다.
+아무것도 업로드되지 않고, 파일을 실행하는 것은 Fission 자체 에뮬레이터뿐입니다.
 
 ## 설치
 
@@ -48,9 +92,10 @@ curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/instal
 **릴리스 아카이브**는 6개 타깃용으로
 [릴리스 페이지](https://github.com/fission-systems/Fission/releases/latest)에
 있습니다: Linux x86-64·arm64, Android arm64(Termux), macOS Apple silicon·Intel,
-Windows x64. 아무 곳에나 풀고 `bin/fission_cli`를 실행하면 옆의
-`share/fission/`을 찾아 씁니다. Android에서는 찾지 못하므로
-`--resource-root <prefix>/share/fission`을 넘겨야 합니다.
+Windows x64. 아무 곳에나 풀고 `bin/fission_cli`를 실행하면 됩니다. v0.8.0부터는
+바이너리가 리소스를 직접 담고 있습니다. 그 이전 릴리스는 옆의 `share/fission/`을
+찾아 쓰며, Android에서는 찾지 못하므로 `--resource-root <prefix>/share/fission`을
+넘겨야 합니다.
 
 **Linux 패키지**: v0.5.0 이후 릴리스에는 x86-64·arm64용 `.deb`와 `.rpm`이
 첨부되며 `/usr` 아래에 설치됩니다(glibc 2.35 이상: Debian 12, Ubuntu 22.04,
@@ -66,26 +111,31 @@ sudo dnf install https://github.com/fission-systems/Fission/releases/latest/down
 
 그 밖의 배포 채널과 상태: [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md).
 
-**Cargo**는 소스에서 빌드합니다. 프로세서 명세와 시그니처(약 100 MB)는
-crates.io에 올리기엔 커서, 같은 버전의 릴리스에서 받습니다:
+**Cargo**는 소스에서 빌드합니다. v0.8.0부터 리소스는 바이너리에 컴파일되어
+들어가며, 태그로 릴리스를 고릅니다:
 
 ```bash
 TAG=$(curl -fsSL https://api.github.com/repos/fission-systems/Fission/releases/latest \
   | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p')
 cargo install --locked --git https://github.com/fission-systems/Fission --tag "$TAG" fission-cli
+```
+
+v0.8.0 이전 태그는 그 릴리스의 리소스도 받아야 합니다:
+
+```bash
 mkdir -p ~/.cargo/share/fission
 curl -fsSL "https://github.com/fission-systems/Fission/releases/download/$TAG/fission-resources.tar.gz" \
   | tar -xz -C ~/.cargo/share/fission
 ```
 
-**cargo binstall**은 컴파일 대신 릴리스 아카이브를 내려받습니다. 리소스는 위와
-같은 `fission-resources.tar.gz` 단계로 받습니다:
+**cargo binstall**은 컴파일 대신 릴리스 아카이브를 내려받습니다. v0.8.0 이전에는
+리소스를 위와 같은 `fission-resources.tar.gz` 단계로 받습니다:
 
 ```bash
 cargo binstall fission-cli --git https://github.com/fission-systems/Fission --bin fission_cli
 ```
 
-**Nix**(flakes)는 소스에서 빌드하고 리소스도 함께 설치합니다:
+**Nix**(flakes)는 소스에서 빌드합니다:
 
 ```bash
 nix run github:fission-systems/Fission -- --version
@@ -170,6 +220,56 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 [`docs/CLI.md`](docs/CLI.md#machine-contract---contract-v1), 스키마는
 [`docs/schemas/`](docs/schemas/)에 있습니다.
 
+### Claude Code, Codex 및 기타 MCP 클라이언트
+
+<p align="center">
+  <img src="docs/assets/demo/fission-agent-demo.gif" alt="Claude Code가 fission_cli mcp로 작은 x86-64 Linux crackme를 푸는 모습: 함수 목록, check_key 디컴파일, python3로 검사를 역산해 키를 구하고, 바이너리를 실행해 Access granted 출력" width="900" />
+</p>
+
+위 영상에서 실제 Claude Code 세션은 바이너리와 이 MCP 서버만 받습니다. 키 검사
+함수를 디컴파일하고, 그 검사를 역산한 뒤, 찾은 키로 프로그램을 실행합니다.
+재생되는 프롬프트, 도구 호출, 결과는 모두 캡처된 텍스트 그대로이며, crackme
+소스와 세션, 캡처 스크립트는 [`docs/assets/demo/`](docs/assets/demo/)에
+있습니다([MP4](docs/assets/demo/fission-agent-demo.mp4)로도 볼 수 있습니다).
+
+`fission_cli`가 PATH에 있으면, 이 저장소의 Claude Code 플러그인이
+`fission-cli` 스킬과 MCP 서버를 추가합니다:
+
+```text
+/plugin marketplace add fission-systems/Fission
+/plugin install fission@fission
+```
+
+Claude Desktop(또는 MCP 번들을 설치하는 다른 클라이언트)에서는
+[최신 릴리스](https://github.com/fission-systems/Fission/releases/latest)의 `fission-mcp.mcpb`를 내려받아 열면 됩니다. 번들에
+macOS, Linux x86_64, Windows x86_64용 `fission_cli`가 들어 있어 따로 설치할
+것이 없습니다. 공식 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)에도
+`io.github.fission-systems/fission`으로 올라 있습니다.
+
+MCP 서버는 `fission_cli mcp`입니다. 도구는 `info`, `list_functions`,
+`decompile`, `xrefs`, `verify` 다섯 개이며, 각각 이름에 해당하는 명령을
+`--contract v1`으로 실행해 그 envelope을 돌려주므로 에이전트는 명령줄과 같은
+답을 받습니다. 서버만 추가하려면:
+
+```bash
+claude mcp add fission -- fission_cli mcp
+```
+
+```bash
+codex mcp add fission -- fission_cli mcp
+```
+
+다른 클라이언트에는 `{"mcpServers": {"fission": {"command": "fission_cli",
+"args": ["mcp"]}}}`를 넣습니다. `SKILL.md` 파일을 읽는 에이전트에는
+바이너리에서 가이드를 설치하면 설치된 버전과 항상 일치합니다:
+
+```bash
+mkdir -p ~/.codex/skills/fission-cli && fission_cli skill > ~/.codex/skills/fission-cli/SKILL.md
+```
+
+그 밖의 에이전트에는 `AGENTS.md`에 "fission_cli를 쓰기 전에 `fission_cli skill`을
+실행하라"를 추가하세요.
+
 ## 지원 형식
 
 ELF, PE, Mach-O, 그리고 `--language`와 `--base`로 읽는 raw 이미지(펌웨어,
@@ -203,6 +303,15 @@ cargo build -p fission-cli --release
 cargo nextest run --workspace
 cargo fmt --all --check
 ```
+
+질문과 아이디어는 [Discussions](https://github.com/fission-systems/Fission/discussions)에
+남겨 주세요. 가벼운 질문과 대화는 [Discord](https://discord.gg/grDMvFfDRx)에서 할 수 있습니다. 출력이 틀렸거나 읽기 어려운 바이너리와 주소가 가장 유용한
+[이슈](https://github.com/fission-systems/Fission/issues)입니다. Fission을 어떻게
+만들고 검사하는지에 대한 글은 [블로그](https://fission-systems.dev/blog/)에 있습니다.
+기계어와 다르게 동작하는 디컴파일 결과를 찾았다면 [Break Fission](https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md)에 제보해 주세요.
+확인되면 Hall of Fame에 이름이 올라갑니다.
+Fission이 쓸모 있었다면 [Patreon](https://www.patreon.com/c/Fissionsystem)에서 후원할 수 있습니다. 후원과 관계없이
+모든 기능은 무료이고 오픈 소스로 남습니다.
 
 Android arm64(Termux) 빌드를 기여해 준 [@cingxcong](https://github.com/cingxcong)에게 감사드립니다([#1458](https://github.com/fission-systems/Fission/pull/1458)).
 

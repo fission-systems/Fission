@@ -168,7 +168,7 @@ fn collect_accesses_in_stmt(
     out: &mut Vec<AccessInfo>,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Deref { ptr, ty } => {
                     if is_target_access(ptr, binding_name, target_offset) {
@@ -206,19 +206,20 @@ fn collect_accesses_in_stmt(
             }
             collect_accesses_in_expr(rhs, binding_name, target_offset, out, &[]);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_accesses_in_expr(expr, binding_name, target_offset, out, &[]);
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_accesses_in_expr(cond, binding_name, target_offset, out, &[]);
             collect_accesses_in_stmts(then_body, binding_name, target_offset, out);
             collect_accesses_in_stmts(else_body, binding_name, target_offset, out);
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             collect_accesses_in_expr(cond, binding_name, target_offset, out, &[]);
             collect_accesses_in_stmts(body, binding_name, target_offset, out);
         }
@@ -227,6 +228,7 @@ fn collect_accesses_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_accesses_in_stmt(init, binding_name, target_offset, out);
@@ -243,6 +245,7 @@ fn collect_accesses_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             collect_accesses_in_expr(expr, binding_name, target_offset, out, &[]);
             for case in cases {
@@ -566,17 +569,20 @@ mod tests {
         };
 
         // Call to sqrt(st->field_0)
-        let body = vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "sqrtf".to_string(),
-            args: vec![PreHirExpr::FieldAccess {
-                base: Box::new(PreHirExpr::Var("st".to_string())),
-                field_name: "field_0".to_string(),
-                offset: 0,
+        let body = vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "sqrtf".to_string(),
+                args: vec![PreHirExpr::FieldAccess {
+                    base: Box::new(PreHirExpr::Var("st".to_string())),
+                    field_name: "field_0".to_string(),
+                    offset: 0,
+                    ty: NirType::Float { bits: 32 },
+                }],
                 ty: NirType::Float { bits: 32 },
-            }],
-            ty: NirType::Float { bits: 32 },
-        })];
+            },
+            Default::default(),
+        )];
 
         let mut func = PreHirFunction {
             name: "test_fn".to_string(),

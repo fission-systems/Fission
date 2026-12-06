@@ -1,7 +1,10 @@
 //! Operator precedence and spelling, rotate-shift detection, unary-minus
-//! separation and integer-constant formatting.
+//! separation and literal formatting.
 
 use super::*;
+use crate::render::lang::decode_string_literal;
+use std::borrow::Cow;
+use std::fmt::Write;
 
 pub(super) fn binary_precedence(op: HirBinaryOp) -> u8 {
     match op {
@@ -288,4 +291,49 @@ pub(super) fn print_const(value: i64, ty: &NirType) -> String {
         }
     }
     value.to_string()
+}
+
+/// Convert the pipeline's literal spelling to C at the point of emission.
+pub(super) fn print_literal_name(name: &str) -> Cow<'_, str> {
+    let Some(bytes) = decode_string_literal(name) else {
+        return Cow::Borrowed(name);
+    };
+    let mut literal = String::with_capacity(name.len());
+    if name.starts_with('"') {
+        literal.push('"');
+        // The decoded bytes already include a terminator. C adds its own.
+        for &byte in &bytes[..bytes.len() - 1] {
+            push_c_string_byte(&mut literal, byte);
+        }
+    } else {
+        // A prefixed literal holds UTF-16 code units, so recover the scalar
+        // values before escaping. Octal escapes here emit whole code units.
+        literal.push_str(&name[..2]);
+        let units = bytes[..bytes.len() - 2]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        for ch in char::decode_utf16(units) {
+            let value = ch.expect("literal decoder encoded valid UTF-16") as u32;
+            match value {
+                0..=0xff => push_c_string_byte(&mut literal, value as u8),
+                0x100..=0xffff => write!(literal, "\\u{value:04x}").unwrap(),
+                _ => write!(literal, "\\U{value:08x}").unwrap(),
+            }
+        }
+    }
+    literal.push('"');
+    Cow::Owned(literal)
+}
+
+fn push_c_string_byte(literal: &mut String, byte: u8) {
+    match byte {
+        b'\n' => literal.push_str("\\n"),
+        b'\t' => literal.push_str("\\t"),
+        b'\r' => literal.push_str("\\r"),
+        b'\\' => literal.push_str("\\\\"),
+        b'"' => literal.push_str("\\\""),
+        b' '..=b'~' => literal.push(char::from(byte)),
+        // C consumes at most three octal digits, even before another digit.
+        _ => write!(literal, "\\{byte:03o}").unwrap(),
+    }
 }

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-search-data.v1.schema.json",
+  "title": "fission_cli search data (v1)",
+  "description": "One row per match, in address order, at most `--limit` rows.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "address",
+      "section"
+    ],
+    "properties": {
+      "address": {
+        "type": "string",
+        "pattern": "^0x[0-9a-f]+$"
+      },
+      "matched": {
+        "description": "Which of the query's encodings matched (for `--value`: the value and `le4` / `le8` / `be4` / `be8`). Present only when more than one encoding was searched.",
+        "type": "string"
+      },
+      "referrers": {
+        "description": "Present with `--xrefs`: the functions whose code references the match.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "address",
+            "name"
+          ],
+          "properties": {
+            "address": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]+$"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "section": {
+        "type": "string"
+      }
+    },
+    "additionalProperties": true
+  }
+}
