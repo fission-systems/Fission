@@ -1,9 +1,23 @@
 //! Snapshot recorder primitives.
 
-use crate::{ExecutionSnapshot, MemoryDelta, RegisterState, SnapshotStats};
+use crate::{
+    CapabilitySupport, ExecutionSnapshot, ExternalInputEvent, MemoryDelta, RegisterState,
+    SnapshotStats, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 use fission_core::CONFIG;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
+
+const MAX_EXTERNAL_INPUT_BYTES: usize = 16 * 1024 * 1024;
+
+fn external_input_size(event: &ExternalInputEvent) -> usize {
+    std::mem::size_of::<ExternalInputEvent>()
+        .saturating_add(event.source.len())
+        .saturating_add(match &event.result {
+            crate::ExternalInputResult::Bytes(bytes) => bytes.len(),
+            crate::ExternalInputResult::Eof | crate::ExternalInputResult::Error(_) => 0,
+        })
+}
 
 /// Recording status
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +42,10 @@ pub struct TTDRecorder {
     start_time: Option<Instant>,
     max_snapshots: usize,
     prev_registers: Option<RegisterState>,
+    evicted_snapshots: u64,
+    external_inputs: Vec<ExternalInputEvent>,
+    external_input_bytes: usize,
+    evicted_external_inputs: u64,
 }
 
 impl TTDRecorder {
@@ -41,6 +59,10 @@ impl TTDRecorder {
             start_time: None,
             max_snapshots: CONFIG.debug.max_snapshots,
             prev_registers: None,
+            evicted_snapshots: 0,
+            external_inputs: Vec::new(),
+            external_input_bytes: 0,
+            evicted_external_inputs: 0,
         }
     }
 
@@ -60,6 +82,10 @@ impl TTDRecorder {
         self.snapshots.clear();
         self.snapshot_steps.clear();
         self.prev_registers = None;
+        self.evicted_snapshots = 0;
+        self.external_inputs.clear();
+        self.external_input_bytes = 0;
+        self.evicted_external_inputs = 0;
     }
 
     /// Stop recording
@@ -86,6 +112,7 @@ impl TTDRecorder {
             && let Some(oldest) = self.snapshots.pop_front()
         {
             self.snapshot_steps.remove(&oldest.step_index);
+            self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
         }
     }
 
@@ -253,6 +280,63 @@ impl TTDRecorder {
         self.snapshots.len()
     }
 
+    /// Number of snapshots evicted from the front of this bounded history.
+    pub fn evicted_snapshot_count(&self) -> u64 {
+        self.evicted_snapshots
+    }
+
+    /// Append an externally supplied input to this recording.
+    pub fn record_external_input(&mut self, event: ExternalInputEvent) -> bool {
+        if self.status != RecordingStatus::Recording {
+            return false;
+        }
+        if self
+            .external_inputs
+            .last()
+            .is_some_and(|previous| previous.step_index > event.step_index)
+        {
+            return false;
+        }
+        let size = external_input_size(&event);
+        self.external_inputs.push(event);
+        self.external_input_bytes = self.external_input_bytes.saturating_add(size);
+        while self.external_input_bytes > MAX_EXTERNAL_INPUT_BYTES {
+            if self.external_inputs.is_empty() {
+                break;
+            }
+            let evicted = self.external_inputs.remove(0);
+            self.external_input_bytes = self
+                .external_input_bytes
+                .saturating_sub(external_input_size(&evicted));
+            self.evicted_external_inputs = self.evicted_external_inputs.saturating_add(1);
+        }
+        true
+    }
+
+    /// Borrow all external inputs retained by this recording.
+    pub fn external_inputs(&self) -> &[ExternalInputEvent] {
+        &self.external_inputs
+    }
+
+    /// Remove external inputs after `step`, keeping the recorded past aligned
+    /// when execution branches from an earlier position.
+    pub fn truncate_external_inputs_after(&mut self, step: u64) -> usize {
+        let keep = self
+            .external_inputs
+            .partition_point(|event| event.step_index <= step);
+        let dropped = self.external_inputs.len() - keep;
+        let removed = self.external_inputs.split_off(keep);
+        self.external_input_bytes = self
+            .external_input_bytes
+            .saturating_sub(removed.iter().map(external_input_size).sum::<usize>());
+        dropped
+    }
+
+    /// Number of external input events evicted from the bounded journal.
+    pub fn evicted_external_input_count(&self) -> u64 {
+        self.evicted_external_inputs
+    }
+
     /// Return the elapsed time since recording started, or `None` if there is no start time.
     pub fn duration(&self) -> Option<std::time::Duration> {
         self.start_time.map(|t| t.elapsed())
@@ -294,6 +378,7 @@ impl TTDRecorder {
             dropped += 1;
         }
         self.current_step = self.current_step.saturating_sub(dropped as u64);
+        self.truncate_external_inputs_after(step);
         dropped
     }
 
@@ -346,7 +431,40 @@ impl TTDRecorder {
         self.current_step = 0;
         self.start_time = None;
         self.prev_registers = None;
+        self.evicted_snapshots = 0;
+        self.external_inputs.clear();
+        self.external_input_bytes = 0;
+        self.evicted_external_inputs = 0;
         self.status = RecordingStatus::Idle;
+    }
+}
+
+impl TtdBackend for TTDRecorder {
+    fn ttd_capabilities(&self) -> TtdCapabilities {
+        TtdCapabilities {
+            position_kind: TimelinePositionKind::BackendDefined,
+            recording: CapabilitySupport::Available,
+            // The recorder can navigate snapshots, but cannot restore a
+            // machine state without an execution backend.
+            seek: CapabilitySupport::Partial,
+            reverse_step: CapabilitySupport::Unsupported,
+            reverse_continue: CapabilitySupport::Unsupported,
+            state_restore: CapabilitySupport::Unsupported,
+            deterministic_replay: CapabilitySupport::Unsupported,
+            memory_history: CapabilitySupport::Available,
+            shadow_history: CapabilitySupport::Available,
+            external_inputs: CapabilitySupport::Unsupported,
+        }
+    }
+
+    fn ttd_completeness(&self) -> TraceCompleteness {
+        TraceCompleteness {
+            retained_range: self.step_range(),
+            retained_snapshots: Some(self.snapshot_count() as u64),
+            evicted_snapshots: Some(self.evicted_snapshots),
+            retained_external_inputs: Some(self.external_inputs.len() as u64),
+            evicted_external_inputs: Some(self.evicted_external_inputs),
+        }
     }
 }
 
@@ -359,6 +477,7 @@ impl Default for TTDRecorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ExternalInputResult;
 
     fn recording() -> TTDRecorder {
         let mut rec = TTDRecorder::new();
@@ -472,6 +591,28 @@ mod tests {
         rec.start_recording();
         record(&mut rec, 1);
         assert_eq!(rec.snapshot_count(), 0);
+        assert_eq!(rec.evicted_snapshot_count(), 0);
+    }
+
+    #[test]
+    fn completeness_reports_front_evictions_and_retained_range() {
+        let mut rec = TTDRecorder::with_max_snapshots(2);
+        rec.start_recording();
+        for step in [0, 4, 9] {
+            record(&mut rec, step);
+        }
+
+        let completeness = rec.ttd_completeness();
+        assert_eq!(completeness.retained_range, Some((4, 9)));
+        assert_eq!(completeness.retained_snapshots, Some(2));
+        assert_eq!(completeness.evicted_snapshots, Some(1));
+        assert_eq!(
+            completeness.emitted_snapshot_history_retained(),
+            Some(false)
+        );
+
+        rec.start_recording();
+        assert_eq!(rec.ttd_completeness().evicted_snapshots, Some(0));
     }
 
     #[test]
@@ -501,5 +642,36 @@ mod tests {
 
         rec.record_step_with_memory(10, RegisterState::at(0x1010), 0, Vec::new(), Vec::new());
         assert_eq!(rec.step_count(), 2);
+    }
+
+    #[test]
+    fn external_inputs_follow_the_recording_branch_when_truncated() {
+        let mut rec = recording();
+        for step in [3, 8, 12] {
+            assert!(rec.record_external_input(ExternalInputEvent {
+                step_index: step,
+                source: "host_stdin".to_string(),
+                request_len: 4,
+                result: ExternalInputResult::Bytes(vec![step as u8]),
+            }));
+        }
+        let completeness = rec.ttd_completeness();
+        assert_eq!(completeness.retained_external_inputs, Some(3));
+        assert_eq!(completeness.evicted_external_inputs, Some(0));
+        assert_eq!(
+            completeness.emitted_external_input_history_retained(),
+            Some(true)
+        );
+
+        assert_eq!(rec.truncate_after(8), 0);
+        assert_eq!(
+            rec.external_inputs()
+                .iter()
+                .map(|event| event.step_index)
+                .collect::<Vec<_>>(),
+            vec![3, 8]
+        );
+        assert_eq!(rec.truncate_external_inputs_after(2), 2);
+        assert!(rec.external_inputs().is_empty());
     }
 }

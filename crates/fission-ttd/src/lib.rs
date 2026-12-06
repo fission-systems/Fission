@@ -4,13 +4,20 @@
 #![allow(clippy::all)]
 
 mod archive;
+mod capability;
 mod recorder;
 mod snapshot;
 mod types;
 
 pub use archive::{MAX_ARCHIVE_BYTES, TraceArchive, TraceManifest};
+pub use capability::{
+    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 pub use recorder::{RecordingStatus, TTDRecorder};
-pub use snapshot::{ExecutionSnapshot, MemoryDelta, ShadowDelta, SnapshotStats};
+pub use snapshot::{
+    ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, ShadowDelta,
+    SnapshotStats,
+};
 pub use types::{
     AARCH64_GP_REGISTERS, RegisterState, RegisterValue, X86_64_GP_REGISTERS, X86_GP_REGISTERS,
     aarch64_register_name, x86_64_register_name, x86_register_name,
@@ -18,7 +25,7 @@ pub use types::{
 
 /// Object-safe timeline interface for consumers that should not depend on a
 /// concrete backend implementation.
-pub trait TimelineDriver: Send {
+pub trait TimelineDriver: Send + TtdBackend {
     /// Start a new recording session on this timeline.
     fn start_recording(&mut self);
     /// Stop recording on this timeline.
