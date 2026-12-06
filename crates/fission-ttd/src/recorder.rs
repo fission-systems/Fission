@@ -40,9 +40,9 @@ fn recording_process_id() -> u32 {
 
 fn external_input_size(event: &ExternalInputEvent) -> usize {
     std::mem::size_of::<ExternalInputEvent>()
-        .saturating_add(event.source.len())
+        .saturating_add(event.source.capacity())
         .saturating_add(match &event.result {
-            crate::ExternalInputResult::Bytes(bytes) => bytes.len(),
+            crate::ExternalInputResult::Bytes(bytes) => bytes.capacity(),
             crate::ExternalInputResult::Eof | crate::ExternalInputResult::Error(_) => 0,
         })
 }
@@ -603,6 +603,22 @@ impl TTDRecorder {
     /// Replace retained snapshots and external-input history with a validated
     /// archive, preserving the archive's completeness report for callers.
     pub fn replace_history_from_archive(&mut self, archive: &TraceArchive) -> anyhow::Result<()> {
+        let auxiliary_bytes: Vec<_> = archive
+            .backend_states()
+            .iter()
+            .map(|state| (state.step_index, state.payload.len()))
+            .collect();
+        self.replace_history_from_archive_with_backend_state_bytes(archive, &auxiliary_bytes)
+    }
+
+    /// Like [`Self::replace_history_from_archive`], using decoded backend
+    /// state estimates when the backend knows their retained in-memory size.
+    /// Every supplied step must correspond to exactly one archive sidecar.
+    pub fn replace_history_from_archive_with_backend_state_bytes(
+        &mut self,
+        archive: &TraceArchive,
+        backend_state_bytes: &[(u64, usize)],
+    ) -> anyhow::Result<()> {
         let snapshots = archive.snapshots();
         ensure!(
             snapshots.len() <= self.max_snapshots,
@@ -616,9 +632,22 @@ impl TTDRecorder {
             .fold(0usize, usize::saturating_add);
         let mut auxiliary_bytes = HashMap::new();
         let mut total_auxiliary_bytes = 0usize;
-        for state in archive.backend_states() {
-            total_auxiliary_bytes = total_auxiliary_bytes.saturating_add(state.payload.len());
-            auxiliary_bytes.insert(state.step_index, state.payload.len());
+        ensure!(
+            backend_state_bytes.len() == archive.backend_states().len(),
+            "backend state byte estimates do not match the archive sidecars"
+        );
+        for &(step_index, bytes) in backend_state_bytes {
+            ensure!(
+                snapshots
+                    .iter()
+                    .any(|snapshot| snapshot.step_index == step_index),
+                "backend state byte estimate references missing snapshot {step_index}"
+            );
+            ensure!(
+                auxiliary_bytes.insert(step_index, bytes).is_none(),
+                "duplicate backend state byte estimate for step {step_index}"
+            );
+            total_auxiliary_bytes = total_auxiliary_bytes.saturating_add(bytes);
         }
         let external_input_bytes = archive
             .external_inputs()

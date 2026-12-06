@@ -623,6 +623,61 @@ struct TtdRuntimeSnapshot {
     os_state: Option<crate::os::env::OsTtdState>,
 }
 
+impl TtdRuntimeSnapshot {
+    /// Estimate heap retained by this runtime snapshot without serializing its
+    /// VFS contents. `SimVFS` uses copy-on-write file buffers, so the estimate
+    /// is conservative and may count shared backing data once per snapshot.
+    fn estimated_memory_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(self.vfs.estimated_heap_bytes())
+            .saturating_add(self.stdin_buffer.as_ref().map_or(0, Vec::capacity))
+            .saturating_add(
+                self.signals
+                    .actions
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<crate::os::linux::signal::SigAction>()),
+            )
+            .saturating_add(
+                self.signals
+                    .flags
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.signals
+                    .masks
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.signals
+                    .frames
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<crate::os::linux::signal::SignalFrame>()),
+            );
+        for frame in &self.signals.frames {
+            if let Some(registers) = &frame.saved_registers {
+                bytes = bytes.saturating_add(registers.heap_bytes());
+            }
+        }
+        if let Some(state) = &self.os_state {
+            bytes = bytes
+                .saturating_add(state.state_type.capacity())
+                .saturating_add(state.payload.capacity());
+        }
+        if let Some(nodes) = &self.solver_nodes {
+            bytes = bytes.saturating_add(
+                checkpoint_bincode_options()
+                    .serialized_size(nodes)
+                    .ok()
+                    .and_then(|size| usize::try_from(size).ok())
+                    .unwrap_or(usize::MAX),
+            );
+        }
+        bytes
+    }
+}
+
 /// Version-6 archive state keeps immutable VFS seeds once per trace instead
 /// of serializing the same seeded file bytes into every retained snapshot.
 #[derive(Clone, Serialize, Deserialize)]
@@ -3435,7 +3490,12 @@ impl Emulator {
         } else {
             None
         };
-        self.ttd.replace_history_from_archive(archive)?;
+        let backend_state_bytes: Vec<_> = runtime_snapshots
+            .iter()
+            .map(|(step, runtime)| (*step, runtime.estimated_memory_bytes()))
+            .collect();
+        self.ttd
+            .replace_history_from_archive_with_backend_state_bytes(archive, &backend_state_bytes)?;
         self.ttd_runtime_snapshots = runtime_snapshots;
         if let Some(solver) = restored_solver {
             self.solver = solver;
@@ -4213,11 +4273,7 @@ impl Emulator {
             cortex_m: self.cortex_m,
             os_state,
         };
-        let auxiliary_bytes = checkpoint_bincode_options()
-            .serialized_size(&runtime)
-            .ok()
-            .and_then(|bytes| usize::try_from(bytes).ok())
-            .unwrap_or(usize::MAX);
+        let auxiliary_bytes = runtime.estimated_memory_bytes();
         if !self
             .ttd
             .set_snapshot_auxiliary_bytes(self.inst_count, auxiliary_bytes)
@@ -6626,6 +6682,20 @@ mod tests {
     }
 
     #[test]
+    fn ttd_retained_byte_stats_include_runtime_sidecars_without_serializing_them() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+
+        let snapshot = emulator.ttd.get_snapshot(0).unwrap();
+        let runtime = emulator.ttd_runtime_snapshots.get(&0).unwrap();
+        assert_eq!(
+            emulator.ttd.stats().memory_bytes,
+            snapshot.memory_usage() + runtime.estimated_memory_bytes()
+        );
+    }
+
+    #[test]
     fn ttd_backward_seek_rejects_skipped_external_input_events() {
         let mut emulator = fixture_emulator();
         emulator.ttd.start_recording();
@@ -6816,6 +6886,45 @@ mod tests {
         assert_eq!(restored.vfs.files[&fd].cursor, 2);
         assert_eq!(restored.tick_count, 42);
         assert_eq!(restored.tsc_reads, 7);
+    }
+
+    #[test]
+    fn archive_import_applies_decoded_runtime_memory_budget_before_replacing_history() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        source.record_ttd_snapshot();
+        let archive = source
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(source.binary.hash.clone()),
+                architecture: Some(source.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let snapshot_bytes = archive.snapshots()[0].memory_usage();
+        let backend_wire_bytes: usize = archive
+            .backend_states()
+            .iter()
+            .map(|state| state.payload.len())
+            .sum();
+        let decoded_runtime_bytes = source.ttd_runtime_snapshots[&0].estimated_memory_bytes();
+        assert!(
+            decoded_runtime_bytes > backend_wire_bytes,
+            "test fixture should distinguish decoded memory from wire size"
+        );
+
+        let mut target = fixture_emulator();
+        target.ttd = TTDRecorder::with_limits(100, snapshot_bytes + backend_wire_bytes + 1);
+        let error = target
+            .ttd_import_trace_archive(&archive)
+            .expect_err("decoded runtime sidecar must respect the configured retention budget");
+        assert!(error.to_string().contains("byte retention limit"));
+        assert_eq!(target.ttd.snapshot_count(), 0);
+        assert!(target.ttd_runtime_snapshots.is_empty());
     }
 
     #[test]

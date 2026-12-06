@@ -198,6 +198,58 @@ impl SimVFS {
         }
     }
 
+    /// Estimate heap bytes owned by the retained VFS tables and their values.
+    /// This uses allocation capacities and buffer lengths without walking file
+    /// contents byte by byte, so snapshot accounting stays cheap for large
+    /// seeded images.
+    pub(crate) fn estimated_heap_bytes(&self) -> usize {
+        let mut bytes = self
+            .files
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(u64, SimFile)>() + std::mem::size_of::<usize>());
+        for file in self.files.values() {
+            bytes = bytes
+                .saturating_add(file.name.capacity())
+                .saturating_add(std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>())
+                .saturating_add(file.content.capacity())
+                .saturating_add(
+                    file.host_path
+                        .as_ref()
+                        .map_or(0, |path| path.as_os_str().len()),
+                );
+        }
+
+        bytes = bytes.saturating_add(self.path_seeds.capacity().saturating_mul(
+            std::mem::size_of::<(String, Arc<Vec<u8>>)>() + std::mem::size_of::<usize>(),
+        ));
+        for (name, content) in &self.path_seeds {
+            bytes = bytes
+                .saturating_add(name.capacity())
+                .saturating_add(std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>())
+                .saturating_add(content.capacity());
+        }
+
+        bytes = bytes.saturating_add(self.host_aliases.capacity().saturating_mul(
+            std::mem::size_of::<(String, PathBuf)>() + std::mem::size_of::<usize>(),
+        ));
+        for (guest, host) in &self.host_aliases {
+            bytes = bytes
+                .saturating_add(guest.capacity())
+                .saturating_add(host.as_os_str().len());
+        }
+
+        // BTreeMap has no capacity accessor. Include a conservative three
+        // pointer links per node in addition to each key/value allocation.
+        let tree_node_overhead = std::mem::size_of::<(String, String)>()
+            .saturating_add(3 * std::mem::size_of::<usize>());
+        bytes.saturating_add(self.symlinks.iter().fold(0usize, |total, (guest, target)| {
+            total
+                .saturating_add(tree_node_overhead)
+                .saturating_add(guest.capacity())
+                .saturating_add(target.capacity())
+        }))
+    }
+
     /// Become a copy of `src`, reusing this VFS's tables. Seeded paths are
     /// compared before they are copied: they rarely change between two
     /// restores of one saved state, and they can hold whole images.
@@ -586,6 +638,15 @@ mod tests {
         assert_eq!(vfs.file_bytes(fd, 1, usize::MAX).unwrap(), b"ello");
         assert_eq!(vfs.file_bytes(fd, usize::MAX, usize::MAX).unwrap(), b"");
         assert_eq!(vfs.peek(fd, 3, 4).unwrap(), [b'l', b'o', 0, 0]);
+    }
+
+    #[test]
+    fn vfs_retained_byte_estimate_accounts_for_seeded_file_contents() {
+        let mut vfs = SimVFS::new();
+        let before = vfs.estimated_heap_bytes();
+        vfs.seed_path("/guest/seed.bin", vec![0; 4096]);
+
+        assert!(vfs.estimated_heap_bytes() >= before + 4096);
     }
 
     #[test]

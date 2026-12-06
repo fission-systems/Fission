@@ -22,8 +22,10 @@ machine-state restoration or deterministic replay.
   captured.
 - Emulator and recorder histories share the `debug.max_ttd_memory_bytes`
   retention budget (512 MiB by default). It estimates snapshot-owned data,
-  serialized backend sidecars, and external-input events. When space is
-  needed, the oldest retained snapshot or input event is evicted first. The
+  decoded backend state, and external-input events. VFS sidecar estimates use
+  allocation capacities without walking file bytes and conservatively count
+  shared copy-on-write buffers per retained state. When space is needed, the
+  oldest retained snapshot or input event is evicted first. The
   external-input journal also has a 16 MiB cap; an individual event larger
   than that cap is dropped and counted as an eviction. The eviction counters
   and retained range expose lost history; if a new item exceeds the overall

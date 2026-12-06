@@ -6,11 +6,11 @@
 //! cargo test --profile quick-release -p fission-emulator --test integration ttd_performance -- --ignored --nocapture
 //! ```
 //!
-//! This reports recording overhead at several snapshot intervals, retained
-//! snapshot bytes, seek latency, and reverse-step latency. It is a measurement,
-//! not a CI threshold: compare runs on the same machine and workload. The
-//! snapshot byte count excludes emulator runtime sidecars and allocator
-//! overhead.
+//! This reports recording overhead at several snapshot intervals, estimated
+//! retained TTD bytes, seek latency, and reverse-step latency. It is a
+//! measurement, not a CI threshold: compare runs on the same machine and
+//! workload. The retained-byte estimate includes snapshots, emulator runtime
+//! sidecars, and external-input events, but excludes allocator overhead.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -121,7 +121,7 @@ fn ttd_record_seek_and_reverse_step_baseline() {
             .expect("serialize TTD archive");
         let archive_write = archive_started.elapsed();
         eprintln!(
-            "record interval={interval}: {:.3}s ({:.2}x baseline), snapshots={}, evicted_snapshots={}, recorder_snapshot_bytes={}, runtime_sidecar_bytes={}, archive_bytes={}, archive_write_ms={:.3}",
+            "record interval={interval}: {:.3}s ({:.2}x baseline), snapshots={}, evicted_snapshots={}, estimated_retained_bytes={}, runtime_sidecar_wire_bytes={}, archive_bytes={}, archive_write_ms={:.3}",
             recording.as_secs_f64(),
             recording.as_secs_f64() / baseline.as_secs_f64(),
             stats.count,
