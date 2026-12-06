@@ -156,23 +156,44 @@ impl crate::pcode::state::MachineState {
     fn compact_load(&self, slot: Slot, size: u8) -> u64 {
         match slot {
             Slot::Const(value) => value,
-            Slot::Reg(off) => crate::pcode::state::le_load(
-                &self.host_reg_file[off as usize..off as usize + usize::from(size)],
-            ),
-            Slot::Uniq(off) => self.unique_file.load(u64::from(off), usize::from(size)),
+            Slot::Reg(off) => {
+                let slice = &self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                if self.big_endian {
+                    crate::pcode::state::be_load(slice)
+                } else {
+                    crate::pcode::state::le_load(slice)
+                }
+            }
+            Slot::Uniq(off) => {
+                if self.big_endian {
+                    self.unique_file.load_be(u64::from(off), usize::from(size))
+                } else {
+                    self.unique_file.load(u64::from(off), usize::from(size))
+                }
+            }
         }
     }
 
     #[inline(always)]
     fn compact_store(&mut self, slot: Slot, size: u8, value: u64) {
         match slot {
-            Slot::Reg(off) => crate::pcode::state::le_store(
-                &mut self.host_reg_file[off as usize..off as usize + usize::from(size)],
-                value,
-            ),
-            Slot::Uniq(off) => self
-                .unique_file
-                .store(u64::from(off), usize::from(size), value),
+            Slot::Reg(off) => {
+                let slice = &mut self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                if self.big_endian {
+                    crate::pcode::state::be_store(slice, value);
+                } else {
+                    crate::pcode::state::le_store(slice, value);
+                }
+            }
+            Slot::Uniq(off) => {
+                if self.big_endian {
+                    self.unique_file
+                        .store_be(u64::from(off), usize::from(size), value);
+                } else {
+                    self.unique_file
+                        .store(u64::from(off), usize::from(size), value);
+                }
+            }
             Slot::Const(_) => unreachable!("CompactOp::of rejects a constant output"),
         }
     }

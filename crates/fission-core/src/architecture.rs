@@ -219,6 +219,7 @@ struct SelectionCandidate {
 struct ExpectedLanguageFacts {
     bitness: Option<u8>,
     endian: Option<&'static str>,
+    allow_sub_32: bool,
 }
 
 struct OpinionSelectParams<'a> {
@@ -277,9 +278,27 @@ struct OpinionCache {
 impl OpinionDatabase {
     fn load() -> Result<Self, String> {
         let ghidra_root = ghidra_data_root();
-        let opinion_paths = collect_files_with_extension(&ghidra_root, "opinion");
-        let ldefs_paths =
-            collect_files_with_extension(&sleigh_specs_root().join("languages"), "ldefs");
+        let mut opinion_paths = collect_files_with_extension(&ghidra_root, "opinion");
+        let seen_names: HashSet<String> = opinion_paths
+            .iter()
+            .filter_map(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_ascii_lowercase)
+            })
+            .collect();
+        let languages_root = sleigh_specs_root().join("languages");
+        for path in collect_files_with_extension(&languages_root, "opinion") {
+            let already_present = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| seen_names.contains(&name.to_ascii_lowercase()));
+            if !already_present {
+                opinion_paths.push(path);
+            }
+        }
+        opinion_paths.sort();
+        let ldefs_paths = collect_files_with_extension(&languages_root, "ldefs");
         Self::load_from(
             &ghidra_root,
             opinion_paths,
@@ -517,7 +536,13 @@ impl OpinionDatabase {
                         .unwrap_or(true)
                     && expected
                         .bitness
-                        .map(|bitness| bitness == language.size)
+                        .map(|bitness| {
+                            if expected.allow_sub_32 && bitness == 32 {
+                                language.size <= 32
+                            } else {
+                                bitness == language.size
+                            }
+                        })
                         .unwrap_or(true)
                     && expected
                         .endian
@@ -615,6 +640,7 @@ impl ExpectedLanguageFacts {
         Self {
             bitness: None,
             endian: None,
+            allow_sub_32: false,
         }
     }
 
@@ -622,7 +648,13 @@ impl ExpectedLanguageFacts {
         Self {
             bitness: Some(bitness),
             endian: Some(endian),
+            allow_sub_32: false,
         }
+    }
+
+    const fn with_sub_32(mut self) -> Self {
+        self.allow_sub_32 = true;
+        self
     }
 }
 
@@ -733,7 +765,7 @@ pub fn select_elf_load_spec(
         ELF_LOADER_NAME,
         &u32::from(machine).to_string(),
         Some(&flags.to_string()),
-        ExpectedLanguageFacts::new(bitness, endian),
+        ExpectedLanguageFacts::new(bitness, endian).with_sub_32(),
         "ELF",
         image_base,
         format!(
@@ -1124,6 +1156,20 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// Resolve the preferred `compiler_spec_id` declared for `language_id` in the
+/// checked-in `.ldefs` definitions, preferring `"default"`, then `"gcc"`, then
+/// the first declared compiler ID.
+pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
+    let db = opinion_database().ok()?;
+    let lang = db.languages.iter().find(|lang| lang.id == language_id)?;
+    for preferred in ["default", "gcc"] {
+        if let Some(found) = lang.compiler_ids.iter().find(|id| id.as_str() == preferred) {
+            return Some(found.clone());
+        }
+    }
+    lang.compiler_ids.first().cloned()
+}
+
 fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -1476,5 +1522,39 @@ mod tests {
                 "missing selectable language {language_id}"
             );
         }
+    }
+
+    #[test]
+    fn elf_selection_supports_sub_32_bit_and_hexagon_targets() {
+        let (msp_desc, msp_spec) =
+            select_elf_load_spec(105, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("MSP430 ELF");
+        assert_eq!(msp_desc.bitness, 16);
+        assert!(msp_spec.pair.language_id.as_str().starts_with("TI_MSP430:"));
+
+        let (avr_desc, avr_spec) =
+            select_elf_load_spec(83, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("AVR ELF");
+        assert_eq!(avr_desc.bitness, 16);
+        assert!(avr_spec.pair.language_id.as_str().starts_with("avr8:"));
+
+        let (hex_desc, hex_spec) =
+            select_elf_load_spec(164, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("Hexagon ELF");
+        assert_eq!(hex_desc.bitness, 32);
+        assert!(hex_spec.pair.language_id.as_str().starts_with("Hexagon:"));
+    }
+
+    #[test]
+    fn preferred_compiler_spec_id_falls_back_from_default_to_gcc() {
+        assert_eq!(
+            preferred_compiler_spec_id("RISCV:LE:64:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("avr8:LE:16:default").as_deref(),
+            Some("gcc")
+        );
+        assert_eq!(
+            preferred_compiler_spec_id("6502:LE:16:default").as_deref(),
+            Some("default")
+        );
     }
 }

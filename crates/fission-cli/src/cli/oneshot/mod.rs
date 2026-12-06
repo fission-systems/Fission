@@ -141,11 +141,13 @@ fn language_descriptor(
 
 fn apply_language_override(binary: &mut LoadedBinary, language_id: &str) -> Result<()> {
     let architecture = language_descriptor(language_id)?;
+    let compiler_spec_id = fission_core::architecture::preferred_compiler_spec_id(language_id)
+        .unwrap_or_else(|| "default".to_string());
     binary.load_spec = Some(fission_core::architecture::BinaryLoadSpec::new(
         binary.format.clone(),
         binary.image_base,
         language_id,
-        "default",
+        compiler_spec_id,
         "cli-language-override",
     ));
     binary.arch_spec = language_id.to_string();
@@ -183,6 +185,8 @@ fn load_raw_image(
         (base..end).contains(&entry),
         "--entry 0x{entry:x} is outside the image (0x{base:x}..0x{end:x})"
     );
+    let compiler_spec_id = fission_core::architecture::preferred_compiler_spec_id(language_id)
+        .unwrap_or_else(|| "default".to_string());
     let hint = fission_loader::loader::formats::raw::RawLoadHint {
         image_base: base,
         entry_point: entry,
@@ -191,7 +195,7 @@ fn load_raw_image(
             "Raw Binary",
             base,
             language_id,
-            "default",
+            compiler_spec_id,
             "cli-raw-load",
         ),
     };

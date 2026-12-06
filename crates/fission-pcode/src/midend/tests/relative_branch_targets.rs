@@ -612,3 +612,180 @@ fn instruction_local_select_through_a_temp_keeps_both_arms() {
     // No local is left that only one arm initialises.
     assert!(!code.contains("uVar"), "{code}");
 }
+
+#[test]
+fn int_sext_folds_negative_const_and_casts_wide_source_signed() {
+    let options = preview_options();
+
+    let runtime_reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ret_target = runtime_reg(0x288, 8);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x8000,
+            successors: vec![],
+            ops: vec![
+                // Subpiece/masked 32-bit unsigned constant 0xffff_fff5 sign-extended to 64 bits -> -11.
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntSExt,
+                    address: 0x8000,
+                    output: Some(runtime_reg(0x10, 8)),
+                    inputs: vec![cst(0xffff_fff5, 4)],
+                    asm_mnemonic: None,
+                },
+                // Compound non-Var expression (param_1 & 0xffff_ffff) sign-extended from 32 to 64 bits.
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntAnd,
+                    address: 0x8004,
+                    output: Some(uniq(0x5000, 4)),
+                    inputs: vec![runtime_reg(0x38, 4), cst(0xffff_ffff, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntSExt,
+                    address: 0x8008,
+                    output: Some(runtime_reg(0x18, 8)),
+                    inputs: vec![uniq(0x5000, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x800c,
+                    output: Some(runtime_reg(0x00, 8)),
+                    inputs: vec![runtime_reg(0x10, 8), runtime_reg(0x18, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Load,
+                    address: 0x8010,
+                    output: Some(ret_target.clone()),
+                    inputs: vec![cst(3, 8), runtime_reg(0x20, 8)],
+                    asm_mnemonic: Some("RET".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 5,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x8010,
+                    output: None,
+                    inputs: vec![cst(3, 8), ret_target],
+                    asm_mnemonic: Some("RET".to_string()),
+                },
+            ],
+        }],
+    };
+
+    let code = render_mlil_preview(&func, "sext_const", 0x8000, &options).expect("preview render");
+    assert!(
+        !code.contains("4294967285"),
+        "expected 32->64 negative constant sign extension (-11), got:\n{code}"
+    );
+    assert!(
+        code.contains("-11") || code.contains("- 11"),
+        "expected folded -11 term in output:\n{code}"
+    );
+}
+
+#[test]
+fn same_block_cmov_default_write_survives_before_guarded_override() {
+    let mut options = preview_options_for(CallingConvention::X86_32);
+    options.format = "ELF32".to_string();
+    options.pe_x64_only = false;
+    options.pointer_size = 4;
+    options.is_64bit = false;
+
+    let runtime_reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let eax = runtime_reg(0x00, 4);
+    let ecx = runtime_reg(0x04, 4);
+    let edx = runtime_reg(0x08, 4);
+    let esp = runtime_reg(0x10, 4);
+    let zf = runtime_reg(0x206, 1);
+    let ret_target = uniq(0x2000, 4);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x9000,
+            successors: vec![],
+            ops: vec![
+                // Unconditional default return write: eax = param_1 + 1.
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x9000,
+                    output: Some(eax.clone()),
+                    inputs: vec![ecx.clone(), cst(1, 4)],
+                    asm_mnemonic: None,
+                },
+                // Condition: zf = (ecx == 10).
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntEqual,
+                    address: 0x9004,
+                    output: Some(zf.clone()),
+                    inputs: vec![ecx.clone(), cst(10, 4)],
+                    asm_mnemonic: None,
+                },
+                // Same-block forward cmov skip: if (!zf) skip `eax = edx`.
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::CBranch,
+                    address: 0x9008,
+                    output: None,
+                    inputs: vec![cst(0x900c, 4), zf],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x9008,
+                    output: Some(eax),
+                    inputs: vec![edx],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Load,
+                    address: 0x900c,
+                    output: Some(ret_target.clone()),
+                    inputs: vec![cst(3, 4), esp],
+                    asm_mnemonic: Some("RET".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 5,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x900c,
+                    output: None,
+                    inputs: vec![cst(3, 4), ret_target],
+                    asm_mnemonic: Some("RET".to_string()),
+                },
+            ],
+        }],
+    };
+
+    let code =
+        render_mlil_preview(&func, "cmov_default_kept", 0x9000, &options).expect("preview render");
+    assert!(
+        code.contains("+ 1"),
+        "unconditional default arm (`+ 1`) before cmov was dropped:\n{code}"
+    );
+    assert!(
+        !code.contains("uVar"),
+        "expected merged carrier rather than uninitialized temp:\n{code}"
+    );
+}

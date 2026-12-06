@@ -488,6 +488,7 @@ impl Emulator {
 
         let snapshot_registers = Self::snapshot_register_names(&register_map);
 
+        state.big_endian = arch.endian == crate::arch::Endianness::Big;
         let mut emu = Self {
             state,
             binary,
@@ -572,7 +573,13 @@ impl Emulator {
         // Default SP if no OS image applies one (bare metal): the top of the
         // stack `loader::map_binary_to_state` maps, which is also where the OS
         // images put theirs.
-        let sp_init = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
+        let sp_base = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
+        // SPARC V9 64-bit ABI biases %sp by -2047 (0x7ff) relative to the 16B-aligned CFA.
+        let sp_init = if emu.arch.name == "sparc:BE:64:default" {
+            (sp_base & !0xf).saturating_sub(0x1000 + 0x7ff)
+        } else {
+            sp_base
+        };
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
         if emu.arch.name.starts_with("AARCH64") {
@@ -2809,14 +2816,14 @@ impl Emulator {
         }
 
         let bytes = self.state.read_space(space_id, offset, size as usize)?;
-        let mut val = 0u64;
-        for (i, &b) in bytes.iter().enumerate() {
-            val |= (b as u64) << (i * 8);
-        }
-        Ok(val)
+        Ok(if self.state.big_endian {
+            crate::pcode::state::be_load(&bytes)
+        } else {
+            crate::pcode::state::le_load(&bytes)
+        })
     }
 
-    pub fn write_register_u64(&mut self, name: &str, mut val: u64) -> Result<()> {
+    pub fn write_register_u64(&mut self, name: &str, val: u64) -> Result<()> {
         let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
@@ -2827,10 +2834,11 @@ impl Emulator {
             );
         }
 
-        let mut bytes = Vec::with_capacity(size as usize);
-        for _ in 0..size {
-            bytes.push((val & 0xFF) as u8);
-            val >>= 8;
+        let mut bytes = vec![0u8; size as usize];
+        if self.state.big_endian {
+            crate::pcode::state::be_store(&mut bytes, val);
+        } else {
+            crate::pcode::state::le_store(&mut bytes, val);
         }
         self.state.write_space(space_id, offset, &bytes)
     }
@@ -2853,7 +2861,11 @@ impl Emulator {
             let sp = self.read_register_u64(sp_reg)?;
             let ram = self.state.ram_space();
             let bytes = self.state.read_space(ram, sp + stack_off, ptr_size)?;
-            Ok(crate::arch::calling_convention::le_bytes_to_u64(&bytes))
+            Ok(if self.state.big_endian {
+                crate::pcode::state::be_load(&bytes)
+            } else {
+                crate::arch::calling_convention::le_bytes_to_u64(&bytes)
+            })
         }
     }
 
@@ -2876,19 +2888,36 @@ impl Emulator {
                 Some(reg) => self.write_register_u64(reg, value)?,
                 None => {
                     let offset = self.arch.cc.stack_arg_offset(index - regs.len());
-                    self.state.write_space(
-                        ram,
-                        sp.wrapping_add(offset),
-                        &value.to_le_bytes()[..width],
-                    )?;
+                    let mut bytes = vec![0u8; width];
+                    if self.state.big_endian {
+                        crate::pcode::state::be_store(&mut bytes, value);
+                    } else {
+                        crate::pcode::state::le_store(&mut bytes, value);
+                    }
+                    self.state
+                        .write_space(ram, sp.wrapping_add(offset), &bytes)?;
                 }
             }
         }
         match self.arch.cc.return_addr_reg() {
-            Some(reg) => self.write_register_u64(reg, return_to)?,
-            None => self
-                .state
-                .write_space(ram, sp, &return_to.to_le_bytes()[..width])?,
+            Some(reg) => {
+                // SPARC `retl` jumps to `%o7 + 8`, so store `return_to - 8`.
+                let lr_val = if reg.eq_ignore_ascii_case("o7") {
+                    return_to.wrapping_sub(8)
+                } else {
+                    return_to
+                };
+                self.write_register_u64(reg, lr_val)?;
+            }
+            None => {
+                let mut bytes = vec![0u8; width];
+                if self.state.big_endian {
+                    crate::pcode::state::be_store(&mut bytes, return_to);
+                } else {
+                    crate::pcode::state::le_store(&mut bytes, return_to);
+                }
+                self.state.write_space(ram, sp, &bytes)?;
+            }
         }
         Ok(())
     }
@@ -2906,13 +2935,21 @@ impl Emulator {
         let ptr_size = self.arch.pointer_size as usize;
         if let Some(lr) = self.arch.cc.return_addr_reg() {
             let ret_addr = self.read_register_u64(lr)?;
-            self.pc = ret_addr;
+            self.pc = if lr.eq_ignore_ascii_case("o7") {
+                ret_addr.wrapping_add(8)
+            } else {
+                ret_addr
+            };
         } else {
             let sp_reg = self.arch.sp_reg;
             let sp = self.read_register_u64(sp_reg)?;
             let ram = self.state.ram_space();
             let bytes = self.state.read_space(ram, sp, ptr_size)?;
-            let ret_addr = crate::arch::calling_convention::le_bytes_to_u64(&bytes);
+            let ret_addr = if self.state.big_endian {
+                crate::pcode::state::be_load(&bytes)
+            } else {
+                crate::arch::calling_convention::le_bytes_to_u64(&bytes)
+            };
             self.pc = ret_addr;
             let extra_pop = self.arch.cc.callee_pop_bytes(func_name);
             self.write_register_u64(sp_reg, sp + ptr_size as u64 + extra_pop)?;

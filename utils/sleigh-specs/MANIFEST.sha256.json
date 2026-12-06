@@ -3,13 +3,13 @@
   "files": [
     {
       "path": "utils/sleigh-specs/README.md",
-      "sha256": "b522e35d52c15e9b18cc20e7686811cb2bc383621912dec47a4361aa24f42976",
-      "size": 26361,
+      "sha256": "a3fe2fa61eeaa3b20be4c4a0537fa3f82f69bdb9c3dc636b641ea442116e22d6",
+      "size": 27653,
       "source_path": "local migration note"
     },
     {
       "path": "utils/sleigh-specs/compiled.sha256",
-      "sha256": "d730afbbe204d3914f768317b4ed4b7ec17743f55ee1144591d342fb69d8b551",
+      "sha256": "faf1dc50fa044ce43021a447ed2f4051af933bcbe35f8a4ff246c81339564d2c",
       "size": 11626,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -393,26 +393,26 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/Loongarch/loongarch32_f32.sla",
-      "sha256": "7d1ffc43c937f19ba3cc73478e8d0001d31830c2269e786415219c9ba8328a5b",
-      "size": 145374,
+      "sha256": "250bbc0014daa6d4a3ea157e6d978ae71e5f7d69a64f892d4f3b9ea62ab5396c",
+      "size": 145380,
       "source_path": "vendor/ghidra/ghidra_12.0.4_PUBLIC/Ghidra/Processors (Ghidra 12.0.4 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/Loongarch/loongarch32_f64.sla",
-      "sha256": "aea976b88ac47d6d0432cdd2da0e99c9932f70d7f5a787788f260077886ec4cb",
-      "size": 31256,
+      "sha256": "7ee3009038445d0784096155f6ae84f5529f1937eede232ac19c192baec7d84f",
+      "size": 31264,
       "source_path": "vendor/ghidra/ghidra_12.0.4_PUBLIC/Ghidra/Processors (Ghidra 12.0.4 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/Loongarch/loongarch64_f32.sla",
-      "sha256": "8108481179fac8deffbb9ddaf5d5253ceca42e48f42fa4a4aed1f397358b4778",
-      "size": 155545,
+      "sha256": "faa09bd432a527e555a758e8f2189d009721619b69c9e1f14bb2dfd7187592fa",
+      "size": 155563,
       "source_path": "vendor/ghidra/ghidra_12.0.4_PUBLIC/Ghidra/Processors (Ghidra 12.0.4 compiled .sla snapshot)"
     },
     {
       "path": "utils/sleigh-specs/compiled/Loongarch/loongarch64_f64.sla",
-      "sha256": "06870383badabd7879cb82ac40f8f65b9f9d1633c93bebac3b4a7f60871cb116",
-      "size": 155667,
+      "sha256": "db37ab256247c3e8ea8cceb3fb0b72f5d4ab55323fe1ffc2ad0a4a1711f97c7a",
+      "size": 155683,
       "source_path": "vendor/ghidra/ghidra_12.0.4_PUBLIC/Ghidra/Processors (Ghidra 12.0.4 compiled .sla snapshot)"
     },
     {
@@ -651,8 +651,8 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/PowerPC/ppc_64_be.sla",
-      "sha256": "d0bbcc22a16ff6925ef24f283e8e1285d72132b79c2f0835f0af05b6554dd494",
-      "size": 143536,
+      "sha256": "2418b76035a97817cbd3458c0570105e0f48fac49306286b014e1dd5c86a43dd",
+      "size": 144270,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
@@ -693,8 +693,8 @@
     },
     {
       "path": "utils/sleigh-specs/compiled/PowerPC/ppc_64_le.sla",
-      "sha256": "fe70b9203987c2d1300bdf8642cd2f625ba5e58ae51e6de186c3c8f2973669d1",
-      "size": 143813,
+      "sha256": "100291f84115f94fec8bbe275f9600d423bf40a457945f77a6659bffa18eea5a",
+      "size": 144626,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors (Ghidra 12.2 compiled .sla snapshot)"
     },
     {
@@ -2427,8 +2427,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/Loongarch/loongarch32_instructions.sinc",
-      "sha256": "9a0cdeeb12b00142be106935ad07f63f04ac990595b64b157dbe8e553cf2188c",
-      "size": 42846,
+      "sha256": "e487e69c56e9c4515294f3b151c799070bb498ee43cced2f3456c991a4a90749",
+      "size": 42860,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch32_instructions.sinc"
     },
     {
@@ -2451,8 +2451,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/Loongarch/loongarch64_instructions.sinc",
-      "sha256": "8884ca4caa5c32263d50040c7528461a6e264149cd231fce1174a5eb7531710e",
-      "size": 25017,
+      "sha256": "4c28a0e96cc34fe9b9518f51d9f6e6caf653c9f967f7f274b65366748125617e",
+      "size": 25035,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch64_instructions.sinc"
     },
     {
@@ -3495,8 +3495,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/PowerPC/ppc_64_be.slaspec",
-      "sha256": "822f089aad83f44945c4aa91aa9913a870d8642ba9ca4bf1a1068db13c09d1a6",
-      "size": 218,
+      "sha256": "ea14294932bf67af9af242170b0c598b31293b3b0354e37712c0516db87418ac",
+      "size": 416,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_be.slaspec"
     },
     {
@@ -3549,8 +3549,8 @@
     },
     {
       "path": "utils/sleigh-specs/languages/PowerPC/ppc_64_le.slaspec",
-      "sha256": "0fe4cf06d41919d13a9362f470f29fd03b3665d22aa31b2b1b553dd2050c017a",
-      "size": 224,
+      "sha256": "fb62310da6f26bb1c5480301d61d58ad2e6f87b92e4000bff8c2901c2aa2eaf3",
+      "size": 422,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.slaspec"
     },
     {

@@ -112,29 +112,39 @@ impl<'a> Evaluator<'a> {
             let mut buf = [0u8; 8];
             self.state
                 .read_into(vn.space_id, vn.offset, &mut buf[..size])?;
-            return Ok(u64::from_le_bytes(buf));
+            return Ok(if self.state.big_endian {
+                crate::pcode::state::be_load(&buf[..size])
+            } else {
+                u64::from_le_bytes(buf)
+            });
         }
         let data = self
             .state
             .read_space(vn.space_id, vn.offset, vn.size as usize)?;
-        Ok(le_bytes_to_u64(&data))
+        Ok(if self.state.big_endian {
+            let low_start = data.len().saturating_sub(8);
+            crate::pcode::state::be_load(&data[low_start..])
+        } else {
+            le_bytes_to_u64(&data)
+        })
     }
 
-    /// Every byte of a varnode, however wide.
-    ///
-    /// `read_varnode_u64` stops at eight, which is right for arithmetic and
-    /// wrong for anything that just moves data: an XMM register is sixteen
-    /// bytes and a YMM is thirty-two, so a 16-byte `COPY` truncated to 8 left
-    /// the top half of the destination holding whatever was there before.
-    /// SSE `strlen` is where that shows up -- `pcmpeqb` compares all sixteen,
-    /// and half of them were stale.
     pub(crate) fn read_varnode_bytes(&mut self, vn: &Varnode) -> Result<Vec<u8>> {
         let size = vn.size as usize;
         if vn.is_constant {
             let mut out = vec![0u8; size];
-            let bytes = (vn.constant_val as u64).to_le_bytes();
-            for (slot, b) in out.iter_mut().zip(bytes) {
-                *slot = b;
+            if self.state.big_endian {
+                let bytes = (vn.constant_val as u64).to_be_bytes();
+                if size <= 8 {
+                    out.copy_from_slice(&bytes[8 - size..]);
+                } else {
+                    out[size - 8..].copy_from_slice(&bytes);
+                }
+            } else {
+                let bytes = (vn.constant_val as u64).to_le_bytes();
+                for (slot, b) in out.iter_mut().zip(bytes) {
+                    *slot = b;
+                }
             }
             return Ok(out);
         }
@@ -145,6 +155,25 @@ impl<'a> Evaluator<'a> {
         let size = (vn.size as usize).min(data.len());
         self.state
             .write_space(vn.space_id, vn.offset, &data[..size])
+    }
+
+    fn read_varnode_le_bytes(&mut self, vn: &Varnode) -> Result<Vec<u8>> {
+        let mut bytes = self.read_varnode_bytes(vn)?;
+        if self.state.big_endian {
+            bytes.reverse();
+        }
+        Ok(bytes)
+    }
+
+    fn write_varnode_le_bytes(&mut self, vn: &Varnode, le_bytes: &[u8]) -> Result<()> {
+        if self.state.big_endian {
+            let size = (vn.size as usize).min(le_bytes.len());
+            let mut be = le_bytes[..size].to_vec();
+            be.reverse();
+            self.write_varnode_bytes(vn, &be)
+        } else {
+            self.write_varnode_bytes(vn, le_bytes)
+        }
     }
 
     /// Whether this op has to be done a byte at a time.
@@ -165,15 +194,27 @@ impl<'a> Evaluator<'a> {
             .read_space(vn.space_id, vn.offset, vn.size as usize)?;
         let mut bytes = [0u8; 16];
         let take = data.len().min(16);
-        bytes[..take].copy_from_slice(&data[..take]);
-        Ok(u128::from_le_bytes(bytes))
+        if self.state.big_endian {
+            let src_start = data.len().saturating_sub(take);
+            bytes[16 - take..].copy_from_slice(&data[src_start..]);
+            Ok(u128::from_be_bytes(bytes))
+        } else {
+            bytes[..take].copy_from_slice(&data[..take]);
+            Ok(u128::from_le_bytes(bytes))
+        }
     }
 
     pub(crate) fn write_varnode_u128(&mut self, vn: &Varnode, val: u128) -> Result<()> {
-        let bytes = val.to_le_bytes();
         let size = (vn.size as usize).min(16);
-        self.state
-            .write_space(vn.space_id, vn.offset, &bytes[..size])
+        if self.state.big_endian {
+            let bytes = val.to_be_bytes();
+            self.state
+                .write_space(vn.space_id, vn.offset, &bytes[16 - size..])
+        } else {
+            let bytes = val.to_le_bytes();
+            self.state
+                .write_space(vn.space_id, vn.offset, &bytes[..size])
+        }
     }
 
     fn max_varnode_size(op: &PcodeOp) -> u32 {
@@ -486,7 +527,7 @@ impl<'a> Evaluator<'a> {
     }
 
     fn read_shift_count(&mut self, vn: &Varnode) -> Result<Option<usize>> {
-        let bytes = self.read_varnode_bytes(vn)?;
+        let bytes = self.read_varnode_le_bytes(vn)?;
         if bytes.iter().skip(8).any(|&b| b != 0) {
             return Ok(None);
         }
@@ -498,7 +539,7 @@ impl<'a> Evaluator<'a> {
         let bytes = val.to_le_bytes();
         let take = res.len().min(8);
         res[..take].copy_from_slice(&bytes[..take]);
-        self.write_varnode_bytes(vn, &res)
+        self.write_varnode_le_bytes(vn, &res)
     }
 
     /// Arbitrary-width little-endian integer evaluation for ops with any
@@ -518,19 +559,19 @@ impl<'a> Evaluator<'a> {
 
         match op.opcode {
             Op::IntLeft => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let shift = self.read_shift_count(&op.inputs[1])?;
                 let res = shift_left_bytes(&a, out_len, shift);
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntRight => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let shift = self.read_shift_count(&op.inputs[1])?;
                 let res = shift_right_bytes(&a, out_len, shift, 0);
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntSRight => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let shift = self.read_shift_count(&op.inputs[1])?;
                 let fill = if a.last().is_some_and(|&b| (b & 0x80) != 0) {
                     0xFF
@@ -538,11 +579,11 @@ impl<'a> Evaluator<'a> {
                     0x00
                 };
                 let res = shift_right_bytes(&a, out_len, shift, fill);
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntAnd | Op::IntOr | Op::IntXor => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
-                let b = self.read_varnode_bytes(&op.inputs[1])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
+                let b = self.read_varnode_le_bytes(&op.inputs[1])?;
                 let res: Vec<u8> = (0..out_len)
                     .map(|i| {
                         let x = a.get(i).copied().unwrap_or(0);
@@ -555,24 +596,24 @@ impl<'a> Evaluator<'a> {
                         }
                     })
                     .collect();
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntNegate => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let res: Vec<u8> = (0..out_len)
                     .map(|i| !a.get(i).copied().unwrap_or(0))
                     .collect();
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntZExt => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let mut res = vec![0u8; out_len];
                 let take = a.len().min(out_len);
                 res[..take].copy_from_slice(&a[..take]);
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntSExt => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let fill = if a.last().is_some_and(|&b| (b & 0x80) != 0) {
                     0xFF
                 } else {
@@ -581,10 +622,10 @@ impl<'a> Evaluator<'a> {
                 let mut res = vec![fill; out_len];
                 let take = a.len().min(out_len);
                 res[..take].copy_from_slice(&a[..take]);
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::SubPiece => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let byte_offset = self.read_shift_count(&op.inputs[1])?;
                 let mut res = vec![0u8; out_len];
                 if let Some(off) = byte_offset
@@ -593,11 +634,11 @@ impl<'a> Evaluator<'a> {
                     let take = (a.len() - off).min(out_len);
                     res[..take].copy_from_slice(&a[off..off + take]);
                 }
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::Piece => {
-                let hi = self.read_varnode_bytes(&op.inputs[0])?;
-                let lo = self.read_varnode_bytes(&op.inputs[1])?;
+                let hi = self.read_varnode_le_bytes(&op.inputs[0])?;
+                let lo = self.read_varnode_le_bytes(&op.inputs[1])?;
                 let mut res = vec![0u8; out_len];
                 let lo_take = lo.len().min(out_len);
                 res[..lo_take].copy_from_slice(&lo[..lo_take]);
@@ -605,11 +646,11 @@ impl<'a> Evaluator<'a> {
                     let hi_take = hi.len().min(out_len - lo.len());
                     res[lo.len()..lo.len() + hi_take].copy_from_slice(&hi[..hi_take]);
                 }
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntAdd => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
-                let b = self.read_varnode_bytes(&op.inputs[1])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
+                let b = self.read_varnode_le_bytes(&op.inputs[1])?;
                 let mut res = vec![0u8; out_len];
                 let mut carry = 0u16;
                 for (i, slot) in res.iter_mut().enumerate() {
@@ -619,11 +660,11 @@ impl<'a> Evaluator<'a> {
                     *slot = sum as u8;
                     carry = sum >> 8;
                 }
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntSub => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
-                let b = self.read_varnode_bytes(&op.inputs[1])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
+                let b = self.read_varnode_le_bytes(&op.inputs[1])?;
                 let mut res = vec![0u8; out_len];
                 let mut borrow = 0i16;
                 for (i, slot) in res.iter_mut().enumerate() {
@@ -638,10 +679,10 @@ impl<'a> Evaluator<'a> {
                         borrow = 0;
                     }
                 }
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::Int2Comp => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let mut res = vec![0u8; out_len];
                 let mut carry = 1u16;
                 for (i, slot) in res.iter_mut().enumerate() {
@@ -650,7 +691,7 @@ impl<'a> Evaluator<'a> {
                     *slot = sum as u8;
                     carry = sum >> 8;
                 }
-                self.write_varnode_bytes(&out, &res)?;
+                self.write_varnode_le_bytes(&out, &res)?;
             }
             Op::IntEqual
             | Op::IntNotEqual
@@ -658,8 +699,8 @@ impl<'a> Evaluator<'a> {
             | Op::IntLessEqual
             | Op::IntSLess
             | Op::IntSLessEqual => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
-                let b = self.read_varnode_bytes(&op.inputs[1])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
+                let b = self.read_varnode_le_bytes(&op.inputs[1])?;
                 let signed = matches!(op.opcode, Op::IntSLess | Op::IntSLessEqual);
                 let ord = cmp_le_bytes(&a, &b, signed);
                 let pred = match op.opcode {
@@ -672,12 +713,12 @@ impl<'a> Evaluator<'a> {
                 self.write_le_u64_to_wide(&out, u64::from(pred))?;
             }
             Op::PopCount => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let ones: u64 = a.iter().map(|b| u64::from(b.count_ones())).sum();
                 self.write_le_u64_to_wide(&out, ones)?;
             }
             Op::LzCount => {
-                let a = self.read_varnode_bytes(&op.inputs[0])?;
+                let a = self.read_varnode_le_bytes(&op.inputs[0])?;
                 let mut lz = 0u64;
                 for &b in a.iter().rev() {
                     if b == 0 {
@@ -698,11 +739,17 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn write_varnode_u64(&mut self, vn: &Varnode, val: u64) -> Result<()> {
-        let bytes = val.to_le_bytes();
         // Clamp to 8 bytes — SIMD varnodes (XMM = 16B, YMM = 32B) are wider than u64
         let size = (vn.size as usize).min(8);
-        self.state
-            .write_space(vn.space_id, vn.offset, &bytes[..size])
+        if self.state.big_endian {
+            let bytes = val.to_be_bytes();
+            self.state
+                .write_space(vn.space_id, vn.offset, &bytes[8 - size..])
+        } else {
+            let bytes = val.to_le_bytes();
+            self.state
+                .write_space(vn.space_id, vn.offset, &bytes[..size])
+        }
     }
 
     fn read_varnode_shadow(&mut self, vn: &Varnode) -> Option<u32> {
@@ -738,14 +785,27 @@ impl<'a> Evaluator<'a> {
         let data = self
             .state
             .read_space(vn.space_id, vn.offset, vn.size as usize)?;
-        Ok(match vn.size {
-            2 => f16_to_f64(u16::from_le_bytes(data[..2].try_into().unwrap())),
-            4 => f32::from_bits(u32::from_le_bytes(data[..4].try_into().unwrap())) as f64,
-            8 => f64::from_bits(u64::from_le_bytes(data[..8].try_into().unwrap())),
-            10 => x87_to_f64(&data[..10]),
-            _ => {
-                tracing::warn!("read_varnode_f64: unsupported float size {}", vn.size);
-                0.0
+        Ok(if self.state.big_endian {
+            match vn.size {
+                2 => f16_to_f64(u16::from_be_bytes(data[..2].try_into().unwrap())),
+                4 => f32::from_bits(u32::from_be_bytes(data[..4].try_into().unwrap())) as f64,
+                8 => f64::from_bits(u64::from_be_bytes(data[..8].try_into().unwrap())),
+                10 => x87_to_f64(&data[..10]),
+                _ => {
+                    tracing::warn!("read_varnode_f64: unsupported float size {}", vn.size);
+                    0.0
+                }
+            }
+        } else {
+            match vn.size {
+                2 => f16_to_f64(u16::from_le_bytes(data[..2].try_into().unwrap())),
+                4 => f32::from_bits(u32::from_le_bytes(data[..4].try_into().unwrap())) as f64,
+                8 => f64::from_bits(u64::from_le_bytes(data[..8].try_into().unwrap())),
+                10 => x87_to_f64(&data[..10]),
+                _ => {
+                    tracing::warn!("read_varnode_f64: unsupported float size {}", vn.size);
+                    0.0
+                }
             }
         })
     }
@@ -753,15 +813,30 @@ impl<'a> Evaluator<'a> {
     fn write_varnode_f64(&mut self, vn: &Varnode, val: f64) -> Result<()> {
         match vn.size {
             2 => {
-                let bits = f64_to_f16(val).to_le_bytes();
+                let raw = f64_to_f16(val);
+                let bits = if self.state.big_endian {
+                    raw.to_be_bytes()
+                } else {
+                    raw.to_le_bytes()
+                };
                 self.state.write_space(vn.space_id, vn.offset, &bits)
             }
             4 => {
-                let bits = (val as f32).to_bits().to_le_bytes();
+                let raw = (val as f32).to_bits();
+                let bits = if self.state.big_endian {
+                    raw.to_be_bytes()
+                } else {
+                    raw.to_le_bytes()
+                };
                 self.state.write_space(vn.space_id, vn.offset, &bits)
             }
             8 => {
-                let bits = val.to_bits().to_le_bytes();
+                let raw = val.to_bits();
+                let bits = if self.state.big_endian {
+                    raw.to_be_bytes()
+                } else {
+                    raw.to_le_bytes()
+                };
                 self.state.write_space(vn.space_id, vn.offset, &bits)
             }
             10 => self
@@ -819,9 +894,9 @@ impl<'a> Evaluator<'a> {
                 let out = op.output.as_ref().expect("COPY must have output");
                 let node = self.read_varnode_shadow(&op.inputs[0]);
                 if Self::is_wide(out) || Self::is_wide(&op.inputs[0]) {
-                    let mut data = self.read_varnode_bytes(&op.inputs[0])?;
+                    let mut data = self.read_varnode_le_bytes(&op.inputs[0])?;
                     data.resize(out.size as usize, 0);
-                    self.write_varnode_bytes(out, &data)?;
+                    self.write_varnode_le_bytes(out, &data)?;
                 } else {
                     let val = self.read_varnode_u64(&op.inputs[0])?;
                     self.write_varnode_u64(out, val)?;
@@ -842,27 +917,35 @@ impl<'a> Evaluator<'a> {
                 // is concolic execution, and a symbolic pointer still has a
                 // concrete value. It used to load zero instead.
                 let addr = self.read_varnode_u64(&op.inputs[1])?;
-                let raw = self.state.read_space(space_id, addr, out.size as usize)?;
-                let node = if !self.track_shadow {
-                    None
-                } else if let Some(ptr_node) = addr_node {
-                    // Symbolic pointer: the angr-style mixin.
-                    Some(
-                        crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
-                            self.state,
-                            self.solver,
-                            space_id,
-                            ptr_node,
-                            out.size,
-                        )?,
-                    )
+                if space_id == self.state.spaces_layout.const_space {
+                    // SLEIGH `*[const]:N dynamic_offset` evaluates to the dynamic offset itself.
+                    self.write_varnode_u64(out, addr)?;
+                    if let Some(id) = addr_node.filter(|_| self.track_shadow) {
+                        self.write_varnode_shadow(out, id);
+                    }
                 } else {
-                    self.state.get_shadow_memory(space_id, addr)
-                };
-                self.state.write_space(out.space_id, out.offset, &raw)?;
-                // After the concrete bytes, which clear the shadow they cover.
-                if let Some(id) = node {
-                    self.write_varnode_shadow(out, id);
+                    let raw = self.state.read_space(space_id, addr, out.size as usize)?;
+                    let node = if !self.track_shadow {
+                        None
+                    } else if let Some(ptr_node) = addr_node {
+                        // Symbolic pointer: the angr-style mixin.
+                        Some(
+                            crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
+                                self.state,
+                                self.solver,
+                                space_id,
+                                ptr_node,
+                                out.size,
+                            )?,
+                        )
+                    } else {
+                        self.state.get_shadow_memory(space_id, addr)
+                    };
+                    self.state.write_space(out.space_id, out.offset, &raw)?;
+                    // After the concrete bytes, which clear the shadow they cover.
+                    if let Some(id) = node {
+                        self.write_varnode_shadow(out, id);
+                    }
                 }
             }
 
@@ -1876,5 +1959,80 @@ mod f16_tests {
         // A double NaN whose only set payload bit is below bit 42 must stay NaN.
         assert_eq!(f64_to_f16(f64::from_bits(0x7ff0_0000_0000_0001)), 0x7e00);
         assert_eq!(f64_to_f16(f64::from_bits(0xfff0_0000_0000_0001)), 0xfe00);
+    }
+}
+
+#[cfg(test)]
+mod endian_tests {
+    use super::*;
+
+    #[test]
+    fn big_endian_subregister_reads_and_writes_align_on_msb() {
+        let mut state = MachineState::new();
+        state.big_endian = true;
+        let reg_space = state.spaces_layout.register;
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: reg_space,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let full = reg(0x00, 8);
+        let high = reg(0x00, 4);
+        let low = reg(0x04, 4);
+
+        eval.write_varnode_u64(&full, 0x0102_0304_0506_0708)
+            .expect("write full 64-bit reg");
+        assert_eq!(
+            eval.read_varnode_u64(&high).expect("read high"),
+            0x0102_0304
+        );
+        assert_eq!(eval.read_varnode_u64(&low).expect("read low"), 0x0506_0708);
+
+        eval.write_varnode_u64(&low, 0xaabb_ccdd)
+            .expect("write low 32-bit subreg");
+        assert_eq!(
+            eval.read_varnode_u64(&full).expect("read updated full"),
+            0x0102_0304_aabb_ccdd
+        );
+    }
+
+    #[test]
+    fn load_from_const_space_returns_pointer_value() {
+        let mut state = MachineState::new();
+        let const_space = state.spaces_layout.const_space;
+        let reg_space = state.spaces_layout.register;
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: reg_space,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let ptr = reg(0x00, 8);
+        let out = reg(0x08, 8);
+        eval.write_varnode_u64(&ptr, 0x8000_0000_0000_0001)
+            .expect("write ptr");
+
+        let op = PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Load,
+            address: 0x1000,
+            output: Some(out.clone()),
+            inputs: vec![Varnode::constant(const_space as i64, 4), ptr],
+            asm_mnemonic: None,
+        };
+        eval.step(&op).expect("const-space Load must succeed");
+        assert_eq!(
+            eval.read_varnode_u64(&out).expect("read out"),
+            0x8000_0000_0000_0001
+        );
     }
 }

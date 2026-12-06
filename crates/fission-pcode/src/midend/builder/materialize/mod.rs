@@ -1148,7 +1148,12 @@ impl<'a> PreviewBuilder<'a> {
         if self.flag_def_is_stack_pointer_only(op, output) {
             return Ok(None);
         }
-        if !snapshot_required && self.output_used_only_by_single_store(block, op_idx, output) {
+        let cmov_default_needed =
+            self.is_prior_default_for_later_same_block_cmov(block, op_idx, output);
+        if !snapshot_required
+            && !cmov_default_needed
+            && self.output_used_only_by_single_store(block, op_idx, output)
+        {
             return Ok(None);
         }
         if !snapshot_required
@@ -1165,6 +1170,7 @@ impl<'a> PreviewBuilder<'a> {
             .or_else(|| self.loop_head_phi_latch_binding_name(block, op_idx, output));
         if loop_carried_lhs_name.is_none()
             && !snapshot_required
+            && !cmov_default_needed
             && self.output_used_only_by_passthrough_chain(block, op_idx, output)
         {
             return Ok(None);

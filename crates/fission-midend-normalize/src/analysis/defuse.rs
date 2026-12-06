@@ -1417,6 +1417,17 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
 fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
     let dst_bits = int_or_bool_bits(dst_ty)?;
     match src_ty {
+        NirType::Int {
+            bits: src_bits,
+            signed: true,
+        } if *src_bits > 0 && *src_bits < dst_bits => {
+            let extended = sign_extend_bits(a, *src_bits);
+            if matches!(dst_ty, NirType::Int { signed: true, .. }) {
+                Some(sign_extend_bits(extended, dst_bits))
+            } else {
+                Some(mask_to_bits(extended, dst_bits))
+            }
+        }
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
@@ -2506,6 +2517,33 @@ mod tests {
         assert!(
             matches!(sext_imm, PreHirExpr::Const(-1_840_700_269, _)),
             "{sext_imm:?}"
+        );
+
+        // Signed 32-to-64 widening of a negative constant cast:
+        // `(long long)(int)Const(0xffff_fff5, u32)` -> `-11`, not `+4294967285`.
+        let mut signed_widen = PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            expr: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+                expr: Box::new(PreHirExpr::Const(
+                    0xffff_fff5,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+            }),
+        };
+        assert!(fold_expr_hir(&mut signed_widen));
+        assert!(
+            matches!(signed_widen, PreHirExpr::Const(-11, _)),
+            "{signed_widen:?}"
         );
 
         // Signed 32-bit MIN / -1 must not fold.

@@ -76,6 +76,7 @@ pub(crate) struct AbiState {
     /// Return-address stack size from .cspec prototype (`extrapop`).
     pub(crate) cspec_extrapop: Option<i64>,
     pub(crate) frame_pointer_established: bool,
+    pub(crate) is_big_endian: bool,
 }
 
 impl AbiState {
@@ -94,6 +95,7 @@ impl AbiState {
             cspec_stack_arg_base: None,
             cspec_extrapop: None,
             frame_pointer_established: false,
+            is_big_endian: false,
         }
     }
 
@@ -116,6 +118,7 @@ impl AbiState {
             cspec_stack_arg_base,
             cspec_extrapop,
             frame_pointer_established: false,
+            is_big_endian: false,
         }
     }
 
@@ -124,10 +127,16 @@ impl AbiState {
         self
     }
 
+    pub(crate) fn with_is_big_endian(mut self, is_big_endian: bool) -> Self {
+        self.is_big_endian = is_big_endian;
+        self
+    }
+
     fn register_namer(&self) -> RegisterNamer {
         let mut namer = register_namer_for_abi(self.abi);
         namer.int_param_offsets = self.effective_param_offsets().to_vec();
         namer.pointer_size = self.pointer_size;
+        namer.is_big_endian = self.is_big_endian;
         namer
     }
 
@@ -156,13 +165,23 @@ impl AbiState {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::Generic
             )
         {
             return None;
         }
         let offsets = self.effective_param_offsets();
         if is_register_varnode(vn) {
-            return offsets.iter().position(|&off| off == vn.offset);
+            if let Some(pos) = offsets.iter().position(|&off| off == vn.offset) {
+                return Some(pos);
+            }
+            if self.is_big_endian && vn.size > 0 && vn.size < self.pointer_size {
+                let be_delta = u64::from(self.pointer_size - vn.size);
+                return offsets
+                    .iter()
+                    .position(|&off| off.checked_add(be_delta) == Some(vn.offset));
+            }
+            return None;
         }
         if vn.space_id == UNIQUE_SPACE_ID
             && let Some(name) = unique_x86_register_name(vn.offset, vn.size)
@@ -180,6 +199,7 @@ impl AbiState {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
+                    | CallingConvention::Generic
             )
         {
             return None;

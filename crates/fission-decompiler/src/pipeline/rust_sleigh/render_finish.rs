@@ -53,8 +53,9 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
         return;
     };
     let reg_map = model.to_sla_register_map();
-    if options.sla_register_map.is_none() {
-        options.sla_register_map = Some(model.to_offset_map().into_iter().collect());
+    options.sla_register_map = Some(model.to_offset_map().into_iter().collect());
+    if options.cspec_return_target.is_none() {
+        options.cspec_return_target = model.return_target_offset();
     }
 
     let languages_root = fission_sleigh::compiler::sleigh_languages_root();

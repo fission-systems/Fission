@@ -50,6 +50,7 @@ and logged here.
 | Date | Entries | Reason | PR |
 |---|---|---|---|
 | 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
+| 2026-12-06 | `Loongarch/loongarch{32,64}_f{32,64}`, `PowerPC/ppc_64_{le,be}` | Fix LoongArch rotate/64-bit imm shift/`bstrins`; add Power ISA `isel` to `ppc_64_{le,be}` | (this PR) |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -329,6 +330,18 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
+  compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
+  logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)
+  and `+`, which corrupted MSB=1 operands. (2) `slli.d`, `srai.d` and `srli.d` mask the
+  6-bit shift immediate with `& 0x3f` instead of `& 0x1f`, fixing 32..63-bit immediate shifts.
+  (3) `bstrins.w` and `bstrins.d` insert `(RJ & mask) << lsb` into `RD[msb:lsb]` instead of
+  upstream's `bstrpick` copy-paste that read `[msb:lsb]` into `RD[len-1:0]`. Evidence: native C
+  oracle (`clang --target=loongarch64 -O2`) on `bit_ops`, `shifts64_imm`, `rot64` and `bitfield64`.
+  Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+- `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
+  Power ISA `isel` constructor (identical to `quicciii.sinc`) so default 64-bit PowerPC ELF
+  selection decodes `clang -O2` `iselgt` instructions. Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

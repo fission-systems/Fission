@@ -122,6 +122,15 @@ pub struct CallArgs {
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
+
+    #[arg(skip)]
+    pub language_override: Option<String>,
+
+    #[arg(skip)]
+    pub raw_base: Option<u64>,
+
+    #[arg(skip)]
+    pub raw_entry: Option<u64>,
 }
 
 /// `fission_cli evidence`: runtime observations kept apart from static
@@ -1836,6 +1845,12 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
                 session.no_analysis_db = no_analysis_db;
             }
             ParsedInvocation::Debug(debug)
+        }
+        ParsedInvocation::Call(mut call) => {
+            call.language_override = language_override;
+            call.raw_base = raw_base;
+            call.raw_entry = raw_entry;
+            ParsedInvocation::Call(call)
         }
         other => other,
     };

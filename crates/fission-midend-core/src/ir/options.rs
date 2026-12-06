@@ -807,10 +807,21 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
+        } else if lang_upper.contains(':') {
+            CallingConvention::Generic
         } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
             CallingConvention::SystemVAmd64
         } else {
             CallingConvention::WindowsX64
+        };
+
+        let pointer_size = if binary.is_64bit {
+            8
+        } else {
+            match binary.architecture.as_ref().map(|a| a.bitness) {
+                Some(16) => 2,
+                _ => 4,
+            }
         };
 
         let options = Self {
@@ -818,7 +829,7 @@ impl NirRenderOptions {
             is_64bit: binary.is_64bit,
             is_data_ref_origin: false,
             is_big_endian: !binary.is_little_endian(),
-            pointer_size: if binary.is_64bit { 8 } else { 4 },
+            pointer_size,
             format: binary.format.clone(),
             image_base: inner.image_base,
             sections,

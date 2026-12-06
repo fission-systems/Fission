@@ -724,20 +724,27 @@ impl EmulatorHarness {
     pub fn build(binary_path: &Path, max_inst: Option<u64>) -> Result<Self> {
         let binary = LoadedBinary::from_file(binary_path)
             .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
+        Self::build_from_binary(binary, max_inst)
+    }
 
+    pub fn build_from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
-        match binary.format.as_str() {
+        let format_str = binary.format.as_str();
+        match format_str {
             "PE" => {
                 pe_image = Some(fission_emulator::os::windows::loader::load_pe(
                     &mut state, &binary,
                 )?);
             }
-            "ELF" | "ELF64" => {
+            "ELF" | "ELF32" | "ELF64" => {
                 linux_image = Some(fission_emulator::os::linux::loader::load_elf(
                     &mut state, &binary,
                 )?);
+            }
+            "Raw Binary" => {
+                fission_emulator::loader::map_binary_to_state(&mut state, &binary)?;
             }
             fmt => bail!("unsupported binary format for emulator ground truth: {fmt}"),
         }
@@ -761,7 +768,7 @@ impl EmulatorHarness {
 
         let os: Box<dyn OsEnvironment> = match binary.format.as_str() {
             "PE" => Box::new(WindowsEnv::new()),
-            "ELF" | "ELF64" => Box::new(LinuxEnv::new()),
+            "ELF" | "ELF32" | "ELF64" | "Raw Binary" => Box::new(LinuxEnv::new()),
             fmt => bail!("unsupported binary format for emulator ground truth: {fmt}"),
         };
 
@@ -1559,7 +1566,12 @@ impl EmulatorHarness {
 
         self.emu.pc = address;
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
-            self.emu.write_register_u64(lr, SENTINEL_RET)?;
+            let lr_val = if lr.eq_ignore_ascii_case("o7") {
+                SENTINEL_RET.wrapping_sub(8)
+            } else {
+                SENTINEL_RET
+            };
+            self.emu.write_register_u64(lr, lr_val)?;
             let base_offset = self.emu.arch.cc.stack_arg_offset(0);
             let new_sp = link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args);
             if new_sp != sp {

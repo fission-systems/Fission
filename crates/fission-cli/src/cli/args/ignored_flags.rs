@@ -59,6 +59,13 @@ const DECOMP_LOCAL: &[IgnoredFlag] = &[
 /// `decomp` (and on the legacy flat parser).
 const INVENTORY_LOCAL: &[IgnoredFlag] = &[DECOMP_LOCAL[0], DECOMP_LOCAL[1]];
 
+const CALL_IGNORED: &[IgnoredFlag] = &[
+    global("--arch", GLOBAL_ACCEPTED),
+    global("--member", GLOBAL_ACCEPTED),
+    global("--db", GLOBAL_ACCEPTED),
+    global("--no-db", GLOBAL_ACCEPTED),
+];
+
 /// Commands that load the binary their own way but may honor the database.
 const NON_ONESHOT_WITH_DB: &[IgnoredFlag] = &[
     global("--language", GLOBAL_ACCEPTED),
@@ -96,9 +103,8 @@ pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
     match command {
         "decomp" => DECOMP_LOCAL,
         "inventory" => INVENTORY_LOCAL,
-        "script" | "sandbox" | "verify" | "call" | "quotient" | "evidence" | "fid" => {
-            NON_ONESHOT_WITH_DB
-        }
+        "script" | "sandbox" | "verify" | "quotient" | "evidence" | "fid" => NON_ONESHOT_WITH_DB,
+        "call" => CALL_IGNORED,
         "db" => DB,
         "debug" => DEBUG,
         "debug session" | "resources" | "schema" | "skill" | "languages" | "api" => RAW_LOAD_ONLY,

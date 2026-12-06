@@ -366,6 +366,36 @@ impl UniqueFile {
         self.write(addr, &value.to_le_bytes()[..size]);
     }
 
+    /// `size` (1..=8) bytes at `addr`, big-endian, zero-extended.
+    #[inline(always)]
+    pub(crate) fn load_be(&self, addr: u64, size: usize) -> u64 {
+        let at = addr as usize;
+        let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+        if offset + size <= UNIQUE_PAGE {
+            return match self.pages.get(page).and_then(Option::as_ref) {
+                Some(bytes) => be_load(&bytes[offset..offset + size]),
+                None => 0,
+            };
+        }
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..size]);
+        be_load(&buf[..size])
+    }
+
+    /// Store the low `size` (1..=8) bytes of `value` at `addr` in big-endian order.
+    #[inline(always)]
+    pub(crate) fn store_be(&mut self, addr: u64, size: usize, value: u64) {
+        let at = addr as usize;
+        let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+        if offset + size <= UNIQUE_PAGE
+            && let Some(Some(bytes)) = self.pages.get_mut(page)
+        {
+            be_store(&mut bytes[offset..offset + size], value);
+            return;
+        }
+        self.write(addr, &value.to_be_bytes()[8 - size..]);
+    }
+
     /// The pages written so far, as `(address, bytes)`, emptying the table.
     fn drain(&mut self) -> Vec<(u64, Box<[u8; UNIQUE_PAGE]>)> {
         std::mem::take(&mut self.pages)
@@ -406,6 +436,34 @@ pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
         2 => bytes.copy_from_slice(&(value as u16).to_le_bytes()),
         1 => bytes[0] = value as u8,
         n => bytes.copy_from_slice(&value.to_le_bytes()[..n]),
+    }
+}
+
+/// A big-endian value of 1 to 8 bytes.
+#[inline(always)]
+pub(crate) fn be_load(bytes: &[u8]) -> u64 {
+    match bytes.len() {
+        8 => u64::from_be_bytes(bytes.try_into().expect("8 bytes")),
+        4 => u64::from(u32::from_be_bytes(bytes.try_into().expect("4 bytes"))),
+        2 => u64::from(u16::from_be_bytes(bytes.try_into().expect("2 bytes"))),
+        1 => u64::from(bytes[0]),
+        n => {
+            let mut buf = [0u8; 8];
+            buf[8 - n..].copy_from_slice(bytes);
+            u64::from_be_bytes(buf)
+        }
+    }
+}
+
+/// Store the low `bytes.len()` (1..=8) bytes of `value` in big-endian order.
+#[inline(always)]
+pub(crate) fn be_store(bytes: &mut [u8], value: u64) {
+    match bytes.len() {
+        8 => bytes.copy_from_slice(&value.to_be_bytes()),
+        4 => bytes.copy_from_slice(&(value as u32).to_be_bytes()),
+        2 => bytes.copy_from_slice(&(value as u16).to_be_bytes()),
+        1 => bytes[0] = value as u8,
+        n => bytes.copy_from_slice(&value.to_be_bytes()[8 - n..]),
     }
 }
 
@@ -480,6 +538,10 @@ pub struct MachineState {
     /// The same for unique space, which until then lives in `unique_file`.
     #[serde(skip, default = "yes")]
     pub unique_shadowed: bool,
+    /// True when the guest architecture stores multi-byte values in big-endian
+    /// byte order (RAM, register, and unique spaces).
+    #[serde(default)]
+    pub big_endian: bool,
 }
 
 /// How much of register space is mirrored in the flat host array.
@@ -533,6 +595,7 @@ impl MachineState {
             unique_file: UniqueFile::default(),
             register_shadowed: false,
             unique_shadowed: false,
+            big_endian: false,
         }
     }
 
@@ -568,6 +631,7 @@ impl MachineState {
             unique_file: _,
             register_shadowed,
             unique_shadowed,
+            big_endian,
         } = src;
         self.spaces = spaces.clone();
         self.page_map.clone_from(page_map);
@@ -587,6 +651,7 @@ impl MachineState {
         }
         self.register_shadowed = *register_shadowed;
         self.unique_shadowed = *unique_shadowed;
+        self.big_endian = *big_endian;
     }
 
     /// Clear the host register file (TTD restore / snapshot).

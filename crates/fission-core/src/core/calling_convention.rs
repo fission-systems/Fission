@@ -27,6 +27,9 @@ pub enum CallingConvention {
     Mips64,
     /// x86 32-bit cdecl/stdcall calling convention (arguments passed on stack).
     X86_32,
+    /// Generic ISA/ABI driven purely by `.cspec`/`.pspec`/SLA register model
+    /// without hardcoded x86/ARM/MIPS/PPC/LoongArch shortcuts.
+    Generic,
 }
 
 impl CallingConvention {
@@ -58,6 +61,7 @@ impl CallingConvention {
                 }
             }
             CallingConvention::X86_32 => Some(0x10),
+            CallingConvention::Generic => None,
         }
     }
 
@@ -98,7 +102,8 @@ impl CallingConvention {
             | CallingConvention::LoongArch32
             | CallingConvention::LoongArch64
             | CallingConvention::Mips32
-            | CallingConvention::Mips64 => &[],
+            | CallingConvention::Mips64
+            | CallingConvention::Generic => &[],
         }
     }
 }

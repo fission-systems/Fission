@@ -209,9 +209,12 @@ impl<'a> PreviewBuilder<'a> {
         self.telemetry
             .materialization
             .replacement_plan_candidate_count += 1;
-        // Guarded cmov body must keep a materialization binding; complete plans
-        // would unconditionalize the taken-path value for later uses.
-        if self.op_is_inside_same_block_forward_cmov_body(block, op_idx) {
+        // Guarded cmov body and its immediately preceding default write must
+        // keep a materialization binding; complete plans would drop or
+        // unconditionalize the arms before same-block register join runs.
+        if self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
+            || self.is_prior_default_for_later_same_block_cmov(block, op_idx, output)
+        {
             return ReplacementValuePlan::incomplete(
                 ReplacementReadClass::SameBlockData,
                 MaterializationRejectionReason::ConsumerRequiresStableRepresentative,

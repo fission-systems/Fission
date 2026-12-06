@@ -414,7 +414,14 @@ fn create_elf_tables(
 /// Apply ImageInfo stack pointer into guest registers (RSP/ESP).
 pub fn apply_stack_pointer(emu: &mut crate::core::Emulator, info: &ImageInfo) -> Result<()> {
     let sp_reg = emu.arch.sp_reg;
-    emu.write_register_u64(sp_reg, info.start_stack)?;
+    // SPARC V9 64-bit ABI biases %sp by -2047 (0x7ff) relative to the 16B-aligned frame base;
+    // keep %sp + 0x7ff well below the unmapped ceiling past stack_top.
+    let sp = if emu.arch.name == "sparc:BE:64:default" {
+        (info.start_stack & !0xf).saturating_sub(0x1000 + 0x7ff)
+    } else {
+        info.start_stack
+    };
+    emu.write_register_u64(sp_reg, sp)?;
     // ABI: entry expects argc at [RSP]; we already placed it.
     Ok(())
 }

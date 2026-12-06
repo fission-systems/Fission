@@ -53,6 +53,7 @@ pub fn default_cspec_pair(options: &NirRenderOptions) -> Option<(String, String)
                 ("MIPS:LE:64:default", "default")
             }
         }
+        CallingConvention::Generic => return None,
     };
     Some((pair.0.to_string(), pair.1.to_string()))
 }

@@ -3045,4 +3045,118 @@ mod call_clobbered_admission_tests {
             );
         }
     }
+
+    #[test]
+    fn loongarch32_branch_function_does_not_panic_on_entry_param_validation() {
+        use crate::pcode::PcodeBasicBlock;
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let a0 = reg(0x110, 4);
+        let a1 = reg(0x114, 4);
+        let cond = Varnode {
+            space_id: 2,
+            offset: 0x100,
+            size: 1,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let func = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1, 2],
+                    ops: vec![
+                        PcodeOp {
+                            seq_num: 0,
+                            opcode: PcodeOpcode::IntAdd,
+                            address: 0x1000,
+                            output: Some(a0.clone()),
+                            inputs: vec![a1.clone(), a0.clone()],
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 1,
+                            opcode: PcodeOpcode::IntSLess,
+                            address: 0x1004,
+                            output: Some(cond.clone()),
+                            inputs: vec![Varnode::constant(10, 4), a0.clone()],
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 2,
+                            opcode: PcodeOpcode::CBranch,
+                            address: 0x1008,
+                            output: None,
+                            inputs: vec![Varnode::constant(0x1014, 4), cond],
+                            asm_mnemonic: None,
+                        },
+                    ],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x100c,
+                    successors: vec![],
+                    ops: vec![
+                        PcodeOp {
+                            seq_num: 0,
+                            opcode: PcodeOpcode::IntAdd,
+                            address: 0x100c,
+                            output: Some(a0.clone()),
+                            inputs: vec![a0.clone(), Varnode::constant(1, 4)],
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 1,
+                            opcode: PcodeOpcode::Return,
+                            address: 0x1010,
+                            output: None,
+                            inputs: vec![Varnode::constant(0, 4)],
+                            asm_mnemonic: None,
+                        },
+                    ],
+                },
+                PcodeBasicBlock {
+                    index: 2,
+                    start_address: 0x1014,
+                    successors: vec![],
+                    ops: vec![
+                        PcodeOp {
+                            seq_num: 0,
+                            opcode: PcodeOpcode::IntLeft,
+                            address: 0x1014,
+                            output: Some(a0.clone()),
+                            inputs: vec![a0.clone(), Varnode::constant(1, 4)],
+                            asm_mnemonic: None,
+                        },
+                        PcodeOp {
+                            seq_num: 1,
+                            opcode: PcodeOpcode::Return,
+                            address: 0x1018,
+                            output: None,
+                            inputs: vec![Varnode::constant(0, 4)],
+                            asm_mnemonic: None,
+                        },
+                    ],
+                },
+            ],
+        };
+        let mut options = MlilPreviewOptions {
+            is_64bit: false,
+            pointer_size: 4,
+            format: "ELF32".to_string(),
+            calling_convention: CallingConvention::LoongArch32,
+            sections: vec![(0x1000, 0x2000)],
+            ..Default::default()
+        };
+        apply_preview_cspec(&mut options);
+        let text = render_mlil_preview(&func, "branch_fn", 0x1000, &options)
+            .expect("LoongArch32 branch_fn should render without panicking");
+        assert!(text.contains("param_1") || text.contains("a0"), "{text}");
+    }
 }

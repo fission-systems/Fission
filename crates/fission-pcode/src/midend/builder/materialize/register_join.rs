@@ -40,6 +40,41 @@ impl<'a> PreviewBuilder<'a> {
         )
     }
 
+    /// True when an unconditional register write is overwritten inside a later
+    /// same-block forward cmov body before any intervening call or
+    /// unconditional write, so it acts as the default arm and must keep a
+    /// materialized binding.
+    pub(in crate::midend::builder) fn is_prior_default_for_later_same_block_cmov(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        if output.is_constant || !is_register_space_id(output.space_id) {
+            return false;
+        }
+        let output_key = VarnodeKey::from(output);
+        for later_idx in (op_idx + 1)..block.ops.len() {
+            let later_op = &block.ops[later_idx];
+            if matches!(later_op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
+                && !self.call_is_return_target_artifact(block, later_idx)
+            {
+                return false;
+            }
+            let Some(later_out) = later_op.output.as_ref() else {
+                continue;
+            };
+            let later_key = VarnodeKey::from(later_out);
+            if later_key == output_key
+                || Self::varnode_key_may_alias_output(&later_key, &output_key)
+                || self.varnode_aliases_value(later_out, output)
+            {
+                return self.op_is_inside_same_block_forward_cmov_body(block, later_idx);
+            }
+        }
+        false
+    }
+
     /// The def-site form of [`Self::same_block_cmov_entry_register_binding_name`].
     ///
     /// Cross-block lowering can reach a definition before its block is being
@@ -250,9 +285,8 @@ impl<'a> PreviewBuilder<'a> {
         // explicit self-update and for a write inside the guarded body of a
         // same-block cmov, where the two definitions represent one logical
         // value.
-        if !current_definition_reads_prior_value
-            && !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
-        {
+        let is_cmov_body = self.op_is_inside_same_block_forward_cmov_body(block, op_idx);
+        if !current_definition_reads_prior_value && !is_cmov_body {
             return None;
         }
         if Self::output_has_consumed_interval_before_redefinition(block, op_idx, output)
@@ -285,10 +319,14 @@ impl<'a> PreviewBuilder<'a> {
             // this candidate the same way when the already-computed SSA
             // Cover positively proves the two definitions' live ranges
             // interfere, and keep searching further back for one that
-            // doesn't.
-            if self.cover_proves_distinct_and_interfering(
-                block_idx, op_idx, output, prior_idx, prior_out,
-            ) {
+            // doesn't. Inside a same-block forward cmov body, SSA lacks an
+            // intra-block phi so the default write's cover overlaps the
+            // guarded override; joining them is the whole point.
+            if !is_cmov_body
+                && self.cover_proves_distinct_and_interfering(
+                    block_idx, op_idx, output, prior_idx, prior_out,
+                )
+            {
                 continue;
             }
             let name = self

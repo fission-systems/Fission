@@ -36,6 +36,7 @@ fn abi_is_32bit_register_set(abi: CallingConvention) -> bool {
             | CallingConvention::LoongArch32
             | CallingConvention::Mips32
             | CallingConvention::PowerPc32
+            | CallingConvention::Generic
     )
 }
 
@@ -879,6 +880,7 @@ pub fn apply_entry_param_promotion_pass(func: &mut PreHirFunction) -> bool {
                 | CallingConvention::PowerPc32
                 | CallingConvention::LoongArch32
                 | CallingConvention::Mips32
+                | CallingConvention::Generic
         ))
         || func.suppress_entry_register_params
     {

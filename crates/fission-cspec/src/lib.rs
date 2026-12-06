@@ -1280,6 +1280,9 @@ pub fn seed_nir_render_options(binary: &fission_loader::loader::LoadedBinary) ->
         Some(seeded) => seeded,
         None => {
             let mut options = NirRenderOptions::from_loaded_binary(binary);
+            if let Some(lang_id) = binary.sleigh_language_id() {
+                let _ = register_model::apply_register_model_for_language(&mut options, lang_id);
+            }
             apply::ensure_sla_register_map(&mut options);
             let seeded = std::sync::Arc::new(options);
             let mut cache = SEEDED_OPTIONS
@@ -1380,5 +1383,66 @@ mod seeded_options_tests {
                 .map(String::as_str),
             Some("third")
         );
+    }
+
+    #[test]
+    fn rare_languages_seed_generic_abi_and_sla_registers_without_x86_pollution() {
+        use fission_core::CallingConvention;
+        use fission_core::architecture::{
+            ArchitectureDescriptor, BinaryLoadSpec, CompilerSpecId, GhidraLanguageId,
+            LanguageCompilerSpecPair,
+        };
+
+        for (lang_id, compiler_id, bitness, is_be, expected_reg, expected_ptr_size) in [
+            ("RISCV:LE:64:default", "gcc", 64u8, false, "a0", 8u32),
+            ("sparc:BE:64:default", "default", 64u8, true, "o0", 8u32),
+            ("eBPF:BE:64:default", "default", 64u8, true, "r1", 8u32),
+            ("6502:LE:16:default", "default", 16u8, false, "a", 2u32),
+        ] {
+            let binary = LoadedBinaryBuilder::new("rare.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .architecture(ArchitectureDescriptor {
+                    processor: "test".to_string(),
+                    endian: if is_be { "big" } else { "little" }.to_string(),
+                    bitness,
+                    variant: "default".to_string(),
+                    abi: None,
+                    raw_machine: "ELF".to_string(),
+                })
+                .load_spec(BinaryLoadSpec {
+                    format: "ELF".to_string(),
+                    image_base: 0,
+                    pair: LanguageCompilerSpecPair {
+                        language_id: GhidraLanguageId(lang_id.to_string()),
+                        compiler_spec_id: CompilerSpecId(compiler_id.to_string()),
+                    },
+                    preferred: true,
+                    source: "test".to_string(),
+                })
+                .build()
+                .expect("fixture should build");
+
+            let opts = seed_nir_render_options(&binary);
+            assert_eq!(
+                opts.calling_convention,
+                CallingConvention::Generic,
+                "{lang_id}"
+            );
+            assert_eq!(opts.pointer_size, expected_ptr_size, "{lang_id}");
+            let sla_map = opts
+                .sla_register_map
+                .as_ref()
+                .expect("sla_register_map seeded");
+            assert!(
+                sla_map.values().any(|name| name == expected_reg),
+                "{lang_id} should contain {expected_reg}, got {sla_map:?}"
+            );
+            assert!(
+                !sla_map
+                    .values()
+                    .any(|name| matches!(name.as_str(), "rax" | "esp")),
+                "{lang_id} leaked x86 registers into sla_register_map: {sla_map:?}"
+            );
+        }
     }
 }

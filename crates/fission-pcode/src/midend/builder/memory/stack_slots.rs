@@ -274,7 +274,11 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
-                CallingConvention::Arm32 | CallingConvention::PowerPc32 | CallingConvention::Mips32
+                CallingConvention::Arm32
+                    | CallingConvention::PowerPc32
+                    | CallingConvention::LoongArch32
+                    | CallingConvention::Mips32
+                    | CallingConvention::Generic
             )
         {
             return None;
@@ -1487,6 +1491,9 @@ impl<'a> PreviewBuilder<'a> {
                     0x14 => Some((StackBase::Rbp, self.rbp_frame_bias)),
                     _ => None,
                 },
+                CallingConvention::Generic => (self.options.cspec_stack_pointer_offset
+                    == Some(ptr.offset))
+                .then_some((StackBase::Rsp, 0)),
             };
             if whitelisted.is_some() {
                 return whitelisted;
