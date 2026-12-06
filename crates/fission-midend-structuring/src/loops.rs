@@ -859,6 +859,10 @@ fn try_fold_cond_prefix(
             }
             return None;
         };
+        // `x = x` changes nothing; dropping it is sound wherever `x` is read.
+        if matches!(rhs, PreHirExpr::Var(read) if read == name) {
+            continue;
+        }
         if stmts_reference_var(body, name) && !body_overwrites_before_any_read(body, name) {
             if diag {
                 eprintln!(
@@ -869,15 +873,30 @@ fn try_fold_cond_prefix(
             return None;
         }
         if expr_contains_call(rhs) {
+            if diag {
+                eprintln!(
+                    "[DIAG] try_fold_cond_prefix bail: reason=call_in_prefix var={}",
+                    name
+                );
+            }
             return None;
         }
         match count_var_refs(&folded, name) {
             0 => {}
             1 => {
                 let substituted = substitute_var(&folded, name, rhs);
-                // AddressOfLocal uses the binding's storage. Value substitution
-                // leaves it intact, so the assignment still has to execute.
+                // A reference that survives substitution is either the
+                // binding's storage (`AddressOfLocal`, which value substitution
+                // leaves intact) or `x = f(x)` reading its own old value; the
+                // next iteration's head reads `x` again. Either way the
+                // assignment still has to execute.
                 if count_var_refs(&substituted, name) != 0 {
+                    if diag {
+                        eprintln!(
+                            "[DIAG] try_fold_cond_prefix bail: reason=self_reference var={}",
+                            name
+                        );
+                    }
                     return None;
                 }
                 folded = substituted;
@@ -4489,5 +4508,44 @@ pub(crate) mod tests {
             IndirectControlSurface::DispatcherLike,
             Some(tail_call(Vec::new())),
         )));
+    }
+
+    #[test]
+    fn try_fold_cond_prefix_skips_identity_but_keeps_self_updates() {
+        let load_p = PreHirExpr::Load {
+            ptr: Box::new(var("p")),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        // `x = x` is a no-op: it never blocks the fold.
+        let folded = try_fold_cond_prefix(
+            &[assign("t", load_p.clone()), assign("x", var("x"))],
+            &eq_expr(var("t"), var("x")),
+            &[],
+        )
+        .expect("identity assignment folds");
+        assert_eq!(folded, eq_expr(load_p, var("x")));
+
+        // `x = x + 1` feeds the next iteration's head: dropping it would
+        // re-test the same `x` forever.
+        let incremented = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(var("x")),
+            rhs: Box::new(u32_const(1)),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        assert!(
+            try_fold_cond_prefix(
+                &[assign("x", incremented)],
+                &eq_expr(var("x"), u32_const(10)),
+                &[],
+            )
+            .is_none()
+        );
     }
 }
