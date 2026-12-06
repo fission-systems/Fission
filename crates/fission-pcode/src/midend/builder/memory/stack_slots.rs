@@ -1,6 +1,6 @@
 use super::*;
 use fission_midend_core::ir::{
-    SelectionAxis, StringLiteralWidth, Utf16LiteralPrefix, narrow_string_literal,
+    FormatFamily, SelectionAxis, StringLiteralWidth, Utf16LiteralPrefix, narrow_string_literal,
     sanitize_c_identifier, string_literal_width, utf16_string_literal,
 };
 use fission_midend_core::ir::{
@@ -1696,21 +1696,15 @@ impl<'a> PreviewBuilder<'a> {
     /// when it's computed as `(FS_OFFSET|GS_OFFSET) + K` for a compile-
     /// time-constant `K`, mirroring `resolve_stack_address_inner`'s own
     /// recursive `Copy`/`Cast`/`IntZExt`/`IntSExt`/`IntAdd`/`PtrAdd`
-    /// structure (reusing `resolve_constant_operand` for the delta) but
-    /// against a single fixed base register instead of a
-    /// calling-convention-specific table, since there's exactly one
-    /// segment-base register that matters here regardless of `x86_32`
-    /// vs `WindowsX64`. Confirmed via a real `x86_64-w64-mingw32-gcc`
-    /// build (`movq %gs:0x60, %rax`) that SLEIGH lifts this exactly as
-    /// `IntAdd(GS_OFFSET, const(0x60))` -- `FS_OFFSET`/`GS_OFFSET` are
-    /// real named registers in `crates/fission-sleigh/specs/languages/x86/
-    /// ia.sinc`, both at register-space offset `0x110` (the applicable
-    /// one selected by bitness at assemble time, so no separate 32-
-    /// vs-64-bit branch is needed here).
+    /// structure. The register model selects the Windows ABI's exact
+    /// segment base, and the target must support that storage contract.
     pub(in crate::midend::builder) fn resolve_teb_field_offset(
         &self,
         ptr: &Varnode,
     ) -> Option<i64> {
+        if self.options.target_profile().format_family != FormatFamily::Pe {
+            return None;
+        }
         self.resolve_teb_field_offset_inner(ptr, &mut HashSet::default())
     }
 
@@ -1751,17 +1745,7 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Option<i64> {
-        // `FS_OFFSET`/`GS_OFFSET` are declared as a 2-entry register array
-        // starting at 0x110 (`ia.sinc`: `define register offset=0x110
-        // size=$(SIZE) [ FS_OFFSET GS_OFFSET ]`) -- `FS_OFFSET` occupies
-        // `[0x110, 0x110+size)`, `GS_OFFSET` immediately follows at
-        // `0x110+size`. Confirmed empirically: a real 64-bit build's
-        // `gs:0x60` access lifts with base register offset `0x118`
-        // (`0x110 + 8`), not `0x110` itself -- checking only the literal
-        // `0x110` (which would only ever match a 32-bit `fs:` access)
-        // silently failed to recognize the far more common 64-bit `gs:`
-        // case entirely.
-        if is_register_space_id(ptr.space_id) && matches!(ptr.offset, 0x110 | 0x114 | 0x118) {
+        if self.register_namer().is_windows_teb_base(ptr) {
             return Some(0);
         }
 
@@ -1818,6 +1802,9 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         ptr: &Varnode,
     ) -> Option<i64> {
+        if self.options.target_profile().format_family != FormatFamily::Pe {
+            return None;
+        }
         self.resolve_peb_field_offset_inner(ptr, &mut HashSet::default())
     }
 
@@ -2483,6 +2470,54 @@ fn is_slot_param_name(name: &str) -> bool {
         .filter(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|rest| rest.parse::<u32>().ok())
         .is_some_and(|n| (1..=MAX_RESERVED_SLOT_PARAM_INDEX).contains(&n))
+}
+
+#[cfg(test)]
+mod thread_context_tests {
+    use super::*;
+    use crate::pcode::PcodeFunction;
+
+    #[test]
+    fn teb_fields_require_the_windows_segment_base() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        for (format, abi, size, expected) in [
+            ("ELF64", CallingConvention::SystemVAmd64, 8, [false, false]),
+            ("ELF32", CallingConvention::X86_32, 4, [false, false]),
+            ("PE", CallingConvention::WindowsX64, 8, [false, true]),
+            ("PE", CallingConvention::X86_32, 4, [true, false]),
+        ] {
+            let fs = 0x110;
+            let gs = fs + u64::from(size);
+            let options = NirRenderOptions {
+                format: format.into(),
+                calling_convention: abi,
+                pointer_size: size,
+                is_64bit: size == 8,
+                sla_register_map: Some(
+                    [
+                        ((fs, size), "FS_OFFSET".into()),
+                        ((gs, size), "GS_OFFSET".into()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..NirRenderOptions::default()
+            };
+            let builder = PreviewBuilder::new(&pcode, &options, None);
+            let actual = [fs, gs].map(|offset| {
+                builder
+                    .try_teb_field_var(&Varnode {
+                        space_id: fission_pcode_ir::space::REGISTER_SPACE_ID,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    })
+                    .is_some()
+            });
+            assert_eq!(actual, expected, "{format} / {abi:?}");
+        }
+    }
 }
 
 #[cfg(test)]
