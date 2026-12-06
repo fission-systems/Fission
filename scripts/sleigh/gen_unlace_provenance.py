@@ -131,6 +131,33 @@ def upstream_statement(unlace, proc):
     return "no README", []
 
 
+GPL_SOURCE = re.compile(r"\bGPL\b|GNU binutils")
+NOT_COPIED = re.compile(r"no (?:\w+ )?text|not copied|nothing was copied", re.I)
+
+
+def gpl_statements(unlace, proc):
+    """(says_not_copied, [quoted sentences]) of the README's GPL-source mentions.
+
+    The sentences that name a GPL source and say no text was copied, if
+    there are any; otherwise every sentence that names one, so the record
+    shows what the snapshot says and nothing more.
+    """
+    readme = f"{unlace}/specs/Ghidra/Processors/{proc}/README.md"
+    if not os.path.exists(readme):
+        return False, []
+    sentences = []
+    for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|#]|\d+\.)\s)", open(readme).read()):
+        if block.lstrip().startswith(("```", "|")):
+            continue
+        text = " ".join(block.split()).lstrip("-*# ")
+        sentences += re.split(r"(?<=[.;])\s+(?=[A-Z*`])", text)
+    mentions = [s for s in sentences if GPL_SOURCE.search(s)]
+    not_copied = [s for s in mentions if NOT_COPIED.search(s)]
+    if not_copied:
+        return True, [quote(s) for s in not_copied]
+    return False, [quote(s) for s in mentions[:MAX_PARAGRAPHS]]
+
+
 def vax_bsd(unlace):
     text = open(f"{unlace}/specs/Ghidra/Processors/VAX/README.md").read()
     m = re.search(r"\n((?:    .*\n)*?    Copyright \(c\) AJR\n(?:    .*\n?)+)", text)
@@ -185,6 +212,10 @@ def main():
         "`NOTICE`. Licence texts listed under a processor are its own, copied from the snapshot.",
         "*Statement* quotes the snapshot's own description of where the processor came from",
         "(up to three README paragraphs that say so, shortened); nothing here is inferred.",
+        "*GPL sources* appears where the snapshot's README names GPL material (GNU binutils opcode",
+        "tables, CGEN descriptions, a simulator). It quotes the README's statement that no GPL text",
+        "was copied, or, where the README has none, the sentences that name the source. Fission has",
+        "not checked such a statement against the GPL sources; it is the snapshot author's.",
         "",
     ]
     missing = []
@@ -213,6 +244,12 @@ def main():
             doc += [f"  - \"{q}\"" for q in statements]
         else:
             doc.append(f"- Statements: none in the snapshot ({where})")
+        not_copied, gpl = gpl_statements(unlace, proc)
+        if not_copied:
+            doc.append("- GPL sources: read, not copied, as the snapshot's README.md states:")
+        elif gpl:
+            doc.append("- GPL sources: README.md names one but does not say whether text was copied:")
+        doc += [f"  - \"{q}\"" for q in gpl]
         doc.append("")
     if missing:
         sys.exit("snapshot licence files not copied: " + ", ".join(missing))
