@@ -304,11 +304,15 @@ impl Program {
 pub fn state_digest(emu: &Emulator) -> String {
     let mut hasher = fission_util::blake3::Hasher::new();
     hasher.update(&emu.pc.to_le_bytes());
+    // The register file is register space; its pages in the space map are
+    // only written once a shadow may be on them.
+    hasher.update(&emu.state.host_reg_file);
     let mut spaces: Vec<u64> = emu.state.spaces.keys().copied().collect();
     spaces.sort_unstable();
     let unique = emu.state.unique_space();
+    let register = emu.state.register_space();
     for space in spaces {
-        if space == unique {
+        if space == unique || space == register {
             continue;
         }
         let Some(s) = emu.state.spaces.get(&space) else {

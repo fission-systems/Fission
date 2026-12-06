@@ -346,6 +346,7 @@ mod tests {
                 names,
                 sizes: Default::default(),
                 storage_names,
+                string_literal_alternates: Default::default(),
             },
             std::iter::empty(),
         );

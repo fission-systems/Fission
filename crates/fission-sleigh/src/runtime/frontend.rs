@@ -107,9 +107,9 @@ impl RuntimeSleighFrontend {
         status: RuntimeFrontendStatus,
     ) -> Result<RuntimeFrontendArtifacts> {
         let compiled = if status == RuntimeFrontendStatus::ExecutableCandidate {
-            Some(std::sync::Arc::new(compile_frontend_for_entry_spec(
-                &entry.path,
-            )?))
+            Some(std::sync::Arc::new(
+                super::frontend_artifact::load_or_build(&entry.path)?,
+            ))
         } else {
             None
         };

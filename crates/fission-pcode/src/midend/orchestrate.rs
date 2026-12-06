@@ -130,6 +130,8 @@ pub fn build_raw_hir(
         Some((pcode, options)) => (pcode, options),
         None => (pcode, options),
     };
+    let split = super::cfg::split_complex_instruction_local_cfg(pcode);
+    let pcode = split.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
         builder.build_hir(name, address)
@@ -261,6 +263,8 @@ fn render_mlil_preview_with_binary_and_context_output(
         Some((pcode, options)) => (pcode, options),
         None => (pcode, &effective_options),
     };
+    let split = super::cfg::split_complex_instruction_local_cfg(pcode);
+    let pcode = split.as_ref().unwrap_or(pcode);
     let debug = RenderDebugFlags::from_env();
     let debug_log = |stage: &str| {
         if debug.preview_debug {
@@ -394,6 +398,7 @@ fn render_mlil_preview_with_binary_and_context_output(
             )
             .into_iter()
             .collect(),
+            string_literal_alternates: builder.string_literal_alternates(),
         },
         builder.lsda_landing_pad_labels(),
     );
@@ -451,6 +456,36 @@ fn render_mlil_preview_with_binary_and_context_output(
     // Structuring may wrap/rearrange after normalize; drop pure identity
     // assigns that only become adjacent post-layout.
     let _ = fission_midend_normalize::eliminate_redundant_var_assigns(&mut hir.body);
+    // A register-named local holds every value the builder could not give an
+    // SSA identity of its own -- typically every call's result in the return
+    // register. Give each value web its own variable; only the web that
+    // carries the register's entry value keeps the register's name. Runs on
+    // the structured body, before the scratch and copy cleanups below, which
+    // then see one definition per variable where one value flows.
+    //
+    // The machine-control registers stay as they are: the stack pointer
+    // (`.cspec` `<stackpointer>`), the return target (link register) and the
+    // program counter (`.pspec` `<programcounter>`). A write to one of them
+    // is machine state, not a value of the source program, and renaming it
+    // to a temporary would let the scratch cleanup erase it from the output.
+    //
+    // An LSDA landing pad is entered from any call in its try range, an edge
+    // no `goto` spells: the split adds it from every call to every pad label.
+    {
+        let (register_names, callee_saved) =
+            register_web_split_names(builder.register_namer(), options);
+        let landing_pads = builder.lsda_landing_pad_labels();
+        let split = fission_midend_normalize::split_register_named_variable_webs(
+            &mut hir,
+            &|name| register_names.contains(name),
+            &|name| callee_saved.contains(name),
+            &|label| landing_pads.contains(label),
+        );
+        build_stats.variable_split_candidate_count += split.candidates;
+        build_stats.variable_split_name_count += split.split_names;
+        build_stats.variable_split_new_variable_count += split.new_variables;
+        build_stats.variable_split_declined_count += usize::from(split.declined);
+    }
     // Scratch values that cannot reach anything the function observes. This
     // runs here rather than inside normalize because a whole-function
     // definition count -- all normalize has before structuring -- cannot
@@ -710,9 +745,28 @@ fn render_mlil_preview_with_binary_and_context_output(
         hir_function: Some(hir_function),
         printed_globals: {
             let mut globals = crate::render::printed_globals(&printed_hir, options);
-            globals.extend(crate::render::printed_string_literals(
-                &builder.string_literal_addresses,
-            ));
+            // A literal normalize re-spelled for its callee's character width
+            // names the bytes its first spelling was read from.
+            let mut literals = builder.string_literal_addresses.clone();
+            let mut printed_names = std::collections::HashSet::new();
+            crate::render::for_each_expr_in_function(&printed_hir, &mut |expr| {
+                if let crate::midend::ir::HirExpr::AddressOfGlobal(name) = expr {
+                    printed_names.insert(name.clone());
+                }
+            });
+            for (read, alternate) in &normalize_context
+                .global_symbols
+                .as_ref()
+                .map(|symbols| symbols.string_literal_alternates.clone())
+                .unwrap_or_default()
+            {
+                if printed_names.contains(alternate)
+                    && let Some(address) = builder.string_literal_addresses.get(read)
+                {
+                    literals.insert(alternate.clone(), *address);
+                }
+            }
+            globals.extend(crate::render::printed_string_literals(&literals));
             globals
         },
         stack_slot_cfa_offsets: builder.stack_slot_cfa_offsets(),
@@ -930,4 +984,65 @@ fn attach_definition_type_evidence(
             ));
         }
     }
+}
+
+/// The names the register-web split may rename, and among them the ones the
+/// caller sees after the return.
+///
+/// Every register name of the language except those of the machine-control
+/// registers: the stack pointer (`.cspec` `<stackpointer>`), the return
+/// target (link register) and the program counter (`.pspec`
+/// `<programcounter>`). A write to one of them is machine state, not a value
+/// of the source program, and renaming it to a temporary would let the
+/// scratch cleanup erase it from the output. The second set holds the
+/// calling convention's callee-saved registers (`.cspec` `<unaffected>`).
+/// A name belongs to a register when its storage overlaps the register's.
+pub(crate) fn register_web_split_names(
+    namer: &crate::midend::cspec::RegisterNamer,
+    options: &MlilPreviewOptions,
+) -> (
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+) {
+    let Some(map) = namer.sla_map.as_deref() else {
+        return Default::default();
+    };
+    let word = namer.pointer_size.max(1);
+    let overlaps = |offset: u64, size: u32, base: u64, width: u32| {
+        offset < base.saturating_add(u64::from(width.max(1)))
+            && base < offset.saturating_add(u64::from(size.max(1)))
+    };
+    let program_counter = options.pspec_programcounter.as_deref().and_then(|pc| {
+        map.iter()
+            .filter(|(_, name)| name.eq_ignore_ascii_case(pc))
+            .map(|(&storage, _)| storage)
+            .max_by_key(|&(_, size)| size)
+    });
+    let control: Vec<(u64, u32)> = [
+        namer.stack_pointer_offset.map(|offset| (offset, word)),
+        namer.return_target,
+        program_counter,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut names = std::collections::HashSet::new();
+    let mut callee_saved = std::collections::HashSet::new();
+    for (&(offset, size), name) in map {
+        if control
+            .iter()
+            .any(|&(base, width)| overlaps(offset, size, base, width))
+        {
+            continue;
+        }
+        names.insert(name.clone());
+        if options
+            .cspec_unaffected_offsets
+            .iter()
+            .any(|&base| overlaps(offset, size, base, word))
+        {
+            callee_saved.insert(name.clone());
+        }
+    }
+    (names, callee_saved)
 }

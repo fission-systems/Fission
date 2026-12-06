@@ -1,0 +1,19 @@
+[package]
+name = "fission-fuzz"
+version = "0.8.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+license = "Apache-2.0"
+description = "Coverage-guided fuzzing inside Fission's emulator"
+
+# The dynamic side only (docs/proposals/2026-12-04-fission-fuzz.md):
+# the emulator runs every guest instruction, the loader maps the image and
+# Sleigh is the frontend the emulator executes. Never the decompiler or the
+# static analysis crates; tests/dependency_boundary.rs enforces it.
+[dependencies]
+fission-emulator = { path = "../fission-emulator" }
+fission-loader = { path = "../fission-loader" }
+fission-sleigh = { path = "../fission-sleigh" }
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
