@@ -2545,7 +2545,12 @@ impl Emulator {
         // Capture the exact point in the input journal. Several input events
         // may share one instruction position, so a step-based partition would
         // replay already-consumed inputs when checkpointed between them.
-        let external_input_cursor = self.ttd.external_inputs().len();
+        let external_input_cursor =
+            if self.replaying_external_inputs || self.strict_external_input_replay {
+                self.external_input_cursor
+            } else {
+                self.ttd.external_inputs().len()
+            };
         EmulatorCheckpoint {
             step_index: self.inst_count,
             pc: self.pc,
@@ -4683,6 +4688,38 @@ mod tests {
         assert!(emulator.halt_requested);
         assert_eq!(emulator.exit_code, Some(3));
         assert_eq!(emulator.exit_signal, Some(11));
+    }
+
+    #[test]
+    fn checkpoint_preserves_the_current_external_input_cursor() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        for byte in [b'a', b'b'] {
+            assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+                step_index: 0,
+                source: "host_stdin".to_string(),
+                request_len: 1,
+                result: ExternalInputResult::Bytes(vec![byte]),
+            }));
+        }
+
+        emulator.external_input_cursor = 1;
+        emulator.replaying_external_inputs = true;
+        let replay_checkpoint = emulator.ttd_checkpoint();
+        assert_eq!(replay_checkpoint.external_input_cursor, 1);
+        let replay_round_trip =
+            EmulatorCheckpoint::from_bytes(&replay_checkpoint.to_bytes().unwrap()).unwrap();
+        assert_eq!(replay_round_trip.external_input_cursor, 1);
+        emulator.host_stdin = true;
+        emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(Vec::new())));
+        emulator.ttd_restore_checkpoint(&replay_round_trip);
+        let mut resumed_byte = [0];
+        assert_eq!(emulator.read_host_stdin(&mut resumed_byte), Ok(1));
+        assert_eq!(resumed_byte, [b'b']);
+
+        emulator.replaying_external_inputs = false;
+        let recording_checkpoint = emulator.ttd_checkpoint();
+        assert_eq!(recording_checkpoint.external_input_cursor, 2);
     }
 
     #[test]
