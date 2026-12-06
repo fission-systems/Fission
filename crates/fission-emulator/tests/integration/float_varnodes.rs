@@ -1278,6 +1278,89 @@ fn r5900_refuses_float_arithmetic_it_does_not_model() {
     );
 }
 
+/// A float op on a size with no float format here is an error, never a
+/// value. s390x lifts its binary128 instructions (`axbr`, `mxbr`, `sqxbr`,
+/// `lxdbr`, ...) to 16-byte float p-code; `1.0 + 2.0` there used to log a
+/// warning and write zero. The rule is the same for every architecture.
+#[test]
+fn a_float_op_on_a_size_without_a_format_is_an_error() {
+    let s390x = ArchInfo::s390x();
+    // binary128 1.0 and 2.0: sign 0, exponent 0x3fff / 0x4000, fraction 0.
+    let one: u128 = 0x3fff << 112;
+    let two: u128 = 0x4000 << 112;
+    let (a, b, out) = (slot(0x100, 16), slot(0x120, 16), slot(0x140, 16));
+    let mut state = MachineState::new();
+    state
+        .write_space(a.space_id, a.offset, &one.to_le_bytes())
+        .unwrap();
+    state
+        .write_space(b.space_id, b.offset, &two.to_le_bytes())
+        .unwrap();
+    state
+        .write_space(out.space_id, out.offset, &[0x5a; 16])
+        .unwrap();
+    let narrow = slot(0x160, 8);
+    state
+        .write_space(
+            narrow.space_id,
+            narrow.offset,
+            &1.0f64.to_bits().to_le_bytes(),
+        )
+        .unwrap();
+    for (name, opcode, inputs) in [
+        (
+            "binary128 add",
+            PcodeOpcode::FloatAdd,
+            vec![a.clone(), b.clone()],
+        ),
+        ("binary128 sqrt", PcodeOpcode::FloatSqrt, vec![a.clone()]),
+        (
+            "binary64 to binary128",
+            PcodeOpcode::FloatFloat2Float,
+            vec![narrow.clone()],
+        ),
+    ] {
+        let mut solver = Solver::new();
+        let error = Evaluator::new(&mut state, &mut solver)
+            .with_nan_policy(s390x.nan_policy)
+            .with_default_nan(s390x.default_nan)
+            .with_trunc_overflow(s390x.trunc_overflow)
+            .with_float_arithmetic(s390x.float_arithmetic)
+            .step(&PcodeOp {
+                seq_num: 0,
+                opcode,
+                address: 0x1000,
+                output: Some(out.clone()),
+                inputs,
+                asm_mnemonic: None,
+            })
+            .err()
+            .unwrap_or_else(|| panic!("{name}: computed a value"));
+        assert!(
+            error.to_string().contains("no float format"),
+            "{name}: {error}"
+        );
+        assert_eq!(
+            state.read_space(out.space_id, out.offset, 16).unwrap(),
+            [0x5a; 16],
+            "{name}: the output was written"
+        );
+    }
+    // The default evaluator (x86's rules) refuses it too.
+    let mut solver = Solver::new();
+    Evaluator::new(&mut state, &mut solver)
+        .step(&PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::FloatMult,
+            address: 0x1000,
+            output: Some(out.clone()),
+            inputs: vec![a, b],
+            asm_mnemonic: None,
+        })
+        .err()
+        .expect("binary128 multiply on the default evaluator computed a value");
+}
+
 /// `FLOAT_TRUNC` through the evaluator with each architecture's own rule
 /// (taken from its `ArchInfo`, not hard-coded here). The lifted x86 and
 /// AArch64 conversions guard the out-of-range case themselves; raw `TRUNC`

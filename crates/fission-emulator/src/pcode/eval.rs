@@ -1315,7 +1315,7 @@ impl<'a> Evaluator<'a> {
                 &[(op.inputs[0].size, a), (op.inputs[1].size, b)],
             )?;
         }
-        let res = float_binop_bits(
+        let Some(res) = float_binop_bits(
             fop,
             out.size,
             op.inputs[0].size,
@@ -1324,7 +1324,15 @@ impl<'a> Evaluator<'a> {
             self.default_nan,
             a,
             b,
-        );
+        ) else {
+            anyhow::bail!(
+                "{:?}: no float format for sizes {}, {} -> {}; not computed",
+                op.opcode,
+                op.inputs[0].size,
+                op.inputs[1].size,
+                out.size
+            );
+        };
         if matches!(
             fop,
             FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div
@@ -1353,14 +1361,21 @@ impl<'a> Evaluator<'a> {
         ) {
             self.refuse_an_unverified_nan_propagation(op.opcode, &[(op.inputs[0].size, a)])?;
         }
-        let res = float_unop_bits(
+        let Some(res) = float_unop_bits(
             fop,
             op.inputs[0].size,
             out.size,
             self.default_nan,
             self.trunc_overflow,
             a,
-        );
+        ) else {
+            anyhow::bail!(
+                "{:?}: no float format for sizes {} -> {}; not computed",
+                op.opcode,
+                op.inputs[0].size,
+                out.size
+            );
+        };
         if fop == FloatUnOp::Sqrt {
             self.refuse_an_unverified_default_nan(
                 op.opcode,
@@ -1372,11 +1387,6 @@ impl<'a> Evaluator<'a> {
         self.write_float_bits(out, res)
     }
 
-    /// With [`crate::arch::DefaultNan::Unverified`], a NaN result from
-    /// operands that are not NaNs is the architecture's default NaN, which
-    /// nobody has checked: an error, so the run stops instead of carrying a
-    /// guessed value. A NaN result with a NaN operand is propagation and is
-    /// left alone.
     /// With [`crate::arch::FloatArithmetic::NotModelled`] the guest's float
     /// unit is not IEEE 754, so no float op has a result the evaluator can
     /// compute: an error.
@@ -1413,6 +1423,11 @@ impl<'a> Evaluator<'a> {
         Ok(())
     }
 
+    /// With [`crate::arch::DefaultNan::Unverified`], a NaN result from
+    /// operands that are not NaNs is the architecture's default NaN, which
+    /// nobody has checked: an error, so the run stops instead of carrying a
+    /// guessed value. A NaN result with a NaN operand is propagation and is
+    /// left alone.
     fn refuse_an_unverified_default_nan(
         &self,
         opcode: PcodeOpcode,
