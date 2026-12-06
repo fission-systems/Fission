@@ -1638,7 +1638,10 @@ impl EmulatorHarness {
 
         self.emu.pc = address;
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
-            self.emu.write_register_u64(lr, SENTINEL_RET)?;
+            // The callee returns to the link plus the ABI's offset
+            // (MicroBlaze `rtsd r15, 8`).
+            let link = SENTINEL_RET;
+            self.emu.write_register_u64(lr, link)?;
             let base_offset = self.emu.arch.cc.stack_arg_offset(0);
             let new_sp = link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args);
             if new_sp != sp {
@@ -2074,11 +2077,12 @@ mod tests {
         assert!(matches!(binary.format.as_str(), "ELF" | "ELF32"));
         let mut harness =
             EmulatorHarness::from_binary(binary, Some(128)).expect("from_binary ELF32");
+        // The call the verifier makes: the callee's `rtsd r15, 8` must reach
+        // the sentinel return address.
         harness
-            .emu
-            .write_register_u64("r15", 0x0040_f000 - 8)
-            .unwrap();
-        let outcome = harness.emu.run_until_pc(0x0040_f000).expect("run ELF32");
+            .setup_call(0x0040_0054, &[])
+            .expect("set up the call");
+        let outcome = harness.emu.run_until_pc(SENTINEL_RET).expect("run ELF32");
         assert!(
             matches!(outcome, fission_emulator::core::RunOutcome::Returned),
             "{outcome:?}"

@@ -830,17 +830,6 @@ Every processor is covered by Unlace's licence (`LICENSE`, Apache-2.0) and the n
   - "- Epson *S1C88 Core CPU Manual* (MF658-05): registers and flags (chapter 2), addressing modes and instruction format (4.1, 4.2), and the instruction list by function (4.3.3), which gives every instruction's machine code, operation and flags. There is one constructor per row of that list, including the 608 MODEL3 instructions behind the CEH/CFH prefixes. - Oracle: MAME's `minx` disassembler (BSD-3-Clause), the Pokemon mini variant of the core, built locally as a stand-alone tool. All 768 first [...]"
   - "- All 8- and 16-bit transfers, arithmetic, logic, compare, `BIT`, `INC`/`DEC`, `CPL`/`NEG`, `MLT`/`DIV`, `PACK`/`UPCK`/`SEP`, `SWAP`, rotates and shifts, in every addressing mode: `[HL]`, `[IX]`, `[IY]`, `[IX+dd]`, `[IY+dd]`, `[IX+L]`, `[IY+L]`, `[SP+dd]`, `[BR:ll]` (BR is the high byte) and `[hhll]`. - Branches: `JRS`/`JRL` with every condition (C, NC, Z, NZ, LT, LE, GT, GE, V, NV, P, M, F0-F3, NF0-F3), `DJR NZ`, `JP HL`, `JP [kk]`, `CARS`/`CARL` (conditional calls included), `CALL [hhll]`, [...]"
 
-## s390x
-
-- Runtime status: `executable_candidate`
-- Snapshot path: `specs/Ghidra/Processors/s390x`
-- Licence texts: `LICENSE`
-- NOTICE section: none in the snapshot
-- Statements (README.md):
-  - "The encodings of the high-word, z14/z15, pair and test-data-class rows were taken from the binutils `s390-opc.txt` table (opcode and format only), and `tools/difffuzz --arch s390x --oracle qemu` checks the p-code against `qemu-s390x -cpu max`. - The s390x ELF ABI in `s390x.cspec`."
-  - "`vector_insts.json` lists every non-pseudo `E6`/`E7` instruction of LLVM's SystemZ target (mnemonic, operands, and the 48 encoding bits), extracted from the TableGen records of LLVM release/22.x (Apache-2.0 with LLVM exceptions) with `llvm-tblgen -dump-json -I llvm/include -I llvm/lib/Target/SystemZ SystemZ.td` and `python3 gen_vector.py --extract dump.json`. `gen_vector.py data/languages` writes `s390x_vector.sinc` and `vector_fields.txt` (the token fields it uses), which `gen_sinc.py` adds to [...]"
-  - "`hfpdec_insts.json` lists the LLVM SystemZ records (release/22.x) whose mnemonic is in `gen_hfpdec.py`'s `WANT` set, extracted with `python3 gen_hfpdec.py --extract dump.json` from the same TableGen dump as the vector facility; `mxr` and `mxd` (absent from LLVM) are added in the generator. `gen_hfpdec.py data/languages` writes `s390x_hfpdec.sinc` and `hfpdec_fields.txt` (the token fields it uses, read by `gen_sinc.py`), so run it before `gen_sinc.py`. Operands follow the LLVM records: `D(X,B)`, [...]"
-
 ## SAM8
 
 - Runtime status: `registered_compile_only`

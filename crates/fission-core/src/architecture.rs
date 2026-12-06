@@ -1139,6 +1139,30 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// Processor directories imported from Unlace and promoted to
+/// `executable_candidate`, whose `.opinion` lives only in the spec tree. The
+/// supplement below reads no other spec-tree opinion: `Hexagon.opinion` is in
+/// the spec tree too but missing from the Ghidra data, and selecting Hexagon
+/// for its ELF files changes their output, which nothing here has measured.
+const IMPORTED_EXECUTABLE_PROCESSORS: &[&str] = &[
+    "Allegrex",
+    "Alpha",
+    "EmotionEngine",
+    "M6800",
+    "MMIX",
+    "MicroBlaze",
+    "NiosII",
+    "PDP11",
+    "RX",
+    "SH",
+    "SH4ALDSP",
+    "SM83",
+    "STM8",
+    "TLCS90",
+    "eZ80",
+    "s390x",
+];
+
 fn collect_extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
@@ -1162,7 +1186,8 @@ fn collect_extra_executable_opinion_files(
             else {
                 return false;
             };
-            allowed.contains(proc_name) && !covered.contains(proc_name)
+            allowed.contains(proc_name)
+                && !covered.contains(proc_name)
         })
         .collect()
 }
@@ -1683,6 +1708,14 @@ mod tests {
 
         assert!(matches!(
             select_elf_load_spec(EM_VAX, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
+        // Hexagon's opinion is only in the spec tree, like the imported
+        // ones, but Hexagon is not part of the import: its ELF stays
+        // unselected, as before.
+        const EM_QDSP6: u16 = 164;
+        assert!(matches!(
+            select_elf_load_spec(EM_QDSP6, ELFCLASS32, ELFDATA2LSB, 0, 0),
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
         ));
         let known = known_language_ids().expect("known_language_ids");

@@ -328,14 +328,12 @@ impl ArchInfo {
         }
     }
 
-    /// Renesas/Hitachi SuperH 32-bit ELF (SH-2E / SH-3 / SH-3E / SH4AL-DSP)
-    pub fn superh32(big_endian: bool) -> Self {
+    /// Renesas/Hitachi SuperH 32-bit ELF (SH-2E / SH-3 / SH-3E / SH4AL-DSP),
+    /// named by its own language id.
+    pub fn superh32(name: &'static str) -> Self {
+        let big_endian = name.contains(":BE:");
         Self {
-            name: if big_endian {
-                "sh3:BE:32:default"
-            } else {
-                "sh3:LE:32:default"
-            },
+            name,
             pointer_size: 4,
             endian: if big_endian {
                 Endianness::Big
@@ -447,19 +445,13 @@ impl ArchInfo {
             s if s.starts_with("MicroBlaze:LE:32") => ArchInfo::microblaze32(false),
             s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
             s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
-            s if s.starts_with("sh2e:BE:32")
-                || s.starts_with("sh3:BE:32")
-                || s.starts_with("sh3e:BE:32")
-                || s.starts_with("SH4ALDSP:BE:32") =>
-            {
-                ArchInfo::superh32(true)
-            }
-            s if s.starts_with("sh3:LE:32")
-                || s.starts_with("sh3e:LE:32")
-                || s.starts_with("SH4ALDSP:LE:32") =>
-            {
-                ArchInfo::superh32(false)
-            }
+            s if s.starts_with("sh2e:BE:32") => ArchInfo::superh32("sh2e:BE:32:default"),
+            s if s.starts_with("sh3:BE:32") => ArchInfo::superh32("sh3:BE:32:default"),
+            s if s.starts_with("sh3:LE:32") => ArchInfo::superh32("sh3:LE:32:default"),
+            s if s.starts_with("sh3e:BE:32") => ArchInfo::superh32("sh3e:BE:32:default"),
+            s if s.starts_with("sh3e:LE:32") => ArchInfo::superh32("sh3e:LE:32:default"),
+            s if s.starts_with("SH4ALDSP:BE:32") => ArchInfo::superh32("SH4ALDSP:BE:32:default"),
+            s if s.starts_with("SH4ALDSP:LE:32") => ArchInfo::superh32("SH4ALDSP:LE:32:default"),
             s if s.starts_with("RX:LE:32") => ArchInfo::rx32(),
             s if s.starts_with("MMIX:BE:64") => ArchInfo::mmix(),
             s if s.starts_with("Allegrex:LE:32") || s.starts_with("r5900:LE:32") => {
@@ -474,5 +466,27 @@ impl ArchInfo {
             arch.cc.arg_regs()
         );
         Ok(arch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each SuperH variant keeps its own language id; SH-2E and SH4AL-DSP
+    /// were reported as `sh3`.
+    #[test]
+    fn superh_variants_keep_their_language_ids() {
+        for (id, endian) in [
+            ("sh2e:BE:32:default", Endianness::Big),
+            ("sh3:LE:32:default", Endianness::Little),
+            ("sh3e:BE:32:default", Endianness::Big),
+            ("SH4ALDSP:LE:32:default", Endianness::Little),
+            ("SH4ALDSP:BE:32:default", Endianness::Big),
+        ] {
+            let arch = ArchInfo::from_language_id(id, None).unwrap();
+            assert_eq!(arch.name, id);
+            assert_eq!(arch.endian, endian, "{id}");
+        }
     }
 }
