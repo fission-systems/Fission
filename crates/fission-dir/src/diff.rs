@@ -306,8 +306,11 @@ pub fn diff_prehir_hir_detailed(
     } else if counts.symmetric_errors > 0 {
         (
             ConcreteDiffStatus::PartialSampledAgreement,
-            VerifyOutcome::Equivalent {
-                checked: counts.agreed,
+            VerifyOutcome::Inconclusive {
+                reason: format!(
+                    "partial sampled agreement: {} of {} samples agreed; {} failed symmetrically",
+                    counts.agreed, counts.requested, counts.symmetric_errors
+                ),
             },
         )
     } else {
@@ -799,7 +802,7 @@ mod tests {
                 .get(&SampleErrorKind::DivisionOrModuloByZero),
             Some(&2)
         );
-        assert_eq!(partial.outcome, VerifyOutcome::Equivalent { checked: 3 });
+        assert_eq!(partial.outcome.category(), "inconclusive");
 
         // 3. Empty sample list -> NoComparableEvidence and Unsupported.
         let empty = diff_prehir_hir_detailed(&pre_div, &hir_div, &[]);
