@@ -72,6 +72,23 @@ pub enum StubbedEnd {
     Other(CallOutcome),
 }
 
+/// What a 32-bit target's return register pair held when the function
+/// returned. The ABI table says which registers are the pair
+/// ([`fission_emulator::arch::CallingConvention::wide_return_regs`]); this
+/// records them so a check can read the whole location instead of the primary
+/// register alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReturnPair {
+    /// The low word's register, as it stood at return.
+    pub low: u64,
+    /// The high word's register, as it stood at return.
+    pub high: u64,
+    /// The high word's register as it stood at entry. A function that
+    /// returns a value of one word leaves the high register alone or uses it
+    /// as scratch; a difference here is all the machine says about it.
+    pub high_at_entry: u64,
+}
+
 /// How far above `entry_sp` is inspected when auditing writes into caller
 /// stack space outside ABI home/shadow slots.
 const CALLER_STACK_AUDIT_WINDOW: u64 = 4096;
@@ -303,6 +320,9 @@ pub struct StubbedRun {
     pub exit_signal: Option<i32>,
     pub frame_audit: FrameExclusionAudit,
     pub memory_audit: MemoryAccessAudit,
+    /// The return register pair, for a function that returned on a target
+    /// whose ABI returns a two-word value in two registers; `None` elsewhere.
+    pub return_pair: Option<ReturnPair>,
 }
 
 /// Per-call observation state installed into [`HarnessObserver`] without
@@ -806,7 +826,7 @@ impl EmulatorHarness {
                     &mut state, &binary,
                 )?);
             }
-            "ELF" | "ELF64" => {
+            "ELF" | "ELF32" | "ELF64" => {
                 linux_image = Some(fission_emulator::os::linux::loader::load_elf(
                     &mut state, &binary,
                 )?);
@@ -839,7 +859,7 @@ impl EmulatorHarness {
 
         let os: Box<dyn OsEnvironment> = match binary.format.as_str() {
             "PE" => Box::new(WindowsEnv::new()),
-            "ELF" | "ELF64" => Box::new(LinuxEnv::new()),
+            "ELF" | "ELF32" | "ELF64" => Box::new(LinuxEnv::new()),
             fmt if fission_emulator::os::is_flat_image_format(fmt) => {
                 Box::new(fission_emulator::os::BareMetalEnv::new())
             }
@@ -1219,6 +1239,16 @@ impl EmulatorHarness {
         self.emu.arch.gp_regs.to_vec()
     }
 
+    /// The two registers a value of twice the register width returns in, as
+    /// `[low word, high word]`: `Some` only on a 32-bit target whose ABI table
+    /// names the pair. On a 64-bit target one register is the whole value.
+    pub fn wide_return_registers(&self) -> Option<[&'static str; 2]> {
+        if self.emu.arch.pointer_size != 4 {
+            return None;
+        }
+        self.emu.arch.cc.wide_return_regs(self.emu.arch.endian)
+    }
+
     /// The calling convention's return-value register.
     pub fn return_register(&self) -> &'static str {
         self.emu.arch.cc.return_reg()
@@ -1298,6 +1328,8 @@ impl EmulatorHarness {
                 !is_special && !is_arg && !is_killed
             })
             .collect();
+        let wide_regs = self.wide_return_registers();
+        let high_at_entry = wide_regs.and_then(|[_, high]| self.emu.read_register_u64(high).ok());
         let entry_callee_saved: Vec<(&'static str, u64)> = callee_saved_names
             .iter()
             .filter_map(|&name| self.emu.read_register_u64(name).ok().map(|val| (name, val)))
@@ -1556,6 +1588,23 @@ impl EmulatorHarness {
             &write_pages,
         );
 
+        let return_pair = match (&end, wide_regs, high_at_entry) {
+            (StubbedEnd::Returned(_), Some([low, high]), Some(high_at_entry)) => {
+                match (
+                    self.emu.read_register_u64(low),
+                    self.emu.read_register_u64(high),
+                ) {
+                    (Ok(low), Ok(high)) => Some(ReturnPair {
+                        low,
+                        high,
+                        high_at_entry,
+                    }),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+
         Ok(StubbedRun {
             end,
             calls,
@@ -1566,6 +1615,7 @@ impl EmulatorHarness {
             exit_signal: self.emu.exit_signal,
             frame_audit,
             memory_audit,
+            return_pair,
         })
     }
 
