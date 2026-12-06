@@ -6,6 +6,18 @@ use fission_sleigh::runtime::{
     PackedContextOverride, RuntimeSleighFrontend,
 };
 
+/// What the executable-section scan covered.
+#[derive(Debug, Default)]
+pub(super) struct CodeScanCoverage {
+    /// Sections decoded end to end with no undecodable bytes.
+    pub(super) completed: usize,
+    /// One reason per section that was not.
+    pub(super) omitted: Vec<XrefOmissionReason>,
+    /// Stretches of executable bytes the sweep stepped over undecoded.
+    pub(super) undecoded_ranges: usize,
+    pub(super) undecoded_bytes: u64,
+}
+
 use super::{OPERAND_INDEX_MNEMONIC, Xref, XrefType};
 use crate::analysis::xref_coverage::XrefOmissionReason;
 
@@ -35,7 +47,7 @@ pub(super) fn scan_executable_code(
     binary: &LoadedBinary,
     frontend: &RuntimeSleighFrontend,
     visit: impl FnMut(DecodedInstruction),
-) -> (usize, Vec<XrefOmissionReason>) {
+) -> CodeScanCoverage {
     scan_executable_code_reusing(binary, frontend, None, visit)
 }
 
@@ -44,9 +56,8 @@ fn scan_executable_code_reusing(
     frontend: &RuntimeSleighFrontend,
     reuse: Option<&InstructionReuse>,
     mut visit: impl FnMut(DecodedInstruction),
-) -> (usize, Vec<XrefOmissionReason>) {
-    let mut completed = 0;
-    let mut omitted = Vec::new();
+) -> CodeScanCoverage {
+    let mut coverage = CodeScanCoverage::default();
     for section in binary.executable_sections() {
         if section.file_size == 0 {
             continue;
@@ -61,7 +72,9 @@ fn scan_executable_code_reusing(
             })
             .and_then(|(start, end)| binary.data.as_slice().get(start..end))
         else {
-            omitted.push(XrefOmissionReason::SectionBytesUnavailable);
+            coverage
+                .omitted
+                .push(XrefOmissionReason::SectionBytesUnavailable);
             continue;
         };
         let address_state = frontend.normalize_low_bit_code_address(section.virtual_address);
@@ -72,22 +85,22 @@ fn scan_executable_code_reusing(
             section.virtual_address,
             address_state.context_override,
         );
-        if let Some(reason) = decode_code(
+        decode_code(
             frontend,
             code,
             base_addr,
             context_override,
             reuse,
             &mut visit,
-        ) {
-            omitted.push(reason);
-        } else {
-            completed += 1;
-        }
+            &mut coverage,
+        );
     }
-    (completed, omitted)
+    coverage
 }
 
+/// Sweep one section, resyncing past bytes nothing decodes from: an ARM
+/// literal pool after a function must not end the scan of every function
+/// after it. The bytes stepped over are counted, not guessed at.
 fn decode_code(
     frontend: &RuntimeSleighFrontend,
     code: &[u8],
@@ -95,73 +108,83 @@ fn decode_code(
     context_override: Option<PackedContextOverride>,
     reuse: Option<&InstructionReuse>,
     visit: &mut impl FnMut(DecodedInstruction),
-) -> Option<XrefOmissionReason> {
-    let decode_result = if context_override.is_some() {
-        frontend.decode_window_reusing(code, base_addr, usize::MAX, context_override, reuse)
+    coverage: &mut CodeScanCoverage,
+) {
+    let Ok(sweep) = frontend.decode_window_resyncing(code, base_addr, context_override, reuse)
+    else {
+        coverage
+            .omitted
+            .push(XrefOmissionReason::InstructionDecodeFailed);
+        return;
+    };
+    if sweep.instructions.is_empty() && !code.is_empty() {
+        coverage
+            .omitted
+            .push(XrefOmissionReason::InstructionDecodeFailed);
+    } else if sweep.undecoded.is_empty() {
+        coverage.completed += 1;
     } else {
-        frontend.decode_window_parallel_reusing(code, base_addr, reuse)
-    };
-    let Ok(instructions) = decode_result else {
-        return Some(XrefOmissionReason::InstructionDecodeFailed);
-    };
-    let decoded_bytes = instructions
+        coverage
+            .omitted
+            .push(XrefOmissionReason::UndecodedExecutableRanges);
+    }
+    coverage.undecoded_ranges += sweep.undecoded.len();
+    coverage.undecoded_bytes += sweep
+        .undecoded
         .iter()
-        .map(|instruction| usize::from(instruction.length))
-        .sum::<usize>();
-    let omission = if decoded_bytes < code.len() {
-        Some(if instructions.is_empty() {
-            XrefOmissionReason::InstructionDecodeFailed
-        } else {
-            XrefOmissionReason::UndecodedExecutableTail
-        })
-    } else {
-        None
-    };
+        .map(|range| range.length)
+        .sum::<u64>();
+    sweep.instructions.into_iter().for_each(visit);
+}
 
-    instructions.into_iter().for_each(visit);
-    omission
+/// Every address an image maps, as sorted, disjoint ranges, so a data
+/// reference can be judged by whether it lands *in the binary* rather than by
+/// whether it lands in the code section being decoded.
+pub(super) struct MappedRanges(Vec<(u64, u64)>);
+
+impl MappedRanges {
+    pub(super) fn from_binary(binary: &LoadedBinary) -> Self {
+        Self::from_ranges(
+            binary
+                .sections
+                .iter()
+                .filter(|section| section.is_addressable())
+                .filter_map(|section| {
+                    let size = section.virtual_size.max(section.file_size);
+                    let end = section.virtual_address.checked_add(size)?;
+                    (size > 0).then_some((section.virtual_address, end))
+                })
+                .collect(),
+        )
+    }
+
+    /// Sort and coalesce half-open `(start, end)` ranges. Coalescing keeps
+    /// membership: an address is in the result exactly when it is in one of
+    /// the inputs.
+    fn from_ranges(mut ranges: Vec<(u64, u64)>) -> Self {
+        ranges.retain(|&(start, end)| start < end);
+        ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(ranges.len());
+        for (start, end) in ranges {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        Self(merged)
+    }
+
+    fn contains(&self, address: u64) -> bool {
+        let after = self.0.partition_point(|&(start, _)| start <= address);
+        after
+            .checked_sub(1)
+            .is_some_and(|index| address < self.0[index].1)
+    }
 }
 
 pub(super) fn visit_instruction_xrefs(
     instruction: &DecodedInstruction,
-    mapped: Option<&[(u64, u64)]>,
-    visit: impl FnMut(Xref),
-) {
-    visit_instruction_xrefs_with(
-        instruction,
-        |target| {
-            mapped.is_some_and(|ranges| {
-                ranges
-                    .iter()
-                    .any(|(start, end)| (*start..*end).contains(&target))
-            })
-        },
-        visit,
-    );
-}
-
-pub(super) fn visit_instruction_xrefs_sorted(
-    instruction: &DecodedInstruction,
-    sorted_mapped: &[(u64, u64)],
-    visit: impl FnMut(Xref),
-) {
-    visit_instruction_xrefs_with(
-        instruction,
-        |target| is_target_in_sorted_ranges(target, sorted_mapped),
-        visit,
-    );
-}
-
-#[inline]
-fn is_target_in_sorted_ranges(target: u64, sorted_mapped: &[(u64, u64)]) -> bool {
-    let idx = sorted_mapped.partition_point(|&(start, _)| start <= target);
-    idx.checked_sub(1)
-        .is_some_and(|i| target < sorted_mapped[i].1)
-}
-
-fn visit_instruction_xrefs_with(
-    instruction: &DecodedInstruction,
-    is_mapped: impl Fn(u64) -> bool,
+    mapped: Option<&MappedRanges>,
     mut visit: impl FnMut(Xref),
 ) {
     let mut emitted_direct_target = false;
@@ -169,7 +192,7 @@ fn visit_instruction_xrefs_with(
         let xref_type = xref_type_from_sleigh_kind(reference.kind);
         let is_flow = matches!(xref_type, XrefType::Call | XrefType::Jump);
         // Keep data references into any mapped section, including .rodata and .data.
-        if !is_flow && !is_mapped(reference.target) {
+        if !is_flow && !mapped.is_some_and(|ranges| ranges.contains(reference.target)) {
             continue;
         }
         emitted_direct_target |= is_flow && Some(reference.target) == instruction.direct_target;
@@ -202,26 +225,6 @@ fn visit_instruction_xrefs_with(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sorted_mapped_range_lookup_matches_linear_scan() {
-        let sorted = [(0x1000, 0x2000), (0x4000, 0x4100), (0x8000, 0x9000)];
-        for probe in [
-            0x0, 0x0fff, 0x1000, 0x1fff, 0x2000, 0x3fff, 0x4000, 0x40ff, 0x4100, 0x8500, 0x9000,
-        ] {
-            let expected = sorted.iter().any(|(s, e)| (*s..*e).contains(&probe));
-            assert_eq!(
-                is_target_in_sorted_ranges(probe, &sorted),
-                expected,
-                "probe=0x{probe:x}"
-            );
-        }
-    }
-}
-
 #[inline]
 fn xref_type_from_sleigh_kind(kind: DecodedReferenceKind) -> XrefType {
     match kind {
@@ -236,4 +239,32 @@ fn xref_type_from_sleigh_kind(kind: DecodedReferenceKind) -> XrefType {
 #[inline]
 fn usize_to_operand_index(op: usize) -> i32 {
     i32::try_from(op).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MappedRanges;
+
+    /// Membership must match a linear scan of the raw ranges, including for
+    /// unsorted, overlapping, adjacent and empty ones.
+    #[test]
+    fn mapped_ranges_match_a_linear_scan_of_the_raw_ranges() {
+        let raw = vec![
+            (0x8000, 0x9000),
+            (0x1000, 0x2000),
+            (0x1800, 0x2400),
+            (0x2400, 0x2500),
+            (0x4000, 0x4000),
+            (0x4000, 0x4100),
+            (0x4080, 0x40c0),
+        ];
+        let mapped = MappedRanges::from_ranges(raw.clone());
+        for probe in 0x0..0xa000u64 {
+            let expected = raw
+                .iter()
+                .any(|(start, end)| (*start..*end).contains(&probe));
+            assert_eq!(mapped.contains(probe), expected, "probe=0x{probe:x}");
+        }
+        assert!(!MappedRanges::from_ranges(Vec::new()).contains(0));
+    }
 }

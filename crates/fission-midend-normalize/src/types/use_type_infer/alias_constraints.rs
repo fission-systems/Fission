@@ -2,7 +2,10 @@ use super::constraints::UseConstraint;
 use crate::prelude::*;
 use crate::{HashMap, HashSet};
 
-fn collect_copy_alias_sources(stmts: &[PreHirStmt], out: &mut HashMap<String, HashSet<String>>) {
+fn collect_copy_alias_sources<'a>(
+    stmts: &'a [PreHirStmt],
+    out: &mut HashMap<&'a str, HashSet<&'a str>>,
+) {
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign {
@@ -15,9 +18,13 @@ fn collect_copy_alias_sources(stmts: &[PreHirStmt], out: &mut HashMap<String, Ha
                     source = expr.as_ref();
                 }
                 if let PreHirExpr::Var(source_name) = source {
-                    out.entry(name.clone())
-                        .or_default()
-                        .insert(source_name.clone());
+                    if let Some(set) = out.get_mut(name.as_str()) {
+                        set.insert(source_name.as_str());
+                    } else {
+                        let mut set = HashSet::default();
+                        set.insert(source_name.as_str());
+                        out.insert(name.as_str(), set);
+                    }
                 }
             }
             PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
@@ -65,13 +72,7 @@ pub(super) fn propagate_logical_shift_constraints_through_aliases(
     stmts: &[PreHirStmt],
     constraints: &mut HashMap<String, Vec<UseConstraint>>,
 ) {
-    let mut aliases = HashMap::default();
-    collect_copy_alias_sources(stmts, &mut aliases);
-    if aliases.is_empty() {
-        return;
-    }
-
-    let mut work = Vec::new();
+    let mut work: Vec<(String, u32, bool)> = Vec::new();
     for (name, items) in constraints.iter() {
         for item in items {
             match item {
@@ -85,24 +86,36 @@ pub(super) fn propagate_logical_shift_constraints_through_aliases(
             }
         }
     }
-    let mut seen = HashSet::default();
+    if work.is_empty() {
+        return;
+    }
+
+    let mut aliases = HashMap::default();
+    collect_copy_alias_sources(stmts, &mut aliases);
+    if aliases.is_empty() {
+        return;
+    }
+
+    let mut seen: HashSet<(String, u32, bool)> = HashSet::default();
     while let Some((name, bits, via_view)) = work.pop() {
         if !seen.insert((name.clone(), bits, via_view)) {
             continue;
         }
-        let Some(sources) = aliases.get(&name) else {
+        let Some(sources) = aliases.get(name.as_str()) else {
             continue;
         };
-        for source in sources {
-            constraints
-                .entry(source.clone())
-                .or_default()
-                .push(if via_view {
-                    UseConstraint::LogicalShiftViewUnsigned { bits }
-                } else {
-                    UseConstraint::LogicalShiftUnsigned { bits }
-                });
-            work.push((source.clone(), bits, via_view));
+        for &source in sources {
+            let constraint = if via_view {
+                UseConstraint::LogicalShiftViewUnsigned { bits }
+            } else {
+                UseConstraint::LogicalShiftUnsigned { bits }
+            };
+            if let Some(items) = constraints.get_mut(source) {
+                items.push(constraint);
+            } else {
+                constraints.insert(source.to_owned(), vec![constraint]);
+            }
+            work.push((source.to_owned(), bits, via_view));
         }
     }
 }

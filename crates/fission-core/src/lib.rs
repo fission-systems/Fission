@@ -38,6 +38,11 @@ pub mod resource_manifest {
     pub use crate::core::resource_manifest::*;
 }
 
+/// Resource files read from disk or from memory ([`crate::core::resource_fs`]).
+pub mod resource_fs {
+    pub use crate::core::resource_fs::*;
+}
+
 /// Runtime resource bundle roots (`--resource-root`, `FISSION_RESOURCE_ROOT`, install layouts).
 pub mod resource_roots {
     pub use crate::core::resource_roots::*;
@@ -61,8 +66,8 @@ pub use crate::core::utils::{
 pub use crate::core_constants::{
     APP_DIR_NAME, CONFIG_FILENAME, DECOMP_CACHE_DIR_NAME, DEFAULT_COMPILER_ID,
     DEFAULT_DECOMP_MEMORY_LIMIT, DEFAULT_DECOMP_TIMEOUT_MS, DEFAULT_L1_CACHE_SIZE,
-    DISASM_READ_WINDOW, FISSION_VERSION, MAX_FUNCTION_SIZE, MAX_HEX_READ,
-    MAX_INSTRUCTIONS_PER_FUNCTION, MAX_SCAN_PER_SECTION, MAX_XREF_DECODE, MAX_XREF_INCOMING,
-    MAX_XREF_OUTGOING, MIN_STRING_LENGTH, PAGE_SIZE, PLUGIN_DIR_NAME, SETTINGS_FILENAME,
-    UNKNOWN_LIBRARY,
+    DISASM_MAX_INSTRUCTION_BYTES, DISASM_MAX_READ_WINDOW, DISASM_READ_WINDOW, FISSION_VERSION,
+    MAX_FUNCTION_SIZE, MAX_HEX_READ, MAX_INSTRUCTIONS_PER_FUNCTION, MAX_SCAN_PER_SECTION,
+    MAX_XREF_DECODE, MAX_XREF_INCOMING, MAX_XREF_OUTGOING, MIN_STRING_LENGTH, PAGE_SIZE,
+    PLUGIN_DIR_NAME, SETTINGS_FILENAME, UNKNOWN_LIBRARY,
 };

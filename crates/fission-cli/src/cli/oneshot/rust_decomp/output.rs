@@ -1,5 +1,4 @@
 use super::workers::BatchLedgerSummary;
-use crate::cli::args::OneShotArgs;
 use crate::cli::oneshot::function_select::BatchSelectionAccounting;
 use serde_json::json;
 
@@ -70,7 +69,6 @@ pub(crate) fn capture_process_cpu_snapshot() -> Option<ProcessCpuSnapshot> {
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn benchmark_envelope_json(
-    cli: &OneShotArgs,
     json_results: Vec<serde_json::Value>,
     result_len: usize,
     worker_count: usize,
@@ -92,7 +90,6 @@ pub(crate) fn benchmark_envelope_json(
         "_meta": {
             "tool": "fission",
             "version": env!("CARGO_PKG_VERSION"),
-            "profile": cli.profile.as_deref().unwrap_or("balanced"),
             "engine": "rust-sleigh",
             "function_count": result_len,
             "worker_count": worker_count,

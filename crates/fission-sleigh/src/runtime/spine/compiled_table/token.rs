@@ -185,7 +185,8 @@ fn subtable_primary_sla_token_span_with_stack(
         .ok_or_else(|| anyhow!("missing subtable {table_name} for SLA token span"))?;
     visiting.push(table_name.to_string());
     let mut span: Option<SlaTokenByteSpan> = None;
-    for constructor in &subtable.constructors {
+    for constructor in subtable.constructors.iter() {
+        let constructor = constructor.map_err(|e| constructor_decode_error(table_name, e))?;
         for handle in &constructor.constructor_template.handles {
             if let Some(handle_span) = operand_spec_primary_sla_token_span_with_stack(
                 compiled,
@@ -345,7 +346,8 @@ fn subtable_consumes_sequential_bytes_with_stack(
         .get(table_name)
         .ok_or_else(|| anyhow!("missing subtable {table_name} for sequential-byte analysis"))?;
     visiting.push(table_name.to_string());
-    for constructor in &subtable.constructors {
+    for constructor in subtable.constructors.iter() {
+        let constructor = constructor.map_err(|e| constructor_decode_error(table_name, e))?;
         if constructor_consumes_sequential_operand_bytes_with_depth(
             compiled,
             constructor,
@@ -646,6 +648,42 @@ pub(super) fn sign_extend_bits(value: u64, bit: u32) -> u64 {
 mod derived_sequential_bytes_tests {
     use super::*;
 
+    /// A runtime artifact records every table's sequential-byte answer, so
+    /// asking it of a lazily held table decodes nothing. Without the
+    /// recorded answers a table whose constructors do not consume bytes is
+    /// scanned to its end, decoding every constructor in it.
+    #[test]
+    fn recorded_table_answers_decode_no_constructor_of_a_lazy_table() {
+        for (arch, entry) in [("x86", "x86-64"), ("AARCH64", "AARCH64")] {
+            let dir = std::env::temp_dir()
+                .join(format!("fission-walk-facts-{entry}-{}", std::process::id()));
+            let spec = crate::compiler::spec_root_for_arch(arch).join(format!("{entry}.slaspec"));
+            crate::runtime::frontend_artifact::load_or_build_in(&spec, &dir).unwrap();
+            let compiled =
+                crate::runtime::frontend_artifact::load_or_build_in(&spec, &dir).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(compiled.subtables["instruction"].constructors.is_lazy());
+
+            let mut answered_false = 0;
+            for name in compiled.subtables.keys() {
+                if !subtable_consumes_sequential_bytes(&compiled, name, 0).unwrap() {
+                    answered_false += 1;
+                }
+            }
+            let decoded: usize = compiled
+                .subtables
+                .values()
+                .map(|table| table.constructors.materialized_count())
+                .sum();
+            assert!(answered_false > 0, "{entry}: no table answers false");
+            assert_eq!(
+                decoded, 0,
+                "{entry}: answering {} tables ({answered_false} false) decoded {decoded} constructors",
+                compiled.subtables.len()
+            );
+        }
+    }
+
     /// Every kept answer equals a fresh computation, for every constructor and
     /// subtable of real frontends, and asking again returns the kept one.
     #[test]
@@ -663,7 +701,8 @@ mod derived_sequential_bytes_tests {
                 if fresh.is_some() {
                     assert_eq!(subtable.consumes_sequential_bytes.get(), fresh);
                 }
-                for constructor in &subtable.constructors {
+                for constructor in subtable.constructors.iter() {
+                    let constructor = constructor.expect("constructor decodes");
                     let fresh = constructor
                         .constructor_template
                         .handles
@@ -696,4 +735,17 @@ mod derived_sequential_bytes_tests {
         let json = serde_json::to_string(subtable).unwrap();
         assert!(!json.contains("consumes_sequential_bytes"));
     }
+}
+
+/// A runtime artifact constructor that did not decode, as the typed runtime
+/// error the decode path reports.
+pub(crate) fn constructor_decode_error(
+    table_name: &str,
+    error: crate::compiler::ConstructorDecodeError,
+) -> anyhow::Error {
+    crate::runtime::record_runtime_artifact_failure(format!("table {table_name}: {error}"));
+    anyhow::Error::new(crate::runtime::RuntimeSleighError::CorruptRuntimeArtifact {
+        table: table_name.to_string(),
+        reason: error.to_string(),
+    })
 }

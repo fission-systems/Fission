@@ -56,7 +56,7 @@ pub mod pointer_sweep;
 
 pub(super) use code::{visit_code_flow_xrefs, visit_code_flow_xrefs_reusing};
 
-use code::{scan_executable_code, visit_instruction_xrefs, visit_instruction_xrefs_sorted};
+use code::{MappedRanges, scan_executable_code, visit_instruction_xrefs};
 
 /// Database of all cross-references in a binary.
 #[derive(Debug, Clone, Default)]
@@ -162,37 +162,17 @@ impl XrefDatabase {
     ) -> (Self, XrefLayerCoverage) {
         let mut db = Self::new();
 
-        // Every address the image maps, sorted and merged so data-reference
-        // containment checks run in O(log |sections|) per reference.
-        let mut mapped_raw: Vec<(u64, u64)> = binary
-            .sections
-            .iter()
-            .filter(|section| section.is_addressable())
-            .filter_map(|section| {
-                let size = section.virtual_size.max(section.file_size);
-                let end = section.virtual_address.checked_add(size)?;
-                (size > 0).then_some((section.virtual_address, end))
-            })
-            .collect();
-        mapped_raw.sort_unstable_by_key(|&(start, _)| start);
-        let mut mapped: Vec<(u64, u64)> = Vec::with_capacity(mapped_raw.len());
-        for (start, end) in mapped_raw {
-            if let Some(last) = mapped.last_mut()
-                && start <= last.1
-            {
-                last.1 = last.1.max(end);
-            } else {
-                mapped.push((start, end));
-            }
-        }
+        let mapped = MappedRanges::from_binary(binary);
 
-        let (completed, omitted) = scan_executable_code(binary, frontend, |instruction| {
-            visit_instruction_xrefs_sorted(&instruction, &mapped, |xref| db.add_xref(xref));
+        let scanned = scan_executable_code(binary, frontend, |instruction| {
+            visit_instruction_xrefs(&instruction, Some(&mapped), |xref| db.add_xref(xref));
         });
-        coverage.completed_units += completed;
-        for reason in omitted {
+        coverage.completed_units += scanned.completed;
+        for reason in scanned.omitted {
             coverage.omit(reason, 1);
         }
+        coverage.undecoded_ranges += scanned.undecoded_ranges;
+        coverage.undecoded_bytes += scanned.undecoded_bytes;
 
         // Sweep data sections for hardcoded pointers to enrich xref coverage
         let sweeper = pointer_sweep::PointerSweeper::new(binary);
@@ -396,6 +376,67 @@ mod tests {
         indexed.sort_unstable();
         assert_eq!(flow, [(0x1005, 0x100c), (0x100a, 0x100e)]);
         assert_eq!(flow, indexed);
+    }
+
+    /// The #439 input: `nop; nop; call; 0x06; nop; nop; call`. 0x06 is not an
+    /// instruction in 64-bit mode. The sweep used to end there and drop the
+    /// second call; it now steps over the byte, reports it as an undecoded
+    /// range, and indexes both calls (#1739).
+    #[test]
+    fn a_call_after_an_undecodable_byte_is_indexed_and_the_byte_reported() {
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+
+        let code = [
+            0x90, 0x90, 0xe8, 0x20, 0, 0, 0,    // 0x1000 nop; nop; call 0x1027
+            0x06, // 0x1007 undecodable
+            0x90, 0x90, 0xe8, 0x30, 0, 0, 0, // 0x1008 nop; nop; call 0x103f
+        ];
+        let binary =
+            LoadedBinaryBuilder::new("gap.bin".to_string(), DataBuffer::Heap(code.to_vec()))
+                .format("RAW")
+                .entry_point(0x1000)
+                .image_base(0)
+                .is_64bit(true)
+                .add_section(SectionInfo {
+                    name: ".text".to_string(),
+                    virtual_address: 0x1000,
+                    virtual_size: code.len() as u64,
+                    file_offset: 0,
+                    file_size: code.len() as u64,
+                    is_executable: true,
+                    is_readable: true,
+                    is_writable: false,
+                })
+                .build()
+                .expect("build");
+        let frontend =
+            RuntimeSleighFrontend::new_for_language("x86-64").expect("x86-64 runtime frontend");
+        let mut coverage = XrefLayerCoverage::requested(
+            XrefAnalysisLayer::Disassembly,
+            "test",
+            XrefCoverageUnit::ExecutableOrPointerDataSection,
+        );
+        coverage.candidate_units = 1;
+        let (db, coverage) =
+            XrefDatabase::build_with_frontend_and_coverage(&binary, &frontend, coverage);
+
+        let mut calls: Vec<_> = db
+            .iter()
+            .filter(|xref| matches!(xref.xref_type, XrefType::Call))
+            .map(|xref| (xref.from_addr, xref.to_addr))
+            .collect();
+        calls.sort_unstable();
+        assert_eq!(calls, [(0x1002, 0x1027), (0x100a, 0x103f)]);
+        assert_eq!(
+            coverage
+                .omissions
+                .get(&XrefOmissionReason::UndecodedExecutableRanges),
+            Some(&1)
+        );
+        assert_eq!(
+            (coverage.undecoded_ranges, coverage.undecoded_bytes),
+            (1, 1)
+        );
     }
 
     #[test]

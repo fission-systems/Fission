@@ -248,7 +248,6 @@ class ReleaseYmlTests(unittest.TestCase):
         text = (HERE.parents[1] / ".github" / "workflows" / "cd.yml").read_text(encoding="utf-8")
         block = re.search(r"targets=\(\n(.*?)\n\s*\)", text, re.DOTALL).group(1)
         built = {name for name in block.split() if re.fullmatch(r"fission-.+\.(tar\.gz|zip)", name)}
-        built.discard("fission-resources.tar.gz")
         self.assertEqual(built, {archive for _, archive in draft_notes.ARCHIVES})
 
     def test_package_rows_name_assets_the_release_attaches(self):

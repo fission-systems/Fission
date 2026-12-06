@@ -21,7 +21,7 @@
 //!   supply an IEEE bit-pattern payload to float operations and float
 //!   comparisons/ITEs when `size` matches the peer float width.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -695,16 +695,7 @@ impl ValidatedDag {
         self.sync_env_bindings(env)?;
         let prior_nodes_len = self.nodes.len();
         let mut new_vars: Vec<SymNodeId> = Vec::new();
-        let mut ptr_cache: HashMap<*const SymExpr, DagNodeId> = HashMap::new();
-
-        let res = self.intern_inner(
-            expr,
-            env,
-            budget,
-            pure_bv_only,
-            &mut new_vars,
-            &mut ptr_cache,
-        );
+        let res = self.intern_inner(expr, env, budget, pure_bv_only, &mut new_vars);
         match res {
             Ok(root_id) => {
                 self.verified_env = Some((env.env_id(), env.rollback_count()));
@@ -724,7 +715,6 @@ impl ValidatedDag {
         budget: ValidationBudget,
         pure_bv_only: bool,
         new_vars: &mut Vec<SymNodeId>,
-        ptr_cache: &mut HashMap<*const SymExpr, DagNodeId>,
     ) -> Result<DagNodeId, ValidationError> {
         let mut visits = 0usize;
         let mut stack = vec![DagWalkFrame {
@@ -746,48 +736,16 @@ impl ValidatedDag {
                 }
                 visits += 1;
                 self.stats.tree_occurrences += 1;
-                if cur_depth > self.stats.max_depth_seen {
-                    self.stats.max_depth_seen = cur_depth;
-                }
+                self.stats.max_depth_seen = self.stats.max_depth_seen.max(cur_depth);
                 if visits > budget.max_expr_visits {
                     return Err(ValidationError::VisitBudgetExceeded {
                         limit: budget.max_expr_visits,
                     });
                 }
 
-                let ptr = std::ptr::from_ref(cur);
-                if let Some(&cached_id) = ptr_cache.get(&ptr) {
-                    let (height, cached_pure_bv, cached_sort) = {
-                        let cached = self.node(cached_id);
-                        (cached.height, cached.is_pure_bv, cached.sort.clone())
-                    };
-                    let deepest = cur_depth.saturating_add(height);
-                    if deepest > budget.max_depth {
-                        return Err(ValidationError::DepthExceeded {
-                            limit: budget.max_depth,
-                        });
-                    }
-                    if deepest > self.stats.max_depth_seen {
-                        self.stats.max_depth_seen = deepest;
-                    }
-                    self.stats.cache_hits += 1;
-                    if pure_bv_only && !cached_pure_bv {
-                        return Err(ValidationError::NonScalarOperand {
-                            op: "pure-BV",
-                            sort: cached_sort,
-                        });
-                    }
-                    stack.pop();
-                    if let Some(parent) = stack.last_mut() {
-                        let slot = (parent.next_child - 1) as usize;
-                        parent.children[slot] = Some(cached_id);
-                    } else {
-                        return Ok(cached_id);
-                    }
-                    continue;
-                }
-
-                // Leaf / immediate checks before child recursion.
+                // No cache keyed by address: every child is its own `Box`, so
+                // one walk never meets an address twice; `push_interned`
+                // shares equal subterms instead.
                 match cur {
                     SymExpr::Const { val, size } => {
                         if pure_bv_only {
@@ -812,7 +770,6 @@ impl ValidatedDag {
                             0,
                             budget,
                         )?;
-                        ptr_cache.insert(ptr, id);
                         stack.pop();
                         if let Some(parent) = stack.last_mut() {
                             let slot = (parent.next_child - 1) as usize;
@@ -860,7 +817,6 @@ impl ValidatedDag {
                             0,
                             budget,
                         )?;
-                        ptr_cache.insert(ptr, node_id);
                         stack.pop();
                         if let Some(parent) = stack.last_mut() {
                             let slot = (parent.next_child - 1) as usize;
@@ -1012,7 +968,6 @@ impl ValidatedDag {
             // All children for this frame are ready: elaborate node bottom-up.
             let done = stack.pop().expect("active frame");
             let id = self.finalize_node(&done, budget, pure_bv_only)?;
-            ptr_cache.insert(std::ptr::from_ref(done.expr), id);
             if let Some(parent) = stack.last_mut() {
                 let slot = (parent.next_child - 1) as usize;
                 parent.children[slot] = Some(id);
@@ -1221,8 +1176,8 @@ impl ValidatedDag {
                 if pure_bv_only {
                     let _ = expect_bv_sort(&na.sort, "pure-BV cmp", true)?;
                     let _ = expect_bv_sort(&nb.sort, "pure-BV cmp", true)?;
-                    let pure = na.is_pure_bv && nb.is_pure_bv;
-                    (build_bin_op(expr, a, b), Sort::BitVector(1), pure, h)
+                    // Pure mode refused every operand that is not pure.
+                    (build_bin_op(expr, a, b), Sort::BitVector(1), true, h)
                 } else {
                     let op_str = op_name(expr);
                     validate_eq_neq_nodes(op_str, na, nb)?;
@@ -1349,11 +1304,11 @@ impl ValidatedDag {
                 if pure_bv_only {
                     let wt = expect_bv_sort(&nt.sort, "Ite", true)?;
                     let wf = expect_bv_sort(&nf.sort, "Ite", true)?;
-                    let pure = nc.is_pure_bv && nt.is_pure_bv && nf.is_pure_bv;
+                    // Pure mode refused every operand that is not pure.
                     (
                         DagOp::Ite { cond, t, f },
                         Sort::BitVector(wt.max(wf)),
-                        pure,
+                        true,
                         h,
                     )
                 } else {
@@ -1382,10 +1337,9 @@ impl ValidatedDag {
                             });
                         }
                     };
-                    let pure = nc.is_pure_bv
-                        && nt.is_pure_bv
-                        && nf.is_pure_bv
-                        && matches!(sort, Sort::BitVector(w) if (1..=64).contains(&w));
+                    // Pure branches are 1-to-64-bit bitvectors, and so is
+                    // the wider of the two.
+                    let pure = nc.is_pure_bv && nt.is_pure_bv && nf.is_pure_bv;
                     (DagOp::Ite { cond, t, f }, sort, pure, h)
                 }
             }
@@ -1782,80 +1736,9 @@ pub(crate) fn is_pure_supported_bv(expr: &SymExpr, env: &mut VarSortEnv) -> Resu
     let root = dag
         .intern_with_mode(expr, env, ValidationBudget::default(), true)
         .map_err(|_| ())?;
+    // Pure mode accepts only 1-to-64-bit bitvectors.
     match dag.sort(root) {
-        Sort::BitVector(bits) if (1..=64).contains(bits) => Ok(*bits),
+        Sort::BitVector(bits) => Ok(*bits),
         _ => Err(()),
-    }
-}
-
-/// Helper for iterative array sort checks elsewhere in the crate: collects
-/// unique `DagNodeId`s visited for `expr` inside `dag` if needed by callers.
-#[allow(dead_code)]
-fn _collect_unique_vars(dag: &ValidatedDag, root: DagNodeId, out: &mut HashSet<SymNodeId>) {
-    let mut visited = HashSet::new();
-    let mut stack = vec![root];
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
-        match &dag.node(id).op {
-            DagOp::Const { .. } => {}
-            DagOp::Var { id: vid, .. } => {
-                out.insert(*vid);
-            }
-            DagOp::FNeg(a)
-            | DagOp::FAbs(a)
-            | DagOp::FSqrt(a)
-            | DagOp::FIsNan(a)
-            | DagOp::Extract { expr: a, .. } => stack.push(*a),
-            DagOp::Add(a, b)
-            | DagOp::Sub(a, b)
-            | DagOp::Mul(a, b)
-            | DagOp::Udiv(a, b)
-            | DagOp::Urem(a, b)
-            | DagOp::Sdiv(a, b)
-            | DagOp::Srem(a, b)
-            | DagOp::Smod(a, b)
-            | DagOp::And(a, b)
-            | DagOp::Or(a, b)
-            | DagOp::Xor(a, b)
-            | DagOp::Shl(a, b)
-            | DagOp::Lshr(a, b)
-            | DagOp::Ashr(a, b)
-            | DagOp::Eq(a, b)
-            | DagOp::Neq(a, b)
-            | DagOp::Ult(a, b)
-            | DagOp::Ule(a, b)
-            | DagOp::Slt(a, b)
-            | DagOp::Sle(a, b)
-            | DagOp::Sgt(a, b)
-            | DagOp::FAdd(a, b)
-            | DagOp::FSub(a, b)
-            | DagOp::FMul(a, b)
-            | DagOp::FDiv(a, b)
-            | DagOp::FEq(a, b)
-            | DagOp::FNeq(a, b)
-            | DagOp::FLt(a, b)
-            | DagOp::FLe(a, b)
-            | DagOp::Concat(a, b)
-            | DagOp::ArraySelect { array: a, index: b } => {
-                stack.push(*a);
-                stack.push(*b);
-            }
-            DagOp::Ite {
-                cond: a,
-                t: b,
-                f: c,
-            }
-            | DagOp::ArrayStore {
-                array: a,
-                index: b,
-                value: c,
-            } => {
-                stack.push(*a);
-                stack.push(*b);
-                stack.push(*c);
-            }
-        }
     }
 }

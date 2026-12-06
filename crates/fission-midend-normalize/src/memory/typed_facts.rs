@@ -1,6 +1,7 @@
 use super::partition::{
     MemoryAccessKind, MemoryEscapeClass,
-    collect_partitioned_memory_accesses_with_structured_accesses, type_byte_size,
+    collect_partitioned_memory_accesses_with_structured_accesses,
+    type_byte_size_with_pointer_bytes,
 };
 use crate::analysis::defuse::DefinitionDependencyMap;
 use crate::prelude::*;
@@ -65,15 +66,15 @@ pub(super) struct TypedFactInventory {
     pub(super) objects: IndexMap<String, TypedObjectFacts>,
 }
 
-fn merge_field_ty(current: &NirType, candidate: &NirType) -> NirType {
+fn merge_field_ty(current: &NirType, candidate: &NirType, pointer_bytes: u32) -> NirType {
     if *current == NirType::Unknown {
         return candidate.clone();
     }
     if *candidate == NirType::Unknown {
         return current.clone();
     }
-    let cur_w = type_byte_size(current).unwrap_or(0);
-    let cand_w = type_byte_size(candidate).unwrap_or(0);
+    let cur_w = type_byte_size_with_pointer_bytes(current, pointer_bytes).unwrap_or(0);
+    let cand_w = type_byte_size_with_pointer_bytes(candidate, pointer_bytes).unwrap_or(0);
     if cand_w > cur_w {
         candidate.clone()
     } else {
@@ -209,10 +210,15 @@ fn allows_ambient_windows_struct_inference(func: &PreHirFunction) -> bool {
     func.is_64bit && func.calling_convention == CallingConvention::WindowsX64
 }
 
-pub(super) fn inferred_aggregate_size(accesses: &BTreeMap<u32, TypedAccessFacts>) -> Option<u32> {
+pub(super) fn inferred_aggregate_size(
+    accesses: &BTreeMap<u32, TypedAccessFacts>,
+    pointer_bytes: u32,
+) -> Option<u32> {
     let mut max_end = 0u32;
     for (&offset, facts) in accesses {
-        let width = type_byte_size(&facts.ty).unwrap_or(1).max(1);
+        let width = type_byte_size_with_pointer_bytes(&facts.ty, pointer_bytes)
+            .unwrap_or(1)
+            .max(1);
         max_end = max_end.max(offset.saturating_add(width));
     }
     (max_end > 0).then_some(max_end)
@@ -232,6 +238,7 @@ pub(super) fn should_infer_aggregate(accesses: &BTreeMap<u32, TypedAccessFacts>)
 fn object_layout_byte_offset(
     access: &super::partition::PartitionedMemoryAccess,
     binding: &PreHirBinding,
+    pointer_bytes: u32,
 ) -> Option<u32> {
     if access.const_offset < 0 {
         return None;
@@ -268,7 +275,9 @@ fn object_layout_byte_offset(
     let NirType::Ptr(pointee) = &binding.ty else {
         return Some(access.const_offset as u32);
     };
-    let Some(element_size) = type_byte_size(pointee).filter(|size| *size > 1) else {
+    let Some(element_size) =
+        type_byte_size_with_pointer_bytes(pointee, pointer_bytes).filter(|size| *size > 1)
+    else {
         return Some(access.const_offset as u32);
     };
     element_offset
@@ -293,6 +302,7 @@ pub(super) fn collect_typed_fact_inventory(
         return TypedFactInventory::default();
     }
 
+    let pointer_bytes = if func.is_64bit { 8 } else { 4 };
     let dependencies = DefinitionDependencyMap::build(&func.body);
     let tracked_roots = tracked.keys().cloned().collect::<crate::HashSet<_>>();
     let mut inventory = TypedFactInventory::default();
@@ -315,7 +325,8 @@ pub(super) fn collect_typed_fact_inventory(
         let Some(access_binding) = tracked.get(name.as_str()) else {
             continue;
         };
-        let Some(byte_offset) = object_layout_byte_offset(&access, access_binding) else {
+        let Some(byte_offset) = object_layout_byte_offset(&access, access_binding, pointer_bytes)
+        else {
             continue;
         };
         let mut identity_roots = dependencies
@@ -352,13 +363,16 @@ pub(super) fn collect_typed_fact_inventory(
                     resolved_struct_name: None,
                 });
             let facts = entry.accesses.entry(byte_offset).or_default();
-            facts.ty = merge_field_ty(&facts.ty, &access.access_ty);
+            facts.ty = merge_field_ty(&facts.ty, &access.access_ty, pointer_bytes);
             match access.kind {
                 MemoryAccessKind::Load => facts.loads += 1,
                 MemoryAccessKind::Store => facts.stores += 1,
             }
-            let interval_end =
-                byte_offset.saturating_add(type_byte_size(&access.access_ty).unwrap_or(1).max(1));
+            let interval_end = byte_offset.saturating_add(
+                type_byte_size_with_pointer_bytes(&access.access_ty, pointer_bytes)
+                    .unwrap_or(1)
+                    .max(1),
+            );
             entry.object.interval_set.push((byte_offset, interval_end));
             let escape = access.partition_key().escape_class != MemoryEscapeClass::NonEscaping;
             entry.object.escaped |= escape;
@@ -385,7 +399,8 @@ pub(super) fn collect_typed_fact_inventory(
             });
         }
 
-        let inferred_size = inferred_aggregate_size(&facts.accesses).unwrap_or_default();
+        let inferred_size =
+            inferred_aggregate_size(&facts.accesses, pointer_bytes).unwrap_or_default();
         let resolved_struct_name = structures
             .as_ref()
             .and_then(|structures| {
@@ -712,5 +727,96 @@ mod tests {
         let facts = inventory.objects.get("param_1").expect("object facts");
         assert_eq!(facts.resolved_struct_name, None);
         assert!(!inventory.store.surface_facts.contains_key("param_1"));
+    }
+
+    #[test]
+    fn typed_fact_inventory_uses_target_pointer_width_for_intervals_and_pointer_scale() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let ptr_u8 = NirType::Ptr(Box::new(NirType::Int {
+            bits: 8,
+            signed: false,
+        }));
+        let ptr_ptr_u8 = NirType::Ptr(Box::new(ptr_u8.clone()));
+
+        for (is_64bit, pointer_bytes, expected_ptr_end, expected_scaled_offset) in
+            [(false, 4u32, 100u32, 8u32), (true, 8u32, 104u32, 16u32)]
+        {
+            let func = PreHirFunction {
+                name: "pointer_width_facts".to_string(),
+                params: vec![
+                    PreHirBinding {
+                        name: "param_1".to_string(),
+                        ty: ptr_u8.clone(),
+                        surface_type_name: None,
+                        origin: Some(NirBindingOrigin::ParamIndex(0)),
+                        initializer: None,
+                    },
+                    PreHirBinding {
+                        name: "pp".to_string(),
+                        ty: ptr_ptr_u8.clone(),
+                        surface_type_name: None,
+                        origin: Some(NirBindingOrigin::ParamIndex(1)),
+                        initializer: None,
+                    },
+                ],
+                body: vec![
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                                offset: 0x58,
+                            }),
+                            ty: u32_ty.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::PtrOffset {
+                                base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                                offset: 0x60,
+                            }),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
+                    PreHirStmt::Expr(
+                        PreHirExpr::Load {
+                            ptr: Box::new(PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Add,
+                                lhs: Box::new(PreHirExpr::Var("pp".to_string())),
+                                rhs: Box::new(PreHirExpr::Const(2, u32_ty.clone())),
+                                ty: ptr_ptr_u8.clone(),
+                            }),
+                            ty: ptr_u8.clone(),
+                        },
+                        Default::default(),
+                    ),
+                ],
+                is_64bit,
+                ..Default::default()
+            };
+
+            let inventory = collect_typed_fact_inventory(&func, false);
+            let p1 = inventory.objects.get("param_1").expect("param_1 facts");
+            assert_eq!(
+                p1.object.interval_set,
+                vec![(0x58, 0x5c), (0x60, expected_ptr_end)]
+            );
+            assert_eq!(
+                inferred_aggregate_size(&p1.accesses, pointer_bytes),
+                Some(expected_ptr_end)
+            );
+
+            let pp = inventory.objects.get("pp").expect("pp facts");
+            assert!(
+                pp.accesses.contains_key(&expected_scaled_offset),
+                "expected offset {expected_scaled_offset} for is_64bit={is_64bit}, got {:?}",
+                pp.accesses.keys().collect::<Vec<_>>()
+            );
+        }
     }
 }

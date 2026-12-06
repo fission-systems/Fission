@@ -1,11 +1,15 @@
 use fission_loader::LoadedBinary;
-use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
+use fission_sleigh::runtime::{
+    DecodedFlowKind, DecodedInstruction, DecodedReferenceKind, PackedContextOverride, Resync,
+    RuntimeSleighFrontend,
+};
 
 use super::coverage_decode::{
     COVERAGE_WINDOW_BYTES, DecodeCache, MAX_RUN_BYTES, MAX_SWEPT_ROWS, SweptInstruction, SweptRun,
 };
 use super::discovery_diag_enabled;
-use super::targets::{SectionIndex, collect_instruction_targets_with_sections};
+use super::ranges::{executable_ranges, is_in_executable_ranges};
+use super::targets::{SectionIndex, collect_instruction_targets, normalize_target};
 use super::thumb::image_decode_context;
 
 pub(super) struct ControlFlowReferences {
@@ -34,6 +38,69 @@ pub(super) struct ControlFlowReferences {
 /// chunk per section.
 const DISCOVERY_CHUNK_SIZE: usize = 64 * 1024;
 const _: () = assert!(DISCOVERY_CHUNK_SIZE <= MAX_RUN_BYTES);
+
+/// What the sweep's instructions say about addresses other than their own
+/// flow targets.
+#[derive(Default)]
+pub(super) struct SweptDataFacts {
+    /// Executable-section addresses an instruction reads as data through a
+    /// PC-relative operand: literal-pool slots.
+    pub(super) literal_slots: Vec<u64>,
+    /// Conditional branches as `(destination, branch address)`.
+    pub(super) conditional_branches: Vec<(u64, u64)>,
+    /// Direct unconditional jumps as `(end of the jump, destination)`.
+    pub(super) jumps: Vec<(u64, u64)>,
+}
+
+impl SweptDataFacts {
+    fn append(&mut self, other: &mut Self) {
+        self.literal_slots.append(&mut other.literal_slots);
+        self.conditional_branches
+            .append(&mut other.conditional_branches);
+        self.jumps.append(&mut other.jumps);
+    }
+
+    /// Record what `instruction` says. A branch names its destination; a
+    /// conditional branch to the next instruction (a skip over one
+    /// instruction) is no edge. A `RipRelativeAddress` operand that lands in
+    /// an executable section names a literal slot, whatever the instruction's
+    /// flow. The decoder gives that kind only to instructions with no flow
+    /// target: a jump, conditional branch or call labels a PC-relative
+    /// operand as its `BranchTarget`/`CallTarget`, which cannot be told from
+    /// a destination here. So a pool word loaded only by a predicated load
+    /// that decodes as a conditional branch, or by `ldr pc, [pc, #x]`, is not
+    /// a slot here; predication that is not control flow decodes flow-free.
+    pub(super) fn collect(
+        &mut self,
+        binary: &LoadedBinary,
+        instruction: &DecodedInstruction,
+        executable_ranges: &[(u64, u64)],
+    ) {
+        let fall_through = instruction.address.wrapping_add(instruction.length as u64);
+        match (instruction.flow_kind, instruction.direct_target) {
+            (DecodedFlowKind::ConditionalJump, Some(target)) if target != fall_through => {
+                self.conditional_branches
+                    .push((normalize_target(binary, target), instruction.address));
+            }
+            (DecodedFlowKind::Jump, Some(target)) => {
+                self.jumps
+                    .push((fall_through, normalize_target(binary, target)));
+            }
+            _ => {}
+        }
+        for reference in &instruction.references {
+            // `MemoryAddress` is also a base-plus-displacement operand
+            // (`[r1, #0x20]`), whose displacement alone names no address.
+            if reference.kind != DecodedReferenceKind::RipRelativeAddress {
+                continue;
+            }
+            let target = normalize_target(binary, reference.target);
+            if is_in_executable_ranges(target, executable_ranges) {
+                self.literal_slots.push(target);
+            }
+        }
+    }
+}
 
 pub(super) fn scan_executable_sections(
     binary: &LoadedBinary,
@@ -79,6 +146,8 @@ pub(super) fn scan_executable_sections(
     }
 
     let discovery_chunk_size = DISCOVERY_CHUNK_SIZE;
+    let executable_ranges = executable_ranges(binary);
+    let sections = SectionIndex::from_binary(binary);
 
     let mut chunks = Vec::new();
     for (bytes, virtual_address) in section_ranges {
@@ -105,16 +174,16 @@ pub(super) fn scan_executable_sections(
 
     use rayon::prelude::*;
     let stage_start = std::time::Instant::now();
-    let sections = SectionIndex::from_binary(binary);
 
     // Every later pass decodes these instructions again; keep them, within a
     // bound spread across the chunks by size.
-    let chunk_results: Vec<_> = chunks
+    let (total_decoded, issued, call_targets, jump_targets, jump_edges, runs, facts) = chunks
         .into_par_iter()
         .map(|chunk| {
             let mut local_calls = Vec::with_capacity(4096);
             let mut local_jumps = Vec::with_capacity(4096);
             let mut local_edges = Vec::with_capacity(1024);
+            let mut local_facts = SweptDataFacts::default();
             let mut run = SweptRun::new(chunk.virtual_address, chunk.bytes);
             let row_budget =
                 chunk.bytes.len().saturating_mul(MAX_SWEPT_ROWS) / total_executable_bytes;
@@ -128,6 +197,8 @@ pub(super) fn scan_executable_sections(
                 &mut local_calls,
                 &mut local_jumps,
                 &mut local_edges,
+                &mut local_facts,
+                &executable_ranges,
                 &mut run,
                 row_budget,
             );
@@ -138,14 +209,75 @@ pub(super) fn scan_executable_sections(
             local_jumps.dedup();
             local_edges.sort_unstable();
             local_edges.dedup();
-            (count, issued, local_calls, local_jumps, local_edges, run)
+            (
+                count,
+                issued,
+                local_calls,
+                local_jumps,
+                local_edges,
+                vec![run],
+                local_facts,
+            )
         })
-        .collect();
+        .reduce(
+            || {
+                (
+                    0usize,
+                    0usize,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    SweptDataFacts::default(),
+                )
+            },
+            |(
+                count_a,
+                issued_a,
+                mut calls_a,
+                mut jumps_a,
+                mut edges_a,
+                mut runs_a,
+                mut facts_a,
+            ),
+             (
+                count_b,
+                issued_b,
+                mut calls_b,
+                mut jumps_b,
+                mut edges_b,
+                mut runs_b,
+                mut facts_b,
+            )| {
+                calls_a.append(&mut calls_b);
+                calls_a.sort_unstable();
+                calls_a.dedup();
 
-    let (total_decoded, issued, call_targets, jump_targets, jump_edges, runs) =
-        merge_chunk_scan_results(chunk_results);
+                jumps_a.append(&mut jumps_b);
+                jumps_a.sort_unstable();
+                jumps_a.dedup();
 
-    let decodes = DecodeCache::new(sweep_context, runs, issued);
+                edges_a.append(&mut edges_b);
+                edges_a.sort_unstable();
+                edges_a.dedup();
+
+                runs_a.append(&mut runs_b);
+                facts_a.append(&mut facts_b);
+                (
+                    count_a + count_b,
+                    issued_a + issued_b,
+                    calls_a,
+                    jumps_a,
+                    edges_a,
+                    runs_a,
+                    facts_a,
+                )
+            },
+        );
+
+    let decodes = DecodeCache::new(sweep_context, runs, issued)
+        .with_literal_slots(facts.literal_slots)
+        .with_branches(facts.conditional_branches, facts.jumps);
     if discovery_diag_enabled() {
         eprintln!(
             "DISCOVERY_DIAG: scan_stage={:?} decoded={} calls={} jumps={}",
@@ -156,8 +288,9 @@ pub(super) fn scan_executable_sections(
         );
         let (targets, bytes) = decodes.footprint();
         eprintln!(
-            "DISCOVERY_DIAG: coverage_records={} with_target={targets} bytes={bytes}",
-            decodes.len()
+            "DISCOVERY_DIAG: coverage_records={} with_target={targets} bytes={bytes} literal_slots={}",
+            decodes.len(),
+            decodes.literal_slot_count()
         );
     }
 
@@ -168,55 +301,6 @@ pub(super) fn scan_executable_sections(
         jump_edges,
         decodes,
     }
-}
-
-fn merge_chunk_scan_results(
-    chunks: Vec<(usize, usize, Vec<u64>, Vec<u64>, Vec<(u64, u64)>, SweptRun)>,
-) -> (
-    usize,
-    usize,
-    Vec<u64>,
-    Vec<u64>,
-    Vec<(u64, u64)>,
-    Vec<SweptRun>,
-) {
-    let mut total_decoded = 0usize;
-    let mut total_issued = 0usize;
-    let mut calls_cap = 0usize;
-    let mut jumps_cap = 0usize;
-    let mut edges_cap = 0usize;
-    for (count, issued, calls, jumps, edges, _) in &chunks {
-        total_decoded += count;
-        total_issued += issued;
-        calls_cap += calls.len();
-        jumps_cap += jumps.len();
-        edges_cap += edges.len();
-    }
-
-    let mut call_targets = Vec::with_capacity(calls_cap);
-    let mut jump_targets = Vec::with_capacity(jumps_cap);
-    let mut jump_edges = Vec::with_capacity(edges_cap);
-    let mut runs = Vec::with_capacity(chunks.len());
-    for (_, _, calls, jumps, edges, run) in chunks {
-        call_targets.extend(calls);
-        jump_targets.extend(jumps);
-        jump_edges.extend(edges);
-        runs.push(run);
-    }
-    call_targets.sort_unstable();
-    call_targets.dedup();
-    jump_targets.sort_unstable();
-    jump_targets.dedup();
-    jump_edges.sort_unstable();
-    jump_edges.dedup();
-    (
-        total_decoded,
-        total_issued,
-        call_targets,
-        jump_targets,
-        jump_edges,
-        runs,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -230,6 +314,8 @@ fn scan_section_references(
     call_targets: &mut Vec<u64>,
     jump_targets: &mut Vec<u64>,
     jump_edges: &mut Vec<(u64, u64)>,
+    facts: &mut SweptDataFacts,
+    executable_ranges: &[(u64, u64)],
     run: &mut SweptRun,
     row_budget: usize,
 ) -> (usize, usize) {
@@ -239,6 +325,7 @@ fn scan_section_references(
     let mut issued = 0usize;
     let mut offset = 0usize;
     let mut current = base_address;
+    let mut resync = Resync::new(frontend.instruction_alignment());
 
     while offset < bytes.len() {
         let remaining = &bytes[offset..];
@@ -266,14 +353,16 @@ fn scan_section_references(
                         run.push(instruction.address, input, prefix, &swept);
                     }
                     batch_bytes += instruction.length;
-                    collect_instruction_targets_with_sections(
+                    resync.absorb(instruction.length);
+                    collect_instruction_targets(
                         binary,
-                        Some(sections),
+                        sections,
                         instruction,
                         call_targets,
                         jump_targets,
                         jump_edges,
                     );
+                    facts.collect(binary, instruction, executable_ranges);
                     decoded_count += 1;
                 }
                 offset = offset.saturating_add(batch_bytes);
@@ -286,23 +375,27 @@ fn scan_section_references(
         match frontend.decode_single_no_pcode(remaining, current, sweep_context) {
             Ok(instruction) if instruction.length > 0 && instruction.length <= remaining.len() => {
                 let step = instruction.length;
-                collect_instruction_targets_with_sections(
+                resync.absorb(step);
+                collect_instruction_targets(
                     binary,
-                    Some(sections),
+                    sections,
                     &instruction,
                     call_targets,
                     jump_targets,
                     jump_edges,
                 );
+                facts.collect(binary, &instruction, executable_ranges);
                 decoded_count += 1;
                 offset = offset.saturating_add(step);
                 current = current.saturating_add(step as u64);
             }
             _ => {
-                // Thumb instructions are 2-byte aligned, so resyncing a byte
-                // at a time only produces misaligned decodes of the same
-                // bytes; step by the architecture's own alignment instead.
-                let step = if sweep_context.is_some() { 2 } else { 1 };
+                // Step by the stream's own grain, never below the language's
+                // instruction alignment. A byte at a time decoded A32 words
+                // from the middle, and the branch targets of those decodes
+                // point into the middle of real instructions, where candidate
+                // validation's offcut check then rejects real functions.
+                let step = resync.step();
                 offset = offset.saturating_add(step);
                 current = current.saturating_add(step as u64);
             }
@@ -310,39 +403,4 @@ fn scan_section_references(
     }
 
     (decoded_count, issued)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn merge_chunk_scan_results_sorts_and_dedups_deterministically() {
-        let chunks = vec![
-            (
-                10,
-                12,
-                vec![0x3000, 0x1000, 0x3000],
-                vec![0x2000],
-                vec![(0x1004, 0x2000)],
-                SweptRun::new(0x1000, &[]),
-            ),
-            (
-                5,
-                6,
-                vec![0x2000, 0x1000],
-                vec![0x1000, 0x2000],
-                vec![(0x1004, 0x2000), (0x1000, 0x1500)],
-                SweptRun::new(0x2000, &[]),
-            ),
-        ];
-
-        let (decoded, issued, calls, jumps, edges, runs) = merge_chunk_scan_results(chunks);
-        assert_eq!(decoded, 15);
-        assert_eq!(issued, 18);
-        assert_eq!(calls, vec![0x1000, 0x2000, 0x3000]);
-        assert_eq!(jumps, vec![0x1000, 0x2000]);
-        assert_eq!(edges, vec![(0x1000, 0x1500), (0x1004, 0x2000)]);
-        assert_eq!(runs.len(), 2);
-    }
 }
