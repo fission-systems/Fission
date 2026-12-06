@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 const CHECKPOINT_MAGIC: &[u8; 8] = b"FISSTTDC";
-const CHECKPOINT_VERSION: u16 = 1;
+const CHECKPOINT_VERSION: u16 = 2;
+const CHECKPOINT_VERSION_V1: u16 = 1;
 const CHECKPOINT_HEADER_BYTES: usize = 8 + 2 + 8 + 32;
 const MAX_CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
 static CHECKPOINT_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -405,6 +406,52 @@ pub struct EmulatorCheckpoint {
     register_shadowed: bool,
     unique_shadowed: bool,
     tracing_memory: bool,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+}
+
+/// Version-1 durable checkpoint wire shape, retained for backwards reads.
+#[derive(Serialize, Deserialize)]
+struct EmulatorCheckpointV1 {
+    step_index: u64,
+    pc: u64,
+    state: MachineState,
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    external_input_cursor: usize,
+    recording_id: Option<u128>,
+    metadata: SnapshotMetadata,
+    register_shadowed: bool,
+    unique_shadowed: bool,
+    tracing_memory: bool,
+}
+
+impl From<EmulatorCheckpointV1> for EmulatorCheckpoint {
+    fn from(checkpoint: EmulatorCheckpointV1) -> Self {
+        Self {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state,
+            vfs: checkpoint.vfs,
+            stdin_buffer: checkpoint.stdin_buffer,
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata,
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: 0,
+            halt_requested: false,
+            exit_code: None,
+            exit_signal: None,
+        }
+    }
 }
 
 /// Emulator-owned runtime state that must travel with an instruction snapshot
@@ -507,7 +554,7 @@ impl EmulatorCheckpoint {
         );
         let version = u16::from_le_bytes([bytes[8], bytes[9]]);
         anyhow::ensure!(
-            version == CHECKPOINT_VERSION,
+            version == CHECKPOINT_VERSION || version == CHECKPOINT_VERSION_V1,
             "unsupported emulator checkpoint version {version}"
         );
         let payload_len = u64::from_le_bytes(bytes[10..18].try_into().expect("fixed header"));
@@ -527,9 +574,16 @@ impl EmulatorCheckpoint {
             crate::snapshot::sha256(payload) == bytes[18..CHECKPOINT_HEADER_BYTES],
             "emulator checkpoint checksum mismatch"
         );
-        let checkpoint: Self = checkpoint_bincode_options()
-            .deserialize(payload)
-            .map_err(|err| anyhow::anyhow!("decode emulator checkpoint: {err}"))?;
+        let checkpoint: Self = if version == CHECKPOINT_VERSION_V1 {
+            let legacy: EmulatorCheckpointV1 = checkpoint_bincode_options()
+                .deserialize(payload)
+                .map_err(|err| anyhow::anyhow!("decode emulator checkpoint v1: {err}"))?;
+            legacy.into()
+        } else {
+            checkpoint_bincode_options()
+                .deserialize(payload)
+                .map_err(|err| anyhow::anyhow!("decode emulator checkpoint: {err}"))?
+        };
         checkpoint.validate()?;
         Ok(checkpoint)
     }
@@ -2514,6 +2568,10 @@ impl Emulator {
             register_shadowed: self.state.register_shadowed,
             unique_shadowed: self.state.unique_shadowed,
             tracing_memory: self.state.tracing_memory,
+            win_last_error: self.win_last_error,
+            halt_requested: self.halt_requested,
+            exit_code: self.exit_code,
+            exit_signal: self.exit_signal,
         }
     }
 
@@ -2536,6 +2594,10 @@ impl Emulator {
         self.tick_count = checkpoint.tick_count;
         self.tsc_reads = checkpoint.tsc_reads;
         self.stdin_buffer.clone_from(&checkpoint.stdin_buffer);
+        self.win_last_error = checkpoint.win_last_error;
+        self.halt_requested = checkpoint.halt_requested;
+        self.exit_code = checkpoint.exit_code;
+        self.exit_signal = checkpoint.exit_signal;
         self.ttd_last_snapshot_inst = checkpoint.step_index;
         self.external_input_cursor = checkpoint.external_input_cursor;
         self.replaying_external_inputs =
@@ -4591,12 +4653,20 @@ mod tests {
         emulator.seed_stdin(b"first");
         emulator.tick_count = 17;
         emulator.tsc_reads = 9;
+        emulator.win_last_error = 5;
+        emulator.halt_requested = true;
+        emulator.exit_code = Some(3);
+        emulator.exit_signal = Some(11);
         let checkpoint = emulator.ttd_checkpoint();
 
         emulator.state.write_space(ram, address, &[0x22]).unwrap();
         emulator.seed_stdin(b"second");
         emulator.tick_count = 0;
         emulator.tsc_reads = 0;
+        emulator.win_last_error = 0;
+        emulator.halt_requested = false;
+        emulator.exit_code = None;
+        emulator.exit_signal = None;
         emulator.pc = 0xdead;
         emulator.inst_count = 42;
         emulator.ttd_restore_checkpoint(&checkpoint);
@@ -4609,6 +4679,10 @@ mod tests {
         assert_eq!(emulator.vfs.files[&0].cursor, 0);
         assert_eq!(emulator.tick_count, 17);
         assert_eq!(emulator.tsc_reads, 9);
+        assert_eq!(emulator.win_last_error, 5);
+        assert!(emulator.halt_requested);
+        assert_eq!(emulator.exit_code, Some(3));
+        assert_eq!(emulator.exit_signal, Some(11));
     }
 
     #[test]
@@ -4627,6 +4701,10 @@ mod tests {
         emulator.seed_stdin(b"durable");
         emulator.tick_count = 23;
         emulator.tsc_reads = 11;
+        emulator.win_last_error = 87;
+        emulator.halt_requested = true;
+        emulator.exit_code = Some(7);
+        emulator.exit_signal = Some(9);
         let checkpoint = emulator.ttd_checkpoint();
         let bytes = checkpoint.to_bytes().unwrap();
         let path = std::env::temp_dir().join(format!(
@@ -4642,17 +4720,59 @@ mod tests {
         emulator.seed_stdin(b"changed");
         emulator.tick_count = 0;
         emulator.tsc_reads = 0;
+        emulator.win_last_error = 0;
+        emulator.halt_requested = false;
+        emulator.exit_code = None;
+        emulator.exit_signal = None;
         emulator.ttd_restore_checkpoint(&restored);
 
         assert_eq!(emulator.state.read_space(ram, address, 1).unwrap(), [0x31]);
         assert_eq!(emulator.vfs.files[&0].content.as_slice(), b"durable");
         assert_eq!(emulator.tick_count, 23);
         assert_eq!(emulator.tsc_reads, 11);
+        assert_eq!(emulator.win_last_error, 87);
+        assert!(emulator.halt_requested);
+        assert_eq!(emulator.exit_code, Some(7));
+        assert_eq!(emulator.exit_signal, Some(9));
 
         let mut damaged = bytes.clone();
         *damaged.last_mut().unwrap() ^= 1;
         assert!(EmulatorCheckpoint::from_bytes(&damaged).is_err());
         assert!(EmulatorCheckpoint::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn durable_checkpoint_v1_defaults_new_runtime_fields() {
+        let emulator = fixture_emulator();
+        let checkpoint = emulator.ttd_checkpoint();
+        let legacy = EmulatorCheckpointV1 {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state.clone(),
+            vfs: checkpoint.vfs.clone(),
+            stdin_buffer: checkpoint.stdin_buffer.clone(),
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata.clone(),
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+        };
+        let payload = checkpoint_bincode_options().serialize(&legacy).unwrap();
+        let mut bytes = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + payload.len());
+        bytes.extend_from_slice(CHECKPOINT_MAGIC);
+        bytes.extend_from_slice(&CHECKPOINT_VERSION_V1.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crate::snapshot::sha256(&payload));
+        bytes.extend_from_slice(&payload);
+
+        let decoded = EmulatorCheckpoint::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.win_last_error, 0);
+        assert!(!decoded.halt_requested);
+        assert_eq!(decoded.exit_code, None);
+        assert_eq!(decoded.exit_signal, None);
     }
 
     #[test]
