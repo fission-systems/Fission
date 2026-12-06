@@ -58,6 +58,26 @@ pub enum RecordingStatus {
     Paused,
 }
 
+/// Why an external input event was not appended to its recording.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalInputRecordError {
+    /// The recorder was not actively recording.
+    NotRecording,
+    /// Appending this event would make the input history go backwards in time.
+    OutOfOrder,
+}
+
+impl std::fmt::Display for ExternalInputRecordError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotRecording => f.write_str("TTD recorder is not recording"),
+            Self::OutOfOrder => f.write_str("external input event is out of order"),
+        }
+    }
+}
+
+impl std::error::Error for ExternalInputRecordError {}
+
 /// TTD Recorder - Records execution snapshots
 ///
 /// Performance: Uses `VecDeque` for O(1) removal from front and `HashMap` for O(1) lookup.
@@ -323,8 +343,17 @@ impl TTDRecorder {
 
     /// Append an externally supplied input to this recording.
     pub fn record_external_input(&mut self, event: ExternalInputEvent) -> bool {
+        self.try_record_external_input(event).is_ok()
+    }
+
+    /// Append an external input while preserving the reason it could not be
+    /// recorded, so execution backends cannot silently claim a replayable run.
+    pub fn try_record_external_input(
+        &mut self,
+        event: ExternalInputEvent,
+    ) -> Result<(), ExternalInputRecordError> {
         if self.status != RecordingStatus::Recording {
-            return false;
+            return Err(ExternalInputRecordError::NotRecording);
         }
         self.imported_completeness = None;
         if self
@@ -332,7 +361,7 @@ impl TTDRecorder {
             .last()
             .is_some_and(|previous| previous.step_index > event.step_index)
         {
-            return false;
+            return Err(ExternalInputRecordError::OutOfOrder);
         }
         let size = external_input_size(&event);
         self.external_inputs.push(event);
@@ -347,7 +376,7 @@ impl TTDRecorder {
                 .saturating_sub(external_input_size(&evicted));
             self.evicted_external_inputs = self.evicted_external_inputs.saturating_add(1);
         }
-        true
+        Ok(())
     }
 
     /// Borrow all external inputs retained by this recording.

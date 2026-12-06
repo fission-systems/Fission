@@ -62,6 +62,7 @@ pub(crate) enum HostStdinError {
     WouldBlock,
     Io,
     ReplayMismatch,
+    RecordingFailed,
 }
 
 impl HostStdinError {
@@ -72,6 +73,7 @@ impl HostStdinError {
             HostStdinError::WouldBlock => 11, // EAGAIN
             HostStdinError::Io => 5,          // EIO
             HostStdinError::ReplayMismatch => 5,
+            HostStdinError::RecordingFailed => 5,
         }
     }
 }
@@ -2302,16 +2304,21 @@ impl Emulator {
                 Ok(n) => ExternalInputResult::Bytes(buf[..*n].to_vec()),
                 Err(HostStdinError::Interrupted) => ExternalInputResult::Error(4),
                 Err(HostStdinError::WouldBlock) => ExternalInputResult::Error(11),
-                Err(HostStdinError::Io | HostStdinError::ReplayMismatch) => {
-                    ExternalInputResult::Error(5)
-                }
+                Err(
+                    HostStdinError::Io
+                    | HostStdinError::ReplayMismatch
+                    | HostStdinError::RecordingFailed,
+                ) => ExternalInputResult::Error(5),
             };
-            let _ = self.ttd.record_external_input(ExternalInputEvent {
+            if let Err(error) = self.ttd.try_record_external_input(ExternalInputEvent {
                 step_index: self.inst_count,
                 source: "host_stdin".to_string(),
                 request_len: buf.len(),
                 result,
-            });
+            }) {
+                tracing::error!(%error, "failed to record host stdin input; reporting EIO");
+                return Err(HostStdinError::RecordingFailed);
+            }
         }
         outcome
     }
@@ -2422,12 +2429,15 @@ impl Emulator {
                 .is_some_and(|file| file.host_path.is_some())
         {
             let bytes = self.vfs.file_bytes(fd, 0, usize::MAX)?.to_vec();
-            let _ = self.ttd.record_external_input(ExternalInputEvent {
+            if let Err(error) = self.ttd.try_record_external_input(ExternalInputEvent {
                 step_index: self.inst_count,
                 source,
                 request_len: bytes.len(),
                 result: ExternalInputResult::Bytes(bytes),
-            });
+            }) {
+                let _ = self.vfs.close(fd);
+                anyhow::bail!("failed to record host file input: {error}");
+            }
         }
         Ok(fd)
     }
@@ -4997,6 +5007,27 @@ mod tests {
     }
 
     #[test]
+    fn host_stdin_recording_failure_is_reported_instead_of_returning_unrecorded_bytes() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'j']),
+        }));
+        emulator.host_stdin = true;
+        emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"x".to_vec())));
+
+        let mut byte = [0; 1];
+        assert_eq!(
+            emulator.read_host_stdin(&mut byte),
+            Err(HostStdinError::RecordingFailed)
+        );
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+    }
+
+    #[test]
     fn host_file_open_is_journaled_and_replayed_after_the_host_file_changes() {
         let path =
             std::env::temp_dir().join(format!("fission-ttd-host-file-{}.bin", std::process::id()));
@@ -5046,6 +5077,39 @@ mod tests {
             )
             .unwrap_err();
         assert!(error.to_string().contains("host file replay diverged"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn host_file_recording_failure_closes_the_unreturned_vfs_handle() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-host-file-order-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"host data").unwrap();
+        let guest_path = path.to_string_lossy().into_owned();
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'j']),
+        }));
+
+        let error = emulator
+            .open_vfs_file(
+                &guest_path,
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to record host file input")
+        );
+        assert!(emulator.vfs.file_bytes(3, 0, 100).is_err());
         fs::remove_file(path).unwrap();
     }
 

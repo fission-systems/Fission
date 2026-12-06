@@ -13,7 +13,7 @@ pub use archive::{BackendSnapshotState, MAX_ARCHIVE_BYTES, TraceArchive, TraceMa
 pub use capability::{
     CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
 };
-pub use recorder::{RecordingStatus, TTDRecorder};
+pub use recorder::{ExternalInputRecordError, RecordingStatus, TTDRecorder};
 pub use snapshot::{
     ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, ShadowDelta,
     SnapshotStats,
