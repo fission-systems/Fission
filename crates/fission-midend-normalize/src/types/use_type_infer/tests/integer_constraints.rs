@@ -714,3 +714,86 @@ fn signed_compare_at_the_operands_own_width_still_promotes_it() {
     assert!(apply_use_driven_type_infer_pass(&mut func));
     assert_eq!(func.locals[1].ty, i8_ty);
 }
+
+#[test]
+fn signed_compare_against_a_wider_rhs_keeps_the_narrow_lhs_signedness() {
+    let u8_ty = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let body = vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("x".to_owned()),
+            rhs: PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var("p".to_owned())),
+                ty: u8_ty.clone(),
+            },
+            origin: Default::default(),
+        },
+        PreHirStmt::If {
+            cond: PreHirExpr::Binary {
+                op: PreHirBinaryOp::SLt,
+                lhs: Box::new(PreHirExpr::Var("x".to_owned())),
+                rhs: Box::new(PreHirExpr::Var("local_4".to_owned())),
+                ty: NirType::Bool,
+            },
+            then_body: vec![].into(),
+            else_body: vec![].into(),
+            origin: Default::default(),
+        },
+    ];
+    let mut func = make_func(
+        vec![
+            make_typed_binding("local_4", i32_ty.clone(), NirBindingOrigin::Temp),
+            make_typed_binding("x", u8_ty.clone(), NirBindingOrigin::Temp),
+        ],
+        body,
+        NirType::Unknown,
+    );
+    apply_use_driven_type_infer_pass(&mut func);
+    assert_eq!(func.locals[0].ty, i32_ty);
+    assert_eq!(
+        func.locals[1].ty, u8_ty,
+        "the narrow LHS operand of a wider signed compare must keep its own signedness"
+    );
+}
+
+#[test]
+fn wide_arithmetic_does_not_erase_a_narrow_temp_assignment() {
+    let byte_type = NirType::Int {
+        bits: 8,
+        signed: false,
+    };
+    let word_type = NirType::Int {
+        bits: 32,
+        signed: false,
+    };
+    let body = vec![
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("byte".to_owned()),
+            rhs: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("input".to_owned())),
+                rhs: Box::new(PreHirExpr::Const(1, word_type.clone())),
+                ty: word_type.clone(),
+            },
+            origin: Default::default(),
+        },
+        PreHirStmt::Return(Some(PreHirExpr::Var("byte".to_owned())), Default::default()),
+    ];
+    let mut func = make_func(
+        vec![
+            make_typed_binding("input", word_type, NirBindingOrigin::Temp),
+            make_typed_binding("byte", byte_type.clone(), NirBindingOrigin::Temp),
+        ],
+        body,
+        NirType::Unknown,
+    );
+
+    apply_use_driven_type_infer_pass(&mut func);
+    assert_eq!(func.locals[1].ty, byte_type);
+}

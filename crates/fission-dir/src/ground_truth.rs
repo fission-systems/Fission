@@ -1803,6 +1803,51 @@ fn run_ground_truth_suite(
             (None, _) => {}
         }
 
+        // The return location is every register the ABI returns the value in,
+        // at the width the tree declares. A tree that returns two words reads
+        // the pair; a tree that returns one word cannot be told apart from a
+        // lost high half when the machine changed the high register.
+        let wide_return = matches!(
+            hir.return_type,
+            NirType::Int { bits, .. } if bits > slot_bits
+        );
+        let machine_ret = match (machine_ret, machine.return_pair) {
+            (Some(_), Some(pair)) if wide_return => Some(pair.low | (pair.high << slot_bits)),
+            (primary, _) => primary,
+        };
+        let word_target = slot_bits == 32;
+        let return_width_unresolved = if ended_in_noreturn || !declares_value {
+            None
+        } else if wide_return && machine.return_pair.is_none() {
+            Some(format!(
+                "the tree returns {return_bits} bits on a {slot_bits}-bit target whose ABI table \
+                 names no register pair for a wide return; the machine's value is not comparable"
+            ))
+        } else if !wide_return && word_target && harness.wide_return_registers().is_none() {
+            // Fail closed: a 32-bit convention the table has no pair for may
+            // still return two words, and the tree's width cannot say.
+            Some(format!(
+                "the tree returns {return_bits} bits on a 32-bit target whose ABI table names no \
+                 register pair; whether the machine returned a second word is not known, so the \
+                 return width is unresolved"
+            ))
+        } else if let (false, Some(pair), Some([_, high])) = (
+            wide_return,
+            machine.return_pair,
+            harness.wide_return_registers(),
+        ) && pair.high != pair.high_at_entry
+        {
+            Some(format!(
+                "the tree returns {return_bits} bits but the machine left `{high}`, the high \
+                 half of the return location, at {:#x} (entry {:#x}); a dropped high half and a \
+                 scratch register are indistinguishable from one function, so the return width \
+                 is unresolved",
+                pair.high, pair.high_at_entry
+            ))
+        } else {
+            None
+        };
+
         let hir_run = hir_r.as_ref().expect("handled interpreter errors above");
         let prehir_run = prehir_r.as_ref().ok();
         let emulator_val = machine_ret.map(|raw| norm(raw as i64));
@@ -1860,7 +1905,11 @@ fn run_ground_truth_suite(
         }
 
         let returns_value = declares_value || hir_val.is_some() || prehir_val.is_some();
+        // A wide tree against a machine that gave no pair has no value to
+        // compare; the run is decided below as an unresolved width.
+        let return_comparable = !(wide_return && machine.return_pair.is_none());
         let return_differs = !ended_in_noreturn
+            && return_comparable
             && returns_value
             && (hir_val != emulator_val || prehir_run.is_some() && prehir_val != emulator_val);
 
@@ -1908,6 +1957,12 @@ fn run_ground_truth_suite(
             continue;
         }
 
+        // A suspect is classified first; keep the unresolved return width in
+        // its reason so the run does not look decided on the width.
+        let suspect = suspect.map(|msg| match &return_width_unresolved {
+            Some(width) => format!("{msg}; the return width is also unresolved: {width}"),
+            None => msg,
+        });
         if let Some(suspect_msg) = suspect {
             denominators.checked_runs += 1;
             denominators.suspect_runs += 1;
@@ -1945,6 +2000,42 @@ fn run_ground_truth_suite(
                     hir_return: hir_val,
                     prehir_return: prehir_val,
                     detail: Some(suspect_msg),
+                },
+            );
+            continue;
+        }
+
+        // Every other comparison above agreed. Only now is the return width the
+        // one thing left undecided, so the run says nothing about it rather
+        // than agreeing; a divergence the machine already showed is never
+        // downgraded to this.
+        if let Some(msg) = return_width_unresolved {
+            denominators.unknown_runs += 1;
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: machine_ret.map(|raw| norm(raw as i64)),
+                    hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    detail: Some(msg),
                 },
             );
             continue;
@@ -2194,7 +2285,7 @@ fn run_ground_truth_suite(
         };
         VerifyOutcome::Inconclusive {
             reason: format!(
-                "both sides read state nothing defined, or frame exclusion was unjustified, in {} runs; first: {}{stopped}",
+                "no run could be decided (both sides read state nothing defined, frame exclusion was unjustified, a budget ran out, or the return width was unresolved), in {} runs; first: {}{stopped}",
                 denominators.unknown_runs,
                 first_unknown.unwrap_or_default()
             ),
