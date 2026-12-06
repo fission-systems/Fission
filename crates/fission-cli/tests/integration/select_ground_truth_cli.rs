@@ -47,11 +47,11 @@ fn address_of(fixture: &str, name: &str) -> String {
 }
 
 /// Every named function's decompilation agrees with its machine code under
-/// `verify --tier ground-truth`.
+/// `verify --tier ground-truth` on every planned run, not on a sample of them.
 fn assert_ground_truth_equivalent(fixture: &str, names: &[&str]) {
     for name in names {
         let address = address_of(fixture, name);
-        let verdict = String::from_utf8(cli(&[
+        let verdict: Value = serde_json::from_slice(&cli(&[
             "verify",
             fixture,
             "--addr",
@@ -60,16 +60,19 @@ fn assert_ground_truth_equivalent(fixture: &str, names: &[&str]) {
             name,
             "--tier",
             "ground-truth",
+            "--json",
         ]))
-        .expect("utf8");
-        let ground_truth = verdict
-            .lines()
-            .find(|line| line.starts_with("ground_truth:"))
-            .unwrap_or_else(|| panic!("{name}: no ground_truth line:\n{verdict}"));
-        assert!(
-            ground_truth.contains("Equivalent"),
-            "{name}: the decompiled function must compute what the machine code does:\n{verdict}"
+        .expect("verify json");
+        let ground_truth = &verdict["tiers"]["ground_truth"];
+        assert_eq!(
+            ground_truth["category"], "equivalent",
+            "{name}: the decompiled function must compute what the machine code does: {ground_truth}"
         );
+        let runs = &ground_truth["denominators"];
+        assert_eq!(runs["planned_runs"], 256, "{name}: {ground_truth}");
+        assert_eq!(runs["checked_runs"], 256, "{name}: {ground_truth}");
+        assert_eq!(runs["agreed_runs"], 256, "{name}: {ground_truth}");
+        assert_eq!(runs["diverged_runs"], 0, "{name}: {ground_truth}");
     }
 }
 
