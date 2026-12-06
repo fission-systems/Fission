@@ -11,6 +11,7 @@
 
 mod ground_truth_admissibility;
 mod ground_truth_calls;
+mod ground_truth_fixture_regressions;
 mod ground_truth_initial_state;
 mod ground_truth_memory;
 mod ground_truth_undefined;

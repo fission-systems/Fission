@@ -248,9 +248,18 @@ pub(super) fn try_recover_ptr_arith(
     // Pattern 1: Add(ptr, Mul(idx, Const(stride))) → pointer add when stride matches.
     if !neg {
         if let Some((idx_expr, stride)) = try_extract_index_mul(rhs_expr) {
-            let stride_matches = match type_byte_size(&elem_ty, pointer_layout) {
+            // `ptr + idx` is printed C pointer arithmetic: it scales `idx` by
+            // the size of the pointee the *base itself* is declared with, and
+            // dropping the `* stride` is sound only when that size is the
+            // stride. The pointee refined from the stride above is a type for
+            // the result; it does not retype the base, so a `void *` or
+            // byte-pointer base keeps byte-scaled arithmetic and
+            // `base + idx * 8` would silently become `base + idx`.
+            let declared_size =
+                pointee_ty(&ptr_ty).and_then(|declared| type_byte_size(declared, pointer_layout));
+            let stride_matches = match declared_size {
                 Some(sz) => stride as u64 == sz,
-                None => stride == 1, // unknown elem_ty → only allow stride-1
+                None => stride == 1, // unknown pointee → only allow stride-1
             };
             if stride_matches && stride > 0 {
                 let refined_ptr_ty = NirType::Ptr(Box::new(elem_ty.clone()));
