@@ -4,6 +4,7 @@
 //! options reach the solver. Runs only the checked-in fixture, in the
 //! emulator.
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::process::Command;
 
 const GROUND_TRUTH: &str = concat!(
@@ -14,6 +15,50 @@ const GROUND_TRUTH: &str = concat!(
 /// `pick(b, x)` is `b ? x : -x` (see `ground_truth_fixture.c`): two return
 /// paths, no loop, so the symbolic tier can decide it.
 const PICK: &str = "0x2014e0";
+
+#[test]
+fn verify_all_checks_the_same_discovered_functions_as_decomp_all() {
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../fission-decompiler/testdata/fid_program_stripped.elf"
+    );
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_fission_cli"))
+            .args(args)
+            .env("FISSION_BENCHMARK_NO_CACHE", "1")
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+            .output()
+            .expect("run fission_cli");
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).expect("UTF-8 JSON")
+    };
+    let decompiled = run(&["decomp", fixture, "--all", "--json", "--no-db"]);
+    let verified = run(&["verify", fixture, "--all", "--tier", "concrete", "--json"]);
+    let targets = |rows: Vec<Value>| {
+        rows.into_iter()
+            .map(|row| {
+                let address = row["address"]
+                    .as_str()
+                    .expect("function address")
+                    .to_owned();
+                let name = row["name"].as_str().expect("function name").to_owned();
+                (address, name)
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let decompiled = targets(serde_json::from_str(&decompiled).expect("decomp JSON"));
+    let verified = targets(
+        verified
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("verify JSON line"))
+            .collect(),
+    );
+    assert!(
+        decompiled.len() > 1,
+        "fixture should exercise runtime discovery"
+    );
+    assert_eq!(verified, decompiled);
+}
 
 fn verify(extra: &[&str]) -> Value {
     let mut argv = vec!["verify", GROUND_TRUTH, "--addr", PICK, "--name", "pick"];
