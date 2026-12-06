@@ -3674,9 +3674,29 @@ impl Emulator {
         // Recompute remaining guest instructions to reach target_step.
         if self.inst_count < target_step {
             let saved_ttd_interval = self.ttd_snapshot_interval;
+            let saved_strict_input_replay = self.strict_external_input_replay;
+            let strict_replay = came_from > target_step;
             // Pause TTD recording during recompute to avoid nested snapshots.
             self.ttd_snapshot_interval = 0;
-            let result = self.ttd_run_forward_to(target_step);
+            if strict_replay {
+                self.strict_external_input_replay = true;
+            }
+            let result = self.ttd_run_forward_to(target_step).and_then(|()| {
+                if strict_replay
+                    && self
+                        .ttd
+                        .external_inputs()
+                        .get(self.external_input_cursor)
+                        .is_some_and(|event| event.step_index < target_step)
+                {
+                    anyhow::bail!(
+                        "TTD rewind skipped recorded external input at instruction {}",
+                        self.ttd.external_inputs()[self.external_input_cursor].step_index
+                    );
+                }
+                Ok(())
+            });
+            self.strict_external_input_replay = saved_strict_input_replay;
             self.ttd_snapshot_interval = saved_ttd_interval;
             result?;
             tracing::info!(
@@ -3687,6 +3707,32 @@ impl Emulator {
             );
         }
         Ok(())
+    }
+
+    /// Move to the immediately preceding retired-instruction position.
+    /// Returns `false` when the current position is already at the oldest
+    /// retained snapshot. Restoration and recomputation use [`Self::ttd_seek`]
+    /// so memory, shadow state, registers, and emulator runtime state follow
+    /// the same path as ordinary timeline navigation.
+    pub fn ttd_reverse_step(&mut self) -> Result<bool> {
+        let Some((oldest_retained, _)) = self.ttd.step_range() else {
+            anyhow::bail!("No TTD snapshots are available for reverse step");
+        };
+        if self.inst_count <= oldest_retained {
+            return Ok(false);
+        }
+        let target_step = self.inst_count - 1;
+        if target_step < oldest_retained {
+            return Ok(false);
+        }
+        self.ttd_seek(target_step)?;
+        anyhow::ensure!(
+            self.inst_count == target_step,
+            "reverse step stopped at instruction {} before target {}",
+            self.inst_count,
+            target_step
+        );
+        Ok(true)
     }
 
     // ── Register I/O ─────────────────────────────────────────────────────────
@@ -5089,6 +5135,32 @@ mod tests {
     }
 
     #[test]
+    fn ttd_backward_seek_rejects_skipped_external_input_events() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator.ttd_snapshot_interval = 5;
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        }));
+        emulator.inst_count = 3;
+
+        let error = emulator
+            .ttd_seek(2)
+            .expect_err("rewind must not silently skip a retained input event");
+        assert!(
+            error
+                .to_string()
+                .contains("skipped recorded external input")
+        );
+        assert!(!emulator.strict_external_input_replay);
+        assert_eq!(emulator.ttd_snapshot_interval, 5);
+    }
+
+    #[test]
     fn ttd_seek_restores_vfs_file_cursor() {
         let mut emulator = fixture_emulator();
         emulator.ttd.start_recording();
@@ -5173,6 +5245,22 @@ mod tests {
         assert_eq!(emulator.exit_code, None);
         assert_eq!(emulator.exit_signal, None);
         assert_eq!(emulator.guest_stdin(5), b"input");
+    }
+
+    #[test]
+    fn ttd_reverse_step_moves_one_instruction_and_stops_at_retained_start() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator.ttd_run_forward_to(2).unwrap();
+        assert_eq!(emulator.inst_count, 2);
+
+        assert!(emulator.ttd_reverse_step().unwrap());
+        assert_eq!(emulator.inst_count, 1);
+        assert!(emulator.ttd_reverse_step().unwrap());
+        assert_eq!(emulator.inst_count, 0);
+        assert!(!emulator.ttd_reverse_step().unwrap());
+        assert_eq!(emulator.inst_count, 0);
     }
 
     #[test]
