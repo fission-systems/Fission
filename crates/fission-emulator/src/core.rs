@@ -3104,16 +3104,16 @@ impl Emulator {
         target_step: u64,
     ) -> Result<()> {
         anyhow::ensure!(
-            self.ttd.evicted_external_input_count() == 0,
-            "cannot replay from a checkpoint after external input history was evicted"
-        );
-        anyhow::ensure!(
             checkpoint.recording_id.is_some() && checkpoint.recording_id == self.ttd.recording_id(),
             "checkpoint and input journal do not identify the same recording"
         );
         anyhow::ensure!(
             checkpoint.external_input_cursor <= self.ttd.external_inputs().len(),
             "checkpoint input cursor exceeds the retained input journal"
+        );
+        anyhow::ensure!(
+            self.ttd.evicted_external_input_count() == 0,
+            "cannot replay from a checkpoint after external input history was evicted"
         );
         if target_step < checkpoint.step_index {
             anyhow::bail!(
