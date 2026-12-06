@@ -15,6 +15,7 @@
 //! `__p_*` to hand out their addresses later.
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 use crate::pcode::page_map::prot;
 use crate::pcode::state::MachineState;
@@ -25,7 +26,7 @@ const BASE: u64 = 0x7FFD_0000;
 const SIZE: u64 = 0x1000;
 
 /// The CRT variables, by guest address.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CrtGlobals {
     pub argc: u64,
     pub argv: u64,

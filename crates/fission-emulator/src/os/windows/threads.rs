@@ -19,6 +19,7 @@ use crate::os::env::HleResult;
 use crate::pcode::page_map::prot;
 use anyhow::Result;
 use fission_ttd::RegisterState;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
 pub const WAIT_OBJECT_0: u64 = 0;
@@ -94,7 +95,7 @@ impl TebLayout {
 
 /// How a thread's start routine is called, which decides where its argument
 /// goes on a 32-bit stack. Both put it in the first argument register on x64.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StartConvention {
     /// `CreateThread`, `_beginthreadex`: `stdcall`, returns the exit code.
     Stdcall,
@@ -102,13 +103,13 @@ pub enum StartConvention {
     Cdecl,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Context {
     registers: RegisterState,
     last_error: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Wait {
     handles: Vec<u64>,
     all: bool,
@@ -119,7 +120,7 @@ struct Wait {
     seq: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Status {
     Running,
     Runnable,
@@ -128,6 +129,7 @@ enum Status {
     Exited(u32),
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 struct Thread {
     handle: u64,
     teb: u64,
@@ -136,13 +138,13 @@ struct Thread {
     status: Status,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Object {
     Event { manual: bool, signaled: bool },
     Thread(u64),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct WindowsThreads {
     current: Option<u64>,
     threads: BTreeMap<u64, Thread>,

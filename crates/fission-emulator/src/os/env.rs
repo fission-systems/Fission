@@ -2,6 +2,17 @@ use crate::core::Emulator;
 use crate::pcode::state::MachineState;
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
+use serde::{Deserialize, Serialize};
+
+/// Versioned, OS-owned mutable state carried by an emulator checkpoint or
+/// runtime snapshot. The OS adapter owns the payload schema and its restore
+/// validation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OsTtdState {
+    pub state_type: String,
+    pub schema_version: u16,
+    pub payload: Vec<u8>,
+}
 
 /// Result of a single HLE dispatch.
 pub enum HleResult {
@@ -120,6 +131,23 @@ pub trait OsEnvironment: Send + Sync {
         &self,
         _snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
     ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Capture OS-owned state needed for deterministic TTD restoration.
+    /// Backends with mutable private state should return a versioned payload or
+    /// an error; silently omitting it makes replay incomplete.
+    fn capture_ttd_state(&self) -> Result<Option<OsTtdState>> {
+        Ok(None)
+    }
+
+    /// Restore a payload returned by [`Self::capture_ttd_state`]. Stateless
+    /// environments accept an absent payload and reject unknown state.
+    fn restore_ttd_state(&self, state: Option<&OsTtdState>) -> Result<()> {
+        anyhow::ensure!(
+            state.is_none(),
+            "OS environment does not support restoring TTD state"
+        );
         Ok(())
     }
 }

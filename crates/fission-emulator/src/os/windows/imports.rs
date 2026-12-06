@@ -1,6 +1,7 @@
 //! PE IAT trampoline table + dynamic GetProcAddress stubs.
 
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use anyhow::Result;
@@ -45,10 +46,10 @@ pub fn bare_api_name(raw: &str) -> String {
     raw.to_string()
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ImportTable {
     /// Magic trampoline address → bare API name.
-    by_magic: HashMap<u64, String>,
+    by_magic: BTreeMap<u64, String>,
     /// Next free trampoline index (IAT + GetProcAddress).
     next_index: u64,
     /// Where this process's trampolines live, and how wide a slot is. Both
