@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "8ffe46d127c3494a1a8c1f753ad08f98b25b9fe4b5bfb78cd5349df163808aa6",
-      "size": 30496,
+      "sha256": "585466c49d2bcf37548bbd561a9a2b3dc57aa63daca4ad580a9dff3e4fdd5a8f",
+      "size": 33910,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "2a9231376da4ded1abcaafa0ece8d634178eebf7f9777be2eeb168f419286f84",
+      "sha256": "63697769b405ebbee705d31ae05c21ff4a8a62a66aa0ef3a6bf295ed8b0eb59c",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -1077,8 +1077,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARM/ARMneon.sinc",
-      "sha256": "6f5b53c7530603211031d763cf34531348bff7e1c3de61b334deb3574db87e37",
-      "size": 335606,
+      "sha256": "12ab40a3aad5f1c8feb45058900768f348c33df0058b087232202ade87a49305",
+      "size": 336124,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARMneon.sinc"
     },
     {
@@ -1107,8 +1107,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARM/ARMv8.sinc",
-      "sha256": "b5bbee3ef772841f7dd73e1ebb4eca6f34bb42e4cf13034592ed11a0df19dc5b",
-      "size": 144960,
+      "sha256": "ad17a8d8cae7497f74469dfc9e2ee5903dcaf6bfea4afc7c9a2a06f890419f02",
+      "size": 146167,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/ARM/data/languages/ARMv8.sinc"
     },
     {
@@ -5973,8 +5973,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_instructions.sinc",
-      "sha256": "530bf462aa5e6a66f6f063af7bda21e135f3fe63615c6e7bc9f32c8b7ef4b4bc",
-      "size": 101437,
+      "sha256": "a3d5e1494a4402d06d092b5e95c6c9c53ca0c2cda3303733fe205e4d71e383a4",
+      "size": 103993,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_instructions.sinc"
     },
     {
