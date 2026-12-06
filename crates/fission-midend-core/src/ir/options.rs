@@ -792,8 +792,8 @@ impl NirRenderOptions {
             load_spec.map(|spec| spec.pair.compiler_spec_id.as_str().to_string());
 
         let fmt_upper = binary.format.to_ascii_uppercase();
-        let language_id = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
-        let lang_upper = language_id.to_ascii_uppercase();
+        let sleigh_language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
+        let lang_upper = sleigh_language.to_ascii_uppercase();
         let calling_convention = if lang_upper.starts_with("AARCH64:") {
             CallingConvention::AArch64
         } else if lang_upper.starts_with("ARM:") {
@@ -826,7 +826,7 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if fission_core::architecture::is_promoted_imported_language(language_id) {
+        } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
             // The imported processors promoted out of compile-only have no
             // ABI table of their own here and rely on their `.cspec`. Every
             // other language without a table above (RISC-V, SPARC, Hexagon,
