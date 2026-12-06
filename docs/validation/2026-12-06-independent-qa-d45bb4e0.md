@@ -20,7 +20,7 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 | Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). |
 | Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 on 20 small binaries × 3 runs. On five public system binaries (93 KB–1.4 MB, up to 2,345 functions), main uses 3% more CPU in total, from one run each, so within the noise seen on the small set (numbers below). |
 | Compatibility / CLI JSON contract | **CONDITIONAL PASS** | Two schema/contract breaks (#1966, #1967) and one ambient-config hazard (#1965). The x86-64 output is deterministic across runs. |
-| Reliability (malformed input, determinism, cancellation) | **PASS** | 33 malformed inputs × the input-taking commands = 137 runs: 0 crashes, panics or timeouts. `decomp --all` and `verify` JSON were byte-identical across repeated runs, and so was `decomp --all` on gzip (3 runs). SIGINT/SIGTERM mid-run on bash exit in 0.01 s with no orphan workers. A timed-out row loses its name (#1999, P3). |
+| Reliability (malformed input, determinism, cancellation) | **PASS** | 33 malformed inputs × the input-taking commands = 137 runs: 0 crashes, panics or timeouts. `decomp --all` and `verify` JSON were byte-identical across repeated runs, and so was `decomp --all` on gzip (3 runs). SIGINT/SIGTERM mid-run on bash exit in 0.01 s with no orphan workers. A timed-out row loses its name (#1999, P3). Not a PASS for `verify` on real binaries: #2002 (below). |
 | Installation | **CONDITIONAL PASS** | Linux x86-64 only: `install.sh` (v0.8.0 release), the `.deb` and `scripts/install-resources.sh` all work, checksums are verified, and a corrupt archive is refused (section below). macOS, Windows, rpm, Homebrew and Scoop were not exercised. |
 | Documentation | **FAIL** | `docs/CLI.md` lists ELF x86-32 as a tested emulator target, and the 1.0 matrix promises ELF x86-32/ARM32 ground truth. Neither works (#1978). |
 | Known issues | **CONDITIONAL PASS** | Every defect found is filed with a reproduction (list below). `verify` counts shifted after #1916, which needs a release note (see "Verify counts"). |
@@ -72,6 +72,7 @@ Not every one of the 138 was triaged. The triaged shapes are the issues below. P
 | #1981 | P1 | verify | False `equivalent` for an over-wide store into zero-initialized memory |
 | #1988 | P1 | NIR build (AArch64) | An argument register reused as a loop accumulator keeps the argument's value |
 | #1989 | P1 | NIR build / verify (AArch64) | `ldrsh` prints as zero-extension (-O0); `add …uxtb` evaluates at 8 bits (-O2) |
+| #2002 | P1 | emulator (`PageMap`) | Each lazily mapped page costs O(n), so `verify` on scattered-access code is quadratic and unbounded in wall time; `verify --all` on gzip did not finish in 30 min |
 | #1965 | P2 | config | A `fission.toml` in the cwd or up to 5 ancestors silently changes results |
 | #1971 | P2 | tests | Passing soundness tests still ignored; failing ones untracked |
 | #1987 | P2 | prototype recovery | Win64 clang -O0 `push rax`/`pop rax` alignment is read as a return value |
@@ -135,6 +136,7 @@ Inputs are the host's stripped system binaries, read only. The cwd has no `fissi
 - Every run exited 0. All 3,565 rows on both versions are `rust_sleigh` with no `fell_back`, no `timed_out`, no `budget_exhausted` and no empty `code`. Those fields are present when they trip: I forced them with `--timeout-ms 1` and `--work-limit render_work=10`.
 - CPU is +3.0% in total (per binary +0.6% to +4.0%), and bash's peak RSS is +7.7%. Each figure is one run. The small-binary repeat spread was a median of 4.1% and a maximum of 12.8%, so this is not a demonstrated regression. A claim either way needs repeated runs.
 - Memory grows with function count: bash peaks at 1.3–1.4 GB.
+- `verify --all --tier ground-truth` on gzip (main 7f37ef62) wrote 23 of 77 rows in about a minute, then nothing more before the 30-minute limit. The next function (0x5680) alone was still running at 600 s, at 900 MB. Four `gdb` samples were all in `PageMap::coalesce_mappings`. Mapping *n* scattered pages costs O(n²): 10k pages take 0.23 s and 80k take 14.1 s, while contiguous pages take ≤3 ms. A synthetic scattered walk takes 120 s against 12 s for the same loop over adjacent pages, on main, edb2e0ae and v0.8.0 alike. Filed as #2002 (P1, pre-existing). `verify` has no wall-clock watchdog to contain it.
 - Output change is large: 605 of 3,565 functions print the same text on both versions (17%), against 61% on the synthetic corpus. Nothing here says whether the changes are improvements. That needs `verify` on these binaries (see "Not evaluated").
 
 ### Installation (Linux x86-64, scratch `HOME` and prefix)
@@ -156,7 +158,7 @@ The same binaries report 214 fewer `equivalent` and 218 more `inconclusive` on `
 - Symbolic tier (`--tier symbolic`). Only ground truth was swept.
 - FreshBench M1 (285,875 rows). This pass makes no similarity claim.
 - Local tests beyond the six core crates above, doctests (`cargo test --doc`) and the optional-feature suites CI runs.
-- Correctness on large or real-world binaries: they were only decompiled, timed, cancelled and run with forced timeouts; `verify` was not swept over them except the gzip sample below.
+- Correctness on large or real-world binaries. They were only decompiled, timed, cancelled and run with forced timeouts. A `verify --all` sample on gzip was stopped after 30 minutes with 23/77 rows (#2002), so there is no real-binary verdict comparison against v0.8.0.
 
 ## Reproduce
 
