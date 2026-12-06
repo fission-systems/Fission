@@ -4,7 +4,8 @@ pack_ghidra_exports.py
 ──────────────────────
 Pack Ghidra's `.exports` symbol files into `ghidra_exports.fpk`.
 
-`utils/ghidra-data/.../symbols/{win32,win64}/*.exports` is 27.4M of XML listing
+Ghidra's `Features/Base/data/symbols/{win32,win64}/*.exports` (kept as packer input under
+`utils/source/ghidra-exports/`) is 27.4M of XML listing
 25 DLLs' export tables -- ordinal, name, and a stack-purge byte count. Nothing
 in Fission opened them: `ghidra_no_return.rs` walks the same directories but
 reads only `.hints`, of which there are four totalling 0.03M.
@@ -52,7 +53,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--output",
-        default=os.path.join(ROOT, "utils", "ghidra-data", "ghidra_exports.fpk"),
+        default=os.path.join(
+            ROOT, "crates", "fission-resources", "data", "signatures", "ordinals", "ghidra_exports.fpk"
+        ),
     )
     args = parser.parse_args()
 

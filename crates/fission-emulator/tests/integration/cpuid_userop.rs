@@ -184,3 +184,25 @@ fn two_answers_do_not_share_one_buffer() {
         "the highest-leaf answer was overwritten by the next call"
     );
 }
+
+/// The answer page is guest memory, so a checkpoint restore takes it away
+/// when the checkpoint predates it. The cursor into it has to go back with
+/// it: left pointing at the unmapped page, every `CPUID` after the restore
+/// failed to write its answer and the guest read its feature words out of
+/// address zero. A fuzzer restores one checkpoint per execution, so every
+/// static glibc program faulted in start-up from its second execution on.
+#[test]
+fn a_checkpoint_restore_takes_the_answer_page_and_its_cursor_back_together() {
+    use fission_emulator::sym::ConcolicPathState;
+    let mut emu = emulator();
+    let before_any_answer = ConcolicPathState::capture(&emu).expect("checkpoint");
+    let first = cpuid(&mut emu, "cpuid_basic_info", 0);
+
+    before_any_answer
+        .restore_keeping_translations(&mut emu)
+        .expect("restore");
+    assert_eq!(cpuid(&mut emu, "cpuid_basic_info", 0), first);
+
+    before_any_answer.restore(&mut emu).expect("restore");
+    assert_eq!(cpuid(&mut emu, "cpuid_basic_info", 0), first);
+}

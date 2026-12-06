@@ -11,6 +11,7 @@
 //! real machine. A three-way result -- `{emulator, dir_eval, hir_eval}` --
 //! catches that class of bug.
 
+use fission_emulator::GuestTrap;
 use fission_emulator::pcode::page_map::PageFault;
 use fission_loader::loader::LoadedBinary;
 use fission_midend_core::ir::{HirFunction, NirBindingOrigin, NirType};
@@ -416,19 +417,15 @@ impl GroundTruthReport {
             .collect()
     }
 
+    /// Sampled agreements using native-admissible inputs.
     #[must_use]
     pub fn native_admissible_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.native_admissible_runs
     }
 
+    /// Sampled agreements using synthetic inputs.
     #[must_use]
     pub fn synthetic_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.synthetic_model_runs
     }
 
@@ -669,6 +666,16 @@ fn is_interp_runtime_trap(msg: &str) -> bool {
     is_interp_arithmetic_trap(msg) || msg.contains("load from unmapped address")
 }
 
+/// Explicit C types can survive as annotations even when the tree stores
+/// their values as integers or has not recovered the return value.
+fn is_floating_abi_type(ty: &NirType, declared: Option<&str>) -> bool {
+    matches!(ty, NirType::Float { .. })
+        || matches!(
+            declared.map(str::trim),
+            Some("float" | "double" | "long double")
+        )
+}
+
 /// An integer division or remainder by zero in the tree. Natively the
 /// machine's divide instruction traps too (x86 `#DE`), but the emulator's
 /// p-code division does not raise it, so the machine side of such a run is
@@ -698,6 +705,9 @@ fn classify_interp_err(err: &anyhow::Error) -> TerminationKind {
 }
 
 fn classify_machine_err(err: &anyhow::Error, strict_native: bool) -> (TerminationKind, bool) {
+    if let Some(trap) = err.downcast_ref::<GuestTrap>() {
+        return (TerminationKind::Trap(trap.to_string()), true);
+    }
     if let Some(fault) = err.downcast_ref::<PageFault>() {
         // In strict native mode every mapping/permission fault is a genuine
         // fault event; in synthetic mode a PageFault reflects the emulator
@@ -834,16 +844,19 @@ fn run_ground_truth_suite(
         }
     };
 
-    if matches!(hir.return_type, NirType::Float { .. })
+    if is_floating_abi_type(&hir.return_type, hir.surface_return_type_name.as_deref())
         || hir
             .params
             .iter()
-            .any(|p| matches!(p.ty, NirType::Float { .. }))
-        || matches!(prehir.return_type, NirType::Float { .. })
+            .any(|p| is_floating_abi_type(&p.ty, p.surface_type_name.as_deref()))
+        || is_floating_abi_type(
+            &prehir.return_type,
+            prehir.surface_return_type_name.as_deref(),
+        )
         || prehir
             .params
             .iter()
-            .any(|p| matches!(p.ty, NirType::Float { .. }))
+            .any(|p| is_floating_abi_type(&p.ty, p.surface_type_name.as_deref()))
     {
         return early_unsupported(
             UnsupportedReason::Construct("floating-point ABI in ground-truth"),
@@ -2196,6 +2209,17 @@ fn run_ground_truth_suite(
                 first_interpreter_error.unwrap_or_else(|| "no runs".to_string()),
             ))
         }
+    } else if denominators.checked_runs < denominators.planned_runs {
+        VerifyOutcome::Inconclusive {
+            reason: format!(
+                "partial sampled agreement: {} of {} planned runs checked ({} unknown, {} interpreter errors, {} emulator errors)",
+                denominators.checked_runs,
+                denominators.planned_runs,
+                denominators.unknown_runs,
+                denominators.skipped_interpreter_errors,
+                denominators.skipped_emulator_errors,
+            ),
+        }
     } else {
         VerifyOutcome::Equivalent {
             checked: denominators.checked_runs,
@@ -2740,10 +2764,13 @@ fn param_slots<'a>(
             .and_then(|n| n.checked_sub(1)),
     };
     let slots: Option<Vec<usize>> = params.map(slot_of).collect();
+    let mut seen = [false; MAX_PARAM_SLOT];
     match slots {
         Some(slots)
-            if slots.windows(2).all(|w| w[0] < w[1])
-                && slots.last().is_none_or(|&s| s < MAX_PARAM_SLOT) =>
+            if slots.iter().all(|&slot| {
+                seen.get_mut(slot)
+                    .is_some_and(|used| !std::mem::replace(used, true))
+            }) =>
         {
             slots
         }
@@ -3057,9 +3084,18 @@ mod tests {
             ]),
             [1, 3]
         );
-        // Names that say nothing, or slots out of order, keep the order.
+        // Explicit ABI slots survive changes in the declaration's order.
+        assert_eq!(
+            slots_of(&[
+                ("second", Some(NirBindingOrigin::ParamIndex(1))),
+                ("first", Some(NirBindingOrigin::ParamIndex(0))),
+            ]),
+            [1, 0]
+        );
+        assert_eq!(slots_of(&[("param_3", None), ("param_1", None)]), [2, 0]);
+        // Missing, duplicate and out-of-range evidence uses the positional fallback.
         assert_eq!(slots_of(&[("argc", None), ("argv", None)]), [0, 1]);
-        assert_eq!(slots_of(&[("param_3", None), ("param_1", None)]), [0, 1]);
+        assert_eq!(slots_of(&[("param_3", None), ("param_3", None)]), [0, 1]);
         assert_eq!(slots_of(&[("param_40", None)]), [0]);
     }
 
@@ -3201,13 +3237,12 @@ mod tests {
             policy: InitialStatePolicy::synthetic_default(),
             observation_scope: ConcreteObservationScope::for_function(32, true),
             denominators: GroundTruthDenominators {
-                planned_runs: 20,
-                attempted_runs: 20,
+                planned_runs: 16,
+                attempted_runs: 16,
                 checked_runs: 16,
                 agreed_runs: 16,
                 synthetic_model_runs: 12,
                 native_admissible_runs: 4,
-                skipped_emulator_errors: 4,
                 ..GroundTruthDenominators::default()
             },
             assumptions: build_report_assumptions(

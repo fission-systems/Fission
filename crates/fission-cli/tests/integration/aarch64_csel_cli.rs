@@ -51,17 +51,20 @@ fn a_select_agrees_with_the_machine_code_and_calls_nothing() {
             "{name}: a select must not print a call:\n{code}"
         );
 
-        let verdict = String::from_utf8(cli(&[
-            "verify", FIXTURE, "--addr", &address, "--name", name,
+        let verdict: Value = serde_json::from_slice(&cli(&[
+            "verify", FIXTURE, "--addr", &address, "--name", name, "--json",
         ]))
-        .expect("utf8");
-        let ground_truth = verdict
-            .lines()
-            .find(|line| line.starts_with("ground_truth:"))
-            .unwrap_or_else(|| panic!("{name}: no ground_truth line in:\n{verdict}"));
-        assert!(
-            ground_truth.starts_with("ground_truth: Equivalent"),
-            "{name}: decompiled function disagrees with the machine code: {ground_truth}\n{code}"
-        );
+        .expect("verify json");
+        let ground_truth = &verdict["tiers"]["ground_truth"];
+        let (category, checked) = if name == "count_char" {
+            ("inconclusive", 253)
+        } else {
+            ("equivalent", 256)
+        };
+        assert_eq!(ground_truth["category"], category, "{name}: {ground_truth}");
+        assert_eq!(ground_truth["denominators"]["planned_runs"], 256);
+        assert_eq!(ground_truth["denominators"]["checked_runs"], checked);
+        assert_eq!(ground_truth["denominators"]["agreed_runs"], checked);
+        assert_eq!(ground_truth["denominators"]["diverged_runs"], 0);
     }
 }

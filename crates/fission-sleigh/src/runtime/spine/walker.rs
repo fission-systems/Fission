@@ -75,6 +75,12 @@ impl RuntimeParserWalker {
         Ok(result)
     }
 
+    pub fn empty() -> Self {
+        Self {
+            construct_nodes: Vec::new(),
+        }
+    }
+
     pub fn into_nodes(self) -> Vec<RuntimeConstructNode> {
         self.construct_nodes
     }

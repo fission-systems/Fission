@@ -1,0 +1,271 @@
+{
+  "policy": "Files the default pipeline reads from Ghidra 12.0.4 data, compiled into fission_cli (ADR 0022). Each entry is checked against the embedded bytes by fission-core tests.",
+  "source_root": "vendor/ghidra/ghidra-Ghidra_12.0.4_build",
+  "file_count": 44,
+  "files": [
+    {
+      "path": "DISCLAIMER.md",
+      "sha256": "324f4544abe620362f7bc66fbd8ec3c90e62e1aeac249fb850aef67e71c8b24d",
+      "size": 1792,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/DISCLAIMER.md"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn",
+      "sha256": "f1c76795ab15d2e2f954443aa81175e971fae4c954deffc127c801fddab9d9b3",
+      "size": 370,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/ElfFunctionsThatDoNotReturn"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/GolangFunctionsThatDoNotReturn",
+      "sha256": "4cb3a0ec9abf6cb7f6d958a13a063cf3804fb570726d7c680e0ecba8c46ddb83",
+      "size": 2971,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/GolangFunctionsThatDoNotReturn"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/MachOFunctionsThatDoNotReturn",
+      "sha256": "7c076a4e8d963887488ed631e4e4650766188fa83d48f760c4f5929bd91484ad",
+      "size": 1278,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/MachOFunctionsThatDoNotReturn"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/PEFunctionsThatDoNotReturn",
+      "sha256": "04dec43e29d4203244e4353a1ffb682efdc6f51d292bbf6561343dafcd382d9d",
+      "size": 556,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/PEFunctionsThatDoNotReturn"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/RustFunctionsThatDoNotReturn",
+      "sha256": "3694041acd4e9fd77c8b5af6c33aef934f4d3ba280c11cc0843f83b4c99d11cd",
+      "size": 641,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/RustFunctionsThatDoNotReturn"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/noReturnFunctionConstraints.xml",
+      "sha256": "398d7f5921b362795c4c0f166450d598f6928ef5924003c9043100d8858be832",
+      "size": 1186,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/noReturnFunctionConstraints.xml"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/symbols/win32/kernel32.hints",
+      "sha256": "08e27ad0678c84f5aabb4e4b0a335e1b9f972ffc8828c1658852706c1b7b0e7f",
+      "size": 281,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/symbols/win32/kernel32.hints"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/symbols/win32/msvcrt.hints",
+      "sha256": "e93a97b172fc33f6503e34b5315837d17bafe62e6ea3bc6c275976c8979e87fc",
+      "size": 326,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/symbols/win32/msvcrt.hints"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/symbols/win64/kernel32.hints",
+      "sha256": "08e27ad0678c84f5aabb4e4b0a335e1b9f972ffc8828c1658852706c1b7b0e7f",
+      "size": 281,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/symbols/win64/kernel32.hints"
+    },
+    {
+      "path": "Ghidra/Features/Base/data/symbols/win64/msvcrt.hints",
+      "sha256": "e93a97b172fc33f6503e34b5315837d17bafe62e6ea3bc6c275976c8979e87fc",
+      "size": 326,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/Base/data/symbols/win64/msvcrt.hints"
+    },
+    {
+      "path": "Ghidra/Features/FileFormats/data/languages/apport.opinion",
+      "sha256": "2397041e4eaedcbb22ddd6dfaeaf82bca12c56ef0295d7fdff9c75f78fa0a808",
+      "size": 250,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/FileFormats/data/languages/apport.opinion"
+    },
+    {
+      "path": "Ghidra/Features/FileFormats/data/languages/minidump.opinion",
+      "sha256": "f1247e8e81ebdc8f46af720e47ec6660b59f08492a0f274559ad344a67bfca80",
+      "size": 1579,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/FileFormats/data/languages/minidump.opinion"
+    },
+    {
+      "path": "Ghidra/Features/FileFormats/data/languages/pagedump.opinion",
+      "sha256": "061c49a02afe6fee4127f404f81245edb7b6e746a741dc09d4338830300243cd",
+      "size": 2424,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Features/FileFormats/data/languages/pagedump.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/68000/data/languages/68000.opinion",
+      "sha256": "d0035bc1cef042e4772611bae6769cb14fee8f3b6ebfb47270092aba43296fb8",
+      "size": 973,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/68000/data/languages/68000.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/8051/data/languages/8051.opinion",
+      "sha256": "5524970febc8555327617a25b5cb3437b56d88eae2009ceadb14160c0ebadc4c",
+      "size": 239,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/8051/data/languages/8051.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/AARCH64/data/languages/AARCH64.opinion",
+      "sha256": "6e25d96730cf351d3750173ce3785d4ad4ad9dcdea26dc0832e11eabf86899fb",
+      "size": 1896,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/AARCH64/data/languages/AARCH64.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/ARM/data/languages/ARM.opinion",
+      "sha256": "f75114e22d5982cf91c89805f288b8d6b340ef4a7e65ce3ca4f6c8bb38eb7377",
+      "size": 4411,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/ARM/data/languages/ARM.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/Atmel/data/languages/avr32.opinion",
+      "sha256": "48d6c343347c3d387314e01d3f7491ebaa2ddd83ca5e934f3c54fc573bb210cb",
+      "size": 309,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/Atmel/data/languages/avr32.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/Atmel/data/languages/avr8.opinion",
+      "sha256": "fe00caa261416f0e8adb5ae4bb3bbd67ceee8bbd59de563b7ee3d2b1c7bd6030",
+      "size": 674,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/Atmel/data/languages/avr8.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/CP1600/data/languages/CP1600.opinion",
+      "sha256": "25c963dc48c4c341dc389a7e816018a1dc751e832d9c35bee19a25eb1ea82e59",
+      "size": 23,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/CP1600/data/languages/CP1600.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/CR16/data/languages/CR16.opinion",
+      "sha256": "d69827781852f29dd655e2510890e1f3ae5426c4c7c644d6d3f08206549a825f",
+      "size": 194,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/CR16/data/languages/CR16.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/Dalvik/data/languages/Dalvik.opinion",
+      "sha256": "ca077672393409e240157426f6b5375a9540208042f72b0268d69edf2caa49df",
+      "size": 2544,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/Dalvik/data/languages/Dalvik.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/HCS08/data/languages/HCS08.opinion",
+      "sha256": "0892e2957672807b0367425fc1e00ebdf527aef70b0659821e39a66f9f942609",
+      "size": 334,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/HCS08/data/languages/HCS08.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/HCS12/data/languages/HCS12.opinion",
+      "sha256": "f309ec8e11ef3605ce6844c6179331d1c3dcd84f9c8d893e4e7e63c4e08a4d5d",
+      "size": 438,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/HCS12/data/languages/HCS12.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/JVM/data/languages/JVM.opinion",
+      "sha256": "110a7941832bbbc891f80b81bab667894617ccbff83b54246fc5d9e8feaaa57b",
+      "size": 174,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/JVM/data/languages/JVM.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/Loongarch/data/languages/loongarch.opinion",
+      "sha256": "b15b3b7169cbfe7dee8ac5b905dfb980178dfb0b35ce48c1168b297e1142a468",
+      "size": 970,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/Loongarch/data/languages/loongarch.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/M8C/data/languages/m8c.opinion",
+      "sha256": "fadec124749997ad6267a8f026047c2f64b1f1589a3d2848a683794cb9d12099",
+      "size": 213,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/M8C/data/languages/m8c.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/MIPS/data/languages/MIPS.opinion",
+      "sha256": "1ca534a60f0da0b778519641d02c48133ac4aa232b8c21ec6c3013f77304b5c3",
+      "size": 11698,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/MIPS/data/languages/MIPS.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/NDS32/data/languages/nds32.opinion",
+      "sha256": "8d7e9aa7d7edcff052385d06e359160c28297e512b78a9ae729469e3d5adccbd",
+      "size": 194,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/NDS32/data/languages/nds32.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/PA-RISC/data/languages/pa-risc.opinion",
+      "sha256": "4a4bd40f9f2aac56d40f1237d07d7b02560838a90ea3a85327f8e104cbaf4c85",
+      "size": 540,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/PA-RISC/data/languages/pa-risc.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/PIC/data/languages/PIC24.opinion",
+      "sha256": "5efe551409541e109e9dd05042a9eda2db0a9b2d9dc8b43bee2745e6e6689822",
+      "size": 883,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/PIC/data/languages/PIC24.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/PowerPC/data/languages/PowerPC.opinion",
+      "sha256": "84f52f2fc8375d58c98365187fc6a05bd7e047859922e82c19b8016f2a313134",
+      "size": 1538,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/PowerPC/data/languages/PowerPC.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/RISCV/data/languages/riscv.opinion",
+      "sha256": "eb0a33e202c97b4827cacd83ec4c26e0d638416bedd2fcd730d642070e459178",
+      "size": 911,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/RISCV/data/languages/riscv.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/Sparc/data/languages/Sparc.opinion",
+      "sha256": "b2ef8b051cf8f6f80d4d19b74c3495cbb502fc59ada863a7f98906ab5b262e06",
+      "size": 779,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/Sparc/data/languages/Sparc.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/SuperH4/data/languages/SuperH4.opinion",
+      "sha256": "f91f1674a9028d2b3cf45da0819053036b6b1572f7ecd03d661bf6f6f20ef0d7",
+      "size": 692,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/SuperH4/data/languages/SuperH4.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/TI_MSP430/data/languages/ti_msp430.opinion",
+      "sha256": "680d204df3731a49e348ad00961abde7b3f54d03e15cf63e1e2fced99c663378",
+      "size": 508,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/TI_MSP430/data/languages/ti_msp430.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/V850/data/languages/V850.opinion",
+      "sha256": "30177cdaf0092e48e7543e30d902aeacf048ff9ad1211bfb4d45dd808faa991e",
+      "size": 299,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/V850/data/languages/V850.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/Xtensa/data/languages/xtensa.opinion",
+      "sha256": "eeef7960f085ae6d4afdaf7ccf027014f479721380002a3d5ac41277f047a089",
+      "size": 250,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/Xtensa/data/languages/xtensa.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/eBPF/data/languages/eBPF.opinion",
+      "sha256": "a1a3b903226b5f95f73303cbd165e1ff496e4f4245957c64d5b25918f62c30ba",
+      "size": 287,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/eBPF/data/languages/eBPF.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/tricore/data/languages/tricore.opinion",
+      "sha256": "594753c7110dcf84af7877b1cabba11462e7c4f56f158a30218063b91d131cc6",
+      "size": 209,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/tricore/data/languages/tricore.opinion"
+    },
+    {
+      "path": "Ghidra/Processors/x86/data/languages/x86.opinion",
+      "sha256": "c209534f7a9c05906cf9eef0bcc498f07e499b0e3a30802604ef7070ec806696",
+      "size": 6116,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/Ghidra/Processors/x86/data/languages/x86.opinion"
+    },
+    {
+      "path": "LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size": 11357,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/LICENSE"
+    },
+    {
+      "path": "NOTICE",
+      "sha256": "ad4b2bb6e75e908251226180081b5afa01c7161d7710e08b603d0c340a08a23f",
+      "size": 2281,
+      "source_path": "vendor/ghidra/ghidra-Ghidra_12.0.4_build/NOTICE"
+    }
+  ]
+}
