@@ -732,7 +732,6 @@ dependencies = [
  "fission-signatures",
  "fission-util",
  "gimli",
- "memmap2",
  "msvc-demangler",
  "pdb",
  "rayon",

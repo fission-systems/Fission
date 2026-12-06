@@ -15,6 +15,8 @@
 //! The crate holds contracts and their validation. It reads no binary, runs no
 //! analysis and persists nothing: producers and consumers own that.
 
+#![forbid(unsafe_code)]
+
 pub mod digest;
 pub mod evidence;
 pub mod identity;
