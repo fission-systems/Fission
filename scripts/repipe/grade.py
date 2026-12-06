@@ -10,7 +10,8 @@ much it can be trusted:
   same emulator (a negative control, so an emulator that "accepts everything"
   cannot grade a solve);
 * ``emulator-rejects``: it ran to a guest exit without the success text;
-* ``ungradeable``: the emulator did not reach a guest exit, or the controls
+* ``ungradeable``: the emulator did not reach a guest exit, called a libc
+  function it has no model for (``metrics.hle_misses``), or the controls
   failed -- the emulator's verdict is not evidence for this target;
 * ``no-answer``.
 """
@@ -65,6 +66,13 @@ def emulate(cli, binary: str, arg: str, runner=probe_mod.spawn) -> dict:
         report = json.loads(run.stdout)
     except json.JSONDecodeError:
         return {"ran": False, "why": "sandbox stdout is not JSON"}
+    # A libc call the emulator has no model for returns a fallback value and the
+    # run carries on to a clean exit, so the guest's verdict is not the
+    # program's: serial_check -O0 on AArch64 accepted a wrong prefix through an
+    # unmodelled memcmp. Such a run is not evidence either way.
+    misses = sorted(((report.get("metrics") or {}).get("hle_misses") or {}))
+    if misses:
+        return {"ran": False, "why": f"the emulator has no model for {', '.join(misses)}"}
     out = (report.get("guest_output") or {}).get("stdout")
     if out is None or report.get("exit_code") is None:
         return {"ran": False, "why": "no guest exit or no captured stdout"}

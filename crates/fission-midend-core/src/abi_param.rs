@@ -108,10 +108,9 @@ impl AbiState {
         if offsets.is_empty() {
             return None;
         }
-        let want = name.to_ascii_lowercase();
         for (slot, &off) in offsets.iter().enumerate() {
             for candidate in hw_names_for_offset(self.abi, off, self.pointer_size) {
-                if candidate.to_ascii_lowercase() == want {
+                if candidate.eq_ignore_ascii_case(name) {
                     return Some(slot);
                 }
             }
@@ -122,8 +121,8 @@ impl AbiState {
     pub fn param_hw_name(&self, slot: usize) -> Option<String> {
         let offset = *self.effective_param_offsets().get(slot)?;
         hw_names_for_offset(self.abi, offset, self.pointer_size)
-            .into_iter()
-            .next()
+            .first()
+            .map(|s| (*s).to_string())
     }
 
     pub fn param_name(&self, slot: usize) -> String {
@@ -165,12 +164,11 @@ impl AbiState {
         if !self.float_shares_int_slots {
             return None;
         }
-        let want = name.to_ascii_lowercase();
         let offsets = self.cspec_float_param_offsets.as_deref()?;
         offsets.iter().position(|&off| {
             float_hw_names_for_offset(self.abi, off, self.pointer_size)
                 .iter()
-                .any(|candidate| candidate.to_ascii_lowercase() == want)
+                .any(|candidate| candidate.eq_ignore_ascii_case(name))
         })
     }
 }
@@ -232,9 +230,13 @@ pub fn float_param_bits_for_name(name: &str) -> Option<u32> {
     }
 }
 
-fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) -> Vec<String> {
-    let x64 = [
-        (0x00u64, &["RAX", "EAX", "AX", "AL", "rax", "eax"][..]),
+fn hw_names_for_offset(
+    abi: CallingConvention,
+    offset: u64,
+    _pointer_size: u32,
+) -> &'static [&'static str] {
+    const X64: &[(u64, &[&str])] = &[
+        (0x00, &["RAX", "EAX", "AX", "AL", "rax", "eax"]),
         (0x08, &["RCX", "ECX", "CX", "CL", "rcx", "ecx"]),
         (0x10, &["RDX", "EDX", "DX", "DL", "rdx", "edx"]),
         (0x18, &["RBX", "EBX", "BX", "BL", "rbx", "ebx"]),
@@ -245,8 +247,8 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x80, &["R8", "R8D", "R8W", "R8B", "r8", "r8d"]),
         (0x88, &["R9", "R9D", "R9W", "R9B", "r9", "r9d"]),
     ];
-    let x86 = [
-        (0x00u64, &["EAX", "AX", "AL", "eax"][..]),
+    const X86: &[(u64, &[&str])] = &[
+        (0x00, &["EAX", "AX", "AL", "eax"]),
         (0x04, &["ECX", "CX", "CL", "ecx"]),
         (0x08, &["EDX", "DX", "DL", "edx"]),
         (0x0c, &["EBX", "BX", "BL", "ebx"]),
@@ -256,8 +258,8 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x1c, &["EDI", "DI", "edi"]),
     ];
     // Ghidra ARM:LE:32:v7 REGISTER space
-    let arm32 = [
-        (0x20u64, &["r0", "R0"][..]),
+    const ARM32: &[(u64, &[&str])] = &[
+        (0x20, &["r0", "R0"]),
         (0x24, &["r1", "R1"]),
         (0x28, &["r2", "R2"]),
         (0x2c, &["r3", "R3"]),
@@ -274,8 +276,8 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x58, &["lr", "LR", "r14"]),
         (0x5c, &["pc", "PC", "r15"]),
     ];
-    let aarch64 = [
-        (0x4000u64, &["x0", "w0", "X0", "W0"][..]),
+    const AARCH64: &[(u64, &[&str])] = &[
+        (0x4000, &["x0", "w0", "X0", "W0"]),
         (0x4008, &["x1", "w1", "X1", "W1"]),
         (0x4010, &["x2", "w2", "X2", "W2"]),
         (0x4018, &["x3", "w3", "X3", "W3"]),
@@ -292,8 +294,8 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x30, &["x6", "w6", "X6", "W6"]),
         (0x38, &["x7", "w7", "X7", "W7"]),
     ];
-    let ppc32 = [
-        (0x0cu64, &["r3", "R3"][..]),
+    const PPC32: &[(u64, &[&str])] = &[
+        (0x0c, &["r3", "R3"]),
         (0x10, &["r4", "R4"]),
         (0x14, &["r5", "R5"]),
         (0x18, &["r6", "R6"]),
@@ -302,8 +304,8 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x24, &["r9", "R9"]),
         (0x28, &["r10", "R10"]),
     ];
-    let ppc64 = [
-        (0x18u64, &["r3", "R3"][..]),
+    const PPC64: &[(u64, &[&str])] = &[
+        (0x18, &["r3", "R3"]),
         (0x20, &["r4", "R4"]),
         (0x28, &["r5", "R5"]),
         (0x30, &["r6", "R6"]),
@@ -312,8 +314,8 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x48, &["r9", "R9"]),
         (0x50, &["r10", "R10"]),
     ];
-    let loong32 = [
-        (0x110u64, &["a0", "A0"][..]),
+    const LOONG32: &[(u64, &[&str])] = &[
+        (0x110, &["a0", "A0"]),
         (0x114, &["a1", "A1"]),
         (0x118, &["a2", "A2"]),
         (0x11c, &["a3", "A3"]),
@@ -322,8 +324,8 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x128, &["a6", "A6"]),
         (0x12c, &["a7", "A7"]),
     ];
-    let loong64 = [
-        (0x120u64, &["a0", "A0"][..]),
+    const LOONG64: &[(u64, &[&str])] = &[
+        (0x120, &["a0", "A0"]),
         (0x128, &["a1", "A1"]),
         (0x130, &["a2", "A2"]),
         (0x138, &["a3", "A3"]),
@@ -332,36 +334,36 @@ fn hw_names_for_offset(abi: CallingConvention, offset: u64, _pointer_size: u32) 
         (0x150, &["a6", "A6"]),
         (0x158, &["a7", "A7"]),
     ];
-    let mips32 = [
-        (0x10u64, &["a0", "A0"][..]),
+    const MIPS32: &[(u64, &[&str])] = &[
+        (0x10, &["a0", "A0"]),
         (0x14, &["a1", "A1"]),
         (0x18, &["a2", "A2"]),
         (0x1c, &["a3", "A3"]),
     ];
-    let mips64 = [
-        (0x10u64, &["a0", "A0"][..]),
+    const MIPS64: &[(u64, &[&str])] = &[
+        (0x10, &["a0", "A0"]),
         (0x18, &["a1", "A1"]),
         (0x20, &["a2", "A2"]),
         (0x28, &["a3", "A3"]),
     ];
-    let table: &[(_, &[&str])] = match abi {
-        CallingConvention::X86_32 => &x86,
-        CallingConvention::Arm32 => &arm32,
-        CallingConvention::AArch64 => &aarch64,
-        CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64 => &x64,
-        CallingConvention::PowerPc32 => &ppc32,
-        CallingConvention::PowerPc64 => &ppc64,
-        CallingConvention::LoongArch32 => &loong32,
-        CallingConvention::LoongArch64 => &loong64,
-        CallingConvention::Mips32 => &mips32,
-        CallingConvention::Mips64 => &mips64,
+    let table = match abi {
+        CallingConvention::X86_32 => X86,
+        CallingConvention::Arm32 => ARM32,
+        CallingConvention::AArch64 => AARCH64,
+        CallingConvention::WindowsX64 | CallingConvention::SystemVAmd64 => X64,
+        CallingConvention::PowerPc32 => PPC32,
+        CallingConvention::PowerPc64 => PPC64,
+        CallingConvention::LoongArch32 => LOONG32,
+        CallingConvention::LoongArch64 => LOONG64,
+        CallingConvention::Mips32 => MIPS32,
+        CallingConvention::Mips64 => MIPS64,
     };
-    for (off, names) in table {
-        if *off == offset {
-            return names.iter().map(|s| (*s).to_string()).collect();
+    for &(off, names) in table {
+        if off == offset {
+            return names;
         }
     }
-    Vec::new()
+    &[]
 }
 
 #[cfg(test)]
@@ -414,5 +416,21 @@ mod tests {
         assert!(float_hw_names_for_offset(CallingConvention::LoongArch64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::WindowsX64, 0x1200, 8).is_empty());
         assert!(!float_hw_names_for_offset(CallingConvention::SystemVAmd64, 0x1200, 8).is_empty());
+    }
+
+    #[test]
+    fn hw_names_static_tables_and_case_insensitive_slot_lookup() {
+        let win64 = AbiState::new(CallingConvention::WindowsX64, true, 8, 0)
+            .with_float_params(Some(vec![0x1200, 0x1240]), true);
+        assert_eq!(win64.param_slot_for_name("RcX"), Some(0));
+        assert_eq!(win64.param_slot_for_name("R9D"), Some(3));
+        assert_eq!(win64.float_param_slot_for_name("xmm0_qa"), Some(0));
+        assert_eq!(win64.float_param_slot_for_name("XMM1_DA"), Some(1));
+        assert_eq!(win64.param_hw_name(0).as_deref(), Some("RCX"));
+        assert!(
+            hw_names_for_offset(CallingConvention::Arm32, 0x20, 4)
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("R0"))
+        );
     }
 }

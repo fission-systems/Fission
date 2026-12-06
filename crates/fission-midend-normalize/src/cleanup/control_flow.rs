@@ -18,6 +18,13 @@ pub fn prune_unreachable_after_terminal(
     stmts: &mut Vec<PreHirStmt>,
     global_refs: Option<&HashSet<String>>,
 ) -> bool {
+    if stmts.len() < 2
+        || !stmts[..stmts.len() - 1]
+            .iter()
+            .any(is_unconditional_terminal)
+    {
+        return false;
+    }
     let mut changed = false;
     let mut referenced_labels = collect_referenced_labels(stmts);
     if let Some(refs) = global_refs {
@@ -99,6 +106,20 @@ pub fn simplify_empty_and_constant_ifs(
     stmts: &mut Vec<PreHirStmt>,
     global_refs: Option<&HashSet<String>>,
 ) -> bool {
+    let needs_work = stmts.iter().any(|stmt| {
+        matches!(
+            stmt,
+            PreHirStmt::If {
+                cond,
+                then_body,
+                ..
+            } if matches!(cond, PreHirExpr::Const(_, _)) || then_body.is_empty()
+        )
+    });
+    if !needs_work {
+        return false;
+    }
+
     let mut changed = false;
     let mut rewritten = Vec::with_capacity(stmts.len());
 
@@ -194,7 +215,9 @@ pub fn simplify_empty_and_constant_ifs_recursive(
         match stmt {
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
-            | PreHirStmt::DoWhile { body, .. } => {
+            | PreHirStmt::DoWhile { body, .. }
+                if !body.is_empty() =>
+            {
                 changed |= simplify_empty_and_constant_ifs_recursive(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     global_refs,
@@ -205,6 +228,7 @@ pub fn simplify_empty_and_constant_ifs_recursive(
             } => {
                 if let Some(init) = init.as_mut()
                     && let PreHirStmt::Block(body) = init.as_mut()
+                    && !body.is_empty()
                 {
                     changed |= simplify_empty_and_constant_ifs_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -213,170 +237,204 @@ pub fn simplify_empty_and_constant_ifs_recursive(
                 }
                 if let Some(update) = update.as_mut()
                     && let PreHirStmt::Block(body) = update.as_mut()
+                    && !body.is_empty()
                 {
                     changed |= simplify_empty_and_constant_ifs_recursive(
                         std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                         global_refs,
                     );
                 }
-                changed |= simplify_empty_and_constant_ifs_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                    global_refs,
-                );
-            }
-            PreHirStmt::If {
-                then_body,
-                else_body,
-                ..
-            } => {
-                changed |= simplify_empty_and_constant_ifs_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    global_refs,
-                );
-                changed |= simplify_empty_and_constant_ifs_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    global_refs,
-                );
-            }
-            PreHirStmt::Switch { cases, default, .. } => {
-                for case in cases {
+                if !body.is_empty() {
                     changed |= simplify_empty_and_constant_ifs_recursive(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                         global_refs,
                     );
                 }
-                changed |= simplify_empty_and_constant_ifs_recursive(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    global_refs,
-                );
             }
-            PreHirStmt::Assign { .. }
-            | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_, _)
-            | PreHirStmt::Label(_)
-            | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_, _)
-            | PreHirStmt::Break
-            | PreHirStmt::Continue => {}
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                if !then_body.is_empty() {
+                    changed |= simplify_empty_and_constant_ifs_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                        global_refs,
+                    );
+                }
+                if !else_body.is_empty() {
+                    changed |= simplify_empty_and_constant_ifs_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                        global_refs,
+                    );
+                }
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases {
+                    if !case.body.is_empty() {
+                        changed |= simplify_empty_and_constant_ifs_recursive(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            global_refs,
+                        );
+                    }
+                }
+                if !default.is_empty() {
+                    changed |= simplify_empty_and_constant_ifs_recursive(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        global_refs,
+                    );
+                }
+            }
+            _ => {}
         }
     }
     changed |= simplify_empty_and_constant_ifs(stmts, global_refs);
-    let before_len = stmts.len();
-    stmts.retain(|stmt| !matches!(stmt, PreHirStmt::Block(body) if body.is_empty()));
-    changed | (stmts.len() != before_len)
+    if stmts
+        .iter()
+        .any(|stmt| matches!(stmt, PreHirStmt::Block(body) if body.is_empty()))
+    {
+        stmts.retain(|stmt| !matches!(stmt, PreHirStmt::Block(body) if body.is_empty()));
+        changed = true;
+    }
+    changed
+}
+
+fn has_fallthrough_edge_rewrite(stmts: &[PreHirStmt]) -> bool {
+    for idx in 0..stmts.len() {
+        let Some(PreHirStmt::Label(next)) = stmts.get(idx + 1) else {
+            continue;
+        };
+        let next = next.as_str();
+        match &stmts[idx] {
+            PreHirStmt::Goto(label) if label == next => return true,
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let then_target = single_goto_target(then_body);
+                let else_target = single_goto_target(else_body);
+                if (else_body.is_empty() && then_target == Some(next))
+                    || (then_body.is_empty() && else_target == Some(next))
+                    || matches!(
+                        (then_target, else_target),
+                        (Some(t), Some(e)) if t == e || t == next || e == next
+                    )
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 pub fn simplify_fallthrough_edges(stmts: &mut Vec<PreHirStmt>) -> bool {
+    if !has_fallthrough_edge_rewrite(stmts) {
+        return false;
+    }
     let mut changed = false;
     let mut rewritten = Vec::with_capacity(stmts.len());
+    {
+        let mut iter = stmts.drain(..).peekable();
 
-    for idx in 0..stmts.len() {
-        let stmt = stmts[idx].clone();
-        let next_label = next_adjacent_label_name(stmts, idx + 1);
-        match stmt {
-            PreHirStmt::Goto(label) if next_label.as_deref() == Some(label.as_str()) => {
-                changed = true;
-            }
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } if next_label
-                .as_deref()
-                .is_some_and(|label| matches_single_goto(&then_body, label))
-                && else_body.is_empty() =>
-            {
-                changed = true;
-                if expr_has_side_effects(&cond) {
-                    rewritten.push(PreHirStmt::Expr(cond, Default::default()));
+        while let Some(stmt) = iter.next() {
+            let next_label = match iter.peek() {
+                Some(PreHirStmt::Label(label)) => Some(label.as_str()),
+                _ => None,
+            };
+            match stmt {
+                PreHirStmt::Goto(label) if next_label == Some(label.as_str()) => {
+                    changed = true;
                 }
-            }
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                ..
-            } if next_label
-                .as_deref()
-                .is_some_and(|label| matches_single_goto(&else_body, label))
-                && then_body.is_empty() =>
-            {
-                changed = true;
-                if expr_has_side_effects(&cond) {
-                    rewritten.push(PreHirStmt::Expr(cond, Default::default()));
-                }
-            }
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-                origin,
-                ..
-            } => {
-                let then_target = single_goto_target(&then_body);
-                let else_target = single_goto_target(&else_body);
-
-                match (next_label.as_deref(), then_target, else_target) {
-                    (Some(next), Some(then_target), Some(else_target))
-                        if then_target == else_target && then_target == next =>
-                    {
-                        changed = true;
-                        if expr_has_side_effects(&cond) {
-                            rewritten.push(PreHirStmt::Expr(cond, Default::default()));
+                PreHirStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    origin,
+                } => {
+                    enum FallthroughAction {
+                        DropIfSideEffects,
+                        FoldToGoto(String),
+                        KeepThenFlipCond(String),
+                        KeepThen(String),
+                        None,
+                    }
+                    let action = match (
+                        next_label,
+                        single_goto_target(&then_body),
+                        single_goto_target(&else_body),
+                    ) {
+                        (Some(next), Some(t), _) if else_body.is_empty() && t == next => {
+                            FallthroughAction::DropIfSideEffects
+                        }
+                        (Some(next), _, Some(e)) if then_body.is_empty() && e == next => {
+                            FallthroughAction::DropIfSideEffects
+                        }
+                        (Some(next), Some(t), Some(e)) if t == e && t == next => {
+                            FallthroughAction::DropIfSideEffects
+                        }
+                        (Some(_), Some(t), Some(e)) if t == e => {
+                            FallthroughAction::FoldToGoto(t.to_string())
+                        }
+                        (Some(next), Some(t), Some(e)) if t == next => {
+                            FallthroughAction::KeepThenFlipCond(e.to_string())
+                        }
+                        (Some(next), Some(t), Some(e)) if e == next => {
+                            FallthroughAction::KeepThen(t.to_string())
+                        }
+                        _ => FallthroughAction::None,
+                    };
+                    match action {
+                        FallthroughAction::DropIfSideEffects => {
+                            changed = true;
+                            if expr_has_side_effects(&cond) {
+                                rewritten.push(PreHirStmt::Expr(cond, Default::default()));
+                            }
+                        }
+                        FallthroughAction::FoldToGoto(target) => {
+                            changed = true;
+                            if expr_has_side_effects(&cond) {
+                                rewritten.push(PreHirStmt::Expr(cond, Default::default()));
+                            }
+                            rewritten.push(PreHirStmt::Goto(target));
+                        }
+                        FallthroughAction::KeepThenFlipCond(target) => {
+                            changed = true;
+                            rewritten.push(PreHirStmt::If {
+                                origin,
+                                cond: negate_expr(cond),
+                                then_body: vec![PreHirStmt::Goto(target)].into(),
+                                else_body: Vec::new().into(),
+                            });
+                        }
+                        FallthroughAction::KeepThen(target) => {
+                            changed = true;
+                            rewritten.push(PreHirStmt::If {
+                                origin,
+                                cond,
+                                then_body: vec![PreHirStmt::Goto(target)].into(),
+                                else_body: Vec::new().into(),
+                            });
+                        }
+                        FallthroughAction::None => {
+                            rewritten.push(PreHirStmt::If {
+                                origin,
+                                cond,
+                                then_body,
+                                else_body,
+                            });
                         }
                     }
-                    (Some(_next), Some(then_target), Some(else_target))
-                        if then_target == else_target =>
-                    {
-                        changed = true;
-                        if expr_has_side_effects(&cond) {
-                            rewritten.push(PreHirStmt::Expr(cond, Default::default()));
-                        }
-                        rewritten.push(PreHirStmt::Goto(then_target.to_string()));
-                    }
-                    (Some(next), Some(then_target), Some(else_target)) if then_target == next => {
-                        changed = true;
-                        rewritten.push(PreHirStmt::If {
-                            origin,
-                            cond: negate_expr(cond),
-                            then_body: vec![PreHirStmt::Goto(else_target.to_string())].into(),
-                            else_body: Vec::new().into(),
-                        });
-                    }
-                    (Some(next), Some(then_target), Some(else_target)) if else_target == next => {
-                        changed = true;
-                        rewritten.push(PreHirStmt::If {
-                            origin,
-                            cond,
-                            then_body: vec![PreHirStmt::Goto(then_target.to_string())].into(),
-                            else_body: Vec::new().into(),
-                        });
-                    }
-                    _ => rewritten.push(PreHirStmt::If {
-                        origin,
-                        cond,
-                        then_body,
-                        else_body,
-                    }),
                 }
+                other => rewritten.push(other),
             }
-            other => rewritten.push(other),
         }
     }
 
     *stmts = rewritten;
     changed
-}
-
-fn next_adjacent_label_name(stmts: &[PreHirStmt], start_idx: usize) -> Option<String> {
-    for stmt in stmts.iter().skip(start_idx) {
-        match stmt {
-            PreHirStmt::Label(label) => return Some(label.clone()),
-            _ => return None,
-        }
-    }
-    None
 }
 
 fn next_label_index_and_name(stmts: &[PreHirStmt], start_idx: usize) -> Option<(usize, String)> {
@@ -386,10 +444,6 @@ fn next_label_index_and_name(stmts: &[PreHirStmt], start_idx: usize) -> Option<(
         }
     }
     None
-}
-
-fn matches_single_goto(body: &[PreHirStmt], label: &str) -> bool {
-    matches!(body, [PreHirStmt::Goto(target)] if target == label)
 }
 
 pub fn fuse_single_predecessor_boundaries(stmts: &mut Vec<PreHirStmt>) -> bool {
@@ -494,6 +548,33 @@ fn stmt_is_fuseable_linear(stmt: &PreHirStmt) -> bool {
 }
 
 pub fn promote_guarded_jump_target_tail(stmts: &mut Vec<PreHirStmt>) -> bool {
+    if stmts.len() <= 3 {
+        return false;
+    }
+    let has_pair = stmts.windows(3).any(|w| {
+        matches!(
+            w,
+            [
+                PreHirStmt::If {
+                    then_body: first_then,
+                    else_body: first_else,
+                    ..
+                },
+                PreHirStmt::If {
+                    then_body: second_then,
+                    else_body: second_else,
+                    ..
+                },
+                PreHirStmt::Label(label),
+            ] if first_else.is_empty()
+                && second_else.is_empty()
+                && single_goto_target(first_then) == Some(label.as_str())
+                && single_goto_target(second_then).is_some_and(|j| j != label.as_str())
+        )
+    });
+    if !has_pair {
+        return false;
+    }
     let referenced = collect_referenced_label_counts(stmts);
     let mut changed = false;
     let mut idx = 0usize;

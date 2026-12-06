@@ -1,0 +1,12 @@
+[package]
+name = "fission-resources"
+version = "0.8.0"
+edition = "2024"
+authors = ["Fission Dev Team"]
+description = "Signature data compiled into the Fission binary: type libraries, ordinals, DIE and function-start patterns"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "../../README.md"
+keywords = ["fission", "signatures"]
+categories = ["development-tools"]
+build = "build.rs"

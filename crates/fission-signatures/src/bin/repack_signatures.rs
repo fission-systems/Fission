@@ -1,0 +1,219 @@
+//! Re-pack embedded signature tables (ADR 0022). Pure Rust; no Python.
+//!
+//! ```text
+//! repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]
+//!     Same records, zstd row blocks. Refuses a table whose records are not
+//!     already in first-field order: re-sorting would change what lookups see.
+//!
+//! repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]
+//!     Merges every go1.<minor>.0.{fn,ty}.fpk into go.fn.fpk / go.ty.fpk:
+//!     one record per key and run of consecutive versions with identical
+//!     fields, `<key>|<from>-<to>|<fields>`, plus a `\0versions|<minors>`
+//!     record. Every old record is looked up in the merged table before
+//!     anything is written; any difference aborts.
+//! ```
+
+use fission_signatures::fpk::{self, FpkReader};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const VERSIONS_KEY: &str = "\u{0}versions";
+
+fn die(message: impl std::fmt::Display) -> ! {
+    eprintln!("repack_signatures: {message}");
+    std::process::exit(1);
+}
+
+fn key_of(line: &str) -> &str {
+    line.split('|').next().unwrap_or(line)
+}
+
+fn block_arg(args: &[String], default: usize) -> usize {
+    match args.iter().position(|a| a == "--block") {
+        Some(i) => args
+            .get(i + 1)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| die("--block needs a byte count")),
+        None => default,
+    }
+}
+
+fn open(path: &Path) -> FpkReader {
+    FpkReader::open(path).unwrap_or_else(|e| die(format!("{}: {e}", path.display())))
+}
+
+fn repack_zstd(input: &Path, output: &Path, block: usize) {
+    let reader = open(input);
+    let records = reader
+        .read_all()
+        .unwrap_or_else(|e| die(format!("{}: {e}", input.display())));
+    if let Some(pair) = records.windows(2).find(|w| key_of(&w[0]) > key_of(&w[1])) {
+        die(format!(
+            "{}: records are not in first-field order ({:?} before {:?}); not re-sorting",
+            input.display(),
+            key_of(&pair[0]),
+            key_of(&pair[1])
+        ));
+    }
+    let image = fpk::pack_with(&records, reader.kind(), fpk::CODEC_ZSTD_ROW, 0, block);
+    let back = FpkReader::from_bytes(image.clone())
+        .and_then(|r| r.read_all())
+        .unwrap_or_else(|e| die(format!("re-read: {e}")));
+    if back != records {
+        die("re-packed table does not read back identically");
+    }
+    std::fs::write(output, &image).unwrap_or_else(|e| die(format!("{}: {e}", output.display())));
+    println!(
+        "{}: {} -> {} bytes, {} records",
+        input.display(),
+        std::fs::metadata(input).map(|m| m.len()).unwrap_or(0),
+        image.len(),
+        records.len()
+    );
+}
+
+fn minor_of(path: &Path) -> Option<u32> {
+    let name = path.file_name()?.to_str()?;
+    name.strip_prefix("go1.")?.split('.').next()?.parse().ok()
+}
+
+/// The record a merged table answers for `key` at `minor`, in the old form.
+fn merged_lookup(reader: &FpkReader, key: &str, minor: u32) -> Option<String> {
+    reader.records_for(key).ok()?.into_iter().find_map(|line| {
+        let (k, rest) = line.split_once('|')?;
+        let (range, fields) = rest.split_once('|')?;
+        let (from, to) = range.split_once('-')?;
+        let covers = from.parse::<u32>().ok()? <= minor && minor <= to.parse::<u32>().ok()?;
+        covers.then(|| format!("{k}|{fields}"))
+    })
+}
+
+fn go_merge(dir: &Path, out: &Path, block: usize) {
+    std::fs::create_dir_all(out).unwrap_or_else(|e| die(format!("{}: {e}", out.display())));
+    for kind in ["fn", "ty"] {
+        let mut tables: Vec<(u32, PathBuf)> = std::fs::read_dir(dir)
+            .unwrap_or_else(|e| die(format!("{}: {e}", dir.display())))
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("go1.") && n.ends_with(&format!(".{kind}.fpk")))
+            })
+            .filter_map(|p| Some((minor_of(&p)?, p)))
+            .collect();
+        tables.sort();
+        if tables.is_empty() {
+            die(format!("no go1.*.{kind}.fpk in {}", dir.display()));
+        }
+        let minors: Vec<u32> = tables.iter().map(|(m, _)| *m).collect();
+        if minors.windows(2).any(|w| w[1] != w[0] + 1) {
+            die(format!("versions are not consecutive: {minors:?}"));
+        }
+
+        let mut kind_code = None;
+        let mut old: Vec<(u32, Vec<String>)> = Vec::new();
+        // key -> [(minor, fields)] in version order
+        let mut by_key: BTreeMap<String, Vec<(u32, String)>> = BTreeMap::new();
+        let mut input_bytes = 0u64;
+        for (minor, path) in &tables {
+            input_bytes += std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            let reader = open(path);
+            kind_code.get_or_insert(reader.kind());
+            let records = reader
+                .read_all()
+                .unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+            for line in &records {
+                let (key, fields) = line
+                    .split_once('|')
+                    .unwrap_or_else(|| die(format!("{}: record without fields", path.display())));
+                by_key
+                    .entry(key.to_owned())
+                    .or_default()
+                    .push((*minor, fields.to_owned()));
+            }
+            old.push((*minor, records));
+        }
+
+        let mut merged: Vec<String> = vec![format!(
+            "{VERSIONS_KEY}|{}",
+            minors
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        )];
+        for (key, entries) in &by_key {
+            let mut runs: Vec<(u32, u32, &str)> = Vec::new();
+            for (minor, fields) in entries {
+                match runs.last_mut() {
+                    Some(run) if run.2 == fields && run.1 + 1 == *minor => run.1 = *minor,
+                    _ => runs.push((*minor, *minor, fields)),
+                }
+            }
+            for (from, to, fields) in runs {
+                merged.push(format!("{key}|{from}-{to}|{fields}"));
+            }
+        }
+
+        let image =
+            fpk::pack_keeping_key_runs(&merged, kind_code.unwrap_or(1), fpk::CODEC_ZSTD_ROW, block);
+        let reader = FpkReader::from_bytes(image.clone()).unwrap_or_else(|e| die(e));
+        // Every old record must come back exactly, and nothing else may.
+        for (minor, records) in &old {
+            for line in records {
+                let key = key_of(line);
+                if merged_lookup(&reader, key, *minor).as_deref() != Some(line.as_str()) {
+                    die(format!("go1.{minor} {kind}: {key:?} does not round-trip"));
+                }
+            }
+        }
+        for (key, entries) in &by_key {
+            for minor in &minors {
+                let present = entries.iter().any(|(m, _)| m == minor);
+                if merged_lookup(&reader, key, *minor).is_some() != present {
+                    die(format!("go1.{minor} {kind}: {key:?} presence differs"));
+                }
+            }
+        }
+
+        let path = out.join(format!("go.{kind}.fpk"));
+        std::fs::write(&path, &image).unwrap_or_else(|e| die(format!("{}: {e}", path.display())));
+        println!(
+            "go {kind}: {} tables, {} -> {} bytes; {} records -> {} merged; verified",
+            tables.len(),
+            input_bytes,
+            image.len(),
+            old.iter().map(|(_, r)| r.len()).sum::<usize>(),
+            merged.len() - 1
+        );
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("zstd") if args.len() >= 3 => {
+            repack_zstd(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                block_arg(&args, 1 << 20),
+            );
+        }
+        Some("go-merge") if args.len() >= 3 => {
+            go_merge(
+                Path::new(&args[1]),
+                Path::new(&args[2]),
+                block_arg(&args, 64 * 1024),
+            );
+        }
+        _ => {
+            eprintln!(
+                "usage: repack_signatures zstd <in.fpk> <out.fpk> [--block BYTES]\n       repack_signatures go-merge <golang-dir> <out-dir> [--block BYTES]"
+            );
+            return ExitCode::from(2);
+        }
+    }
+    ExitCode::SUCCESS
+}

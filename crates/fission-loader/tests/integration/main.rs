@@ -17,6 +17,7 @@ mod coff_malformed_headers;
 mod detector_gcc_version;
 mod identity_coverage_and_truncation;
 mod macho_indirect_symbols;
+mod pe_ordinal_imports;
 mod pe_ready_to_run_machine;
 mod relocation_symbol_address;
 mod upx_unpack;

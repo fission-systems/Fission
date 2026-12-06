@@ -617,3 +617,57 @@ fn byte_cast_sub_element_const_preserves_unscaled_byte_offset() {
         other => panic!("expected PtrOffset(+1), got {other:?}"),
     }
 }
+
+/// `lea eax, [rax + rax*4 + 3]` with `rax` bound to `uint32_t *`: pointer
+/// recovery turns `(3 + p) + p * 4` into `p + p` element-indexed (`p` plus
+/// `4 * p` bytes) at byte offset 3. Expression normalization must keep that
+/// scale; folding `p + p` into `p << 1` printed `2 * p + 3` for `5 * p + 3`.
+#[test]
+fn an_index_equal_to_its_own_pointer_keeps_the_element_scale() {
+    let u64_ty = NirType::Int {
+        bits: 64,
+        signed: false,
+    };
+    let p_ty = NirType::Ptr(Box::new(NirType::Int {
+        bits: 32,
+        signed: false,
+    }));
+    let p = || Box::new(PreHirExpr::Var("p".to_owned()));
+    let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
+        lhs: PreHirLValue::Var("result".to_owned()),
+        rhs: PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Const(3, u64_ty.clone())),
+                rhs: p(),
+                ty: u64_ty.clone(),
+            }),
+            rhs: Box::new(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Mul,
+                lhs: p(),
+                rhs: Box::new(PreHirExpr::Const(4, u64_ty.clone())),
+                ty: u64_ty.clone(),
+            }),
+            ty: u64_ty,
+        },
+    }];
+    let mut func = make_func(vec![make_binding_with_ty("p", p_ty.clone())], body);
+    assert!(apply_ptr_arith_recovery_pass(&mut func));
+    let PreHirStmt::Assign { rhs, .. } = &mut func.body[0] else {
+        panic!("expected assign");
+    };
+    let element_indexed = PreHirExpr::PtrOffset {
+        base: Box::new(PreHirExpr::Binary {
+            op: PreHirBinaryOp::Add,
+            lhs: p(),
+            rhs: p(),
+            ty: p_ty,
+        }),
+        offset: 3,
+    };
+    assert_eq!(*rhs, element_indexed);
+    crate::pipeline::normalize_expr(rhs);
+    assert_eq!(*rhs, element_indexed);
+}

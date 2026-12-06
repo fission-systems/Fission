@@ -623,7 +623,9 @@ pub fn run_normalize_pipeline(
 ) {
     let total_start = Instant::now();
     wave_stats::reset_normalize_wave_stats();
-    if fission_core::cancellation::is_current_cancelled() {
+    if fission_core::cancellation::is_current_cancelled()
+        || fission_core::work_budget::is_exhausted()
+    {
         return;
     }
 
@@ -646,7 +648,9 @@ pub fn run_normalize_pipeline(
             decomp_facts,
         };
         for group in &pipeline.groups {
-            if fission_core::cancellation::is_current_cancelled() {
+            if fission_core::cancellation::is_current_cancelled()
+                || fission_core::work_budget::is_exhausted()
+            {
                 break;
             }
             group.run(&mut ctx);

@@ -93,6 +93,7 @@ pub(super) fn riscv_relocation_patches_64(
     shdrs: &[Elf64Shdr],
     section_addresses: &[u64],
     endian: Endian,
+    externals: &ExternalSlots,
 ) -> Vec<(usize, u32)> {
     let reader = ByteReader::new(full_data, endian);
     let mut patches = Vec::new();
@@ -131,6 +132,7 @@ pub(super) fn riscv_relocation_patches_64(
             let symbol_index = (r_info >> 32) as usize;
             let Some(symbol_value) =
                 symbol_value_64(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
             else {
                 continue;
             };
@@ -152,6 +154,115 @@ pub(super) fn riscv_relocation_patches_64(
         }
     }
     patches
+}
+
+/// Where a relocatable object's undefined symbols live once it is loaded.
+///
+/// A relocation against a symbol the object does not define has no target
+/// until the link, so it used to be skipped and the bytes kept the
+/// assembler's placeholder. That placeholder is not neutral: an x86 call's
+/// displacement is then zero, which SLEIGH decodes as a different
+/// instruction -- `push; goto inst_next`, the get-PC idiom -- a branch to the
+/// next instruction rather than a call. A relocatable object's code therefore
+/// read differently from the same code linked: calls were not calls, a tail
+/// jump fell through into whatever followed it.
+///
+/// Ghidra gives each such symbol a slot in an EXTERNAL block after the image;
+/// this does the same: one 8-byte slot per undefined symbol, in symbol-table
+/// order, in a block that starts on the first page boundary past the last
+/// allocated section. The block is not mapped, so nothing decodes there; a
+/// relocation now has a distinct target that carries the symbol's name, and
+/// the instruction decodes as what it is once linked.
+#[derive(Debug, Default)]
+pub(super) struct ExternalSlots {
+    /// `(symbol table section index, symbol index)` -> slot address.
+    by_symbol: HashMap<(usize, usize), u64>,
+    by_name: HashMap<String, u64>,
+}
+
+const EXTERNAL_SLOT_SIZE: u64 = 8;
+const EXTERNAL_BLOCK_ALIGN: u64 = 0x1000;
+
+impl ExternalSlots {
+    pub(super) fn for_relocatable_64(
+        full_data: &[u8],
+        shdrs: &[Elf64Shdr],
+        section_addresses: &[u64],
+        endian: Endian,
+    ) -> Self {
+        let image_end = shdrs
+            .iter()
+            .zip(section_addresses)
+            .filter(|(shdr, _)| (shdr.sh_flags & SHF_ALLOC) != 0 && shdr.sh_size != 0)
+            .map(|(shdr, &address)| address.saturating_add(shdr.sh_size))
+            .max()
+            .unwrap_or(RELOCATABLE_IMAGE_BASE);
+        let mut next = image_end
+            .checked_add(EXTERNAL_BLOCK_ALIGN - 1)
+            .map_or(image_end, |end| end & !(EXTERNAL_BLOCK_ALIGN - 1));
+        let mut slots = Self::default();
+        let reader = ByteReader::new(full_data, endian);
+        for (symtab_index, symtab) in shdrs.iter().enumerate() {
+            if symtab.sh_type != SHT_SYMTAB {
+                continue;
+            }
+            let Some(strtab) = symbol_string_table_64(full_data, shdrs, symtab) else {
+                continue;
+            };
+            let entry_size = if symtab.sh_entsize > 0 {
+                symtab.sh_entsize as usize
+            } else {
+                std::mem::size_of::<Elf64Sym>()
+            };
+            let count = (symtab.sh_size as usize)
+                .checked_div(entry_size)
+                .unwrap_or(0);
+            // Index 0 is the null symbol.
+            for symbol_index in 1..count {
+                let Some(offset) = relocation_entry_offset(
+                    symtab.sh_offset as usize,
+                    symbol_index,
+                    entry_size,
+                    full_data.len(),
+                ) else {
+                    break;
+                };
+                let Ok(symbol) = Elf64Sym::parse(&reader, offset) else {
+                    break;
+                };
+                if symbol.st_shndx != SHN_UNDEF {
+                    continue;
+                }
+                let Some(name) = symbol_name_64(full_data, symtab, strtab, symbol_index, endian)
+                else {
+                    continue;
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                let address = *slots.by_name.entry(name).or_insert_with(|| {
+                    let slot = next;
+                    next = next.saturating_add(EXTERNAL_SLOT_SIZE);
+                    slot
+                });
+                slots
+                    .by_symbol
+                    .insert((symtab_index, symbol_index), address);
+            }
+        }
+        slots
+    }
+
+    /// The slot of symbol `symbol_index` of the symbol table at section
+    /// `symtab_index`, when that symbol is undefined here.
+    pub(super) fn symbol(&self, symtab_index: usize, symbol_index: usize) -> Option<u64> {
+        self.by_symbol.get(&(symtab_index, symbol_index)).copied()
+    }
+
+    /// The slot of the undefined symbol called `name`.
+    pub(super) fn named(&self, name: &str) -> Option<u64> {
+        self.by_name.get(name).copied()
+    }
 }
 
 pub(super) fn symbol_value_64(
@@ -269,6 +380,7 @@ pub(super) fn loongarch_relocation_patches_64(
     shdrs: &[Elf64Shdr],
     section_addresses: &[u64],
     endian: Endian,
+    externals: &ExternalSlots,
 ) -> Vec<(usize, u32)> {
     let reader = ByteReader::new(full_data, endian);
     let mut patches = Vec::new();
@@ -308,6 +420,7 @@ pub(super) fn loongarch_relocation_patches_64(
             let symbol_index = (r_info >> 32) as usize;
             let Some(symbol_value) =
                 symbol_value_64(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
             else {
                 continue;
             };
@@ -665,6 +778,7 @@ pub(super) fn x86_64_relocation_patches_64(
     shdrs: &[Elf64Shdr],
     section_addresses: &[u64],
     endian: Endian,
+    externals: &ExternalSlots,
 ) -> (Vec<(usize, u64)>, Vec<(usize, u32)>) {
     let reader = ByteReader::new(full_data, endian);
     let mut patches_64 = Vec::new();
@@ -713,6 +827,7 @@ pub(super) fn x86_64_relocation_patches_64(
 
             let Some(symbol_value) =
                 symbol_value_64(full_data, symtab, section_addresses, symbol_index, endian)
+                    .or_else(|| externals.symbol(shdr.sh_link as usize, symbol_index))
             else {
                 // if reloc_type == R_X86_64_64 || reloc_type == R_X86_64_32 || reloc_type == R_X86_64_32S || reloc_type == R_X86_64_PC32 {
                 //     println!("[reloc-fail] symbol_value_64 returned None for symbol_idx: {}", symbol_index);
@@ -800,7 +915,13 @@ mod tests {
             shdr(SHT_RELA, 0, 0x200, 24, 2, 1),    // .rela.text -> .text
         ];
         let section_addresses = [0, 0x100000, 0, 0];
-        x86_64_relocation_patches_64(&data, &shdrs, &section_addresses, Endian::Little)
+        x86_64_relocation_patches_64(
+            &data,
+            &shdrs,
+            &section_addresses,
+            Endian::Little,
+            &ExternalSlots::default(),
+        )
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::loader::reader::{ByteReader, Endian};
 use crate::loader::types::{
-    DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, SectionInfo, extract_cstring,
+    DataBuffer, FunctionInfo, LoadedBinary, LoadedBinaryBuilder, LoaderSymbolInfo,
+    LoaderSymbolKind, SectionInfo, extract_cstring,
 };
 use crate::prelude::*;
 use fission_core::architecture::select_elf_load_spec;
@@ -13,15 +14,15 @@ pub mod schema;
 use schema::*;
 
 mod relocation_patches;
+use relocation_patches::{
+    ExternalSlots, apply_u32_relocation_patches, apply_u64_relocation_patches,
+    arm_relocation_patches_32, loongarch_relocation_patches_32, loongarch_relocation_patches_64,
+    ppc64_function_descriptor_map_64, riscv_relocation_patches_64, x86_64_relocation_patches_64,
+};
 #[cfg(test)]
 use relocation_patches::{
     apply_arm_relocation_to_word, apply_loongarch_relocation_to_word,
     apply_riscv_relocation_to_word, arm_branch_addend, symbol_value_32, symbol_value_64,
-};
-use relocation_patches::{
-    apply_u32_relocation_patches, apply_u64_relocation_patches, arm_relocation_patches_32,
-    loongarch_relocation_patches_32, loongarch_relocation_patches_64,
-    ppc64_function_descriptor_map_64, riscv_relocation_patches_64, x86_64_relocation_patches_64,
 };
 pub struct ElfLoader;
 
@@ -69,6 +70,8 @@ const EM_RISCV: u16 = 243;
 const EM_LOONGARCH: u16 = 258;
 const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
+const EM_PPC: u16 = 20;
+const EM_AARCH64: u16 = 183;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
 /// A call/jump to a symbol through the PLT; against a symbol defined in the same
@@ -82,6 +85,14 @@ const R_X86_64_32S: u32 = 11;
 // AArch64 dynamic import slots
 const R_AARCH64_GLOB_DAT: u32 = 1025;
 const R_AARCH64_JUMP_SLOT: u32 = 1026;
+const R_386_GLOB_DAT: u32 = 6;
+const R_386_JMP_SLOT: u32 = 7;
+const R_ARM_GLOB_DAT: u32 = 21;
+const R_ARM_JUMP_SLOT: u32 = 22;
+const R_PPC_GLOB_DAT: u32 = 20;
+const R_PPC_JMP_SLOT: u32 = 21;
+const R_RISCV_JUMP_SLOT: u32 = 5;
+const R_LARCH_JUMP_SLOT: u32 = 5;
 const R_ARM_PC24: u32 = 1;
 const R_ARM_ABS32: u32 = 2;
 const R_ARM_CALL: u32 = 28;
@@ -223,6 +234,7 @@ impl ElfLoader {
         let mut functions_info = Vec::new();
         let mut existing_addresses = HashSet::new();
         let mut existing_imports = HashSet::new();
+        let mut function_aliases = Vec::new();
         let mut global_symbols = HashMap::new();
         let mut global_symbol_sizes = HashMap::new();
         let mut relocation_symbols = HashMap::new();
@@ -275,6 +287,11 @@ impl ElfLoader {
                 .iter()
                 .map(|shdr| extract_cstring(&strtab_data, shdr.sh_name as usize))
                 .collect();
+            let external_slots = if is_relocatable {
+                ExternalSlots::for_relocatable_64(bytes, &shdrs, &section_addresses, endian)
+            } else {
+                ExternalSlots::default()
+            };
             let ppc64_function_descriptors = if is_relocatable && header.machine == EM_PPC64 {
                 ppc64_function_descriptor_map_64(
                     bytes,
@@ -334,7 +351,9 @@ impl ElfLoader {
                         &mut existing_imports,
                         &mut global_symbols,
                         &mut global_symbol_sizes,
+                        &mut function_aliases,
                         &ppc64_function_descriptors,
+                        &external_slots,
                         endian,
                     );
                 }
@@ -381,6 +400,7 @@ impl ElfLoader {
                 &section_addresses,
                 is_relocatable,
                 endian,
+                header.machine,
                 &mut iat_symbols,
             );
             let plt_stubs =
@@ -395,6 +415,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None
@@ -405,6 +426,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None
@@ -415,6 +437,7 @@ impl ElfLoader {
                     &shdrs,
                     &section_addresses,
                     endian,
+                    &external_slots,
                 ))
             } else {
                 None
@@ -523,6 +546,7 @@ impl ElfLoader {
             .image_base(image_base)
             .is_64bit(is_64bit)
             .add_sections(sections_info)
+            .add_loader_symbols(distinct_function_aliases(&functions_info, function_aliases))
             .add_functions(functions_info)
             .add_global_symbols(global_symbols)
             .add_global_symbol_sizes(global_symbol_sizes)
@@ -549,6 +573,7 @@ impl ElfLoader {
         let mut functions_info = Vec::new();
         let mut existing_addresses = HashSet::new();
         let mut existing_imports = HashSet::new();
+        let mut function_aliases = Vec::new();
         let mut global_symbols = HashMap::new();
         let mut global_symbol_sizes = HashMap::new();
         let mut low_bit_mode_starts: Vec<u64> = Vec::new();
@@ -649,6 +674,7 @@ impl ElfLoader {
                         &mut existing_imports,
                         &mut global_symbols,
                         &mut global_symbol_sizes,
+                        &mut function_aliases,
                         &mut low_bit_mode_starts,
                         endian,
                         header.machine == EM_ARM,
@@ -697,6 +723,7 @@ impl ElfLoader {
                 &section_addresses,
                 is_relocatable,
                 endian,
+                header.machine,
                 &mut iat_symbols,
             );
             let plt_stubs =
@@ -825,6 +852,7 @@ impl ElfLoader {
             .image_base(image_base)
             .is_64bit(is_64bit)
             .add_sections(sections_info)
+            .add_loader_symbols(distinct_function_aliases(&functions_info, function_aliases))
             .add_functions(functions_info)
             .add_global_symbols(global_symbols)
             .add_global_symbol_sizes(global_symbol_sizes)
@@ -854,7 +882,9 @@ impl ElfLoader {
         existing_imports: &mut HashSet<String>,
         out_globals: &mut HashMap<u64, String>,
         out_global_sizes: &mut HashMap<u64, u64>,
+        out_aliases: &mut Vec<LoaderSymbolInfo>,
         function_descriptors: &HashMap<u64, u64>,
+        external_slots: &ExternalSlots,
         endian: Endian,
     ) {
         // Resolve the symbol string table from the linked section header
@@ -920,8 +950,13 @@ impl ElfLoader {
                         existing_addresses,
                         existing_imports,
                         FunctionInfo {
+                            // A relocatable object's relocations point at
+                            // the symbol's external slot; a linked image's
+                            // imports go through the PLT/GOT instead.
+                            address: external_slots.named(&name).unwrap_or(
+                                ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
+                            ),
                             name,
-                            address: ELF_EXTERNAL_IMAGE_BASE + existing_imports.len() as u64 * 8,
                             size: 0,
                             is_export: false,
                             is_import: true,
@@ -1006,6 +1041,9 @@ impl ElfLoader {
             if sym_type == STT_NOTYPE {
                 deferred_labels.push(function);
             } else {
+                if existing_addresses.contains(&function.address) {
+                    out_aliases.push(function_alias(&function));
+                }
                 push_unique_function(out_funcs, existing_addresses, existing_imports, function);
             }
         }
@@ -1030,6 +1068,7 @@ impl ElfLoader {
         existing_imports: &mut HashSet<String>,
         out_globals: &mut HashMap<u64, String>,
         out_global_sizes: &mut HashMap<u64, u64>,
+        out_aliases: &mut Vec<LoaderSymbolInfo>,
         out_low_bit_mode_starts: &mut Vec<u64>,
         endian: Endian,
         is_arm: bool,
@@ -1201,6 +1240,9 @@ impl ElfLoader {
             if sym_type == STT_NOTYPE {
                 deferred_labels.push(function);
             } else {
+                if existing_addresses.contains(&function.address) {
+                    out_aliases.push(function_alias(&function));
+                }
                 push_unique_function(out_funcs, existing_addresses, existing_imports, function);
             }
         }
@@ -1261,13 +1303,24 @@ fn elf32_symbol_entry_address(address: u64, is_arm: bool, sym_type: u8) -> u64 {
     }
 }
 
-/// True for dynamic-link import slot relocation types (GOT/PLT).
-/// x86/i386 share GLOB_DAT=6 and JUMP_SLOT=7; AArch64 uses 1025/1026.
-fn is_elf_import_reloc_type(r_type: u32) -> bool {
-    matches!(
-        r_type,
-        R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT
-    )
+/// True for a dynamic-link import slot relocation (a GOT slot the dynamic
+/// linker fills with an imported symbol's address: `GLOB_DAT` / `JUMP_SLOT`).
+///
+/// Relocation type numbers are per machine: 6 and 7 are the x86 pair but
+/// RISC-V's TLS module ids, and ARM's `JUMP_SLOT` is 22. A machine not listed
+/// names no import slot rather than borrowing another machine's numbers.
+/// Values: the psABI of each machine (as in `elf.h`).
+fn is_elf_import_reloc_type(machine: u16, r_type: u32) -> bool {
+    match machine {
+        EM_X86_64 => matches!(r_type, R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT),
+        EM_386 => matches!(r_type, R_386_GLOB_DAT | R_386_JMP_SLOT),
+        EM_AARCH64 => matches!(r_type, R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT),
+        EM_ARM => matches!(r_type, R_ARM_GLOB_DAT | R_ARM_JUMP_SLOT),
+        EM_PPC | EM_PPC64 => matches!(r_type, R_PPC_GLOB_DAT | R_PPC_JMP_SLOT),
+        EM_RISCV => r_type == R_RISCV_JUMP_SLOT,
+        EM_LOONGARCH => r_type == R_LARCH_JUMP_SLOT,
+        _ => false,
+    }
 }
 
 /// Resolve relocation site VA.
@@ -1290,6 +1343,7 @@ fn parse_elf_iat_symbols_64(
     section_addresses: &[u64],
     is_relocatable: bool,
     endian: Endian,
+    machine: u16,
     out: &mut HashMap<u64, String>,
 ) {
     let reader = ByteReader::new(full_data, endian);
@@ -1327,7 +1381,7 @@ fn parse_elf_iat_symbols_64(
                 break;
             };
             let r_type = (r_info & 0xffff_ffff) as u32;
-            if !is_elf_import_reloc_type(r_type) {
+            if !is_elf_import_reloc_type(machine, r_type) {
                 continue;
             }
             let sym_index = (r_info >> 32) as usize;
@@ -1351,6 +1405,7 @@ fn parse_elf_iat_symbols_32(
     section_addresses: &[u64],
     is_relocatable: bool,
     endian: Endian,
+    machine: u16,
     out: &mut HashMap<u64, String>,
 ) {
     let reader = ByteReader::new(full_data, endian);
@@ -1388,7 +1443,7 @@ fn parse_elf_iat_symbols_32(
                 break;
             };
             let r_type = r_info & 0xff;
-            if !is_elf_import_reloc_type(r_type) {
+            if !is_elf_import_reloc_type(machine, r_type) {
                 continue;
             }
             let sym_index = (r_info >> 8) as usize;
@@ -1738,6 +1793,46 @@ fn symbol_name_32(
     let sym = Elf32Sym::parse(&reader, offset).ok()?;
     let name = extract_cstring(strtab, sym.st_name as usize);
     (!name.is_empty() && !is_elf_mapping_symbol(&name)).then_some(name)
+}
+
+/// The alias record for a function symbol whose address another symbol
+/// already named.
+fn function_alias(function: &FunctionInfo) -> LoaderSymbolInfo {
+    LoaderSymbolInfo {
+        address: function.address,
+        name: function.name.clone(),
+        kind: LoaderSymbolKind::FunctionAlias {
+            exported: function.is_export,
+        },
+        origin: function.origin.clone().unwrap_or_default(),
+    }
+}
+
+/// The aliases that name something new: not the name the function itself
+/// carries (`.symtab` repeats `.dynsym`), and each `(address, name)` once.
+fn distinct_function_aliases(
+    functions: &[FunctionInfo],
+    aliases: Vec<LoaderSymbolInfo>,
+) -> Vec<LoaderSymbolInfo> {
+    let mut primary: HashMap<u64, &str> = HashMap::new();
+    for function in functions
+        .iter()
+        .filter(|f| !f.is_import && !f.name.is_empty())
+    {
+        primary
+            .entry(function.address)
+            .or_insert(function.name.as_str());
+    }
+    let mut seen = HashSet::new();
+    aliases
+        .into_iter()
+        .filter(|alias| {
+            primary
+                .get(&alias.address)
+                .is_some_and(|name| *name != alias.name)
+        })
+        .filter(|alias| seen.insert((alias.address, alias.name.clone())))
+        .collect()
 }
 
 fn push_unique_function(
@@ -3603,6 +3698,74 @@ mod tests {
         }
     }
 
+    /// A call to a symbol the object does not define used to keep its zero
+    /// displacement, which x86 SLEIGH decodes as a branch to the next
+    /// instruction rather than a call. It now lands on the symbol's external
+    /// slot, the address its import entry carries.
+    #[test]
+    fn elf64_x86_64_relocatable_calls_to_undefined_symbols_reach_their_external_slot() {
+        let binary = reloc_fixture("x64_reloc_object.o");
+        let import = binary
+            .functions
+            .iter()
+            .find(|function| function.is_import && function.name == "external_sink")
+            .expect("external_sink import");
+        let text_end = binary
+            .sections
+            .iter()
+            .filter(|section| section.virtual_address != 0)
+            .map(|section| section.virtual_address + section.virtual_size)
+            .max()
+            .expect("allocated sections");
+        assert!(
+            import.address >= text_end && import.address < text_end + 0x2000,
+            "slot 0x{:x} follows the image (ends 0x{text_end:x})",
+            import.address
+        );
+        let (&site, _) = binary
+            .inner()
+            .relocation_symbols
+            .iter()
+            .find(|(_, name)| name.as_str() == "external_sink")
+            .expect("relocation against external_sink");
+        let displacement = binary.view_bytes(site, 4).expect("rel32 bytes");
+        let displacement = i32::from_le_bytes(displacement.try_into().expect("4 bytes"));
+        let target = (site + 4).wrapping_add_signed(i64::from(displacement));
+        assert_eq!(target, import.address, "rel32 at 0x{site:x}");
+    }
+
+    /// `function_alias.c`: four FUNC symbols at one address. The function
+    /// keeps the name it always got (the first in the table, a local); the
+    /// other three used to be dropped and are now loader symbols, each with
+    /// its own binding.
+    #[test]
+    fn elf_function_aliases_are_kept_as_loader_symbols() {
+        let binary = reloc_fixture("x64_function_alias.o");
+        let functions: Vec<_> = binary
+            .functions
+            .iter()
+            .filter(|f| !f.is_import && f.address == 0x100000)
+            .collect();
+        assert_eq!(functions.len(), 1, "{functions:?}");
+        assert_eq!(functions[0].name, "alias_local");
+        let mut aliases: Vec<(&str, LoaderSymbolKind)> = binary
+            .loader_symbols
+            .iter()
+            .filter(|s| s.address == 0x100000)
+            .map(|s| (s.name.as_str(), s.kind))
+            .collect();
+        aliases.sort();
+        let exported = LoaderSymbolKind::FunctionAlias { exported: true };
+        assert_eq!(
+            aliases,
+            [
+                ("alias_hidden", exported),
+                ("alias_target", exported),
+                ("alias_weak", exported)
+            ]
+        );
+    }
+
     #[test]
     fn test_parse_elf_relro_and_symbol_versions() {
         let mut data = vec![0u8; 4096];
@@ -3885,6 +4048,48 @@ mod tests {
             plt_puts.address > 0x1000,
             "PLT stub address should be a real guest VA"
         );
+    }
+
+    /// `testdata/arm_dyn_plt.c`: an ARM image's GOT slots carry
+    /// `R_ARM_JUMP_SLOT` (22), not x86's 7. Read with x86's numbers the image
+    /// had no import slot at all, so nothing downstream could name a PLT call.
+    #[test]
+    fn arm_jump_slot_relocations_are_import_slots() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/arm_dyn_plt_arm.elf");
+        let bin = LoadedBinary::from_file(&path).expect("load ARM dynamic ELF");
+        // `llvm-objdump -R`: the slot each JUMP_SLOT relocation patches.
+        let expected = [
+            (0x200c, "strcpy"),
+            (0x2010, "puts"),
+            (0x2018, "system"),
+            (0x201c, "__stack_chk_fail"),
+            (0x2028, "strlen"),
+        ];
+        for (slot, name) in expected {
+            assert_eq!(
+                bin.inner().iat_symbols.get(&slot).map(String::as_str),
+                Some(name),
+                "slot {slot:#x}: {:?}",
+                bin.inner().iat_symbols
+            );
+        }
+    }
+
+    /// Relocation type numbers belong to their machine: x86's `JUMP_SLOT` (7)
+    /// is RISC-V's `TLS_DTPMOD64`, and ARM's `JUMP_SLOT` (22) means nothing
+    /// to x86.
+    #[test]
+    fn import_slot_relocation_types_are_read_per_machine() {
+        assert!(is_elf_import_reloc_type(EM_X86_64, R_X86_64_JUMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_386, R_386_JMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_ARM, R_ARM_JUMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_ARM, R_ARM_GLOB_DAT));
+        assert!(is_elf_import_reloc_type(EM_AARCH64, R_AARCH64_JUMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_RISCV, R_RISCV_JUMP_SLOT));
+        assert!(!is_elf_import_reloc_type(EM_RISCV, 7));
+        assert!(!is_elf_import_reloc_type(EM_ARM, 7));
+        assert!(!is_elf_import_reloc_type(EM_X86_64, R_ARM_JUMP_SLOT));
+        assert!(!is_elf_import_reloc_type(0xffff, R_X86_64_JUMP_SLOT));
     }
 
     /// `testdata/self_plt.c`: the library calls its own export through the
@@ -4384,7 +4589,9 @@ mod tests {
             &mut imports,
             &mut globals,
             &mut global_sizes,
+            &mut Vec::new(),
             &HashMap::new(),
+            &ExternalSlots::default(),
             Endian::Little,
         );
         assert!(

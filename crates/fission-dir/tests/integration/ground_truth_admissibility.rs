@@ -3,14 +3,15 @@
 
 use fission_dir::report::VerifyOutcome;
 use fission_dir::{
-    AdmissibleCase, ConstraintKind, EmulatorHarness, EscapedFramePointer, FoundationIdentity,
-    FrameExclusionJustification, Grounding, InitialStateDomain, MachineFlow, RunPlan,
-    TerminationKind, WitnessKind, call_sites, check_admissible_case, check_ground_truth_report,
-    decompile_one,
+    AdmissibleCase, BUDGET_STOP_RUNS, ConstraintKind, EmulatorHarness, EscapedFramePointer,
+    FoundationIdentity, FrameExclusionJustification, Grounding, InitialStateDomain, MachineFlow,
+    RunPlan, TerminationKind, WitnessKind, call_sites, check_admissible_case,
+    check_ground_truth_report, decompile_one,
 };
+use fission_emulator::GuestTrap;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_midend_core::ir::{
-    HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, NirBinding, NirType,
+    HirBinaryOp, HirExpr, HirFunction, HirLValue, HirStmt, NirBinding, NirBindingOrigin, NirType,
 };
 use fission_midend_prehir::{
     PreHirBinaryOp, PreHirBinding, PreHirExpr, PreHirFunction, PreHirLValue, PreHirStmt,
@@ -668,9 +669,13 @@ fn invalid_pointer_separates_synthetic_lazy_memory_from_native_fault() {
     );
     assert!(matches!(
         synthetic.outcome,
-        VerifyOutcome::Equivalent { .. }
+        VerifyOutcome::Inconclusive { ref reason } if reason.starts_with("partial sampled agreement:")
     ));
     assert!(synthetic.synthetic_agreements() > 0);
+    assert_eq!(
+        synthetic.synthetic_agreements(),
+        synthetic.denominators.agreed_runs
+    );
     assert_eq!(
         synthetic.native_admissible_agreements(),
         0,
@@ -973,6 +978,111 @@ fn modeled_calls_stay_synthetic_and_unmodeled_calls_report_skipped_denominator()
     assert!(!unmodeled.unresolved_effects.is_empty());
 }
 
+/// A suite whose every run exhausts the emulator's step budget stops after
+/// [`BUDGET_STOP_RUNS`] runs and says so; one whose runs finish runs every
+/// planned run.
+#[test]
+fn a_suite_that_only_exhausts_budgets_stops_early_and_reports_it() {
+    let path = fixture();
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let start_addr = symbol_address(&binary, "_start");
+    let mut harness = EmulatorHarness::build(&path, Some(5_000)).expect("harness");
+    let fake_hir = make_hir(
+        "_start",
+        Vec::new(),
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, true))),
+            Default::default(),
+        )],
+    );
+    let grounding = leaf_grounding(&path, start_addr, BTreeMap::new());
+    let planned = 4 * BUDGET_STOP_RUNS;
+    let report = check_ground_truth_report(
+        &mut harness,
+        start_addr,
+        &PreHirFunction::default(),
+        &fake_hir,
+        &RunPlan {
+            runs: planned,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    let d = &report.denominators;
+    assert!(
+        matches!(&report.outcome, VerifyOutcome::Inconclusive { reason } if reason.contains("stopped early")),
+        "a suite that never finishes a run is inconclusive and says it stopped: {:?}",
+        report.outcome
+    );
+    assert_eq!(d.attempted_runs, BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.unknown_runs, BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.budget_stopped_runs, planned - BUDGET_STOP_RUNS, "{d:?}");
+    assert_eq!(d.consistency_error(), None);
+    assert!(
+        report
+            .unresolved_effects
+            .iter()
+            .any(|e| e.description.contains("not attempted")),
+        "the report must say runs were not attempted: {:?}",
+        report.unresolved_effects
+    );
+    assert_denominators_consistent(&report);
+
+    // Control: a plan no longer than the stop threshold runs every run.
+    let short = check_ground_truth_report(
+        &mut harness,
+        start_addr,
+        &PreHirFunction::default(),
+        &fake_hir,
+        &RunPlan {
+            runs: BUDGET_STOP_RUNS,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    assert_eq!(short.denominators.attempted_runs, BUDGET_STOP_RUNS);
+    assert_eq!(short.denominators.budget_stopped_runs, 0);
+    assert_denominators_consistent(&short);
+
+    // Control: runs that finish are all attempted and checked.
+    // 89 f8    mov eax, edi
+    // c3       ret
+    let id_elf = build_x86_64_elf("budget_stop_identity", &[0x89, 0xf8, 0xc3]);
+    let id_grounding = leaf_grounding(&id_elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let mut id_harness = EmulatorHarness::build(&id_elf.path, Some(50_000)).expect("harness");
+    let id_hir = make_hir(
+        "identity",
+        vec![binding("param_1", int_ty(32, true))],
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
+    );
+    let id_report = check_ground_truth_report(
+        &mut id_harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&id_hir),
+        &id_hir,
+        &RunPlan {
+            runs: planned,
+            ..RunPlan::default()
+        },
+        &id_grounding,
+    );
+    assert!(
+        matches!(id_report.outcome, VerifyOutcome::Equivalent { .. }),
+        "{:?}",
+        id_report.outcome
+    );
+    assert_eq!(id_report.denominators.attempted_runs, planned);
+    assert_eq!(id_report.denominators.budget_stopped_runs, 0);
+    assert_denominators_consistent(&id_report);
+}
+
 /// 7. Termination / fault mismatch:
 /// Non-terminating loop (`HitBudget`) and integer divide-by-zero vs. returning HIR.
 /// Neither is agreement; neither is a sound counterexample either.
@@ -1098,6 +1208,129 @@ fn termination_and_arithmetic_fault_mismatches_never_silently_pass() {
     assert_eq!(nonzero_div.native_admissible_agreements(), 1);
 }
 
+#[test]
+fn declared_x87_return_cannot_validate_as_a_bare_return() {
+    // fld1; ret. The 80-bit value is returned in ST0.
+    let elf = build_x86_64_elf("x87_return", &[0xd9, 0xe8, 0xc3]);
+    let mut hir = make_hir(
+        "x87_return",
+        Vec::new(),
+        Vec::new(),
+        NirType::Unknown,
+        vec![HirStmt::Return(None, Default::default())],
+    );
+    hir.surface_return_type_name = Some("long double".to_string());
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let report = check_admissible_case(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &AdmissibleCase {
+            args: &[],
+            initial_memory: &[],
+        },
+        &leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new()),
+    );
+    assert_eq!(report.outcome.category(), "unsupported", "{report:?}");
+    assert_eq!(report.denominators.checked_runs, 0);
+    assert_denominators_consistent(&report);
+}
+
+#[test]
+fn verification_keeps_reordered_parameters_in_their_abi_slots() {
+    // mov eax, edi; ret
+    let elf = build_x86_64_elf("reordered_params", &[0x89, 0xf8, 0xc3]);
+    let mut first = binding("first", int_ty(32, true));
+    first.origin = Some(NirBindingOrigin::ParamIndex(0));
+    let mut second = binding("second", int_ty(32, true));
+    second.origin = Some(NirBindingOrigin::ParamIndex(1));
+    let hir = make_hir(
+        "returns_first_abi_slot",
+        vec![second, first],
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Var("first".to_string())),
+            Default::default(),
+        )],
+    );
+    let mut harness = EmulatorHarness::build(&elf.path, Some(128)).expect("harness");
+    let report = check_admissible_case(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &AdmissibleCase {
+            args: &[42, 7],
+            initial_memory: &[],
+        },
+        &leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new()),
+    );
+    assert_eq!(report.outcome, VerifyOutcome::Equivalent { checked: 1 });
+    assert_denominators_consistent(&report);
+}
+
+#[test]
+fn invalid_instruction_cannot_return_through_the_sentinel() {
+    // mov eax, 7; ud2; ret. At UD2, the guest cannot reach the RET.
+    let trapping = build_x86_64_elf("invalid_instruction", &[0xb8, 7, 0, 0, 0, 0x0f, 0x0b, 0xc3]);
+    let returning = build_x86_64_elf("return_seven", &[0xb8, 7, 0, 0, 0, 0xc3]);
+    let mut trapping_harness = EmulatorHarness::build(&trapping.path, Some(128)).expect("harness");
+    let err = trapping_harness
+        .call(TEST_CODE_VADDR, &[])
+        .expect_err("UD2 must trap");
+    assert_eq!(
+        err.downcast_ref::<GuestTrap>(),
+        Some(&GuestTrap::InvalidInstruction {
+            pc: TEST_CODE_VADDR + 5
+        })
+    );
+
+    let hir = make_hir(
+        "return_seven",
+        Vec::new(),
+        Vec::new(),
+        int_ty(32, true),
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(7, int_ty(32, true))),
+            Default::default(),
+        )],
+    );
+    let prehir = to_prehir(&hir);
+    let plan = RunPlan {
+        runs: 1,
+        ..RunPlan::default()
+    };
+    let mismatch = check_ground_truth_report(
+        &mut trapping_harness,
+        TEST_CODE_VADDR,
+        &prehir,
+        &hir,
+        &plan,
+        &leaf_grounding(&trapping.path, TEST_CODE_VADDR, BTreeMap::new()),
+    );
+    assert!(
+        matches!(mismatch.outcome, VerifyOutcome::Diverged(_)),
+        "{mismatch:?}"
+    );
+    assert_eq!(mismatch.denominators.asymmetric_fault_runs, 1);
+    assert_eq!(mismatch.denominators.skipped_emulator_errors, 0);
+    assert_denominators_consistent(&mismatch);
+
+    let mut returning_harness =
+        EmulatorHarness::build(&returning.path, Some(128)).expect("harness");
+    let control = check_ground_truth_report(
+        &mut returning_harness,
+        TEST_CODE_VADDR,
+        &prehir,
+        &hir,
+        &plan,
+        &leaf_grounding(&returning.path, TEST_CODE_VADDR, BTreeMap::new()),
+    );
+    assert_eq!(control.outcome, VerifyOutcome::Equivalent { checked: 1 });
+}
+
 /// 8. Independent native replay witness on pure fixture function + AssuranceReport
 /// non-overstatement contract + skipped/unknown denominators.
 #[test]
@@ -1169,7 +1402,7 @@ fn native_replay_assurance_contract_and_denominators_are_preserved() {
     );
     assert!(matches!(
         fpf_report.outcome,
-        VerifyOutcome::Equivalent { .. }
+        VerifyOutcome::Inconclusive { ref reason } if reason.starts_with("partial sampled agreement:")
     ));
     assert_eq!(fpf_report.denominators.planned_runs, 32);
     assert!(fpf_report.denominators.skipped_emulator_errors > 0);
@@ -1277,6 +1510,13 @@ fn assert_denominators_consistent(report: &fission_dir::GroundTruthReport) {
     );
     assert!(d.unjustified_frame_runs <= d.unknown_runs, "{d:?}");
     assert!(d.attempted_runs <= d.planned_runs, "{d:?}");
+    if d.budget_stopped_runs > 0 {
+        assert_eq!(
+            d.attempted_runs + d.budget_stopped_runs,
+            d.planned_runs,
+            "{d:?}"
+        );
+    }
 }
 
 fn aggregate_ty(size: u32) -> NirType {
