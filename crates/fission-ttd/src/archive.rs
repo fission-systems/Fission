@@ -1,11 +1,12 @@
 //! Versioned, bounded persistence for backend-neutral TTD snapshots.
 //!
-//! This archive preserves snapshot history for later inspection. It does not
-//! contain a complete initial machine image or nondeterministic inputs, so it
-//! is not by itself a deterministic replay.
+//! This archive preserves retained snapshots and external input events for
+//! later inspection or backend replay. It does not contain a complete initial
+//! machine image, so it is not by itself a deterministic replay.
 
 use crate::{
-    ExecutionSnapshot, MemoryDelta, RegisterState, RegisterValue, ShadowDelta, TTDRecorder,
+    ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, RegisterState,
+    RegisterValue, ShadowDelta, TTDRecorder, TraceCompleteness, TtdBackend,
 };
 use anyhow::{Context, ensure};
 use bincode::Options;
@@ -17,11 +18,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const MAGIC: &[u8; 8] = b"FISTRACE";
-const FORMAT_VERSION: u16 = 1;
+const FORMAT_VERSION: u16 = 2;
 const HEADER_LEN: usize = 8 + 2 + 8 + 4;
 /// Maximum on-disk archive size accepted by the reader and writer.
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_SNAPSHOTS: usize = 1_000_000;
+const MAX_EXTERNAL_INPUTS: usize = 1_000_000;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Identity metadata supplied by the recording backend.
@@ -49,20 +51,42 @@ pub struct TraceManifest {
 pub struct TraceArchive {
     manifest: TraceManifest,
     snapshots: Vec<ExecutionSnapshot>,
+    external_inputs: Vec<ExternalInputEvent>,
+    completeness: TraceCompleteness,
 }
 
 impl TraceArchive {
     /// Build an archive from the snapshots still retained by `recorder`.
     pub fn from_recorder(manifest: TraceManifest, recorder: &TTDRecorder) -> anyhow::Result<Self> {
-        Self::new(
+        Self::with_history(
             manifest,
             recorder.snapshots().into_iter().cloned().collect(),
+            recorder.external_inputs().to_vec(),
+            recorder.ttd_completeness(),
         )
     }
 
     /// Build an archive from explicit snapshots, validating its ordering and
     /// memory-delta shape before it can be written.
     pub fn new(manifest: TraceManifest, snapshots: Vec<ExecutionSnapshot>) -> anyhow::Result<Self> {
+        let completeness = TraceCompleteness {
+            retained_range: snapshot_range(&snapshots),
+            retained_snapshots: Some(snapshots.len() as u64),
+            evicted_snapshots: None,
+            retained_external_inputs: Some(0),
+            evicted_external_inputs: None,
+        };
+        Self::with_history(manifest, snapshots, Vec::new(), completeness)
+    }
+
+    /// Build an archive from retained snapshots and external inputs, keeping
+    /// the backend's reported retention counts alongside the serialized data.
+    pub fn with_history(
+        manifest: TraceManifest,
+        snapshots: Vec<ExecutionSnapshot>,
+        external_inputs: Vec<ExternalInputEvent>,
+        completeness: TraceCompleteness,
+    ) -> anyhow::Result<Self> {
         ensure!(
             snapshots.len() <= MAX_SNAPSHOTS,
             "trace archive has too many snapshots: {}",
@@ -83,9 +107,57 @@ impl TraceArchive {
                 );
             }
         }
+        ensure!(
+            external_inputs.len() <= MAX_EXTERNAL_INPUTS,
+            "trace archive has too many external input events: {}",
+            external_inputs.len()
+        );
+        for event in &external_inputs {
+            ensure!(
+                !event.source.is_empty(),
+                "external input source must not be empty"
+            );
+            let request_len = u64::try_from(event.request_len)
+                .context("external input request length does not fit the archive format")?;
+            ensure!(
+                request_len <= MAX_ARCHIVE_BYTES,
+                "external input request length exceeds the archive limit"
+            );
+            if let ExternalInputResult::Bytes(bytes) = &event.result {
+                ensure!(
+                    bytes.len() <= event.request_len,
+                    "external input at step {} returned more bytes than requested",
+                    event.step_index
+                );
+            }
+        }
+        for pair in external_inputs.windows(2) {
+            ensure!(
+                pair[0].step_index <= pair[1].step_index,
+                "external input event steps must be nondecreasing"
+            );
+        }
+        ensure!(
+            completeness.retained_range == snapshot_range(&snapshots),
+            "trace completeness range does not match archived snapshots"
+        );
+        ensure!(
+            completeness
+                .retained_snapshots
+                .is_none_or(|count| count == snapshots.len() as u64),
+            "trace completeness snapshot count does not match archived snapshots"
+        );
+        ensure!(
+            completeness
+                .retained_external_inputs
+                .is_none_or(|count| count == external_inputs.len() as u64),
+            "trace completeness input count does not match archived input events"
+        );
         Ok(Self {
             manifest,
             snapshots,
+            external_inputs,
+            completeness,
         })
     }
 
@@ -97,6 +169,16 @@ impl TraceArchive {
         &self.snapshots
     }
 
+    /// Borrow the external input events retained by this archive.
+    pub fn external_inputs(&self) -> &[ExternalInputEvent] {
+        &self.external_inputs
+    }
+
+    /// Retention facts captured when this archive was created.
+    pub const fn completeness(&self) -> TraceCompleteness {
+        self.completeness
+    }
+
     pub fn step_range(&self) -> Option<(u64, u64)> {
         Some((
             self.snapshots.first()?.step_index,
@@ -104,8 +186,8 @@ impl TraceArchive {
         ))
     }
 
-    /// Snapshot archives do not claim that replay can reconstruct a complete
-    /// machine or reproduce external inputs.
+    /// This archive preserves history and inputs, but not a restorable machine
+    /// checkpoint or the backend execution environment required for replay.
     pub const fn supports_deterministic_replay(&self) -> bool {
         false
     }
@@ -148,7 +230,7 @@ impl TraceArchive {
         ensure!(&header[..8] == MAGIC, "invalid TTD archive magic");
         let version = u16::from_le_bytes([header[8], header[9]]);
         ensure!(
-            version == FORMAT_VERSION,
+            version == 1 || version == FORMAT_VERSION,
             "unsupported TTD archive version {version}"
         );
         let payload_len = u64::from_le_bytes(header[10..18].try_into().expect("fixed header"));
@@ -174,13 +256,40 @@ impl TraceArchive {
             crc32fast::hash(&payload) == expected_crc,
             "TTD archive checksum mismatch"
         );
-        let wire: WireArchive = bincode_options()
-            .deserialize(&payload)
-            .context("decode TTD archive payload")?;
-        Self::new(
-            wire.manifest,
-            wire.snapshots.into_iter().map(Into::into).collect(),
-        )
+        match version {
+            1 => {
+                let wire: WireArchiveV1 = bincode_options()
+                    .deserialize(&payload)
+                    .context("decode TTD archive v1 payload")?;
+                let snapshots: Vec<ExecutionSnapshot> =
+                    wire.snapshots.into_iter().map(Into::into).collect();
+                let completeness = TraceCompleteness {
+                    retained_range: snapshot_range(&snapshots),
+                    retained_snapshots: Some(snapshots.len() as u64),
+                    evicted_snapshots: None,
+                    retained_external_inputs: Some(0),
+                    evicted_external_inputs: None,
+                };
+                Self::with_history(wire.manifest, snapshots, Vec::new(), completeness)
+            }
+            FORMAT_VERSION => {
+                let wire: WireArchive = bincode_options()
+                    .deserialize(&payload)
+                    .context("decode TTD archive payload")?;
+                let external_inputs = wire
+                    .external_inputs
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                Self::with_history(
+                    wire.manifest,
+                    wire.snapshots.into_iter().map(Into::into).collect(),
+                    external_inputs,
+                    wire.completeness.into(),
+                )
+            }
+            _ => unreachable!("archive version was checked above"),
+        }
     }
 
     /// Atomically replace `path` with this archive using a sibling temporary
@@ -248,10 +357,22 @@ fn bincode_options() -> impl Options {
         .with_limit(MAX_ARCHIVE_BYTES)
 }
 
+fn snapshot_range(snapshots: &[ExecutionSnapshot]) -> Option<(u64, u64)> {
+    Some((snapshots.first()?.step_index, snapshots.last()?.step_index))
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireArchiveV1 {
+    manifest: TraceManifest,
+    snapshots: Vec<WireSnapshot>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct WireArchive {
     manifest: TraceManifest,
     snapshots: Vec<WireSnapshot>,
+    external_inputs: Vec<WireExternalInput>,
+    completeness: WireTraceCompleteness,
 }
 
 impl From<&TraceArchive> for WireArchive {
@@ -259,6 +380,92 @@ impl From<&TraceArchive> for WireArchive {
         Self {
             manifest: archive.manifest.clone(),
             snapshots: archive.snapshots.iter().map(Into::into).collect(),
+            external_inputs: archive.external_inputs.iter().map(Into::into).collect(),
+            completeness: archive.completeness.into(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireExternalInput {
+    step_index: u64,
+    source: String,
+    request_len: u64,
+    result: WireExternalInputResult,
+}
+
+#[derive(Serialize, Deserialize)]
+enum WireExternalInputResult {
+    Bytes(Vec<u8>),
+    Eof,
+    Error(i32),
+}
+
+impl From<&ExternalInputEvent> for WireExternalInput {
+    fn from(event: &ExternalInputEvent) -> Self {
+        let result = match &event.result {
+            ExternalInputResult::Bytes(bytes) => WireExternalInputResult::Bytes(bytes.clone()),
+            ExternalInputResult::Eof => WireExternalInputResult::Eof,
+            ExternalInputResult::Error(code) => WireExternalInputResult::Error(*code),
+        };
+        Self {
+            step_index: event.step_index,
+            source: event.source.clone(),
+            request_len: event.request_len as u64,
+            result,
+        }
+    }
+}
+
+impl TryFrom<WireExternalInput> for ExternalInputEvent {
+    type Error = anyhow::Error;
+
+    fn try_from(event: WireExternalInput) -> Result<Self, Self::Error> {
+        let request_len = usize::try_from(event.request_len)
+            .context("external input request length does not fit this platform")?;
+        let result = match event.result {
+            WireExternalInputResult::Bytes(bytes) => ExternalInputResult::Bytes(bytes),
+            WireExternalInputResult::Eof => ExternalInputResult::Eof,
+            WireExternalInputResult::Error(code) => ExternalInputResult::Error(code),
+        };
+        Ok(Self {
+            step_index: event.step_index,
+            source: event.source,
+            request_len,
+            result,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireTraceCompleteness {
+    retained_range: Option<(u64, u64)>,
+    retained_snapshots: Option<u64>,
+    evicted_snapshots: Option<u64>,
+    retained_external_inputs: Option<u64>,
+    evicted_external_inputs: Option<u64>,
+}
+
+impl From<TraceCompleteness> for WireTraceCompleteness {
+    fn from(completeness: TraceCompleteness) -> Self {
+        Self {
+            retained_range: completeness.retained_range,
+            retained_snapshots: completeness.retained_snapshots,
+            evicted_snapshots: completeness.evicted_snapshots,
+            retained_external_inputs: completeness.retained_external_inputs,
+            evicted_external_inputs: completeness.evicted_external_inputs,
+        }
+    }
+}
+
+impl From<WireTraceCompleteness> for TraceCompleteness {
+    fn from(completeness: WireTraceCompleteness) -> Self {
+        Self {
+            retained_range: completeness.retained_range,
+            retained_snapshots: completeness.retained_snapshots,
+            evicted_snapshots: completeness.evicted_snapshots,
+            retained_external_inputs: completeness.retained_external_inputs,
+            evicted_external_inputs: completeness.evicted_external_inputs,
         }
     }
 }
@@ -414,6 +621,15 @@ mod tests {
         TraceArchive::new(manifest(), vec![first, second]).unwrap()
     }
 
+    fn event(step_index: u64, result: ExternalInputResult) -> ExternalInputEvent {
+        ExternalInputEvent {
+            step_index,
+            source: "host_stdin".into(),
+            request_len: 4,
+            result,
+        }
+    }
+
     #[test]
     fn archive_round_trips_manifest_register_widths_and_deltas() {
         let archive = archive();
@@ -435,6 +651,130 @@ mod tests {
         );
         assert_eq!(restored.snapshots()[0].shadow_deltas[0].new_node, Some(17));
         assert_eq!(restored.snapshots()[1].thread_id, 9);
+    }
+
+    #[test]
+    fn archive_round_trips_external_input_results_and_completeness() {
+        let snapshots = archive().snapshots;
+        let external_inputs = vec![
+            event(4, ExternalInputResult::Bytes(vec![1, 2, 3])),
+            event(4, ExternalInputResult::Eof),
+            event(8, ExternalInputResult::Error(5)),
+        ];
+        let completeness = TraceCompleteness {
+            retained_range: Some((4, 8)),
+            retained_snapshots: Some(2),
+            evicted_snapshots: Some(7),
+            retained_external_inputs: Some(3),
+            evicted_external_inputs: Some(2),
+        };
+        let archive = TraceArchive::with_history(
+            manifest(),
+            snapshots,
+            external_inputs.clone(),
+            completeness,
+        )
+        .unwrap();
+
+        let mut bytes = Vec::new();
+        archive.write_to(&mut bytes).unwrap();
+        let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
+
+        assert_eq!(restored.external_inputs(), external_inputs);
+        assert_eq!(restored.completeness(), completeness);
+        assert_eq!(
+            restored
+                .completeness()
+                .emitted_external_input_history_retained(),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn archive_from_recorder_preserves_eviction_and_input_counts() {
+        let mut recorder = TTDRecorder::with_max_snapshots(1);
+        recorder.start_recording();
+        recorder.record_step(4, RegisterState::at(0x1000), 0);
+        recorder.record_step(8, RegisterState::at(0x2000), 0);
+        assert!(recorder.record_external_input(event(8, ExternalInputResult::Eof)));
+
+        let archive = TraceArchive::from_recorder(manifest(), &recorder).unwrap();
+        assert_eq!(archive.step_range(), Some((8, 8)));
+        assert_eq!(archive.completeness().evicted_snapshots, Some(1));
+        assert_eq!(archive.completeness().retained_external_inputs, Some(1));
+        assert_eq!(archive.completeness().evicted_external_inputs, Some(0));
+        assert_eq!(
+            archive.external_inputs(),
+            &[event(8, ExternalInputResult::Eof)]
+        );
+    }
+
+    #[test]
+    fn archive_v1_opens_with_unknown_eviction_counts() {
+        let original = archive();
+        let wire = WireArchiveV1 {
+            manifest: original.manifest.clone(),
+            snapshots: original.snapshots.iter().map(Into::into).collect(),
+        };
+        let payload = bincode_options().serialize(&wire).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
+        assert_eq!(restored.step_range(), Some((4, 8)));
+        assert!(restored.external_inputs().is_empty());
+        assert_eq!(restored.completeness().evicted_snapshots, None);
+        assert_eq!(restored.completeness().evicted_external_inputs, None);
+    }
+
+    #[test]
+    fn archive_rejects_invalid_external_input_history_and_completeness() {
+        let snapshots = archive().snapshots;
+        let completeness = TraceCompleteness {
+            retained_range: Some((4, 8)),
+            retained_snapshots: Some(2),
+            evicted_snapshots: Some(0),
+            retained_external_inputs: Some(2),
+            evicted_external_inputs: Some(0),
+        };
+
+        assert!(
+            TraceArchive::with_history(
+                manifest(),
+                snapshots.clone(),
+                vec![
+                    event(8, ExternalInputResult::Eof),
+                    event(4, ExternalInputResult::Eof)
+                ],
+                completeness,
+            )
+            .is_err()
+        );
+        assert!(
+            TraceArchive::with_history(
+                manifest(),
+                snapshots.clone(),
+                vec![event(4, ExternalInputResult::Bytes(vec![0; 5])); 2],
+                completeness,
+            )
+            .is_err()
+        );
+        assert!(
+            TraceArchive::with_history(
+                manifest(),
+                snapshots,
+                vec![ExternalInputEvent {
+                    source: String::new(),
+                    ..event(4, ExternalInputResult::Eof)
+                }],
+                completeness,
+            )
+            .is_err()
+        );
     }
 
     #[test]

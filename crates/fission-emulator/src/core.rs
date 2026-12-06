@@ -8,7 +8,7 @@ use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 use fission_ttd::{
     CapabilitySupport, ExternalInputEvent, ExternalInputResult, RegisterState, TTDRecorder,
-    TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+    TimelinePositionKind, TraceArchive, TraceCompleteness, TtdBackend, TtdCapabilities,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -2244,6 +2244,34 @@ impl Emulator {
         result
     }
 
+    /// Restore a checkpoint and replay using a complete input journal from a
+    /// durable trace archive. The checkpoint must come from the same recording.
+    pub fn ttd_replay_from_checkpoint_with_archive(
+        &mut self,
+        checkpoint: &EmulatorCheckpoint,
+        archive: &TraceArchive,
+        target_step: u64,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            archive.manifest().backend == "fission-emulator",
+            "trace archive backend is not fission-emulator"
+        );
+        anyhow::ensure!(
+            archive
+                .completeness()
+                .emitted_external_input_history_retained()
+                == Some(true),
+            "trace archive does not prove that its external input history is complete"
+        );
+        anyhow::ensure!(
+            checkpoint.external_input_cursor <= archive.external_inputs().len(),
+            "checkpoint input cursor exceeds the archived input journal"
+        );
+        self.ttd
+            .replace_external_input_history(archive.external_inputs())?;
+        self.ttd_replay_from_checkpoint(checkpoint, target_step)
+    }
+
     /// The registers a TTD snapshot should record, from the language's own
     /// register map rather than a per-architecture table.
     ///
@@ -4119,6 +4147,46 @@ mod tests {
                 .to_string()
                 .contains("without consuming the recorded external input")
         );
+    }
+
+    #[test]
+    fn checkpoint_replay_imports_complete_archive_input_history() {
+        let mut emulator = fixture_emulator();
+        let checkpoint = emulator.ttd_checkpoint();
+        let event = ExternalInputEvent {
+            step_index: 0,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        };
+        let archive = TraceArchive::with_history(
+            fission_ttd::TraceManifest {
+                binary_sha256: None,
+                architecture: None,
+                operating_system: None,
+                backend: "fission-emulator".to_string(),
+            },
+            Vec::new(),
+            vec![event],
+            TraceCompleteness {
+                retained_range: None,
+                retained_snapshots: Some(0),
+                evicted_snapshots: Some(0),
+                retained_external_inputs: Some(1),
+                evicted_external_inputs: Some(0),
+            },
+        )
+        .unwrap();
+
+        let error = emulator
+            .ttd_replay_from_checkpoint_with_archive(&checkpoint, &archive, 1)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("without consuming the recorded external input")
+        );
+        assert_eq!(emulator.ttd.external_inputs(), archive.external_inputs());
     }
 
     /// Counts translation-block entries, so a test can tell how far a run got.

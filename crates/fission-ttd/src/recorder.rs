@@ -4,6 +4,7 @@ use crate::{
     CapabilitySupport, ExecutionSnapshot, ExternalInputEvent, MemoryDelta, RegisterState,
     SnapshotStats, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
 };
+use anyhow::{Context, ensure};
 use fission_core::CONFIG;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -316,6 +317,50 @@ impl TTDRecorder {
     /// Borrow all external inputs retained by this recording.
     pub fn external_inputs(&self) -> &[ExternalInputEvent] {
         &self.external_inputs
+    }
+
+    /// Replace the retained input journal with a fully supplied history,
+    /// typically loaded from a validated trace archive before replay.
+    pub fn replace_external_input_history(
+        &mut self,
+        events: &[ExternalInputEvent],
+    ) -> anyhow::Result<()> {
+        for event in events {
+            ensure!(
+                !event.source.is_empty(),
+                "external input source must not be empty"
+            );
+            if let crate::ExternalInputResult::Bytes(bytes) = &event.result {
+                ensure!(
+                    bytes.len() <= event.request_len,
+                    "external input at step {} returned more bytes than requested",
+                    event.step_index
+                );
+            }
+        }
+        for pair in events.windows(2) {
+            ensure!(
+                pair[0].step_index <= pair[1].step_index,
+                "external input event steps must be nondecreasing"
+            );
+        }
+        let bytes = events
+            .iter()
+            .map(external_input_size)
+            .try_fold(0usize, |total, size| {
+                total
+                    .checked_add(size)
+                    .context("external input journal size overflow")
+            })?;
+        ensure!(
+            bytes <= MAX_EXTERNAL_INPUT_BYTES,
+            "external input journal exceeds the {} byte retention limit",
+            MAX_EXTERNAL_INPUT_BYTES
+        );
+        self.external_inputs = events.to_vec();
+        self.external_input_bytes = bytes;
+        self.evicted_external_inputs = 0;
+        Ok(())
     }
 
     /// Remove external inputs after `step`, keeping the recorded past aligned
