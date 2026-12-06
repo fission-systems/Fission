@@ -3,10 +3,12 @@
 // CI runs `cargo clippy ... -D warnings`; keep rustc warnings strict via other crates / rustc defaults.
 #![allow(clippy::all)]
 
+mod archive;
 mod recorder;
 mod snapshot;
 mod types;
 
+pub use archive::{MAX_ARCHIVE_BYTES, TraceArchive, TraceManifest};
 pub use recorder::{RecordingStatus, TTDRecorder};
 pub use snapshot::{ExecutionSnapshot, MemoryDelta, ShadowDelta, SnapshotStats};
 pub use types::{

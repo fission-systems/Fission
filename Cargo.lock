@@ -980,7 +980,11 @@ dependencies = [
 name = "fission-ttd"
 version = "0.8.0"
 dependencies = [
+ "anyhow",
+ "bincode",
+ "crc32fast",
  "fission-core",
+ "serde",
 ]
 
 [[package]]
