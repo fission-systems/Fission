@@ -97,13 +97,39 @@ fn ttd_record_seek_and_reverse_step_baseline() {
                 .collect(),
         );
         let stats = recorded.ttd.stats();
+        let archive = recorded
+            .ttd_trace_archive(fission_emulator::TraceManifest {
+                binary_sha256: None,
+                architecture: Some("x86-64".to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .expect("export recorded TTD state");
+        let runtime_sidecar_bytes: usize = archive
+            .backend_states()
+            .iter()
+            .map(|state| state.payload.len())
+            .sum();
+        let mut archive_bytes = Vec::new();
+        let archive_started = Instant::now();
+        archive
+            .write_to(&mut archive_bytes)
+            .expect("serialize TTD archive");
+        let archive_write = archive_started.elapsed();
         eprintln!(
-            "record interval={interval}: {:.3}s ({:.2}x baseline), snapshots={}, evicted_snapshots={}, retained_snapshot_bytes={}",
+            "record interval={interval}: {:.3}s ({:.2}x baseline), snapshots={}, evicted_snapshots={}, recorder_snapshot_bytes={}, runtime_sidecar_bytes={}, archive_bytes={}, archive_write_ms={:.3}",
             recording.as_secs_f64(),
             recording.as_secs_f64() / baseline.as_secs_f64(),
             stats.count,
             recorded.ttd.evicted_snapshot_count(),
             stats.memory_bytes,
+            runtime_sidecar_bytes,
+            archive_bytes.len(),
+            archive_write.as_secs_f64() * 1_000.0,
         );
 
         if interval == 64 {

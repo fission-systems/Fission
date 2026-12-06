@@ -13,7 +13,7 @@ use fission_ttd::{
     TraceCompleteness, TraceManifest, TtdBackend, TtdCapabilities,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::Path;
@@ -621,6 +621,15 @@ struct TtdRuntimeSnapshot {
     signals: crate::os::linux::signal::SignalState,
     cortex_m: crate::arch::cortex_m::CortexMState,
     os_state: Option<crate::os::env::OsTtdState>,
+}
+
+/// Version-6 archive state keeps immutable VFS seeds once per trace instead
+/// of serializing the same seeded file bytes into every retained snapshot.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV6 {
+    runtime: TtdRuntimeSnapshot,
+    vfs_path_seeds_shared: bool,
+    shared_vfs_path_seeds: Option<HashMap<String, Arc<Vec<u8>>>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -3244,6 +3253,8 @@ impl Emulator {
         );
         let mut runtime_snapshots = BTreeMap::new();
         let mut solver_nodes = None;
+        let mut shared_vfs_path_seeds = None;
+        let mut vfs_path_seeds_shared = None;
         for state in archive.backend_states() {
             anyhow::ensure!(
                 state.state_type == "fission-emulator.runtime-state",
@@ -3299,6 +3310,42 @@ impl Emulator {
                             state.step_index
                         )
                     })?,
+                6 => {
+                    let archived: TtdRuntimeSnapshotV6 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    if let Some(previous) = vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            previous == archived.vfs_path_seeds_shared,
+                            "archive mixes shared and per-snapshot VFS seed encodings"
+                        );
+                    } else {
+                        vfs_path_seeds_shared = Some(archived.vfs_path_seeds_shared);
+                    }
+                    if archived.vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            archived.runtime.vfs.path_seeds.is_empty(),
+                            "shared VFS seed sidecar also contains per-snapshot seeds"
+                        );
+                    } else {
+                        anyhow::ensure!(
+                            archived.shared_vfs_path_seeds.is_none(),
+                            "per-snapshot VFS seed sidecar contains a shared seed table"
+                        );
+                    }
+                    if let Some(path_seeds) = archived.shared_vfs_path_seeds {
+                        anyhow::ensure!(
+                            shared_vfs_path_seeds.replace(path_seeds).is_none(),
+                            "archive contains more than one shared VFS seed table"
+                        );
+                    }
+                    archived.runtime
+                }
                 version => {
                     anyhow::bail!("unsupported emulator runtime state schema version {version}")
                 }
@@ -3323,6 +3370,23 @@ impl Emulator {
                 );
             }
             runtime_snapshots.insert(state.step_index, runtime);
+        }
+        if vfs_path_seeds_shared == Some(true) {
+            anyhow::ensure!(
+                archive
+                    .backend_states()
+                    .iter()
+                    .all(|state| state.schema_version == 6),
+                "shared VFS seed archive must use one runtime-state schema"
+            );
+            let path_seeds = shared_vfs_path_seeds.ok_or_else(|| {
+                anyhow::anyhow!("shared VFS seed archive is missing its seed table")
+            })?;
+            for runtime in runtime_snapshots.values_mut() {
+                if runtime.vfs.path_seeds.is_empty() {
+                    runtime.vfs.path_seeds.clone_from(&path_seeds);
+                }
+            }
         }
         anyhow::ensure!(
             runtime_snapshots.len() == archive.snapshots().len()
@@ -3380,11 +3444,23 @@ impl Emulator {
         manifest.shadow_node_ids_portable = Some(true);
         let snapshots: Vec<_> = self.ttd.snapshots().into_iter().cloned().collect();
         let last_snapshot_step = snapshots.last().map(|snapshot| snapshot.step_index);
+        let common_vfs_path_seeds = snapshots
+            .first()
+            .and_then(|snapshot| self.ttd_runtime_snapshots.get(&snapshot.step_index))
+            .map(|runtime| runtime.vfs.path_seeds.clone());
+        let share_vfs_path_seeds = common_vfs_path_seeds.as_ref().is_some_and(|common| {
+            snapshots.iter().all(|snapshot| {
+                self.ttd_runtime_snapshots
+                    .get(&snapshot.step_index)
+                    .is_some_and(|runtime| runtime.vfs.path_seeds == *common)
+            })
+        });
         let solver_nodes = self.solver.portable_node_arena();
         let mut completeness = self.ttd.ttd_completeness();
         let backend_states = snapshots
             .iter()
-            .map(|snapshot| {
+            .enumerate()
+            .map(|(snapshot_index, snapshot)| {
                 let mut runtime = self
                     .ttd_runtime_snapshots
                     .get(&snapshot.step_index)
@@ -3398,8 +3474,23 @@ impl Emulator {
                 if Some(snapshot.step_index) == last_snapshot_step {
                     runtime.solver_nodes = Some(solver_nodes.clone());
                 }
+                let shared_vfs_path_seeds = if share_vfs_path_seeds {
+                    runtime.vfs.path_seeds.clear();
+                    (snapshot_index == 0).then(|| {
+                        common_vfs_path_seeds
+                            .as_ref()
+                            .expect("shared VFS seeds were checked")
+                            .clone()
+                    })
+                } else {
+                    None
+                };
                 let payload = checkpoint_bincode_options()
-                    .serialize(&runtime)
+                    .serialize(&TtdRuntimeSnapshotV6 {
+                        runtime,
+                        vfs_path_seeds_shared: share_vfs_path_seeds,
+                        shared_vfs_path_seeds,
+                    })
                     .map_err(|err| {
                         anyhow::anyhow!(
                             "serialize emulator runtime state at step {}: {err}",
@@ -3409,7 +3500,7 @@ impl Emulator {
                 Ok(BackendSnapshotState {
                     step_index: snapshot.step_index,
                     state_type: "fission-emulator.runtime-state".to_string(),
-                    schema_version: 5,
+                    schema_version: 6,
                     payload,
                 })
             })
@@ -6635,6 +6726,16 @@ mod tests {
         assert_eq!(source.vfs.read(fd, 2).unwrap(), b"ab");
         source.record_ttd_snapshot();
 
+        let v5_runtime_state_bytes: usize = source
+            .ttd_runtime_snapshots
+            .values()
+            .map(|runtime| {
+                checkpoint_bincode_options()
+                    .serialize(runtime)
+                    .unwrap()
+                    .len()
+            })
+            .sum();
         let manifest = TraceManifest {
             binary_sha256: Some(source.binary.hash.clone()),
             architecture: Some(source.arch.name.to_string()),
@@ -6648,12 +6749,33 @@ mod tests {
         let archive = source.ttd_trace_archive(manifest).unwrap();
         assert_eq!(archive.backend_state_coverage_complete(), Some(true));
         assert_eq!(archive.backend_states().len(), 2);
+        assert!(
+            archive
+                .backend_states()
+                .iter()
+                .all(|state| state.schema_version == 6)
+        );
+        let v6_runtime_state_bytes: usize = archive
+            .backend_states()
+            .iter()
+            .map(|state| state.payload.len())
+            .sum();
+        assert!(
+            v6_runtime_state_bytes * 4 < v5_runtime_state_bytes * 3,
+            "shared VFS seed encoding did not reduce sidecar bytes enough: v5={v5_runtime_state_bytes}, v6={v6_runtime_state_bytes}"
+        );
 
         let mut bytes = Vec::new();
         archive.write_to(&mut bytes).unwrap();
         let archive = TraceArchive::read_from(bytes.as_slice()).unwrap();
         let mut restored = fixture_emulator();
         restored.ttd_import_trace_archive(&archive).unwrap();
+        for step in [0, 1] {
+            assert_eq!(
+                restored.ttd_runtime_snapshots[&step].vfs.path_seeds, source.vfs.path_seeds,
+                "shared VFS seeds were not restored for snapshot {step}"
+            );
+        }
         restored.inst_count = 2;
         restored.ttd_seek(0).unwrap();
 
@@ -6668,6 +6790,75 @@ mod tests {
         assert_eq!(restored.vfs.files[&fd].cursor, 2);
         assert_eq!(restored.tick_count, 42);
         assert_eq!(restored.tsc_reads, 7);
+    }
+
+    #[test]
+    fn archive_v6_keeps_per_snapshot_vfs_seeds_when_they_change() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        source.record_ttd_snapshot();
+
+        source.vfs.seed_path("/late-seed", b"late data".to_vec());
+        source.inst_count = 1;
+        source.record_ttd_snapshot();
+
+        let archive = source
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(source.binary.hash.clone()),
+                architecture: Some(source.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let sidecars: Vec<_> = archive
+            .backend_states()
+            .iter()
+            .map(|state| {
+                assert_eq!(state.schema_version, 6);
+                checkpoint_bincode_options()
+                    .deserialize::<TtdRuntimeSnapshotV6>(&state.payload)
+                    .unwrap()
+            })
+            .collect();
+        assert!(sidecars.iter().all(|state| !state.vfs_path_seeds_shared));
+        assert!(
+            sidecars
+                .iter()
+                .all(|state| state.shared_vfs_path_seeds.is_none())
+        );
+        assert!(
+            !sidecars[0]
+                .runtime
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
+        assert!(
+            sidecars[1]
+                .runtime
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
+
+        let mut restored = fixture_emulator();
+        restored.ttd_import_trace_archive(&archive).unwrap();
+        assert!(
+            !restored.ttd_runtime_snapshots[&0]
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
+        assert!(
+            restored.ttd_runtime_snapshots[&1]
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
     }
 
     #[test]
