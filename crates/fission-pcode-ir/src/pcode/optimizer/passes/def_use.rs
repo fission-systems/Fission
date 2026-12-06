@@ -474,43 +474,36 @@ impl DefUseTracker {
     }
 
     /// Compute consume masks (which bits are actually used)
+    ///
+    /// A mask grows backwards from the readers this function contains, so it
+    /// is a lower bound on what is consumed, and only for storage nothing
+    /// outside the function can read is it the whole answer. That is the
+    /// function's unique space. A register is also read by the caller after
+    /// `RETURN` (the return value, the stack pointer, callee-saved registers),
+    /// by a callee at `CALL`/`CALLIND` (register arguments) and by the target
+    /// of a tail branch, and a raw lift names none of those reads: its
+    /// `RETURN` takes only the return address and its `CALL` only the target.
+    /// With no calling-convention model here, such storage starts fully
+    /// consumed. Seeded at zero, x86-64 `lea rax, [rdi+1]` followed by
+    /// `test rax, 0xff` gave `rax` the consume mask `0xff`, and
+    /// `subvariable_flow` narrowed the add to a byte: `0x35` returned for
+    /// `rdi = 0x1234`. `dead_bit` and `try_and_mask`'s zero fold read the
+    /// same masks. RAM, and every varnode when the numbering is unknown, is
+    /// treated the same way. `live_out_varnodes` (ABI exit storage the caller
+    /// resolved) are seeded fully consumed too, whatever space they are in.
     fn compute_consume_masks(&mut self, func: &PcodeFunction, live_out_varnodes: &[Varnode]) {
-        // Initialize all consume masks to 0 (not consumed)
-        // Except for return values or side-effect operations which we assume consume everything
-        // For now, we'll start with 0 and propagate from "sinks"
-        // But since we don't track "sinks" explicitly (like Return, Store),
-        // we might need a different approach.
-        //
-        // Alternative: Start with u64::MAX (pessimistic) and narrow down?
-        // No, consume masks should start at 0 and grow as we find uses.
-        // But "uses" are inputs to other ops.
-        // If an op is a "sink" (Store, Branch, Return), its inputs are fully consumed.
-
-        // Let's stick to the current approach: Start with 0, and mark "Root" uses as fully consumed.
-        // But wait, the current code started with u64::MAX.
-        // "Start with all output varnodes having full consume mask" -> This assumes everything is used unless proven otherwise.
-        // This is "pessimistic" (safe).
-        // If we want to find "dead bits", we want to find bits that are NOT consumed.
-
-        // Let's refine:
-        // 1. Initialize all varnodes to 0 (optimistic - nothing is used).
-        // 2. Identify "Critical" operations (Store, Branch, Return, Call). Mark their inputs as fully consumed (u64::MAX).
-        // 3. Propagate backwards.
-
-        let mut changed;
+        let unique_space_id = function_unique_space_id(func);
         let max_iterations = 10;
+        let live_out_ranges = resolve_live_out_ranges(func, live_out_varnodes, unique_space_id);
 
-        let live_out_ranges =
-            resolve_live_out_ranges(func, live_out_varnodes, function_unique_space_id(func));
-
-        // Initialize:
-        // - If a varnode is an output of an op, set consume to 0.
-        // - Varnodes that overlap a sub/super-register or distinct alias in the
-        //   same space, or an ABI live-out storage slot, are seeded as fully consumed
-        //   so backward bit-liveness and dead-bit elimination do not drop return bits
-        //   or partially-read writes.
+        // Seed: function-local temporaries start unconsumed and grow from
+        // their readers; storage observable outside the function, or overlapping
+        // a sub/super-register or distinct alias in the same space (so a
+        // partially-read write is not dropped), starts fully consumed.
         for (id, info) in &mut self.def_use {
-            info.consume_mask = if self.overlapping_storage.contains(id)
+            let local = unique_space_id.is_some_and(|unique| id.space_id == unique);
+            info.consume_mask = if !local
+                || self.overlapping_storage.contains(id)
                 || ranges_overlap(&live_out_ranges, id.space_id, id.offset, id.size)
             {
                 truncate_to_varnode_width(u64::MAX, id.size)
@@ -521,7 +514,7 @@ impl DefUseTracker {
 
         // Iterative propagation
         for _ in 0..max_iterations {
-            changed = false;
+            let mut changed = false;
 
             for block in &func.blocks {
                 for op in &block.ops {
@@ -711,8 +704,14 @@ impl DefUseTracker {
             }
 
             if !changed {
-                break;
+                return;
             }
+        }
+
+        // Masks only grow, so one cut off before the fixpoint can still be
+        // missing bits a reader consumes. Give up on dead bits instead.
+        for (id, info) in &mut self.def_use {
+            info.consume_mask = truncate_to_varnode_width(u64::MAX, id.size);
         }
     }
 

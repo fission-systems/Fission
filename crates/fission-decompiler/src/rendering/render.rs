@@ -79,7 +79,7 @@ fn optimize_pcode_with_backup(
     Ok(())
 }
 
-fn parse_nir_worker_pcode(pcode_json: &str) -> Result<PcodeFunction, String> {
+pub(super) fn parse_nir_worker_pcode(pcode_json: &str) -> Result<PcodeFunction, String> {
     let pcode = match serde_json::from_str::<PcodeFunction>(pcode_json) {
         Ok(native) => native,
         Err(native_err) => PcodeFunction::from_json(pcode_json).map_err(|legacy_err| {

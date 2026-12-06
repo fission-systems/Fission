@@ -1957,6 +1957,12 @@ fn run_ground_truth_suite(
             continue;
         }
 
+        // A suspect is classified first; keep the unresolved return width in
+        // its reason so the run does not look decided on the width.
+        let suspect = suspect.map(|msg| match &return_width_unresolved {
+            Some(width) => format!("{msg}; the return width is also unresolved: {width}"),
+            None => msg,
+        });
         if let Some(suspect_msg) = suspect {
             denominators.checked_runs += 1;
             denominators.suspect_runs += 1;
