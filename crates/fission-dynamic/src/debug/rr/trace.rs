@@ -750,6 +750,7 @@ mod tests {
         assert_eq!(capabilities.checkpoint, CapabilitySupport::Unsupported);
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
         assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
+        assert!(rr.create_checkpoint().is_err());
 
         let completeness = rr.ttd_completeness();
         assert_eq!(completeness.evicted_snapshots, None);

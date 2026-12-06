@@ -657,6 +657,7 @@ mod tests {
             recorder.ttd_capabilities().checkpoint,
             CapabilitySupport::Unsupported
         );
+        assert!(recorder.create_checkpoint().is_err());
     }
 
     fn record(rec: &mut TTDRecorder, step: u64) {

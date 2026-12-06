@@ -11,7 +11,8 @@ mod types;
 
 pub use archive::{BackendSnapshotState, MAX_ARCHIVE_BYTES, TraceArchive, TraceManifest};
 pub use capability::{
-    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+    BackendCheckpoint, CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend,
+    TtdCapabilities,
 };
 pub use recorder::{ExternalInputRecordError, RecordingStatus, TTDRecorder};
 pub use snapshot::{

@@ -8,9 +8,9 @@ use bincode::Options;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 use fission_ttd::{
-    BackendSnapshotState, CapabilitySupport, ExternalInputEvent, ExternalInputResult,
-    RegisterState, TTDRecorder, TimelinePositionKind, TraceArchive, TraceCompleteness,
-    TraceManifest, TtdBackend, TtdCapabilities,
+    BackendCheckpoint, BackendSnapshotState, CapabilitySupport, ExternalInputEvent,
+    ExternalInputResult, RegisterState, TTDRecorder, TimelinePositionKind, TraceArchive,
+    TraceCompleteness, TraceManifest, TtdBackend, TtdCapabilities,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -4711,6 +4711,53 @@ impl TtdBackend for Emulator {
         completeness.retained_backend_states = Some(retained_backend_states as u64);
         completeness
     }
+
+    fn create_checkpoint(&self) -> Result<BackendCheckpoint> {
+        BackendCheckpoint::new(
+            "fission-emulator",
+            CHECKPOINT_VERSION,
+            Emulator::ttd_checkpoint(self).to_bytes()?,
+        )
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &BackendCheckpoint) -> Result<()> {
+        let checkpoint = decode_emulator_backend_checkpoint(checkpoint)?;
+        self.ttd_restore_checkpoint_checked(&checkpoint)
+    }
+
+    fn replay_from_checkpoint(
+        &mut self,
+        checkpoint: &BackendCheckpoint,
+        archive: &TraceArchive,
+        target_position: u64,
+    ) -> Result<()> {
+        let checkpoint = decode_emulator_backend_checkpoint(checkpoint)?;
+        self.ttd_replay_from_checkpoint_with_archive(&checkpoint, archive, target_position)
+    }
+}
+
+fn decode_emulator_backend_checkpoint(
+    checkpoint: &BackendCheckpoint,
+) -> Result<EmulatorCheckpoint> {
+    anyhow::ensure!(
+        checkpoint.backend_id() == "fission-emulator",
+        "checkpoint backend `{}` does not match `fission-emulator`",
+        checkpoint.backend_id()
+    );
+    let payload = checkpoint.payload();
+    anyhow::ensure!(payload.len() >= 10, "truncated emulator checkpoint payload");
+    let encoded_version = u16::from_le_bytes([payload[8], payload[9]]);
+    anyhow::ensure!(
+        checkpoint.schema_version() == encoded_version,
+        "checkpoint wrapper schema {} does not match payload schema {}",
+        checkpoint.schema_version(),
+        encoded_version
+    );
+    anyhow::ensure!(
+        encoded_version == CHECKPOINT_VERSION || encoded_version == CHECKPOINT_VERSION_V1,
+        "unsupported emulator checkpoint schema {encoded_version}"
+    );
+    EmulatorCheckpoint::from_bytes(payload)
 }
 
 #[cfg(test)]
@@ -4835,6 +4882,57 @@ mod tests {
         assert!(emulator.halt_requested);
         assert_eq!(emulator.exit_code, Some(3));
         assert_eq!(emulator.exit_signal, Some(11));
+    }
+
+    #[test]
+    fn common_ttd_checkpoint_api_restores_the_backend_owned_checkpoint() {
+        let mut emulator = fixture_emulator();
+        let expected_pc = emulator.pc;
+        let checkpoint = emulator.create_checkpoint().unwrap();
+        assert_eq!(checkpoint.backend_id(), "fission-emulator");
+        assert_eq!(checkpoint.schema_version(), CHECKPOINT_VERSION);
+
+        emulator.pc = expected_pc.wrapping_add(1);
+        emulator
+            .restore_checkpoint(&checkpoint)
+            .expect("common checkpoint restore");
+        assert_eq!(emulator.pc, expected_pc);
+
+        let foreign = BackendCheckpoint::new(
+            "another-backend",
+            checkpoint.schema_version(),
+            checkpoint.payload().to_vec(),
+        )
+        .unwrap();
+        assert!(emulator.restore_checkpoint(&foreign).is_err());
+    }
+
+    #[test]
+    fn common_ttd_replay_api_restores_and_replays_a_matching_archive() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let checkpoint = emulator.create_checkpoint().unwrap();
+
+        emulator.ttd_run_forward_to(1).unwrap();
+        emulator.record_ttd_snapshot();
+        let expected_pc = emulator.pc;
+        let archive = emulator
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
+                architecture: Some(emulator.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+            })
+            .unwrap();
+
+        emulator.pc = expected_pc.wrapping_add(1);
+        emulator.inst_count = 100;
+        emulator
+            .replay_from_checkpoint(&checkpoint, &archive, 1)
+            .expect("common archive replay");
+        assert_eq!(emulator.pc, expected_pc);
+        assert_eq!(emulator.inst_count, 1);
     }
 
     #[test]
@@ -5446,8 +5544,14 @@ mod tests {
             .unwrap_err();
         assert!(identity_error.to_string().contains("same recording"));
 
+        let common_checkpoint = BackendCheckpoint::new(
+            "fission-emulator",
+            CHECKPOINT_VERSION,
+            checkpoint.to_bytes().unwrap(),
+        )
+        .unwrap();
         let error = emulator
-            .ttd_replay_from_checkpoint_with_archive(&checkpoint, &archive, 1)
+            .replay_from_checkpoint(&common_checkpoint, &archive, 1)
             .unwrap_err();
         assert!(
             error
