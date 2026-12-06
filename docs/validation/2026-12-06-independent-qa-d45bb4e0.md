@@ -14,11 +14,11 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 | area | grade | basis |
 |---|---|---|
 | Build & CI | **PASS** | All non-skipped checks on `d45bb4e0` are green: Linux core 1/2 and 2/2, extras, macOS, lint, wasm, verify-gate, decomp-corpus, CLI smoke and security. The local quick-release build was clean. |
-| Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. Locally, `cargo test --lib --tests` on `fission-dir`, `fission-midend-{core,prehir,normalize,structuring}` and `fission-pcode` ran 11 test binaries: 3,445 passed, 0 failed, 13 ignored (3 min 24 s wall). Doctests and the other crates were not run locally. |
+| Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. Locally, `cargo test --lib --tests` on `fission-dir`, `fission-midend-{core,prehir,normalize,structuring}` and `fission-pcode` ran 11 test binaries: 3,445 passed, 0 failed, 13 ignored (3 min 24 s wall). Doctests and the other crates were not run locally. The CI verify gate covers none of the open wrong-code issues and has no x86-32, ARM32 or PE fixture (#2007). |
 | Correctness (x86-64 ELF, promised) | **FAIL** | 10 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below). |
 | Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | On `main` edb2e0ae (#1958), ELF x86-32 now has ground truth. It shows 23 native-admissible divergences in 161 functions, all traced to the machine code. 20 are real wrong code: the cmov default (#1968) ×8, #2005 ×4, #1982 ×2, #1986 ×2, #2006 ×2, #2004 ×1 and #1985 ×1. The other 3 are the verifier false positive #2003. ARM32/Thumb still has none: `Register r13 not found in register_map` (#1978). #1982 and #1998 reproduce on PE x86, #1987 on PE x64. |
 | Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). |
-| Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 on 20 small binaries × 3 runs. On five public system binaries (93 KB–1.4 MB, up to 2,345 functions), main uses 3% more CPU in total, from one run each, so within the noise seen on the small set (numbers below). |
+| Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 on 20 small binaries × 3 runs. On five public system binaries (93 KB–1.4 MB, up to 2,345 functions), 3 alternated runs each on `main` 4962bf88: total median CPU +0.3% and wall +0.2% against v0.8.0, per-binary CPU −3.6% to +3.2%, all inside the same-version run spread (2.3–13.3%). Peak RSS −3.7% to +2.9%. Not a PASS: `verify` on real binaries is unbounded (#2002), and nothing larger than 1.4 MB was run. |
 | Compatibility / CLI JSON contract | **CONDITIONAL PASS** | Two schema/contract breaks (#1966, #1967) and one ambient-config hazard (#1965). The x86-64 output is deterministic across runs. |
 | Reliability (malformed input, determinism, cancellation) | **PASS** | 33 malformed inputs × the input-taking commands = 137 runs: 0 crashes, panics or timeouts. `decomp --all` and `verify` JSON were byte-identical across repeated runs, and so was `decomp --all` on gzip (3 runs). SIGINT/SIGTERM mid-run on bash exit in 0.01 s with no orphan workers. A timed-out row loses its name (#1999, P3). Not a PASS for `verify` on real binaries: #2002 (below). |
 | Installation | **CONDITIONAL PASS** | Linux x86-64 only: `install.sh` (v0.8.0 release), the `.deb` and `scripts/install-resources.sh` all work, checksums are verified, and a corrupt archive is refused (section below). macOS, Windows, rpm, Homebrew and Scoop were not exercised. |
@@ -77,6 +77,7 @@ Not every one of the 138 was triaged. The triaged shapes are the issues below. P
 | #2005 | P0 | NIR build (x86-32) | `edx:eax` results: `idiv` remainder printed as `quotient % n`; `int64` return truncated to `int` |
 | #2003 | P1 | verify (ELF32) | A cdecl callee writing its own incoming argument slot is reported `diverged` (false positive) |
 | #2002 | P1 | emulator (`PageMap`) | Each lazily mapped page costs O(n), so `verify` on scattered-access code is quadratic and unbounded in wall time; `verify --all` on gzip did not finish in 30 min |
+| #2007 | P2 | CI verify gate | No gate fixture covers any open wrong-code issue, and none is x86-32, ARM32 or PE: 24 known-wrong functions that `verify` detects, 0 gated |
 | #1965 | P2 | config | A `fission.toml` in the cwd or up to 5 ancestors silently changes results |
 | #1971 | P2 | tests | Passing soundness tests still ignored; failing ones untracked |
 | #1987 | P2 | prototype recovery | Win64 clang -O0 `push rax`/`pop rax` alignment is read as a return value |
@@ -97,7 +98,7 @@ I also added comments with new evidence to #1835 (pointer-arithmetic evaluator, 
 
 ## Re-verification of later changes (same machine, same corpus)
 
-A fixed **negative-control set** guards every re-check. It holds the 18 functions whose printed output is known wrong (open issues #1962, #1968–#1970, #1972, #1973, #1976, #1979, #1980, #1982, #1985–#1989), the #1964 false-diverged control, and the #1981 blind-spot control (expected `equivalent` until fixed). A verifier change that moves any of them toward `equivalent` is a false pass.
+A fixed **negative-control set** guards every re-check. It started with the 18 functions whose printed output is known wrong (open issues #1962, #1968–#1970, #1972, #1973, #1976, #1979, #1980, #1982, #1985–#1989), the #1964 false-diverged control, and the #1981 blind-spot control (expected `equivalent` until fixed). A verifier change that moves any of them toward `equivalent` is a false pass.
 
 | change | decomp output (44 binaries, 1,815 functions, hashed per function) | verdicts | negative controls |
 |---|---|---|---|
@@ -106,6 +107,7 @@ A fixed **negative-control set** guards every re-check. It holds the 18 function
 | PR #1990 at d403fa84 (`void` exemption only from DWARF/PDB) vs 0e0e2146 | 0 changed | x86-64 and PE sweeps: the same transitions as 0e0e2146, nothing else moves | **20/20**: `encrypt` is `diverged` again (3/3 native-admissible) |
 | `main` edb2e0ae (#1958, #1993, #1977, #1960, #1984) vs 7f37ef62 | 0 changed (1,815 functions) | x86-64 sweep, 993 functions: **no verdict changed**; only the wording of 22 `inconclusive` reasons. CPU 914 s vs 883 s (one run each, within noise) | 20/20 as expected |
 | open PR #1997 (verify families B/D) at e0ccc45f vs edb2e0ae | 14 changed (x86-64 gcc only). `bswap16` -O0 wrong → right (checked against `call`); `nested` partly better but still wrong (#1969); `short_circuit` same semantics; `bubble` pointer stride | x86-64: `bswap16` -O0 diverged → equivalent, nothing else. Cross-ISA: no change from this PR | 20/20 as expected |
+| `main` 4962bf88 (#1992 inputs read instead of mapped, #2001) vs edb2e0ae | 0 changed (1,815 functions, every `decomp` exit 0) | not re-swept: `fission-dir` gains only `#![forbid(unsafe_code)]`, the emulator is untouched. Malformed-input runs: no exit code changed, no signal or timeout | **25/25** as expected (set extended to 25 with 5 ELF x86-32 controls: #1968, #1985, #2004, #2005, #2006) |
 
 The PR #1990 finding was reported on the PR and fixed in d403fa84, which I re-checked (row above). At 0e0e2146, without debug info, `declared_void` took `void` from the decompiler's own output and stopped comparing the return register, so a function wrongly printed `void` could no longer diverge. While checking the PR I found #1998 (x86-32 `-O2` out-parameter). It is pre-existing, the PR does not change it, and no oracle covers it on either x86-32 cell.
 
@@ -126,24 +128,27 @@ The cross-ISA sweep used 409 s CPU and peaked at 807 MB. Its slowest binary was 
 
 The binaries are 3–18 KB. None of this predicts behavior on large inputs.
 
-### Larger public binaries (`decomp --all --json`, one run each, version order alternated per binary)
+### Larger public binaries (`decomp --all --json`, `main` 4962bf88 vs v0.8.0, 3 runs each, version order alternated per binary and run)
 
-Inputs are the host's stripped system binaries, read only. The cwd has no `fission.toml`.
+Inputs are the host's stripped system binaries, read only. The cwd has no `fission.toml`. Each cell is the median of 3 runs, [min–max].
 
-| binary | size | functions | main wall / CPU / peak RSS | v0.8.0 wall / CPU / peak RSS |
-|---|---:|---:|---|---|
-| gzip | 93 KB | 77 | 5.4 s / 13.1 s / 318 MB | 5.4 s / 12.6 s / 314 MB |
-| ls | 142 KB | 188 | 4.6 s / 17.3 s / 400 MB | 4.5 s / 17.2 s / 403 MB |
-| make | 260 KB | 346 | 7.6 s / 29.5 s / 387 MB | 7.4 s / 28.4 s / 415 MB |
-| tar | 440 KB | 609 | 13.2 s / 51.1 s / 544 MB | 12.7 s / 49.3 s / 516 MB |
-| bash | 1.4 MB | 2,345 | 55.5 s / 215.7 s / 1,404 MB | 53.5 s / 209.6 s / 1,303 MB |
-| **total** | | 3,565 | 86.3 s / 326.7 s | 83.4 s / 317.1 s |
+| binary | size | functions | main wall / CPU / peak RSS | v0.8.0 wall / CPU / peak RSS | CPU ratio (median) |
+|---|---:|---:|---|---|---:|
+| gzip | 93 KB | 77 | 4.8 s / 11.9 s [11.9–12.3] / 326 MB | 5.0 s / 12.4 s [11.4–12.5] / 330 MB | 0.964 |
+| ls | 142 KB | 188 | 4.2 s / 16.0 s [15.9–17.6] / 384 MB | 4.2 s / 16.1 s [14.7–16.9] / 391 MB | 0.999 |
+| make | 260 KB | 346 | 7.6 s / 29.4 s [29.1–30.2] / 394 MB | 7.5 s / 28.5 s [27.1–28.6] / 409 MB | 1.029 |
+| tar | 440 KB | 609 | 13.3 s / 51.5 s [49.6–51.6] / 528 MB | 12.9 s / 49.9 s [49.2–50.8] / 530 MB | 1.032 |
+| bash | 1.4 MB | 2,345 | 56.5 s / 220.8 s [219.3–224.5] / 1,409 MB [1,402–1,419] | 56.7 s / 221.7 s [211.0–222.1] / 1,369 MB [1,206–1,376] | 0.996 |
+| **total of medians** | | 3,565 | 86.4 s / 329.6 s | 86.3 s / 328.6 s | 1.003 |
 
-- Every run exited 0. All 3,565 rows on both versions are `rust_sleigh` with no `fell_back`, no `timed_out`, no `budget_exhausted` and no empty `code`. Those fields are present when they trip: I forced them with `--timeout-ms 1` and `--work-limit render_work=10`.
-- CPU is +3.0% in total (per binary +0.6% to +4.0%), and bash's peak RSS is +7.7%. Each figure is one run. The small-binary repeat spread was a median of 4.1% and a maximum of 12.8%, so this is not a demonstrated regression. A claim either way needs repeated runs.
+- 30 runs, all exit 0, the same function count per binary on both versions.
+- Paired by run, the main/v0.8.0 CPU ratio ranges from 0.948 to 1.078. The spread between runs of one version (max − min over median) is 2.3–13.3%. No binary differs beyond that noise in either direction.
+- An earlier single run (main 7f37ef62) showed +3.0% CPU in total and +7.7% bash peak RSS. With 3 runs, both are gone: CPU +0.3%, bash RSS +2.9% (v0.8.0's own bash RSS ranges 1,206–1,376 MB). The single-run numbers were noise, which is why they were not called a regression.
+- #1992 (inputs read into memory instead of mapped) shows no peak-RSS rise at this scale: main's median RSS is lower than v0.8.0's on 4 of 5 binaries.
+- In the first single-run pass (main 7f37ef62), all 3,565 rows on both versions are `rust_sleigh` with no `fell_back`, no `timed_out`, no `budget_exhausted` and no empty `code`. Those fields are present when they trip: I forced them with `--timeout-ms 1` and `--work-limit render_work=10`.
 - Memory grows with function count: bash peaks at 1.3–1.4 GB.
 - `verify --all --tier ground-truth` on gzip (main 7f37ef62) wrote 23 of 77 rows in about a minute, then nothing more before the 30-minute limit. The next function (0x5680) alone was still running at 600 s, at 900 MB. Four `gdb` samples were all in `PageMap::coalesce_mappings`. Mapping *n* scattered pages costs O(n²): 10k pages take 0.23 s and 80k take 14.1 s, while contiguous pages take ≤3 ms. A synthetic scattered walk takes 120 s against 12 s for the same loop over adjacent pages, on main, edb2e0ae and v0.8.0 alike. Filed as #2002 (P1, pre-existing). `verify` has no wall-clock watchdog to contain it.
-- Output change is large: 605 of 3,565 functions print the same text on both versions (17%), against 61% on the synthetic corpus. Nothing here says whether the changes are improvements. That needs `verify` on these binaries (see "Not evaluated").
+- Output change is large (first pass, main 7f37ef62): 605 of 3,565 functions print the same text on both versions (17%), against 61% on the synthetic corpus. Nothing here says whether the changes are improvements. That needs `verify` on these binaries (see "Not evaluated").
 
 ### Installation (Linux x86-64, scratch `HOME` and prefix)
 
