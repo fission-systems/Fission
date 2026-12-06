@@ -29,6 +29,19 @@ pub enum NanPolicy {
     SignalingFirst = 1,
 }
 
+/// The quiet NaN an invalid operation (`inf - inf`, `0 * inf`, `0 / 0`,
+/// `sqrt(-1)`) produces. A fact of the guest architecture: the host's choice
+/// must never leak into a guest result (#1930).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DefaultNan {
+    /// Sign bit set: the x86 "real indefinite" (`0xFFC00000` for binary32).
+    #[default]
+    Negative,
+    /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, MIPS (IEEE
+    /// 754-2008 `0x7FC00000`), RISC-V canonical NaN.
+    Positive,
+}
+
 impl NanPolicy {
     pub fn from_u32(value: u32) -> Self {
         match value {
@@ -49,6 +62,8 @@ pub struct ArchInfo {
     pub endian: Endianness,
     /// Architectural NaN payload propagation rule.
     pub nan_policy: NanPolicy,
+    /// The NaN an invalid float operation produces.
+    pub default_nan: DefaultNan,
     /// Name of the program counter register (as in the Sleigh register map).
     pub pc_reg: &'static str,
     /// Name of the stack pointer register.
@@ -76,6 +91,7 @@ impl ArchInfo {
             pointer_size: 8,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Negative,
             pc_reg: "rip",
             sp_reg: "rsp",
             gp_regs: &[
@@ -93,6 +109,7 @@ impl ArchInfo {
             pointer_size: 8,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Negative,
             pc_reg: "rip",
             sp_reg: "rsp",
             gp_regs: &[
@@ -110,6 +127,7 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Negative,
             pc_reg: "eip",
             sp_reg: "esp",
             gp_regs: &["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
@@ -124,6 +142,7 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Negative,
             pc_reg: "eip",
             sp_reg: "esp",
             gp_regs: &["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
@@ -140,6 +159,7 @@ impl ArchInfo {
             pointer_size: 8,
             endian: Endianness::Little,
             nan_policy: NanPolicy::SignalingFirst,
+            default_nan: DefaultNan::Positive,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -158,6 +178,7 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::SignalingFirst,
+            default_nan: DefaultNan::Positive,
             pc_reg: "r15",
             sp_reg: "r13",
             gp_regs: &[
@@ -177,6 +198,7 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Positive,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -194,6 +216,7 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Positive,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -213,6 +236,7 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Positive,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
@@ -231,6 +255,7 @@ impl ArchInfo {
             pointer_size: 8,
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
+            default_nan: DefaultNan::Positive,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[

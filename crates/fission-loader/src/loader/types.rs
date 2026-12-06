@@ -32,15 +32,15 @@ pub use string_utils::{extract_cstring, extract_fixed_string};
 // rkyv Wrappers for Arc<T> types (COW optimization)
 // ============================================================================
 
-/// Unified buffer that can be either on the heap or memory-mapped from a file.
+/// The bytes of a loaded binary, owned in memory.
 ///
-/// This allows Fission to handle multi-gigabyte binaries without loading
-/// them entirely into RAM, while still supporting in-memory buffers
-/// (e.g., from snapshots or unpacking).
-#[derive(Debug)]
+/// `LoadedBinary::from_file` reads the whole file instead of memory-mapping it:
+/// a mapping turns a file truncated by another process into SIGBUS on the next
+/// read past the new end, and an in-place rewrite changes bytes behind a live
+/// `&[u8]`. The price is that a file is resident in full while it is loaded.
+#[derive(Debug, Clone)]
 pub enum DataBuffer {
     Heap(Vec<u8>),
-    Mapped(memmap2::Mmap),
 }
 
 impl DataBuffer {
@@ -49,28 +49,13 @@ impl DataBuffer {
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::Heap(v) => v.as_slice(),
-            Self::Mapped(m) => m,
         }
     }
 
-    /// Convert to a mutable Vec<u8> (triggers copy if mapped)
+    /// The owned bytes, mutable.
     pub fn to_mut_vec(&mut self) -> &mut Vec<u8> {
-        if let Self::Mapped(_) = self {
-            let vec = self.as_slice().to_vec();
-            *self = Self::Heap(vec);
-        }
         match self {
             Self::Heap(v) => v,
-            _ => unreachable!(),
-        }
-    }
-}
-
-impl Clone for DataBuffer {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Heap(v) => Self::Heap(v.clone()),
-            Self::Mapped(m) => Self::Heap(m.to_vec()),
         }
     }
 }

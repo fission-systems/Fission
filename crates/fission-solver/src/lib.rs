@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 pub mod aig;
 pub mod ast;
 pub mod cnf;
