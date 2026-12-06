@@ -161,10 +161,9 @@ pub struct Emulator {
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
-    /// VFS state paired with retained instruction snapshots. File buffers are
-    /// shared copy-on-write, so cursor and descriptor snapshots do not copy
-    /// unchanged file contents.
-    ttd_vfs_snapshots: BTreeMap<u64, crate::os::vfs::SimVFS>,
+    /// Runtime state paired with retained instruction snapshots. VFS file
+    /// buffers are shared copy-on-write across these snapshots.
+    ttd_runtime_snapshots: BTreeMap<u64, TtdRuntimeSnapshot>,
     /// Interval at which to record full snapshots for TTD (0 = disabled).
     pub ttd_snapshot_interval: u64,
     /// Instruction count at the last snapshot taken or restored, so a block
@@ -405,6 +404,20 @@ pub struct EmulatorCheckpoint {
     register_shadowed: bool,
     unique_shadowed: bool,
     tracing_memory: bool,
+}
+
+/// Emulator-owned runtime state that must travel with an instruction snapshot
+/// for backward seek and deterministic recomputation.
+#[derive(Clone)]
+struct TtdRuntimeSnapshot {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
 }
 
 impl EmulatorCheckpoint {
@@ -744,7 +757,7 @@ impl Emulator {
             host_stdin_reader: None,
             host_stdout: true,
             ttd: TTDRecorder::new(),
-            ttd_vfs_snapshots: BTreeMap::new(),
+            ttd_runtime_snapshots: BTreeMap::new(),
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             tick_count: 0,
@@ -3220,13 +3233,12 @@ impl Emulator {
     /// seek forward replays that future, and a seek back undoes writes the
     /// changed machine never made.
     ///
-    /// A machine that was only sought (not changed) keeps its future: the
-    /// replay is then exact, which re-execution is not -- the OS layer's own
-    /// state (the allocator, open files) is not in a snapshot and has
-    /// already moved on.
+    /// A machine that was only sought (not changed) keeps its future. Replay
+    /// then uses recorded snapshots and inputs; opaque OS state such as the
+    /// allocator is not captured, while simulated VFS state is.
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
-        self.ttd_vfs_snapshots
+        self.ttd_runtime_snapshots
             .retain(|step, _| *step <= self.inst_count);
     }
 
@@ -3272,7 +3284,7 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
-        self.record_ttd_vfs_state();
+        self.record_ttd_runtime_state();
         tracing::trace!(
             "TTD: recorded step {} at PC=0x{:X}",
             self.inst_count,
@@ -3280,24 +3292,36 @@ impl Emulator {
         );
     }
 
-    fn record_ttd_vfs_state(&mut self) {
+    fn record_ttd_runtime_state(&mut self) {
         let Some((first_step, last_step)) = self.ttd.step_range() else {
-            self.ttd_vfs_snapshots.clear();
+            self.ttd_runtime_snapshots.clear();
             return;
         };
         if self.ttd.get_snapshot(self.inst_count).is_none() {
             return;
         }
         while self
-            .ttd_vfs_snapshots
+            .ttd_runtime_snapshots
             .first_key_value()
             .is_some_and(|(step, _)| *step < first_step)
         {
-            self.ttd_vfs_snapshots.pop_first();
+            self.ttd_runtime_snapshots.pop_first();
         }
-        self.ttd_vfs_snapshots.retain(|step, _| *step <= last_step);
-        self.ttd_vfs_snapshots
-            .insert(self.inst_count, self.vfs.clone());
+        self.ttd_runtime_snapshots
+            .retain(|step, _| *step <= last_step);
+        self.ttd_runtime_snapshots.insert(
+            self.inst_count,
+            TtdRuntimeSnapshot {
+                vfs: self.vfs.clone(),
+                stdin_buffer: self.stdin_buffer.clone(),
+                tick_count: self.tick_count,
+                tsc_reads: self.tsc_reads,
+                win_last_error: self.win_last_error,
+                halt_requested: self.halt_requested,
+                exit_code: self.exit_code,
+                exit_signal: self.exit_signal,
+            },
+        );
     }
 
     /// The memory and shadow writes traced since the last snapshot, as the
@@ -3349,14 +3373,14 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
-        self.record_ttd_vfs_state();
+        self.record_ttd_runtime_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
 
     /// Seek the TTD timeline to a given instruction step index.
     ///
-    /// 1. Restore the nearest snapshot at or before `target_step` (registers +
-    ///    forward memory/shadow deltas recorded with that snapshot).
+    /// 1. Restore the nearest snapshot at or before `target_step` (registers,
+    ///    memory/shadow deltas, and captured emulator runtime state).
     /// 2. If still short of `target_step`, **recompute** by running with
     ///    `max_inst` set to the remaining steps.
     pub fn ttd_seek(&mut self, target_step: u64) -> Result<()> {
@@ -3392,12 +3416,12 @@ impl Emulator {
             );
         };
 
-        let vfs_snapshot = self
-            .ttd_vfs_snapshots
+        let runtime_snapshot = self
+            .ttd_runtime_snapshots
             .get(&snap.step_index)
             .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "VFS state unavailable for TTD snapshot at step {}",
+                    "emulator runtime state unavailable for TTD snapshot at step {}",
                     snap.step_index
                 )
             })?
@@ -3408,7 +3432,14 @@ impl Emulator {
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
 
-        self.vfs.restore_from(&vfs_snapshot);
+        self.vfs.restore_from(&runtime_snapshot.vfs);
+        self.stdin_buffer.clone_from(&runtime_snapshot.stdin_buffer);
+        self.tick_count = runtime_snapshot.tick_count;
+        self.tsc_reads = runtime_snapshot.tsc_reads;
+        self.win_last_error = runtime_snapshot.win_last_error;
+        self.halt_requested = runtime_snapshot.halt_requested;
+        self.exit_code = runtime_snapshot.exit_code;
+        self.exit_signal = runtime_snapshot.exit_signal;
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
@@ -4707,7 +4738,8 @@ mod tests {
         let mut emulator = fixture_emulator();
         emulator.ttd.start_recording();
         emulator.ttd.record_step(2, RegisterState::at(u64::MAX), 0);
-        emulator.ttd_vfs_snapshots.insert(2, emulator.vfs.clone());
+        emulator.inst_count = 2;
+        emulator.record_ttd_runtime_state();
         emulator.inst_count = 4;
 
         let error = emulator
@@ -4738,6 +4770,33 @@ mod tests {
         assert_eq!(emulator.vfs.files[&fd].cursor, 0);
         assert_eq!(emulator.vfs.files[&fd].content.as_slice(), b"abcdef");
         assert_eq!(emulator.vfs.read(fd, 2).unwrap(), b"ab");
+    }
+
+    #[test]
+    fn ttd_seek_restores_runtime_counters_stdin_and_exit_state() {
+        let mut emulator = fixture_emulator();
+        emulator.seed_stdin(b"input");
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 1;
+        assert_eq!(emulator.guest_stdin(2), b"in");
+        emulator.tick_count = 42;
+        emulator.tsc_reads = 7;
+        emulator.win_last_error = 5;
+        emulator.halt_requested = true;
+        emulator.exit_code = Some(3);
+        emulator.exit_signal = Some(11);
+
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(emulator.tick_count, 0);
+        assert_eq!(emulator.tsc_reads, 0);
+        assert_eq!(emulator.win_last_error, 0);
+        assert!(!emulator.halt_requested);
+        assert_eq!(emulator.exit_code, None);
+        assert_eq!(emulator.exit_signal, None);
+        assert_eq!(emulator.guest_stdin(5), b"input");
     }
 
     #[test]
