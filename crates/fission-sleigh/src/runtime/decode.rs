@@ -596,10 +596,12 @@ impl RuntimeSleighFrontend {
             let remaining = &bytes[offset..];
 
             // Apply any pending ContextCommit overrides for this address.
-            let ctx_override = merge_base_and_pending_override(
-                initial_context_override,
-                pending_overrides.get(&current).copied(),
-            );
+            let pending = if pending_overrides.is_empty() {
+                None
+            } else {
+                pending_overrides.get(&current).copied()
+            };
+            let ctx_override = merge_base_and_pending_override(initial_context_override, pending);
 
             let lifted = match reuse.and_then(|reuse| reuse.get(current, ctx_override, remaining)) {
                 Some(instruction) => Ok(instruction),
@@ -1340,7 +1342,11 @@ impl RuntimeSleighFrontend {
         while offset < bytes.len() && decoded.len() < limit {
             let remaining = &bytes[offset..];
 
-            let pending = pending_overrides.get(&current).copied();
+            let pending = if pending_overrides.is_empty() {
+                None
+            } else {
+                pending_overrides.get(&current).copied()
+            };
             let ctx_override = merge_base_and_pending_override(base_context, pending);
 
             // A prefix is reported only for a decode that started in
