@@ -1779,7 +1779,7 @@ library crate linked into <code>fission_cli</code> cannot: there is still one ex
 and the server and the CLI it runs are the same file. So the code is split by
 owner, and the product is unchanged:</p>
 <ul>
-<li><code>crates/fission-mcp</code> (library, about 440 lines plus about 320 lines of tests;
+<li><code>crates/fission-mcp</code> (library, about 860 lines plus about 680 lines of tests;
   depends on <code>serde_json</code>, <code>anyhow</code> and, on Unix, <code>libc</code>, all already in the
   workspace; no Fission crate): JSON-RPC framing and errors, protocol-version
   negotiation, <code>dispatch</code> for the five methods, the call queue
@@ -1822,6 +1822,34 @@ contract supervisor already re-runs it.</p>
   gets them run in parallel, up to four children at a time
   (<code>MAX_CONCURRENT_CALLS</code>); the rest queue while <code>ping</code> is still answered.</li>
 </ul>
+<p><strong>Amended 2026-12-06: bounds on the hand-written loop.</strong> An rmcp-based server
+was tried and dropped: it added an SDK and tokio to replace a loop this crate
+already had. The loop instead got these bounds (<code>crates/fission-mcp</code>), each with
+a test that fails when the bound is removed:</p>
+<ul>
+<li><strong>Frame cap.</strong> A line over 1 MiB is not held in memory: it is read to its
+  newline, its request id is recovered from the first 8 KiB when one is there,
+  it is answered <code>-32600</code>, and the next line is served.</li>
+<li><strong>Admission and queue wait.</strong> At most <code>3 × MAX_CONCURRENT_CALLS</code> calls are
+  admitted (running or queued); one more is answered "MCP server is busy". A
+  call that waits 10 s in the queue for a worker is answered with a tool error
+  at once, by a timer, not when a worker frees. A second call with an id still
+  in flight gets <code>-32600</code>, so a cancellation names exactly one call.</li>
+<li><strong>Cancellation.</strong> <code>notifications/cancelled</code> drops a queued call before it
+  starts, and stops a running call's child. Neither gets a reply, as the MCP
+  specification asks.</li>
+<li><strong>Process tree.</strong> On Unix each child runs in its own process group and a
+  timeout or cancellation kills the group, so grandchildren die too. On Windows
+  only the direct child is killed.</li>
+<li><strong>Deadline until the pipes close.</strong> The direct child is reaped only after its
+  stdout and stderr readers finish, so a descendant that inherited the pipes
+  cannot outlive the deadline.</li>
+<li><strong>Bounded output.</strong> Both streams are drained while the child runs (stderr
+  over a pipe buffer cannot block it), and each is capped at 8 MiB; more is an
+  error, raised without waiting for the deadline.</li>
+<li><strong>Diagnostics.</strong> When a child prints no JSON envelope, the tool error quotes
+  the last 2,000 characters of its stdout and of its stderr.</li>
+</ul>
 <p>Global flags given to the server (<code>fission_cli --resource-root DIR --no-db mcp</code>)
 are forwarded to every child. <code>--contract</code> and <code>--fail-on-partial</code> are not
 forwarded, because the server sets the contract itself. <code>mcp</code> is exempt from
@@ -1846,7 +1874,11 @@ step has to bump it.</p>
   notifications get no reply; unknown methods get <code>-32601</code>; invalid UTF-8 gets
   <code>-32700</code> and the next line is read; a timed-out child and a grandchild holding
   the pipes are killed; a whole <code>serve</code> loop over <code>sh -c</code> children answers every
-  request.</li>
+  request; and one test per bound in section 4 (oversized frame, admission cap,
+  queue wait, duplicate id, cancelling a running and a queued call, process
+  group, pipes held past the child, stderr over a pipe buffer, output cap,
+  diagnostic tail). Each was checked by removing its bound and watching it
+  fail.</li>
 <li>Unit, tools (<code>crates/fission-cli/src/cli/mcp.rs</code>): each tool's accepted keys equal its
   <code>inputSchema</code> properties; every argv a tool builds parses in the real clap
   command tree (so a renamed flag fails here); argument errors for missing,
@@ -1864,9 +1896,8 @@ step has to bump it.</p>
 <ul>
 <li><strong>Resources and prompts.</strong> Tools cover the use; <code>instructions</code> points at the
   guide. They can be added without changing the tools.</li>
-<li><strong>Cancellation and progress.</strong> A cancelled call's child runs to completion
-  (bounded by <code>--timeout-ms</code> for <code>decompile</code>). The result is then sent and the
-  client discards it.</li>
+<li><strong>Progress notifications.</strong> Calls finish in seconds; cancellation (section
+  4) covers the stuck case.</li>
 <li><strong>Batch JSON-RPC requests.</strong> MCP 2025-06-18 removed them. An array is answered
   with <code>-32600</code>.</li>
 <li><strong>Streamable HTTP transport.</strong> stdio is what local clients use. A network
