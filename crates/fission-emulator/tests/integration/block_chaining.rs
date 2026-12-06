@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::{Emulator, RunOutcome};
-use fission_emulator::observe::{CodeRevisionId, ObserveMask, Observer};
+use fission_emulator::observe::{CodeRevisionId, IndirectTransfer, ObserveMask, Observer};
 use fission_emulator::os::LinuxEnv;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
@@ -93,6 +93,12 @@ impl Observer for Recorder {
     }
     fn on_syscall(&mut self, pc: u64, number: u64, args: &[u64; 6]) {
         self.push(format!("syscall {pc:#x} {number} {args:?}"));
+    }
+    fn on_cmp(&mut self, pc: u64, size: u32, a: u64, b: u64) {
+        self.push(format!("cmp {pc:#x} {size} {a:#x} {b:#x}"));
+    }
+    fn on_indirect_transfer(&mut self, transfer: &IndirectTransfer) {
+        self.push(format!("indirect {transfer:?}"));
     }
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -242,17 +248,44 @@ fn every_observer_event_matches() {
         insn: true,
         mem: true,
         indirect: true,
+        cmp: true,
     };
     let blocks = ObserveMask {
         block: true,
         ..ObserveMask::NONE
     };
     for fixture in GUESTS {
-        for mask in [all, blocks, ObserveMask::NONE] {
+        // `cmp` alone too: a fuzzer turns it on without the others, and
+        // turning it on does not flush the decoded blocks.
+        for mask in [all, blocks, ObserveMask::cmp(), ObserveMask::NONE] {
             let runs = both(fixture, 20_000, Some(mask), |_| {}, resume);
             assert!(!runs[1].1.is_empty(), "the observer saw the run");
             assert_same(&format!("observer {mask:?}"), fixture, runs);
         }
+    }
+}
+
+/// A comparison observer added to a warm cache: turning `cmp` on keeps the
+/// decoded blocks (a fuzzer adds it for one run in many), so the blocks the
+/// observed run executes were decoded and cached without it.
+#[test]
+fn a_cmp_observer_added_after_the_blocks_are_cached_sees_the_same_comparisons() {
+    for fixture in GUESTS {
+        let runs = [true, false].map(|chain| {
+            let mut emu = build(fixture, 30_000, chain);
+            emu.resume().expect("warm-up");
+            emu.max_inst = Some(60_000);
+            let log = Log::default();
+            emu.add_observer(Box::new(Recorder {
+                log: log.clone(),
+                mask: ObserveMask::cmp(),
+            }));
+            let outcome = emu.resume().expect("run");
+            let events = log.0.lock().unwrap().clone();
+            (vec![fingerprint(&mut emu, &outcome)], events)
+        });
+        assert!(!runs[1].1.is_empty(), "{fixture}: no comparison observed");
+        assert_same("cmp observer on a warm cache", fixture, runs);
     }
 }
 
