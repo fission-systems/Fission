@@ -3,22 +3,25 @@
 use super::*;
 
 /// Normalize condition/comparison presentation forms in place.
-pub(super) fn canonicalize_presentation_conditions(func: &mut HirFunction) -> bool {
+pub(super) fn canonicalize_presentation_conditions(
+    func: &mut HirFunction,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     for stmt in &mut func.body {
-        changed |= canonicalize_conditions_in_stmt(stmt);
+        changed |= canonicalize_conditions_in_stmt(stmt, globals);
     }
     changed
 }
 
-fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt) -> bool {
+fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt, globals: &HashSet<String>) -> bool {
     let mut changed = false;
     match stmt {
         HirStmt::Assign { rhs, .. } => {
-            changed |= canonicalize_conditions_in_expr(rhs);
+            changed |= canonicalize_conditions_in_expr(rhs, globals);
         }
         HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
-            changed |= canonicalize_conditions_in_expr(e);
+            changed |= canonicalize_conditions_in_expr(e, globals);
         }
         HirStmt::Return(None, _)
         | HirStmt::Label(_)
@@ -27,13 +30,13 @@ fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt) -> bool {
         | HirStmt::Continue => {}
         HirStmt::Block(body) => {
             for s in body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
         HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
-            changed |= canonicalize_conditions_in_expr(cond);
+            changed |= canonicalize_conditions_in_expr(cond, globals);
             for s in body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
         HirStmt::If {
@@ -42,12 +45,12 @@ fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt) -> bool {
             else_body,
             ..
         } => {
-            changed |= canonicalize_conditions_in_expr(cond);
+            changed |= canonicalize_conditions_in_expr(cond, globals);
             for s in then_body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
             for s in else_body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
         HirStmt::For {
@@ -58,16 +61,16 @@ fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt) -> bool {
             ..
         } => {
             if let Some(c) = cond {
-                changed |= canonicalize_conditions_in_expr(c);
+                changed |= canonicalize_conditions_in_expr(c, globals);
             }
             if let Some(i) = init {
-                changed |= canonicalize_conditions_in_stmt(i);
+                changed |= canonicalize_conditions_in_stmt(i, globals);
             }
             if let Some(u) = update {
-                changed |= canonicalize_conditions_in_stmt(u);
+                changed |= canonicalize_conditions_in_stmt(u, globals);
             }
             for s in body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
         HirStmt::Switch {
@@ -76,21 +79,24 @@ fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt) -> bool {
             default,
             ..
         } => {
-            changed |= canonicalize_conditions_in_expr(expr);
+            changed |= canonicalize_conditions_in_expr(expr, globals);
             for case in cases {
                 for s in case.body.iter_mut() {
-                    changed |= canonicalize_conditions_in_stmt(s);
+                    changed |= canonicalize_conditions_in_stmt(s, globals);
                 }
             }
             for s in default.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
     }
     changed
 }
 
-pub(super) fn canonicalize_conditions_in_expr(expr: &mut HirExpr) -> bool {
+pub(super) fn canonicalize_conditions_in_expr(
+    expr: &mut HirExpr,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     match expr {
         HirExpr::Var(_)
@@ -98,11 +104,11 @@ pub(super) fn canonicalize_conditions_in_expr(expr: &mut HirExpr) -> bool {
         | HirExpr::AddressOfLocal(_)
         | HirExpr::Const(_, _) => {}
         HirExpr::Cast { expr, .. } | HirExpr::Unary { expr, .. } => {
-            changed |= canonicalize_conditions_in_expr(expr);
+            changed |= canonicalize_conditions_in_expr(expr, globals);
         }
         HirExpr::Binary { lhs, rhs, .. } => {
-            changed |= canonicalize_conditions_in_expr(lhs);
-            changed |= canonicalize_conditions_in_expr(rhs);
+            changed |= canonicalize_conditions_in_expr(lhs, globals);
+            changed |= canonicalize_conditions_in_expr(rhs, globals);
         }
         HirExpr::Select {
             cond,
@@ -110,32 +116,32 @@ pub(super) fn canonicalize_conditions_in_expr(expr: &mut HirExpr) -> bool {
             else_expr,
             ..
         } => {
-            changed |= canonicalize_conditions_in_expr(cond);
-            changed |= canonicalize_conditions_in_expr(then_expr);
-            changed |= canonicalize_conditions_in_expr(else_expr);
+            changed |= canonicalize_conditions_in_expr(cond, globals);
+            changed |= canonicalize_conditions_in_expr(then_expr, globals);
+            changed |= canonicalize_conditions_in_expr(else_expr, globals);
         }
         HirExpr::Call { args, .. } => {
             for a in args {
-                changed |= canonicalize_conditions_in_expr(a);
+                changed |= canonicalize_conditions_in_expr(a, globals);
             }
         }
         HirExpr::Load { ptr, .. }
         | HirExpr::PtrOffset { base: ptr, .. }
         | HirExpr::FieldAccess { base: ptr, .. }
         | HirExpr::AggregateCopy { src: ptr, .. } => {
-            changed |= canonicalize_conditions_in_expr(ptr);
+            changed |= canonicalize_conditions_in_expr(ptr, globals);
         }
         HirExpr::Index { base, index, .. } => {
-            changed |= canonicalize_conditions_in_expr(base);
-            changed |= canonicalize_conditions_in_expr(index);
+            changed |= canonicalize_conditions_in_expr(base, globals);
+            changed |= canonicalize_conditions_in_expr(index, globals);
         }
     }
     // Post-order local rewrites so nested forms normalize first.
-    changed |= rewrite_presentation_condition_form(expr);
+    changed |= rewrite_presentation_condition_form(expr, globals);
     changed
 }
 
-fn rewrite_presentation_condition_form(expr: &mut HirExpr) -> bool {
+fn rewrite_presentation_condition_form(expr: &mut HirExpr, globals: &HashSet<String>) -> bool {
     // `!(x == 0)` → `x != 0`, `!(x != 0)` → `x == 0`.
     // `!!e` only when the outer result is Bool (value `!!x` ≠ `x` for int x∉{0,1}).
     if let HirExpr::Unary {
@@ -263,7 +269,12 @@ fn rewrite_presentation_condition_form(expr: &mut HirExpr) -> bool {
             HirExpr::Const(0, _),
         ) = (lhs.as_ref(), rhs.as_ref())
         {
-            if expr_is_presentation_pure(a) && expr_is_presentation_pure(b) {
+            // `&&`/`||` evaluates `b` only on one outcome of `a`: a read of a
+            // global there would become conditional.
+            if expr_is_presentation_pure(a)
+                && expr_is_presentation_pure(b)
+                && !expr_reads_global(b, globals)
+            {
                 let new_left = HirExpr::Binary {
                     op: *cmp_op,
                     lhs: a.clone(),
@@ -316,7 +327,13 @@ fn rewrite_presentation_condition_form(expr: &mut HirExpr) -> bool {
         {
             let then_matches = matches!(then_expr.as_ref(), HirExpr::Const(v, _) if v == rhs_val);
             let else_matches = matches!(else_expr.as_ref(), HirExpr::Const(v, _) if v == rhs_val);
-            if then_matches && else_matches && expr_is_presentation_pure(cond) {
+            // Folding to a constant drops `cond`; a read of a global in it is
+            // a memory read the program performs.
+            if then_matches
+                && else_matches
+                && expr_is_presentation_pure(cond)
+                && !expr_reads_global(cond, globals)
+            {
                 let const_bool = if *cmp_op == HirBinaryOp::Eq { 1 } else { 0 };
                 *expr = HirExpr::Const(const_bool, NirType::Bool);
                 return true;

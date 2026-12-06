@@ -11,6 +11,7 @@
 //! real machine. A three-way result -- `{emulator, dir_eval, hir_eval}` --
 //! catches that class of bug.
 
+use fission_emulator::GuestTrap;
 use fission_emulator::pcode::page_map::PageFault;
 use fission_loader::loader::LoadedBinary;
 use fission_midend_core::ir::{HirFunction, NirBindingOrigin, NirType};
@@ -47,6 +48,22 @@ const MAX_SAMPLE_WITNESSES: usize = 8;
 
 /// Maximum synthetic unmapped addresses sampled per interpreter run.
 const MAX_INTERP_SYNTHETIC_SAMPLES: usize = 16;
+
+/// Runs a synthetic suite attempts before it stops because every one of them
+/// ran a step budget out.
+///
+/// A run that exhausts the emulator's or the interpreter's budget is Unknown
+/// and costs the whole budget, so a function that never finishes (an entry
+/// point that calls `exit`, a loop over a sampled count) spends the suite's
+/// entire CPU on runs that cannot say anything. The first runs are the ones
+/// most likely to finish -- the uniform and edge runs fix every word to 0, 1,
+/// -1 or a small count -- so when those and the drawn runs after them all ran
+/// out, the suite stops and reports the runs it did not attempt
+/// ([`GroundTruthDenominators::budget_stopped_runs`]). Four times
+/// [`crate::initial_state::EDGE_RUNS`]: 48 drawn runs on top of the edge
+/// runs, so an input that finishes one drawn run in sixteen is still seen
+/// with probability above 95%.
+pub const BUDGET_STOP_RUNS: usize = 4 * crate::initial_state::EDGE_RUNS as usize;
 
 /// What the comparison needs from outside the two trees and the emulator.
 #[derive(Debug, Clone, Default)]
@@ -286,6 +303,11 @@ pub struct GroundTruthDenominators {
     /// implies (a callee-saved register changed across the return).
     pub abi_violation_runs: usize,
     pub prehir_skipped_runs: usize,
+    /// Planned runs never attempted because every run attempted before them
+    /// exhausted a step budget ([`BUDGET_STOP_RUNS`]). Zero unless the suite
+    /// stopped early; then `attempted_runs + budget_stopped_runs ==
+    /// planned_runs` and nothing was checked.
+    pub budget_stopped_runs: usize,
 }
 
 impl GroundTruthDenominators {
@@ -329,6 +351,20 @@ impl GroundTruthDenominators {
                 "attempted {} > planned {}",
                 self.attempted_runs, self.planned_runs
             ));
+        }
+        if self.budget_stopped_runs > 0 {
+            if self.attempted_runs + self.budget_stopped_runs != self.planned_runs {
+                return Some(format!(
+                    "attempted {} + budget-stopped {} != planned {}",
+                    self.attempted_runs, self.budget_stopped_runs, self.planned_runs
+                ));
+            }
+            if self.checked_runs > 0 || self.unknown_runs != self.attempted_runs {
+                return Some(format!(
+                    "stopped on budgets with {} checked and {} unknown of {} attempted",
+                    self.checked_runs, self.unknown_runs, self.attempted_runs
+                ));
+            }
         }
         None
     }
@@ -381,19 +417,15 @@ impl GroundTruthReport {
             .collect()
     }
 
+    /// Sampled agreements using native-admissible inputs.
     #[must_use]
     pub fn native_admissible_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.native_admissible_runs
     }
 
+    /// Sampled agreements using synthetic inputs.
     #[must_use]
     pub fn synthetic_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.synthetic_model_runs
     }
 
@@ -634,6 +666,16 @@ fn is_interp_runtime_trap(msg: &str) -> bool {
     is_interp_arithmetic_trap(msg) || msg.contains("load from unmapped address")
 }
 
+/// Explicit C types can survive as annotations even when the tree stores
+/// their values as integers or has not recovered the return value.
+fn is_floating_abi_type(ty: &NirType, declared: Option<&str>) -> bool {
+    matches!(ty, NirType::Float { .. })
+        || matches!(
+            declared.map(str::trim),
+            Some("float" | "double" | "long double")
+        )
+}
+
 /// An integer division or remainder by zero in the tree. Natively the
 /// machine's divide instruction traps too (x86 `#DE`), but the emulator's
 /// p-code division does not raise it, so the machine side of such a run is
@@ -663,6 +705,9 @@ fn classify_interp_err(err: &anyhow::Error) -> TerminationKind {
 }
 
 fn classify_machine_err(err: &anyhow::Error, strict_native: bool) -> (TerminationKind, bool) {
+    if let Some(trap) = err.downcast_ref::<GuestTrap>() {
+        return (TerminationKind::Trap(trap.to_string()), true);
+    }
     if let Some(fault) = err.downcast_ref::<PageFault>() {
         // In strict native mode every mapping/permission fault is a genuine
         // fault event; in synthetic mode a PageFault reflects the emulator
@@ -799,16 +844,19 @@ fn run_ground_truth_suite(
         }
     };
 
-    if matches!(hir.return_type, NirType::Float { .. })
+    if is_floating_abi_type(&hir.return_type, hir.surface_return_type_name.as_deref())
         || hir
             .params
             .iter()
-            .any(|p| matches!(p.ty, NirType::Float { .. }))
-        || matches!(prehir.return_type, NirType::Float { .. })
+            .any(|p| is_floating_abi_type(&p.ty, p.surface_type_name.as_deref()))
+        || is_floating_abi_type(
+            &prehir.return_type,
+            prehir.surface_return_type_name.as_deref(),
+        )
         || prehir
             .params
             .iter()
-            .any(|p| matches!(p.ty, NirType::Float { .. }))
+            .any(|p| is_floating_abi_type(&p.ty, p.surface_type_name.as_deref()))
     {
         return early_unsupported(
             UnsupportedReason::Construct("floating-point ABI in ground-truth"),
@@ -902,9 +950,18 @@ fn run_ground_truth_suite(
     let mut first_emulator_error: Option<String> = None;
 
     let strict_native = matches!(suite, RunSuiteKind::NativeCase(_));
+    // Runs that ended Unknown because a step budget ran out on either side.
+    let mut budget_unknown_runs = 0usize;
 
     for run_idx in 0..planned_runs {
         if divergences.len() >= MAX_REPORTED_DIVERGENCES {
+            break;
+        }
+        if !strict_native
+            && denominators.attempted_runs >= BUDGET_STOP_RUNS
+            && budget_unknown_runs == denominators.attempted_runs
+        {
+            denominators.budget_stopped_runs = planned_runs - run_idx;
             break;
         }
         denominators.attempted_runs += 1;
@@ -1204,6 +1261,7 @@ fn run_ground_truth_suite(
                  budget is not a termination difference"
                 .to_string();
             denominators.unknown_runs += 1;
+            budget_unknown_runs += 1;
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
                 &mut witnesses,
@@ -1276,6 +1334,11 @@ fn run_ground_truth_suite(
                 if treat_as_fault {
                     if let Some(msg) = unknown_termination_reason(&m_term, &hir_term) {
                         denominators.unknown_runs += 1;
+                        if m_term == TerminationKind::HitBudget
+                            || hir_term == TerminationKind::HitBudget
+                        {
+                            budget_unknown_runs += 1;
+                        }
                         first_unknown.get_or_insert_with(|| msg.clone());
                         push_witness_bounded(
                             &mut witnesses,
@@ -1504,6 +1567,10 @@ fn run_ground_truth_suite(
         // does not model the machine's trap.
         if let Some(msg) = unknown_termination_reason(&machine_term, &hir_term) {
             denominators.unknown_runs += 1;
+            if machine_term == TerminationKind::HitBudget || hir_term == TerminationKind::HitBudget
+            {
+                budget_unknown_runs += 1;
+            }
             first_unknown.get_or_insert_with(|| msg.clone());
             push_witness_bounded(
                 &mut witnesses,
@@ -2093,6 +2160,18 @@ fn run_ground_truth_suite(
             ),
         });
     }
+    if denominators.budget_stopped_runs > 0 {
+        unresolved_effects.push(UnresolvedEffect {
+            kind: UnresolvedEffectKind::PathBudget,
+            description: format!(
+                "stopped after {} run(s) that all exhausted a step budget; {} of {} planned \
+                 run(s) were not attempted",
+                denominators.attempted_runs,
+                denominators.budget_stopped_runs,
+                denominators.planned_runs
+            ),
+        });
+    }
     debug_assert_eq!(
         denominators.consistency_error(),
         None,
@@ -2104,9 +2183,18 @@ fn run_ground_truth_suite(
     } else if !suspects.is_empty() {
         VerifyOutcome::Suspect(suspects)
     } else if denominators.checked_runs == 0 && denominators.unknown_runs > 0 {
+        let stopped = if denominators.budget_stopped_runs > 0 {
+            format!(
+                "; stopped early, {} of {} planned runs not attempted after every run \
+                 exhausted a step budget",
+                denominators.budget_stopped_runs, denominators.planned_runs
+            )
+        } else {
+            String::new()
+        };
         VerifyOutcome::Inconclusive {
             reason: format!(
-                "both sides read state nothing defined, or frame exclusion was unjustified, in {} runs; first: {}",
+                "both sides read state nothing defined, or frame exclusion was unjustified, in {} runs; first: {}{stopped}",
                 denominators.unknown_runs,
                 first_unknown.unwrap_or_default()
             ),
@@ -2120,6 +2208,17 @@ fn run_ground_truth_suite(
             VerifyOutcome::Unsupported(UnsupportedReason::Interpreter(
                 first_interpreter_error.unwrap_or_else(|| "no runs".to_string()),
             ))
+        }
+    } else if denominators.checked_runs < denominators.planned_runs {
+        VerifyOutcome::Inconclusive {
+            reason: format!(
+                "partial sampled agreement: {} of {} planned runs checked ({} unknown, {} interpreter errors, {} emulator errors)",
+                denominators.checked_runs,
+                denominators.planned_runs,
+                denominators.unknown_runs,
+                denominators.skipped_interpreter_errors,
+                denominators.skipped_emulator_errors,
+            ),
         }
     } else {
         VerifyOutcome::Equivalent {
@@ -2665,10 +2764,13 @@ fn param_slots<'a>(
             .and_then(|n| n.checked_sub(1)),
     };
     let slots: Option<Vec<usize>> = params.map(slot_of).collect();
+    let mut seen = [false; MAX_PARAM_SLOT];
     match slots {
         Some(slots)
-            if slots.windows(2).all(|w| w[0] < w[1])
-                && slots.last().is_none_or(|&s| s < MAX_PARAM_SLOT) =>
+            if slots.iter().all(|&slot| {
+                seen.get_mut(slot)
+                    .is_some_and(|used| !std::mem::replace(used, true))
+            }) =>
         {
             slots
         }
@@ -2922,6 +3024,33 @@ mod tests {
     }
 
     #[test]
+    fn a_budget_stop_must_account_for_every_planned_run() {
+        let stopped = GroundTruthDenominators {
+            planned_runs: 256,
+            attempted_runs: 64,
+            unknown_runs: 64,
+            budget_stopped_runs: 192,
+            ..GroundTruthDenominators::default()
+        };
+        assert_eq!(stopped.consistency_error(), None);
+        // Runs neither attempted nor reported as stopped.
+        let lost = GroundTruthDenominators {
+            budget_stopped_runs: 100,
+            ..stopped
+        };
+        assert!(lost.consistency_error().is_some());
+        // A stop is only for suites where nothing was checked.
+        let checked = GroundTruthDenominators {
+            checked_runs: 1,
+            agreed_runs: 1,
+            synthetic_model_runs: 1,
+            unknown_runs: 63,
+            ..stopped
+        };
+        assert!(checked.consistency_error().is_some());
+    }
+
+    #[test]
     fn budgets_and_unmodeled_divide_traps_are_not_comparable() {
         use TerminationKind as T;
         assert!(unknown_termination_reason(&T::HitBudget, &T::Returned).is_some());
@@ -2955,9 +3084,18 @@ mod tests {
             ]),
             [1, 3]
         );
-        // Names that say nothing, or slots out of order, keep the order.
+        // Explicit ABI slots survive changes in the declaration's order.
+        assert_eq!(
+            slots_of(&[
+                ("second", Some(NirBindingOrigin::ParamIndex(1))),
+                ("first", Some(NirBindingOrigin::ParamIndex(0))),
+            ]),
+            [1, 0]
+        );
+        assert_eq!(slots_of(&[("param_3", None), ("param_1", None)]), [2, 0]);
+        // Missing, duplicate and out-of-range evidence uses the positional fallback.
         assert_eq!(slots_of(&[("argc", None), ("argv", None)]), [0, 1]);
-        assert_eq!(slots_of(&[("param_3", None), ("param_1", None)]), [0, 1]);
+        assert_eq!(slots_of(&[("param_3", None), ("param_3", None)]), [0, 1]);
         assert_eq!(slots_of(&[("param_40", None)]), [0]);
     }
 
@@ -3099,13 +3237,12 @@ mod tests {
             policy: InitialStatePolicy::synthetic_default(),
             observation_scope: ConcreteObservationScope::for_function(32, true),
             denominators: GroundTruthDenominators {
-                planned_runs: 20,
-                attempted_runs: 20,
+                planned_runs: 16,
+                attempted_runs: 16,
                 checked_runs: 16,
                 agreed_runs: 16,
                 synthetic_model_runs: 12,
                 native_admissible_runs: 4,
-                skipped_emulator_errors: 4,
                 ..GroundTruthDenominators::default()
             },
             assumptions: build_report_assumptions(

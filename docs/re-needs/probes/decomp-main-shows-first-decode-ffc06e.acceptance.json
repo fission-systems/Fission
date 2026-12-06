@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x101054c"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "not_contains",
+      "value": "- 92)"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "strobf.Os.aarch64",
+  "timeout_s": 120
+}

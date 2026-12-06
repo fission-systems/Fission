@@ -43,6 +43,14 @@ pub struct ObserveMask {
     pub mem: bool,
     /// Called on each indirect call and indirect jump, with its target.
     pub indirect: bool,
+    /// Called on each integer comparison p-code op (`INT_EQUAL`,
+    /// `INT_NOTEQUAL`, `INT_LESS`, `INT_SLESS`, `INT_LESSEQUAL`,
+    /// `INT_SLESSEQUAL`, `INT_SBORROW`) up to eight bytes wide, with both
+    /// operands: what a fuzzer's input-to-state stage looks for in its input.
+    /// At the p-code level, so one hook serves every ISA: x86's `CMP` sets
+    /// `CF` with `INT_LESS` of the original operands, a MIPS `BEQ` is an
+    /// `INT_EQUAL`.
+    pub cmp: bool,
 }
 
 impl ObserveMask {
@@ -51,7 +59,15 @@ impl ObserveMask {
         insn: false,
         mem: false,
         indirect: false,
+        cmp: false,
     };
+
+    pub fn cmp() -> Self {
+        Self {
+            cmp: true,
+            ..Self::NONE
+        }
+    }
 
     pub fn block() -> Self {
         Self {
@@ -68,7 +84,7 @@ impl ObserveMask {
     }
 
     pub fn any(&self) -> bool {
-        self.block || self.insn || self.mem || self.indirect
+        self.block || self.insn || self.mem || self.indirect || self.cmp
     }
 
     pub fn union(self, other: Self) -> Self {
@@ -77,6 +93,7 @@ impl ObserveMask {
             insn: self.insn || other.insn,
             mem: self.mem || other.mem,
             indirect: self.indirect || other.indirect,
+            cmp: self.cmp || other.cmp,
         }
     }
 }
@@ -243,6 +260,11 @@ pub trait Observer: Send {
     fn on_insn_fault(&mut self, _revision: CodeRevisionId, _pc: u64, _len: u32) {}
 
     fn on_mem(&mut self, _addr: u64, _size: u32, _write: bool, _value: u64) {}
+
+    /// An integer comparison of `size` bytes at `pc` is about to run on `a`
+    /// and `b` (its first and second operands, zero-extended). See
+    /// [`ObserveMask::cmp`].
+    fn on_cmp(&mut self, _pc: u64, _size: u32, _a: u64, _b: u64) {}
 
     fn on_indirect_transfer(&mut self, _transfer: &IndirectTransfer) {}
 

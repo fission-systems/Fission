@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "script",
+    "run",
+    "{{BIN}}",
+    "--script",
+    "notes/solve.rhai"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "contains",
+      "value": "solutions"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "switch_router.Os.aarch64",
+  "timeout_s": 120
+}

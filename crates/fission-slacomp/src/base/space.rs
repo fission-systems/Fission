@@ -1,0 +1,2274 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-base/src/space.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
+//! Address spaces and their manager, from `decompiler/cpp/space.{hh,cc}`
+//! and `translate.{hh,cc}`. The translation interface lives in
+//! `crate::sleigh::translate`.
+//!
+//! Spaces are shared as `Rc<AddrSpace>` and compared by pointer identity.
+//! Methods receive their manager explicitly instead of storing back-pointers;
+//! [`RegisterLookup`] supplies register access through the manager. Constructors
+//! receive target endianness directly. A private kind selects each space's
+//! behavior, and constructor types retain the upstream subclass names.
+//!
+//! Fields that change after registration use `Cell` or `RefCell`; spacebase
+//! register data lives in the owning space. [`VarnodeStorage`] provides the
+//! storage triple below `crate::num`, whose `VarnodeData` cannot be a `base`
+//! dependency. kuna's join, fspec and iop spaces were removed: the compiler
+//! never creates them.
+
+use std::cell::{Cell, RefCell};
+use std::collections::btree_map::Entry;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::rc::Rc;
+
+use crate::base::address::{calc_mask, AddrSpacePtr, Address};
+use crate::base::error::{SlaError, SlaResult};
+use crate::base::marshal::{
+    cxx_strtoul, AttributeId, Decoder, ElementId, Encoder, ATTRIB_BIGENDIAN, ATTRIB_INDEX,
+    ATTRIB_NAME, ATTRIB_OFFSET, ATTRIB_SIZE, ATTRIB_SPACE, ATTRIB_WORDSIZE,
+};
+use crate::base::types::{Wrap, HOST_ENDIAN};
+
+/// \brief Fundemental address space types
+///
+/// Every address space must be one of the following core types
+#[allow(non_camel_case_types)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum spacetype {
+    /// Special space to represent constants
+    IPTR_CONSTANT = 0,
+    /// Normal spaces modelled by processor
+    IPTR_PROCESSOR = 1,
+    /// addresses = offsets off of base register
+    IPTR_SPACEBASE = 2,
+    /// Internally managed temporary space
+    IPTR_INTERNAL = 3,
+    /// Special internal FuncCallSpecs reference
+    IPTR_FSPEC = 4,
+    /// Special internal PcodeOp reference
+    IPTR_IOP = 5,
+    /// Special virtual space to represent split variables
+    IPTR_JOIN = 6,
+}
+
+pub const ATTRIB_BASE: AttributeId = AttributeId::new("base", 89);
+pub const ATTRIB_DEADCODEDELAY: AttributeId = AttributeId::new("deadcodedelay", 90);
+pub const ATTRIB_DELAY: AttributeId = AttributeId::new("delay", 91);
+pub const ATTRIB_LOGICALSIZE: AttributeId = AttributeId::new("logicalsize", 92);
+pub const ATTRIB_PHYSICAL: AttributeId = AttributeId::new("physical", 93);
+
+/// ATTRIB_PIECE is a special attribute for supporting the legacy attributes
+/// "piece1", "piece2", ..., "piece9".  It is effectively a sequence of
+/// indexed attributes for use with Encoder::writeStringIndexed.  The index
+/// starts at the ids reserved for "piece1" thru "piece9" but can extend
+/// farther.  (Open slots 94-102.)
+pub const ATTRIB_PIECE: AttributeId = AttributeId::new("piece", 94);
+
+/// Marshaling attribute "contain" (from `translate.cc`, needed by
+/// `SpacebaseSpace::decode`)
+pub const ATTRIB_CONTAIN: AttributeId = AttributeId::new("contain", 44);
+/// Marshaling attribute "defaultspace" (from `translate.cc`, needed by
+/// `AddrSpaceManager::decode_spaces`)
+pub const ATTRIB_DEFAULTSPACE: AttributeId = AttributeId::new("defaultspace", 45);
+
+/// Marshaling element \<spaces> (from `translate.cc`, needed by
+/// `AddrSpaceManager::decode_spaces`)
+pub const ELEM_SPACES: ElementId = ElementId::new("spaces", 31);
+/// Marshaling element \<space_base> (from `translate.cc`, needed by
+/// `SpacebaseSpace::decode`)
+pub const ELEM_SPACE_BASE: ElementId = ElementId::new("space_base", 32);
+/// Marshaling element \<space_other> (from `translate.cc`, needed by
+/// `AddrSpaceManager::decode_space`)
+pub const ELEM_SPACE_OTHER: ElementId = ElementId::new("space_other", 33);
+/// Marshaling element \<space_overlay> (from `translate.cc`, needed by
+/// `OverlaySpace::decode`; the rest of the translate id table lives in
+/// `kuna-sleigh::translate`).
+pub const ELEM_SPACE_OVERLAY: ElementId = ElementId::new("space_overlay", 34);
+/// Marshaling element \<space_unique> (from `translate.cc`, needed by
+/// `AddrSpaceManager::decode_space`)
+pub const ELEM_SPACE_UNIQUE: ElementId = ElementId::new("space_unique", 35);
+
+/// Boolean attributes (flags) of an [`AddrSpace`] (the C++ anonymous enum).
+pub mod addrspace_flags {
+    #![allow(non_upper_case_globals)]
+
+    /// Space is big endian if set, little endian otherwise
+    pub const big_endian: u32 = 1;
+    /// This space is heritaged
+    pub const heritaged: u32 = 2;
+    /// Dead-code analysis is done on this space
+    pub const does_deadcode: u32 = 4;
+    /// Space is specific to a particular loadimage
+    pub const programspecific: u32 = 8;
+    /// Justification within aligned word is opposite of endianness
+    pub const reverse_justification: u32 = 16;
+    /// Space attached to the formal \b stack \b pointer
+    pub const formal_stackspace: u32 = 0x20;
+    /// This space is an overlay of another space
+    pub const overlay: u32 = 0x40;
+    /// This is the base space for overlay space(s)
+    pub const overlaybase: u32 = 0x80;
+    /// Space is truncated from its original size, expect pointers larger
+    /// than this size
+    pub const truncated: u32 = 0x100;
+    /// Has physical memory associated with it
+    pub const hasphysical: u32 = 0x200;
+    /// Quick check for the OtherSpace derived class
+    pub const is_otherspace: u32 = 0x400;
+    /// Does there exist near pointers into this space
+    pub const has_nearpointers: u32 = 0x800;
+}
+
+use addrspace_flags as fl;
+
+// ---------------------------------------------------------------------------
+// VarnodeStorage — the C++ VarnodeData triple, as needed below kuna-num
+// ---------------------------------------------------------------------------
+
+/// A (space, offset, size) triple for join pieces, spacebase registers and
+/// register lookup. `crate::sleigh::translate` converts this base-level type to
+/// and from `crate::num::pcoderaw::VarnodeData`, preserving its comparison order.
+#[derive(Debug, Clone, Default)]
+pub struct VarnodeStorage {
+    /// The address space (C++ `AddrSpace *`; `None` is the null pointer)
+    pub space: Option<Rc<AddrSpace>>,
+    /// The offset within the space
+    pub offset: u64,
+    /// The number of bytes in the location
+    pub size: u32,
+}
+
+/// C++ raw-pointer equality on optional space fields (null == null).
+fn space_opt_ptr_eq(a: &Option<Rc<AddrSpace>>, b: &Option<Rc<AddrSpace>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for VarnodeStorage {
+    /// C++ `VarnodeData::operator==`: the space (by pointer), offset, and
+    /// size must all be exactly equal.
+    fn eq(&self, op2: &VarnodeStorage) -> bool {
+        if !space_opt_ptr_eq(&self.space, &op2.space) {
+            return false;
+        }
+        if self.offset != op2.offset {
+            return false;
+        }
+        self.size == op2.size
+    }
+}
+impl Eq for VarnodeStorage {}
+
+impl Ord for VarnodeStorage {
+    /// C++ `VarnodeData::operator<`: sort on the space's index, then the
+    /// offset, and finally by size with BIG sizes coming first.  (Transcribed
+    /// field-for-field from `crate::num::pcoderaw::VarnodeData`.)
+    fn cmp(&self, op2: &VarnodeStorage) -> std::cmp::Ordering {
+        // C++ `if (space != op2.space)` is a pointer compare; distinct
+        // spaces order by their index.  Dereferencing a null space here is
+        // C++ UB -> panic (ADR 0004).
+        if !space_opt_ptr_eq(&self.space, &op2.space) {
+            let ind1 = self
+                .space
+                .as_ref()
+                .expect("VarnodeStorage::cmp: null space pointer (C++ UB)")
+                .get_index();
+            let ind2 = op2
+                .space
+                .as_ref()
+                .expect("VarnodeStorage::cmp: null space pointer (C++ UB)")
+                .get_index();
+            if ind1 != ind2 {
+                return ind1.cmp(&ind2);
+            }
+            // Distinct space objects sharing an index cannot happen within
+            // one manager; fall through so the order stays total.
+        }
+        if self.offset != op2.offset {
+            return self.offset.cmp(&op2.offset);
+        }
+        op2.size.cmp(&self.size) // BIG sizes come first
+    }
+}
+
+impl PartialOrd for VarnodeStorage {
+    fn partial_cmp(&self, op2: &VarnodeStorage) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(op2))
+    }
+}
+
+impl VarnodeStorage {
+    /// Get the location of the varnode as an address (C++
+    /// `VarnodeData::getAddr`).
+    pub fn get_addr(&self) -> Address {
+        match &self.space {
+            Some(spc) => Address::new(Rc::clone(spc), self.offset),
+            // C++ would construct an Address with a null space pointer
+            None => Address::from_space_ptr(AddrSpacePtr::Null, self.offset),
+        }
+    }
+
+    /// Is \b this contiguous (as the most significant piece) with the given
+    /// triple (C++ `VarnodeData::isContiguous`).
+    pub fn is_contiguous(&self, lo: &VarnodeStorage) -> bool {
+        if !space_opt_ptr_eq(&self.space, &lo.space) {
+            return false;
+        }
+        // C++ dereferences the space pointer below: null is UB -> panic
+        let space = self
+            .space
+            .as_ref()
+            .expect("VarnodeStorage::is_contiguous: null space pointer (C++ UB)");
+        if space.is_big_endian() {
+            let nextoff = space.wrap_offset(self.offset.wadd(u64::from(self.size)));
+            if nextoff == lo.offset {
+                return true;
+            }
+        } else {
+            let nextoff = space.wrap_offset(lo.offset.wadd(u64::from(lo.size)));
+            if nextoff == self.offset {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// RegisterLookup / AddressResolver — abstract surfaces from translate.hh
+// ---------------------------------------------------------------------------
+
+/// The register-lookup surface of the C++ `Translate` interface
+/// (translate.hh), split out so code in this crate can consult the
+/// processor's registers without naming the full `Translate` trait (whose
+/// home is `kuna-sleigh::translate`, where it has `RegisterLookup` as a
+/// supertrait).
+///
+/// An implementation is installed on the [`AddrSpaceManager`] via
+/// [`AddrSpaceManager::set_register_lookup`]; this stands in for the C++
+/// `AddrSpace::trans` back-pointer.
+pub trait RegisterLookup {
+    /// C++ `Translate::getRegister`: get a register as a storage triple
+    /// given its name.  Errs (C++ throws `SleighError`, a `LowlevelError`)
+    /// if the register does not exist.
+    fn get_register(&self, nm: &str) -> SlaResult<VarnodeStorage>;
+
+    /// Speculative form of [`RegisterLookup::get_register`]: ask whether `nm`
+    /// resolves *here*, cheaply and without side effects.
+    ///
+    /// `None` means "not resolvable on this lookup", never "this language has
+    /// no such register".  A back end that answers register questions by
+    /// asking a host — the Ghidra front end, whose exact lookup is a
+    /// `getRegister` query the host answers by throwing on an undefined name —
+    /// overrides this to consult only what it already knows.  Code that is
+    /// merely testing "does this language happen to have X?" must use this
+    /// rather than the exact lookup.
+    fn probe_register(&self, nm: &str) -> Option<VarnodeStorage> {
+        self.get_register(nm).ok()
+    }
+
+    /// C++ `Translate::getRegisterName`: get the name of the smallest
+    /// containing register given a location and size, or an empty string.
+    fn get_register_name(&self, base: &Rc<AddrSpace>, off: u64, size: i32) -> String;
+
+    /// C++ `Translate::getExactRegisterName`: get the name of a register
+    /// with an exact location and size, or an empty string.
+    fn get_exact_register_name(&self, base: &Rc<AddrSpace>, off: u64, size: i32) -> String;
+}
+
+/// The error for register access before a [`RegisterLookup`] is installed.
+pub fn no_register_lookup_err() -> SlaError {
+    SlaError::lowlevel(
+        "kuna rust port: no Translate/register lookup installed in the AddrSpaceManager",
+    )
+}
+
+/// \brief Abstract class for converting native constants to addresses
+/// (translate.hh `AddressResolver`)
+///
+/// This class is used if there is a special calculation to get from a
+/// constant embedded in the code being analyzed to the actual Address being
+/// referred to.  This is used especially in the case of a segmented
+/// architecture, where "near" pointers must be extended to a full address
+/// with implied segment information.
+pub trait AddressResolver {
+    /// \brief The main resolver method.
+    ///
+    /// Given a native constant in a specific context, resolve what address
+    /// is being referred to.  The constant can be a partially encoded
+    /// pointer, in which case the full pointer encoding is recovered as well
+    /// as the address.  Whether or not a pointer is partially encoded or not
+    /// is determined by the \e sz parameter, indicating the number of bytes
+    /// in the pointer. A value of -1 here indicates that the pointer is
+    /// known to be a full encoding.
+    /// \param val is the constant to be resolved to an address
+    /// \param sz is the size of \e val in context (or -1)
+    /// \param point is the address at which this constant is being used
+    /// \param full_encoding holds the full pointer encoding if \b val is a
+    ///        partial encoding
+    /// \return the resolved Address
+    fn resolve(
+        &self,
+        val: u64,
+        sz: i32,
+        point: &Address,
+        full_encoding: &mut u64,
+    ) -> SlaResult<Address>;
+}
+
+// ---------------------------------------------------------------------------
+// JoinRecord (translate.hh/.cc)
+// ---------------------------------------------------------------------------
+
+/// The mutable base-register data of a `SpacebaseSpace` (translate.hh).
+/// C++ mutates these through the manager's friend access after the space is
+/// registered, hence the `RefCell` in the kind.
+#[derive(Debug, Default)]
+struct SpacebaseState {
+    /// true if a base register has been attached
+    hasbaseregister: bool,
+    /// true if stack grows in negative direction
+    is_negative_stack: bool,
+    /// Location data of the base register
+    baseloc: VarnodeStorage,
+    /// Original base register before any truncation
+    base_orig: VarnodeStorage,
+}
+
+/// The dispatch discriminant standing in for the C++ `AddrSpace` subclass
+/// vtable: each C++ `virtual` override becomes a match arm on this kind.
+#[derive(Debug)]
+enum AddrSpaceKind {
+    /// A concrete base-class `AddrSpace`
+    Base,
+    /// `ConstantSpace`
+    Constant,
+    /// `OtherSpace`
+    Other,
+    /// `UniqueSpace`
+    Unique,
+    /// `SpacebaseSpace` (translate.hh)
+    Spacebase {
+        /// Containing space (C++ `contain`; null until decode for the
+        /// partial constructor)
+        contain: Option<Rc<AddrSpace>>,
+        /// Mutable base-register data (C++
+        /// `hasbaseregister`/`isNegativeStack`/`baseloc`/`baseOrig`)
+        state: RefCell<SpacebaseState>,
+    },
+    /// `OverlaySpace`, with the space being overlayed (C++ `baseSpace`,
+    /// set during decode)
+    Overlay {
+        /// Space being overlayed
+        base_space: Option<Rc<AddrSpace>>,
+    },
+}
+
+/// \brief A region where processor data is stored
+///
+/// An AddrSpace (Address Space) is an arbitrary sequence of bytes where a
+/// processor can store data. As is usual with most processors' concept of
+/// RAM, an integer offset paired with an AddrSpace forms the address (See
+/// Address) of a byte.  The \e size of an AddrSpace indicates the number of
+/// bytes that can be separately addressed and is usually described by the
+/// number of bytes needed to encode the biggest offset.  I.e. a \e 4-byte
+/// address space means that there are offsets ranging from 0x00000000 to
+/// 0xffffffff within the space for a total of 2^32 addressable bytes within
+/// the space.  There can be multiple address spaces, and it is typical to
+/// have spaces
+///     - \b ram        Modeling the main processor address bus
+///     - \b register   Modeling a processors registers
+///
+/// The processor specification can set up any address spaces it needs in an
+/// arbitrary manner, but \e all data manipulated by the processor, which the
+/// specification hopes to model, must be contained in some address space,
+/// including RAM, ROM, general registers, special registers, i/o ports, etc.
+///
+/// The analysis engine also uses additional address spaces to model special
+/// concepts.  These include
+///     - \b const        There is a \e constant address space for modeling
+///                       constant values in p-code expressions
+///                       (See ConstantSpace)
+///     - \b unique       There is always a \e unique address space used as a
+///                       pool for temporary registers. (See UniqueSpace)
+#[derive(Debug)]
+pub struct AddrSpace {
+    /// Type of space (PROCESSOR, CONSTANT, INTERNAL, ...)
+    type_: spacetype,
+    // (kuna rust) C++ `manage`/`trans` back-pointers are not stored; see
+    // module docs.
+    /// Number of managers using this space
+    refcount: Cell<i32>,
+    /// Attributes of the space
+    flags: Cell<u32>,
+    /// Highest (byte) offset into this space
+    highest: Cell<u64>,
+    /// Offset below which we don't search for pointers
+    pointer_lower_bound: Cell<u64>,
+    /// Offset above which we don't search for pointers
+    pointer_upper_bound: Cell<u64>,
+    /// Shortcut character for printing (C++ `char`)
+    shortcut: Cell<u8>,
+    /// Name of this space
+    name: String,
+    /// Size of an address into this space in bytes
+    address_size: Cell<u32>,
+    /// Size of unit being addressed (1=byte)
+    wordsize: u32,
+    /// Smallest size of a pointer into \b this space (in bytes)
+    minimum_pointer_size: Cell<i32>,
+    /// An integer identifier for the space
+    index: i32,
+    /// Delay in heritaging this space
+    delay: i32,
+    /// Delay before deadcode removal is allowed on this space
+    deadcodedelay: Cell<i32>,
+    /// Subclass discriminant (C++ vtable)
+    kind: AddrSpaceKind,
+}
+
+impl AddrSpace {
+    /// Initialize an address space with its basic attributes.
+    ///
+    /// C++ signature carries leading `AddrSpaceManager *m, const Translate
+    /// *t` back-pointer arguments, omitted here (see module docs).
+    ///
+    /// \param tp is the type of the new space (PROCESSOR, CONSTANT, INTERNAL,...)
+    /// \param nm is the name of the new space
+    /// \param big_end is \b true for big endian encoding
+    /// \param size is the (offset encoding) size of the new space
+    /// \param ws is the number of bytes in an addressable unit
+    /// \param ind is the integer identifier for the new space
+    /// \param flags can be 0 or AddrSpace::hasphysical
+    /// \param dl is the number of rounds to delay heritage for the new space
+    /// \param dead is the number of rounds to delay before dead code removal
+    #[allow(clippy::too_many_arguments)] // C++ constructor signature
+    pub fn new(
+        tp: spacetype,
+        nm: &str,
+        big_end: bool,
+        size: u32,
+        ws: u32,
+        ind: i32,
+        flags: u32,
+        dl: i32,
+        dead: i32,
+    ) -> AddrSpace {
+        let space = AddrSpace {
+            type_: tp,
+            refcount: Cell::new(0), // No references to this space yet
+            // These are the flags we allow to be set from constructor;
+            // heritaged/does_deadcode are always on unless explicitly turned
+            // off in a derived constructor
+            flags: Cell::new(
+                (flags & fl::hasphysical)
+                    | if big_end { fl::big_endian } else { 0 }
+                    | (fl::heritaged | fl::does_deadcode),
+            ),
+            highest: Cell::new(0),
+            pointer_lower_bound: Cell::new(0),
+            pointer_upper_bound: Cell::new(0),
+            shortcut: Cell::new(b' '), // Placeholder meaning shortcut is unassigned
+            name: nm.to_string(),
+            address_size: Cell::new(size),
+            wordsize: ws,
+            // (initially) assume pointers must match the space size exactly
+            minimum_pointer_size: Cell::new(0),
+            index: ind,
+            delay: dl,
+            deadcodedelay: Cell::new(dead),
+            kind: AddrSpaceKind::Base,
+        };
+        space.calc_scale_mask();
+        space
+    }
+
+    /// This is a partial constructor, for initializing a space via decode
+    /// (C++ `AddrSpace(AddrSpaceManager *m,const Translate *t,spacetype tp)`).
+    /// Fields the C++ leaves uninitialized are zeroed here.
+    pub fn new_for_decode(tp: spacetype) -> AddrSpace {
+        AddrSpace {
+            type_: tp,
+            refcount: Cell::new(0),
+            // Always on unless explicitly turned off in derived constructor;
+            // we let big_endian get set by attribute
+            flags: Cell::new(fl::heritaged | fl::does_deadcode),
+            highest: Cell::new(0),
+            pointer_lower_bound: Cell::new(0),
+            pointer_upper_bound: Cell::new(0),
+            shortcut: Cell::new(b' '),
+            name: String::new(),
+            address_size: Cell::new(0),
+            wordsize: 1,
+            minimum_pointer_size: Cell::new(0),
+            index: 0,
+            delay: 0,
+            deadcodedelay: Cell::new(0),
+            kind: AddrSpaceKind::Base,
+        }
+    }
+
+    /// Calculate \e highest based on \e addressSize, and \e wordsize.
+    /// This also calculates the default pointerLowerBound
+    fn calc_scale_mask(&self) {
+        let mut highest = calc_mask(self.address_size.get() as i32); // Maximum address
+                                                                     // Maximum byte address (wrapping like the C++ unsigned arithmetic)
+        highest = highest
+            .wmul(self.wordsize as u64)
+            .wadd((self.wordsize as u64).wsub(1));
+        self.highest.set(highest);
+        let buffer_size: u64 = if self.address_size.get() < 3 {
+            0x100
+        } else {
+            0x1000
+        };
+        self.pointer_lower_bound.set(buffer_size);
+        self.pointer_upper_bound.set(highest.wsub(buffer_size));
+    }
+
+    /// An internal method for derived classes (and the manager) to set
+    /// space attributes (C++ protected `setFlags`)
+    pub fn set_flags(&self, flags: u32) {
+        self.flags.set(self.flags.get() | flags);
+    }
+
+    /// An internal method for derived classes (and the manager) to clear
+    /// space attributes (C++ protected `clearFlags`)
+    pub fn clear_flags(&self, flags: u32) {
+        self.flags.set(self.flags.get() & !flags);
+    }
+
+    /// The logical form of the space is truncated from its actual size.
+    /// Pointers may refer to this original size put the most significant
+    /// bytes are ignored
+    /// \param newsize is the size (in bytes) of the truncated (logical) space
+    pub fn truncate_space(&self, newsize: u32) {
+        self.set_flags(fl::truncated);
+        self.address_size.set(newsize);
+        self.minimum_pointer_size.set(newsize as i32);
+        self.calc_scale_mask();
+    }
+
+    /// Get the name.  Every address space has a (unique) name, which is
+    /// referred to especially in configuration files via XML.
+    pub fn get_name(&self) -> &str {
+        &self.name
+    }
+
+    /// Get the type of space.
+    ///   - IPTR_CONSTANT for the constant space
+    ///   - IPTR_PROCESSOR for a normal space
+    ///   - IPTR_INTERNAL for the temporary register space
+    ///   - IPTR_FSPEC for special FuncCallSpecs references
+    ///   - IPTR_IOP for special PcodeOp references
+    pub fn get_type(&self) -> spacetype {
+        self.type_
+    }
+
+    /// Get number of heritage passes being delayed.
+    ///
+    /// If the heritage algorithms need to trace dataflow within this space,
+    /// the algorithms can delay tracing this space in order to let indirect
+    /// references into the space resolve themselves.  This method indicates
+    /// the number of rounds of dataflow analysis that should be skipped for
+    /// this space to let this resolution happen.
+    pub fn get_delay(&self) -> i32 {
+        self.delay
+    }
+
+    /// Get number of passes before deadcode removal is allowed.
+    ///
+    /// The point at which deadcode removal is performed on varnodes within a
+    /// space can be set to skip some number of heritage passes, in case not
+    /// all the varnodes are created within a single pass.
+    pub fn get_deadcode_delay(&self) -> i32 {
+        self.deadcodedelay.get()
+    }
+
+    /// Get the integer identifier.  Each address space has an associated
+    /// index that can be used as an integer encoding of the space.
+    pub fn get_index(&self) -> i32 {
+        self.index
+    }
+
+    /// Get the addressable unit size.  This method indicates the number of
+    /// bytes contained in an \e addressable \e unit of this space.  This is
+    /// almost always 1, but can be any other small integer.
+    pub fn get_word_size(&self) -> u32 {
+        self.wordsize
+    }
+
+    /// Get the size of the space.  Return the number of bytes needed to
+    /// represent an offset into this space.  A space with 2^32 bytes has an
+    /// address size of 4, for instance.
+    pub fn get_addr_size(&self) -> u32 {
+        self.address_size.get()
+    }
+
+    /// Get the highest (byte) offset possible for this space
+    pub fn get_highest(&self) -> u64 {
+        self.highest.get()
+    }
+
+    /// Get lower bound for assuming an offset is a pointer.  Constant
+    /// offsets are tested against \b this lower bound as a quick filter
+    /// before attempting to lookup symbols.
+    pub fn get_pointer_lower_bound(&self) -> u64 {
+        self.pointer_lower_bound.get()
+    }
+
+    /// Get upper bound for assuming an offset is a pointer.
+    pub fn get_pointer_upper_bound(&self) -> u64 {
+        self.pointer_upper_bound.get()
+    }
+
+    /// Get the minimum pointer size for \b this space.  A value of 0 means
+    /// the size must match exactly. If the space is truncated, or if there
+    /// exists near pointers, this value may be non-zero.
+    pub fn get_minimum_ptr_size(&self) -> i32 {
+        self.minimum_pointer_size.get()
+    }
+
+    /// Wrap -off- to the offset that fits into this space.
+    ///
+    /// Calculate \e off modulo the size of this address space in order to
+    /// construct the offset "equivalent" to \e off that fits properly into
+    /// this space
+    pub fn wrap_offset(&self, off: u64) -> u64 {
+        if off <= self.highest.get() {
+            // Comparison is unsigned
+            return off;
+        }
+        let modulus = (self.highest.get().wadd(1)) as i64;
+        let mut res = (off as i64).wrem(modulus); // remainder is signed
+        if res < 0 {
+            // Remainder may be negative
+            res = res.wadd(modulus); // Adding mod guarantees res is in (0,mod)
+        }
+        res as u64
+    }
+
+    /// Get the shortcut character.  Return a unique short cut character that
+    /// is associated with this space.  The shortcut character can be used by
+    /// the read method to quickly specify the space of an address.
+    pub fn get_shortcut(&self) -> char {
+        self.shortcut.get() as char
+    }
+
+    /// (manager internal) Set the shortcut character (C++ friend access)
+    pub(crate) fn set_shortcut_raw(&self, sc: u8) {
+        self.shortcut.set(sc);
+    }
+
+    /// Return \b true if dataflow has been traced.
+    ///
+    /// During analysis, memory locations in most spaces need to have their
+    /// data-flow traced.  For some of the special spaces, like the
+    /// \e constant space, tracing data flow makes no sense, and this routine
+    /// will return \b false.
+    pub fn is_heritaged(&self) -> bool {
+        (self.flags.get() & fl::heritaged) != 0
+    }
+
+    /// Return \b true if dead code analysis should be done on this space.
+    pub fn does_deadcode(&self) -> bool {
+        (self.flags.get() & fl::does_deadcode) != 0
+    }
+
+    /// Return \b true if the space has physical data in it.
+    pub fn has_physical(&self) -> bool {
+        (self.flags.get() & fl::hasphysical) != 0
+    }
+
+    /// Return \b true if values in this space are big endian.
+    pub fn is_big_endian(&self) -> bool {
+        (self.flags.get() & fl::big_endian) != 0
+    }
+
+    /// Return \b true if alignment justification does not match endianness.
+    ///
+    /// Certain architectures or compilers specify an alignment for accessing
+    /// words within the space.  The space required for a variable must be
+    /// rounded up to the alignment. For variables smaller than the
+    /// alignment, there is the issue of how the variable is "justified"
+    /// within the aligned word. Usually the justification depends on the
+    /// endianness of the space; for certain weird cases the justification
+    /// may be the opposite of the endianness.
+    pub fn is_reverse_justified(&self) -> bool {
+        (self.flags.get() & fl::reverse_justification) != 0
+    }
+
+    /// Return \b true if \b this is attached to the formal \b stack
+    /// \b pointer.  Currently an architecture can declare only one formal
+    /// stack pointer.
+    pub fn is_formal_stack_space(&self) -> bool {
+        (self.flags.get() & fl::formal_stackspace) != 0
+    }
+
+    /// Return \b true if this is an overlay space.
+    pub fn is_overlay(&self) -> bool {
+        (self.flags.get() & fl::overlay) != 0
+    }
+
+    /// Return \b true if other spaces overlay this space.
+    pub fn is_overlay_base(&self) -> bool {
+        (self.flags.get() & fl::overlaybase) != 0
+    }
+
+    /// Return \b true if \b this is the \e other address space.
+    pub fn is_other_space(&self) -> bool {
+        (self.flags.get() & fl::is_otherspace) != 0
+    }
+
+    /// Return \b true if this space is truncated from its original size.
+    /// Pointers may refer to the original size but the most significant
+    /// bytes are ignored.
+    pub fn is_truncated(&self) -> bool {
+        (self.flags.get() & fl::truncated) != 0
+    }
+
+    /// Return \b true if \e near (truncated) pointers into \b this space are
+    /// possible.
+    pub fn has_near_pointers(&self) -> bool {
+        (self.flags.get() & fl::has_nearpointers) != 0
+    }
+
+    /// Write an address offset to a stream.  Print the \e offset as
+    /// hexidecimal digits.
+    pub fn print_offset(&self, s: &mut String, offset: u64) {
+        s.push_str(&format!("0x{offset:x}"));
+    }
+
+    /// Number of base registers associated with this space.
+    ///
+    /// Some spaces are "virtual", like the stack spaces, where addresses are
+    /// really relative to a base pointer stored in a register, like the
+    /// stackpointer.  This routine will return non-zero if \b this space is
+    /// virtual and there is 1 (or more) associated pointer registers.
+    pub fn num_spacebase(&self) -> i32 {
+        match &self.kind {
+            // SpacebaseSpace::numSpacebase
+            AddrSpaceKind::Spacebase { state, .. } if state.borrow().hasbaseregister => 1,
+            _ => 0,
+        }
+    }
+
+    /// Get a base register that creates this virtual space (C++
+    /// `getSpacebase`, returning a `const VarnodeData &`; the Rust port
+    /// returns a clone of the triple).
+    pub fn get_spacebase(&self, i: i32) -> SlaResult<VarnodeStorage> {
+        match &self.kind {
+            // SpacebaseSpace::getSpacebase
+            AddrSpaceKind::Spacebase { state, .. } => {
+                let state = state.borrow();
+                if !state.hasbaseregister || i != 0 {
+                    return Err(SlaError::lowlevel(format!(
+                        "No base register specified for space: {}",
+                        self.get_name()
+                    )));
+                }
+                Ok(state.baseloc.clone())
+            }
+            _ => Err(SlaError::lowlevel(format!(
+                "{} space is not virtual and has no associated base register",
+                self.get_name()
+            ))),
+        }
+    }
+
+    /// Return the original spacebase register before truncation (C++
+    /// `getSpacebaseFull`; returns a clone of the triple).
+    pub fn get_spacebase_full(&self, i: i32) -> SlaResult<VarnodeStorage> {
+        match &self.kind {
+            // SpacebaseSpace::getSpacebaseFull
+            AddrSpaceKind::Spacebase { state, .. } => {
+                let state = state.borrow();
+                if !state.hasbaseregister || i != 0 {
+                    return Err(SlaError::lowlevel(format!(
+                        "No base register specified for space: {}",
+                        self.get_name()
+                    )));
+                }
+                Ok(state.base_orig.clone())
+            }
+            _ => Err(SlaError::lowlevel(format!(
+                "{} has no truncated registers",
+                self.get_name()
+            ))),
+        }
+    }
+
+    /// Set the base register at the time a `SpacebaseSpace` is created (C++
+    /// private `SpacebaseSpace::setBaseRegister`, reached through the
+    /// manager friend `addSpacebasePointer`).
+    ///
+    /// Errs if something tries to set two (different) base registers.
+    /// \param data is the location data for the base register
+    /// \param trunc_size is the size of the space covered by the register
+    /// \param stack_growth is \b true if the stack which this register
+    ///        manages grows in a negative direction
+    pub(crate) fn set_base_register(
+        &self,
+        data: &VarnodeStorage,
+        trunc_size: i32,
+        stack_growth: bool,
+    ) -> SlaResult<()> {
+        let state = match &self.kind {
+            AddrSpaceKind::Spacebase { state, .. } => state,
+            // C++ cannot call this on a non-SpacebaseSpace (it is a private
+            // member); reaching here is an internal invariant violation.
+            _ => panic!("setBaseRegister on a non-spacebase space"),
+        };
+        let mut state = state.borrow_mut();
+        if state.hasbaseregister
+            && (state.baseloc != *data || state.is_negative_stack != stack_growth)
+        {
+            return Err(SlaError::lowlevel(format!(
+                "Attempt to assign more than one base register to space: {}",
+                self.get_name()
+            )));
+        }
+        state.hasbaseregister = true;
+        state.is_negative_stack = stack_growth;
+        state.base_orig = data.clone();
+        state.baseloc = data.clone();
+        // C++ `truncSize != baseloc.size`: int4 converts up to uint4
+        if trunc_size as u32 != state.baseloc.size {
+            if state
+                .baseloc
+                .space
+                .as_ref()
+                .expect("setBaseRegister: null base register space (C++ UB)")
+                .is_big_endian()
+            {
+                // baseloc.offset += (baseloc.size - truncSize): the
+                // subtraction happens in uint4 (int4 converts up), the
+                // result zero-extends into the uintb offset
+                state.baseloc.offset = state
+                    .baseloc
+                    .offset
+                    .wadd(u64::from(state.baseloc.size.wsub(trunc_size as u32)));
+            }
+            state.baseloc.size = trunc_size as u32; // cast: int4 -> uint4 member
+        }
+        Ok(())
+    }
+
+    /// Return \b true if a stack in this space grows negative.
+    ///
+    /// For stack (or other spacebase) spaces, this routine returns \b true
+    /// if the space can viewed as a stack and a \b push operation causes the
+    /// spacebase pointer to be decreased (grow negative).
+    pub fn stack_grows_negative(&self) -> bool {
+        match &self.kind {
+            // SpacebaseSpace::stackGrowsNegative
+            AddrSpaceKind::Spacebase { state, .. } => state.borrow().is_negative_stack,
+            _ => true,
+        }
+    }
+
+    /// Return this space's containing space (if any).
+    ///
+    /// If this space is virtual, then this routine returns the containing
+    /// address space, otherwise it returns None.
+    pub fn get_contain(&self) -> Option<&Rc<AddrSpace>> {
+        match &self.kind {
+            AddrSpaceKind::Overlay { base_space } => base_space.as_ref(),
+            AddrSpaceKind::Spacebase { contain, .. } => contain.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// \brief Determine if a given point is contained in an address range in
+    /// \b this address space
+    ///
+    /// The point is specified as an address space and offset pair plus an
+    /// additional number of bytes to "skip".  A non-negative value is
+    /// returned if the point falls in the address range.  If the point falls
+    /// on the first byte of the range, 0 is returned. For the second byte,
+    /// 1 is returned, etc.  Otherwise -1 is returned.
+    /// \param offset is the starting offset of the address range within \b this space
+    /// \param size is the size of the address range in bytes
+    /// \param point_space is the address space of the given point
+    /// \param point_off is the offset of the given point
+    /// \param point_skip is the additional bytes to skip
+    pub fn overlap_join(
+        &self,
+        offset: u64,
+        size: i32,
+        point_space: &Rc<AddrSpace>,
+        point_off: u64,
+        point_skip: i32,
+    ) -> SlaResult<i32> {
+        match &self.kind {
+            // ConstantSpace::overlapJoin always reports no overlap
+            AddrSpaceKind::Constant => Ok(-1),
+            _ => {
+                if !std::ptr::eq(self as *const AddrSpace, Rc::as_ptr(point_space)) {
+                    return Ok(-1);
+                }
+                // pointOff + pointSkip - offset: int4 pointSkip sign-extends
+                // to uintb in the C++ arithmetic
+                let dist = self.wrap_offset(point_off.wadd(point_skip as i64 as u64).wsub(offset));
+                // mixed comparison: uintb dist vs int4 size (size converted
+                // up, sign-extended)
+                if dist >= size as i64 as u64 {
+                    return Ok(-1); // but must fall before op+size
+                }
+                Ok(dist as i32)
+            }
+        }
+    }
+
+    /// Encode address attributes to a stream.
+    ///
+    /// Write the main attributes for an address within \b this space.  The
+    /// caller provides only the \e offset, and this routine fills in other
+    /// details pertaining to this particular space.
+    pub fn encode_attributes(&self, encoder: &mut dyn Encoder, offset: u64) -> SlaResult<()> {
+        match &self.kind {
+            _ => {
+                encoder.write_space(&ATTRIB_SPACE, self);
+                encoder.write_unsigned_integer(&ATTRIB_OFFSET, offset);
+                Ok(())
+            }
+        }
+    }
+
+    /// Encode an address and size attributes to a stream.
+    ///
+    /// Write the main attributes of an address with \b this space and a
+    /// size. The caller provides the \e offset and \e size, and other
+    /// details about this particular space are filled in.
+    pub fn encode_attributes_sized(
+        &self,
+        encoder: &mut dyn Encoder,
+        offset: u64,
+        size: i32,
+    ) -> SlaResult<()> {
+        match &self.kind {
+            _ => {
+                encoder.write_space(&ATTRIB_SPACE, self);
+                encoder.write_unsigned_integer(&ATTRIB_OFFSET, offset);
+                encoder.write_signed_integer(&ATTRIB_SIZE, size as i64);
+                Ok(())
+            }
+        }
+    }
+
+    /// Recover an offset and size.
+    ///
+    /// For an open element describing an address in \b this space, this
+    /// routine recovers the offset and possibly the size described by the
+    /// element.  `size` is only written when a size attribute is present
+    /// (C++ fills a by-reference argument).
+    pub fn decode_attributes(&self, decoder: &mut dyn Decoder, size: &mut u32) -> SlaResult<u64> {
+        match &self.kind {
+            _ => {
+                let mut offset: u64 = 0;
+                let mut foundoffset = false;
+                loop {
+                    let attrib_id = decoder.get_next_attribute_id()?;
+                    if attrib_id == 0 {
+                        break;
+                    }
+                    if attrib_id == ATTRIB_OFFSET {
+                        foundoffset = true;
+                        offset = decoder.read_unsigned_integer()?;
+                    } else if attrib_id == ATTRIB_SIZE {
+                        // intb -> uint4 truncating conversion as in C++
+                        *size = decoder.read_signed_integer()? as u32;
+                    }
+                }
+                if !foundoffset {
+                    return Err(SlaError::lowlevel("Address is missing offset"));
+                }
+                Ok(offset)
+            }
+        }
+    }
+
+    /// Write an address in this space to a stream.
+    ///
+    /// This is a printing method for the debugging routines. It prints
+    /// taking into account the \e wordsize, adding a "+n" if the offset is
+    /// not on-cut with wordsize. It also pads to the expected/typical size
+    /// of values from this space.
+    pub fn print_raw(&self, s: &mut String, offset: u64) -> SlaResult<()> {
+        match &self.kind {
+            // Constants are always printed as hexidecimal values in the
+            // debugger and console dumps; OtherSpace prints the same way.
+            AddrSpaceKind::Constant | AddrSpaceKind::Other => {
+                s.push_str(&format!("0x{offset:x}"));
+                Ok(())
+            }
+            _ => {
+                let mut sz = self.get_addr_size() as i32;
+                if sz > 4 {
+                    if (offset >> 32) == 0 {
+                        sz = 4; // Don't print a bunch of zeroes at front of address
+                    } else if (offset >> 48) == 0 {
+                        sz = 6;
+                    }
+                }
+                s.push_str(&format!(
+                    "0x{:0width$x}",
+                    Self::byte_to_address(offset, self.wordsize),
+                    width = (2 * sz) as usize
+                ));
+                if self.wordsize > 1 {
+                    // int4 cut = offset % wordsize (truncating cast)
+                    let cut = (offset % self.wordsize as u64) as i32;
+                    if cut != 0 {
+                        s.push_str(&format!("+{cut}"));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Read in an address (and possible size) from a string.
+    ///
+    /// For the console mode, an address space can tailor how it converts
+    /// user strings into offsets within the space. The base routine can read
+    /// and convert register names as well as absolute hex addresses.  A size
+    /// can be indicated by appending a ':' and integer, i.e.  0x1000:2.
+    /// Offsets within a register can be indicated by appending a '+' and
+    /// integer, i.e. eax+2.
+    ///
+    /// (kuna rust) The C++ `trans`/`manage` back-pointers become the
+    /// explicit `manage` parameter; the register-name path consults the
+    /// manager's installed [`RegisterLookup`].  With none installed,
+    /// `getRegister` behaves as always-throwing — identical to the C++
+    /// behavior for an *unknown* register — and only the catch branch
+    /// (absolute offset parsing) is live.  The C++ try/catch is a
+    /// *speculative* question ("is this token a register name?"), so it goes
+    /// through [`RegisterLookup::probe_register`].  That probe collapses every
+    /// failure to `None`, where the exact lookup used to re-raise a
+    /// non-`LowlevelError`: no lookup in the tree returns one, and the only
+    /// caller is the console's address parser, where a swallowed one resurfaces
+    /// as a hex-parse rejection of the same token.
+    pub fn read(&self, s: &str, size: &mut i32, manage: &AddrSpaceManager) -> SlaResult<u64> {
+        let bytes = s.as_bytes();
+        let append = bytes.iter().position(|&c| c == b':' || c == b'+');
+        // try { getRegister } catch(LowlevelError) { absolute offset }
+        let point: Option<VarnodeStorage> = manage.register_lookup().and_then(|lookup| {
+            let name = match append {
+                None => s,
+                Some(append) => &s[..append],
+            };
+            lookup.probe_register(name)
+        });
+        let mut offset: u64;
+        match point {
+            Some(point) => {
+                offset = point.offset;
+                *size = point.size as i32; // cast: uint4 -> int4
+            }
+            None => {
+                // catch(LowlevelError): name doesn't exist
+                let (raw, consumed) = cxx_strtoul(bytes);
+                offset = Self::address_to_byte(raw, self.wordsize);
+                if consumed == bytes.len() {
+                    // If no size or offset override: return "natural" size
+                    *size = manage.get_default_size();
+                    return Ok(offset);
+                }
+                *size = manage.get_default_size();
+            }
+        }
+        if let Some(append) = append {
+            let expsize = get_offset_size(&bytes[append..], &mut offset);
+            if expsize != -1 {
+                *size = expsize;
+                return Ok(offset);
+            }
+        }
+        Ok(offset)
+    }
+
+    /// Walk attributes of the current element and recover all the properties
+    /// defining this space.  The \e type must already be filled in.
+    /// (C++ protected `decodeBasicAttributes`.)
+    #[allow(clippy::collapsible_if)] // nested ifs transcribe the C++ shape
+    fn decode_basic_attributes(&mut self, decoder: &mut dyn Decoder) -> SlaResult<()> {
+        self.deadcodedelay.set(-1);
+        loop {
+            let attrib_id = decoder.get_next_attribute_id()?;
+            if attrib_id == 0 {
+                break;
+            }
+            if attrib_id == ATTRIB_NAME {
+                // space names are ASCII in practice; lossy conversion keeps
+                // the byte-string -> String boundary explicit
+                self.name = String::from_utf8_lossy(&decoder.read_string()?).into_owned();
+            }
+            // NOTE: the C++ checks ATTRIB_INDEX in a fresh `if` (not an
+            // `else if` chained to the NAME check); transcribed as-is.
+            if attrib_id == ATTRIB_INDEX {
+                self.index = decoder.read_signed_integer()? as i32;
+            } else if attrib_id == ATTRIB_SIZE {
+                // intb -> uint4 truncating conversion
+                self.address_size.set(decoder.read_signed_integer()? as u32);
+            } else if attrib_id == ATTRIB_WORDSIZE {
+                // uintb -> uint4 truncating conversion
+                self.wordsize = decoder.read_unsigned_integer()? as u32;
+            } else if attrib_id == ATTRIB_BIGENDIAN {
+                if decoder.read_bool()? {
+                    self.flags.set(self.flags.get() | fl::big_endian);
+                }
+            } else if attrib_id == ATTRIB_DELAY {
+                self.delay = decoder.read_signed_integer()? as i32;
+            } else if attrib_id == ATTRIB_DEADCODEDELAY {
+                self.deadcodedelay
+                    .set(decoder.read_signed_integer()? as i32);
+            } else if attrib_id == ATTRIB_PHYSICAL {
+                if decoder.read_bool()? {
+                    self.flags.set(self.flags.get() | fl::hasphysical);
+                }
+            }
+        }
+        if self.deadcodedelay.get() == -1 {
+            // If deadcodedelay attribute not present, set it to delay
+            self.deadcodedelay.set(self.delay);
+        }
+        self.calc_scale_mask();
+        Ok(())
+    }
+
+    /// Recover the details of this space from a stream (the C++ virtual
+    /// `decode`, dispatching to the subclass overrides).
+    pub fn decode(&mut self, decoder: &mut dyn Decoder) -> SlaResult<()> {
+        match &self.kind {
+            // As the ConstantSpace is never saved, it should never get
+            // decoded either.
+            AddrSpaceKind::Constant => {
+                Err(SlaError::lowlevel("Should never decode the constant space"))
+            }
+            AddrSpaceKind::Overlay { .. } => self.decode_overlay(decoder),
+            AddrSpaceKind::Spacebase { .. } => self.decode_spacebase(decoder),
+            _ => {
+                // Multiple tags: <space>, <space_other>, <space_unique>
+                let elem_id = decoder.open_element()?;
+                self.decode_basic_attributes(decoder)?;
+                decoder.close_element(elem_id)
+            }
+        }
+    }
+
+    /// `SpacebaseSpace::decode` (translate.cc)
+    fn decode_spacebase(&mut self, decoder: &mut dyn Decoder) -> SlaResult<()> {
+        let elem_id = decoder.open_element_id(&ELEM_SPACE_BASE)?;
+        self.decode_basic_attributes(decoder)?;
+        let new_contain = decoder.read_space_id(&ATTRIB_CONTAIN)?;
+        decoder.close_element(elem_id)?;
+        match &mut self.kind {
+            AddrSpaceKind::Spacebase { contain, .. } => *contain = Some(new_contain),
+            _ => unreachable!("decode_spacebase dispatched on a spacebase kind"),
+        }
+        Ok(())
+    }
+
+    /// `OverlaySpace::decode`
+    fn decode_overlay(&mut self, decoder: &mut dyn Decoder) -> SlaResult<()> {
+        let elem_id = decoder.open_element_id(&ELEM_SPACE_OVERLAY)?;
+        self.name = String::from_utf8_lossy(&decoder.read_string_id(&ATTRIB_NAME)?).into_owned();
+        self.index = decoder.read_signed_integer_id(&ATTRIB_INDEX)? as i32;
+
+        let base_space = decoder.read_space_id(&ATTRIB_BASE)?;
+        decoder.close_element(elem_id)?;
+        self.address_size.set(base_space.get_addr_size());
+        self.wordsize = base_space.get_word_size();
+        self.delay = base_space.get_delay();
+        self.deadcodedelay.set(base_space.get_deadcode_delay());
+        self.calc_scale_mask();
+
+        if base_space.is_big_endian() {
+            self.set_flags(fl::big_endian);
+        }
+        if base_space.has_physical() {
+            self.set_flags(fl::hasphysical);
+        }
+        self.kind = AddrSpaceKind::Overlay {
+            base_space: Some(base_space),
+        };
+        Ok(())
+    }
+
+    /// Scale from addressable units to byte units.
+    ///
+    /// Given an offset into an address space based on the addressable unit
+    /// size (wordsize), convert it into a byte relative offset.
+    pub fn address_to_byte(val: u64, ws: u32) -> u64 {
+        val.wmul(ws as u64)
+    }
+
+    /// Scale from byte units to addressable units.
+    pub fn byte_to_address(val: u64, ws: u32) -> u64 {
+        val / ws as u64
+    }
+
+    /// Scale int8 from addressable units to byte units.
+    pub fn address_to_byte_int(val: i64, ws: u32) -> i64 {
+        val.wmul(ws as i64)
+    }
+
+    /// Scale int8 from byte units to addressable units.
+    pub fn byte_to_address_int(val: i64, ws: u32) -> i64 {
+        val / ws as i64
+    }
+
+    /// Compare two spaces by their index, for sorting a sequence of address
+    /// spaces.  Returns \b true if the first space should come before the
+    /// second.
+    pub fn compare_by_index(a: &AddrSpace, b: &AddrSpace) -> bool {
+        a.index < b.index
+    }
+}
+
+/// Get optional size and offset fields from string (C++ static
+/// `get_offset_size` in space.cc)
+fn get_offset_size(ptr: &[u8], offset: &mut u64) -> i32 {
+    let mut val: u32 = 0; // Defaults
+    let mut size: i32 = -1;
+    if !ptr.is_empty() && ptr[0] == b':' {
+        let (sz, consumed) = cxx_strtoul(&ptr[1..]);
+        size = sz as i32; // unsigned long -> int4 truncation
+        let rest = &ptr[1 + consumed..];
+        if !rest.is_empty() && rest[0] == b'+' {
+            val = cxx_strtoul(&rest[1..]).0 as u32;
+        }
+    }
+    if !ptr.is_empty() && ptr[0] == b'+' {
+        val = cxx_strtoul(&ptr[1..]).0 as u32;
+    }
+    *offset = offset.wadd(val as u64); // Adjust offset
+    size
+}
+
+// ---------------------------------------------------------------------------
+// AddrSpace subclasses (constructor types)
+// ---------------------------------------------------------------------------
+
+/// \brief Special AddrSpace for representing constants during analysis.
+///
+/// The underlying RTL (See PcodeOp) represents all data in terms of an
+/// Address, which is made up of an AddrSpace and offset pair.  In order to
+/// represent constants in the semantics of the RTL, there is a special
+/// \e constant address space.  An \e offset within the address space encodes
+/// the actual constant represented by the pair.  I.e. the pair (\b const,4)
+/// represents the constant \b 4 within the RTL.  The \e size of the
+/// ConstantSpace has no meaning, as we always want to be able to represent
+/// an arbitrarily large constant.  In practice, the size of a constant is
+/// limited by the offset field of an Address.
+pub struct ConstantSpace;
+
+impl ConstantSpace {
+    /// Reserved name for the address space
+    pub const NAME: &'static str = "const";
+    /// Reserved index for constant space
+    pub const INDEX: i32 = 0;
+
+    /// Only constructor.  This constructs the unique constant space.  By
+    /// convention, the name is always "const" and the index is always 0.
+    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
+    pub fn new() -> AddrSpace {
+        let mut space = AddrSpace::new(
+            spacetype::IPTR_CONSTANT,
+            Self::NAME,
+            false,
+            8, // sizeof(uintb)
+            1,
+            Self::INDEX,
+            0,
+            0,
+            0,
+        );
+        space.kind = AddrSpaceKind::Constant;
+        space.clear_flags(fl::heritaged | fl::does_deadcode | fl::big_endian);
+        if HOST_ENDIAN == 1 {
+            // Endianness always matches host
+            space.set_flags(fl::big_endian);
+        }
+        space
+    }
+}
+
+/// \brief Special AddrSpace for special/user-defined address spaces
+pub struct OtherSpace;
+
+impl OtherSpace {
+    /// Reserved name for the address space
+    pub const NAME: &'static str = "OTHER";
+    /// Reserved index for the other space
+    pub const INDEX: i32 = 1;
+
+    /// Constructor.  Construct the \b other space, which is automatically
+    /// constructed by the compiler, and is only constructed once.  The name
+    /// should always be \b OTHER.
+    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
+    pub fn new(_ind: i32) -> AddrSpace {
+        // C++ passes `ind` but the base constructor receives INDEX
+        let mut space = AddrSpace::new(
+            spacetype::IPTR_PROCESSOR,
+            Self::NAME,
+            false,
+            8, // sizeof(uintb)
+            1,
+            Self::INDEX,
+            0,
+            0,
+            0,
+        );
+        space.kind = AddrSpaceKind::Other;
+        space.clear_flags(fl::heritaged | fl::does_deadcode);
+        space.set_flags(fl::is_otherspace);
+        space
+    }
+
+    /// For use with decode
+    pub fn new_for_decode() -> AddrSpace {
+        let mut space = AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR);
+        space.kind = AddrSpaceKind::Other;
+        space.clear_flags(fl::heritaged | fl::does_deadcode);
+        space.set_flags(fl::is_otherspace);
+        space
+    }
+}
+
+/// \brief The pool of temporary storage registers
+///
+/// It is convenient both for modelling processor instructions in an RTL and
+/// for later transforming of the RTL to have a pool of temporary registers
+/// that can hold data but that aren't a formal part of the state of the
+/// processor. The UniqueSpace provides a specific location for this pool.
+/// The analysis engine always creates exactly one of these spaces named
+/// \b unique.
+pub struct UniqueSpace;
+
+impl UniqueSpace {
+    /// Reserved name for the unique space
+    pub const NAME: &'static str = "unique";
+    /// Fixed size (in bytes) for unique space offsets
+    pub const SIZE: u32 = 4;
+
+    /// Construct the unique space with its manager index, attribute flags
+    /// and target endianness. The physical-storage flag is always set.
+    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
+    pub fn new(ind: i32, flags: u32, big_end: bool) -> AddrSpace {
+        let mut space = AddrSpace::new(
+            spacetype::IPTR_INTERNAL,
+            Self::NAME,
+            big_end,
+            Self::SIZE,
+            1,
+            ind,
+            flags,
+            0,
+            0,
+        );
+        space.kind = AddrSpaceKind::Unique;
+        space.set_flags(fl::hasphysical);
+        space
+    }
+
+    /// For use with decode
+    pub fn new_for_decode() -> AddrSpace {
+        let mut space = AddrSpace::new_for_decode(spacetype::IPTR_INTERNAL);
+        space.kind = AddrSpaceKind::Unique;
+        space.set_flags(fl::hasphysical);
+        space
+    }
+}
+
+/// \brief The pool of logically joined variables
+///
+/// Some logical variables are split across non-contiguous regions of memory.
+/// This space creates a virtual place for these logical variables to exist.
+/// Any memory location within this space is backed by 2 or more memory
+/// locations in other spaces that physically hold the pieces of the logical
+/// value. The database controlling symbols is responsible for keeping track
+/// of mapping the logical address in this space to its physical pieces.
+/// Offsets into this space do not have an absolute meaning; the database may
+/// vary what offset is assigned to what set of pieces.
+pub struct JoinSpace;
+
+impl JoinSpace {
+    /// Reserved name for the join space
+    pub const NAME: &'static str = "join";
+}
+
+/// \brief A virtual space \e stack space (translate.hh `SpacebaseSpace`)
+///
+/// In a lot of analysis situations it is convenient to extend the notion of
+/// an address space to mean bytes that are indexed relative to some base
+/// register.  The canonical example of this is the \b stack space, which
+/// models the concept of local variables stored on the stack.  An address of
+/// (\b stack, 8) might model the address of a function parameter on the
+/// stack for instance, and (\b stack, 0xfffffff4) might be the address of a
+/// local variable.  A space like this is inherently \e virtual and contained
+/// within whatever space is being indexed into.
+pub struct SpacebaseSpace;
+
+impl SpacebaseSpace {
+    /// For use with decode.  This is a partial constructor, which must be
+    /// followed up with decode in order to fill in the rest of the space's
+    /// attributes.
+    pub fn new_for_decode() -> AddrSpace {
+        let mut space = AddrSpace::new_for_decode(spacetype::IPTR_SPACEBASE);
+        space.kind = AddrSpaceKind::Spacebase {
+            contain: None,
+            state: RefCell::new(SpacebaseState {
+                hasbaseregister: false,
+                is_negative_stack: true,
+                baseloc: VarnodeStorage::default(),
+                base_orig: VarnodeStorage::default(),
+            }),
+        };
+        space.set_flags(fl::programspecific);
+        space
+    }
+}
+
+/// \brief An overlay space.
+///
+/// A different code and data layout that occupies the same memory as another
+/// address space.  Some compilers use this concept to increase the logical
+/// size of a program without increasing its physical memory requirements.
+/// An overlay space allows the same physical location to contain different
+/// code and be labeled with different symbols, depending on context.  From
+/// the point of view of reverse engineering, the different code and symbols
+/// are viewed as a logically distinct space.
+pub struct OverlaySpace;
+
+impl OverlaySpace {
+    /// C++ has only the decode form (no explicit constructor).
+    #[allow(clippy::new_ret_no_self)] // C++ subclass constructor
+    pub fn new() -> AddrSpace {
+        let mut space = AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR);
+        space.kind = AddrSpaceKind::Overlay { base_space: None };
+        space.set_flags(fl::overlay);
+        space
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AddrSpaceManager (minimal lookup core from translate.hh/.cc)
+// ---------------------------------------------------------------------------
+
+/// The C++ `vector<AddressResolver *> resolvelist` (owned trait objects; the
+/// newtype keeps `AddrSpaceManager`'s `Debug`/`Default` derives).
+#[derive(Default)]
+struct ResolverList(Vec<Option<Box<dyn AddressResolver>>>);
+
+impl fmt::Debug for ResolverList {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let set: Vec<bool> = self.0.iter().map(Option::is_some).collect();
+        f.debug_tuple("ResolverList").field(&set).finish()
+    }
+}
+
+/// The installed [`RegisterLookup`] (the register half of the C++
+/// `AddrSpace::trans` back-pointer; the newtype keeps the manager's
+/// `Debug`/`Default` derives).
+#[derive(Default)]
+struct RegisterLookupSlot(Option<Rc<dyn RegisterLookup>>);
+
+impl fmt::Debug for RegisterLookupSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RegisterLookupSlot")
+            .field(&self.0.is_some())
+            .finish()
+    }
+}
+
+/// Register, decode and resolve address spaces by name, shortcut or index.
+/// Also maintains defaults, constant resolvers and register lookup. Join
+/// records live in the shared join space, so sharing that space shares its
+/// record table; in-tree callers use one manager to create those records.
+#[derive(Debug, Default)]
+pub struct AddrSpaceManager {
+    /// Every space we know about for this architecture
+    baselist: Vec<Option<Rc<AddrSpace>>>,
+    /// Special constant resolvers (C++ `resolvelist`)
+    resolvelist: ResolverList,
+    /// Map from name -> space (C++ `map<string,AddrSpace *>`)
+    name2space: BTreeMap<String, Rc<AddrSpace>>,
+    /// Map from shortcut -> space (C++ `map<int4,AddrSpace *>`; the key is
+    /// the C++ (signed) char converted to int4)
+    shortcut2space: BTreeMap<i32, Rc<AddrSpace>>,
+    /// The installed register lookup (see [`RegisterLookup`])
+    lookup: RegisterLookupSlot,
+    /// Quick reference to constant space
+    constantspace: Option<Rc<AddrSpace>>,
+    /// Default space where code lives, generally main RAM
+    defaultcodespace: Option<Rc<AddrSpace>>,
+    /// Default space where data lives
+    defaultdataspace: Option<Rc<AddrSpace>>,
+    /// Space for internal pcode op pointers
+    iopspace: Option<Rc<AddrSpace>>,
+    /// Space for internal callspec pointers
+    fspecspace: Option<Rc<AddrSpace>>,
+    /// Space for unifying split variables
+    joinspace: Option<Rc<AddrSpace>>,
+    /// Stack space associated with processor
+    stackspace: Option<Rc<AddrSpace>>,
+    /// Temporary space associated with processor
+    uniqspace: Option<Rc<AddrSpace>>,
+}
+
+impl AddrSpaceManager {
+    /// Construct an empty address space manager.  All the cached space slots
+    /// are set to null.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a new address space to the model.
+    ///
+    /// This adds a previously instantiated address space (AddrSpace) to the
+    /// model for this processor.  It checks a set of indexing and naming
+    /// conventions for the space and returns an error if the conventions are
+    /// violated. Should only be called during initialization.
+    pub fn insert_space(&mut self, spc: Rc<AddrSpace>) -> SlaResult<()> {
+        // (C++ takes conditional ownership via refcount + unique_ptr; the
+        // Rc handles ownership here.)
+        match spc.get_type() {
+            spacetype::IPTR_CONSTANT => {
+                if spc.get_name() != ConstantSpace::NAME {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized with wrong type",
+                        spc.get_name()
+                    )));
+                }
+                if spc.get_index() != ConstantSpace::INDEX {
+                    return Err(SlaError::lowlevel("const space must be assigned index 0"));
+                }
+                self.constantspace = Some(Rc::clone(&spc));
+            }
+            spacetype::IPTR_INTERNAL => {
+                if spc.get_name() != UniqueSpace::NAME {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized with wrong type",
+                        spc.get_name()
+                    )));
+                }
+                if self.uniqspace.is_some() {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized more than once",
+                        spc.get_name()
+                    )));
+                }
+                self.uniqspace = Some(Rc::clone(&spc));
+            }
+            spacetype::IPTR_FSPEC => {
+                if spc.get_name() != "fspec" {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized with wrong type",
+                        spc.get_name()
+                    )));
+                }
+                if self.fspecspace.is_some() {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized more than once",
+                        spc.get_name()
+                    )));
+                }
+                self.fspecspace = Some(Rc::clone(&spc));
+            }
+            spacetype::IPTR_JOIN => {
+                if spc.get_name() != JoinSpace::NAME {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized with wrong type",
+                        spc.get_name()
+                    )));
+                }
+                if self.joinspace.is_some() {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized more than once",
+                        spc.get_name()
+                    )));
+                }
+                self.joinspace = Some(Rc::clone(&spc));
+            }
+            spacetype::IPTR_IOP => {
+                if spc.get_name() != "iop" {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized with wrong type",
+                        spc.get_name()
+                    )));
+                }
+                if self.iopspace.is_some() {
+                    return Err(SlaError::lowlevel(format!(
+                        "Space {} was initialized more than once",
+                        spc.get_name()
+                    )));
+                }
+                self.iopspace = Some(Rc::clone(&spc));
+            }
+            // C++ falls through from IPTR_SPACEBASE into IPTR_PROCESSOR
+            spacetype::IPTR_SPACEBASE | spacetype::IPTR_PROCESSOR => {
+                if spc.get_type() == spacetype::IPTR_SPACEBASE && spc.get_name() == "stack" {
+                    if self.stackspace.is_some() {
+                        return Err(SlaError::lowlevel(format!(
+                            "Space {} was initialized more than once",
+                            spc.get_name()
+                        )));
+                    }
+                    self.stackspace = Some(Rc::clone(&spc));
+                }
+                if spc.is_overlay() {
+                    // If this is a new overlay space, mark the base as being
+                    // overlayed.  (C++ dereferences a null `getContain()` if
+                    // the overlay was never decoded — UB => panic, ADR 0004.)
+                    spc.get_contain()
+                        .expect("overlay space inserted without a base space")
+                        .set_flags(fl::overlaybase);
+                } else if spc.is_other_space() && spc.get_index() != OtherSpace::INDEX {
+                    return Err(SlaError::lowlevel("OTHER space must be assigned index 1"));
+                }
+            }
+        }
+
+        // A negative index would index out of bounds in C++ (UB) => panic
+        assert!(spc.get_index() >= 0, "AddrSpace with negative index");
+        let index = spc.get_index() as usize;
+        if self.baselist.len() <= index {
+            self.baselist.resize(index + 1, None);
+        }
+
+        if let Some(existing) = &self.baselist[index] {
+            return Err(SlaError::lowlevel(format!(
+                "Space {} was assigned id duplicating: {}",
+                spc.get_name(),
+                existing.get_name()
+            )));
+        }
+
+        if self.name2space.contains_key(spc.get_name()) {
+            return Err(SlaError::lowlevel(format!(
+                "Space {} was initialized more than once",
+                spc.get_name()
+            )));
+        }
+        self.name2space
+            .insert(spc.get_name().to_string(), Rc::clone(&spc));
+
+        self.baselist[index] = Some(Rc::clone(&spc));
+        spc.refcount.set(spc.refcount.get() + 1);
+        self.assign_shortcut(&spc);
+        Ok(())
+    }
+
+    /// Select a shortcut character for a new space.
+    ///
+    /// This routine makes use of the desired type of the new space and info
+    /// about shortcuts for spaces that already exist to pick a unique and
+    /// consistent character.  This method also builds up a map from shortcut
+    /// to AddrSpace object.
+    fn assign_shortcut(&mut self, spc: &Rc<AddrSpace>) {
+        if spc.shortcut.get() != b' ' {
+            // If the shortcut is already assigned (C++ insert() is a no-op
+            // on an existing key)
+            self.shortcut2space
+                .entry(cxx_char_to_int(spc.shortcut.get()))
+                .or_insert_with(|| Rc::clone(spc));
+            return;
+        }
+        let mut shortcut: u8 = match spc.get_type() {
+            spacetype::IPTR_CONSTANT => b'#',
+            spacetype::IPTR_PROCESSOR => {
+                if spc.get_name() == "register" {
+                    b'%'
+                } else {
+                    spc.get_name().as_bytes()[0]
+                }
+            }
+            spacetype::IPTR_SPACEBASE => b's',
+            spacetype::IPTR_INTERNAL => b'u',
+            spacetype::IPTR_FSPEC => b'f',
+            spacetype::IPTR_JOIN => b'j',
+            spacetype::IPTR_IOP => b'i',
+            // C++ has a default: 'x' arm; unreachable since the Rust enum is
+            // exhaustive over the same variants.
+        };
+
+        if shortcut.is_ascii_uppercase() {
+            shortcut += 0x20;
+        }
+
+        let mut collision_count = 0;
+        loop {
+            match self.shortcut2space.entry(cxx_char_to_int(shortcut)) {
+                Entry::Vacant(e) => {
+                    e.insert(Rc::clone(spc));
+                    break;
+                }
+                Entry::Occupied(_) => {
+                    collision_count += 1;
+                    if collision_count > 26 {
+                        // Could not find a unique shortcut, but we just
+                        // re-use 'z' as we can always use the long form to
+                        // specify the address if there are really so many
+                        // spaces that need to be distinguishable (in the
+                        // console mode)
+                        spc.set_shortcut_raw(b'z');
+                        return;
+                    }
+                    shortcut = shortcut.wadd(1);
+                    // C++: if (shortcut < 'a' || shortcut > 'z') shortcut = 'a';
+                    if !shortcut.is_ascii_lowercase() {
+                        shortcut = b'a';
+                    }
+                }
+            }
+        }
+        spc.set_shortcut_raw(shortcut);
+    }
+
+    /// Set the default address space (for code).
+    ///
+    /// Once all the address spaces have been initialized, this routine
+    /// should be called once to establish the official \e default space for
+    /// the processor, via its index. Should only be called during
+    /// initialization.
+    pub fn set_default_code_space(&mut self, index: i32) -> SlaResult<()> {
+        if self.defaultcodespace.is_some() {
+            return Err(SlaError::lowlevel("Default space set multiple times"));
+        }
+        if self.baselist.len() <= index as usize || self.baselist[index as usize].is_none() {
+            return Err(SlaError::lowlevel("Bad index for default space"));
+        }
+        self.defaultcodespace = self.baselist[index as usize].clone();
+        // By default the default data space is the same
+        self.defaultdataspace = self.defaultcodespace.clone();
+        Ok(())
+    }
+
+    /// Set the default address space for data.
+    ///
+    /// If the architecture has different code and data spaces, this routine
+    /// can be called to set the \e data space after the \e code space has
+    /// been set.
+    pub fn set_default_data_space(&mut self, index: i32) -> SlaResult<()> {
+        if self.defaultcodespace.is_none() {
+            return Err(SlaError::lowlevel(
+                "Default data space must be set after the code space",
+            ));
+        }
+        if self.baselist.len() <= index as usize || self.baselist[index as usize].is_none() {
+            return Err(SlaError::lowlevel("Bad index for default data space"));
+        }
+        self.defaultdataspace = self.baselist[index as usize].clone();
+        Ok(())
+    }
+
+    /// Set reverse justified property on this space.
+    ///
+    /// For spaces with alignment restrictions, the address of a small
+    /// variable must be justified within a larger aligned memory word,
+    /// usually either to the left boundary for little endian encoding or to
+    /// the right boundary for big endian encoding.  Some compilers justify
+    /// small variables to the opposite side of the one indicated by the
+    /// endianness. Setting this property on a space causes the decompiler to
+    /// use this justification.
+    pub fn set_reverse_justified(&self, spc: &AddrSpace) {
+        spc.set_flags(fl::reverse_justification);
+    }
+
+    /// Mark that given space can be accessed with near pointers.
+    /// \param spc is the AddrSpace to mark
+    /// \param size is the (minimum) size of a near pointer in bytes
+    pub fn mark_near_pointers(&self, spc: &AddrSpace, size: i32) {
+        spc.set_flags(fl::has_nearpointers);
+        // mixed comparison: uint4 addressSize vs int4 size (converted up)
+        if spc.minimum_pointer_size.get() == 0 && spc.address_size.get() != size as u32 {
+            spc.minimum_pointer_size.set(size);
+        }
+    }
+
+    /// Set the number of passes for a specific AddrSpace before deadcode
+    /// removal is allowed for that space.
+    pub fn set_deadcode_delay(&self, spc: &AddrSpace, delaydelta: i32) {
+        spc.deadcodedelay.set(delaydelta);
+    }
+
+    /// Mark a named space as truncated to `size` bytes, using the fields
+    /// decoded by `crate::sleigh::translate::TruncationTag`.
+    pub fn truncate_space(&self, space_name: &str, size: u32) -> SlaResult<()> {
+        match self.get_space_by_name(space_name) {
+            None => Err(SlaError::lowlevel(format!(
+                "Unknown space in <truncate_space> command: {space_name}"
+            ))),
+            Some(spc) => {
+                spc.truncate_space(size);
+                Ok(())
+            }
+        }
+    }
+
+    /// Get size of addresses for the default space (panics if no default
+    /// space has been set — C++ dereferences the null pointer).
+    pub fn get_default_size(&self) -> i32 {
+        self.defaultcodespace
+            .as_ref()
+            .expect("default code space not set")
+            .get_addr_size() as i32
+    }
+
+    /// Get address space by name
+    pub fn get_space_by_name(&self, nm: &str) -> Option<&Rc<AddrSpace>> {
+        self.name2space.get(nm)
+    }
+
+    /// Get address space from its shortcut (the C++ `char` is a byte here)
+    pub fn get_space_by_shortcut(&self, sc: u8) -> Option<&Rc<AddrSpace>> {
+        self.shortcut2space.get(&cxx_char_to_int(sc))
+    }
+
+    /// Get the internal pcode op space
+    pub fn get_iop_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.iopspace.as_ref()
+    }
+
+    /// Get the internal callspec space
+    pub fn get_fspec_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.fspecspace.as_ref()
+    }
+
+    /// Get the joining space
+    pub fn get_join_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.joinspace.as_ref()
+    }
+
+    /// Get the stack space for this processor
+    pub fn get_stack_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.stackspace.as_ref()
+    }
+
+    /// Get the temporary register space for this processor
+    pub fn get_unique_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.uniqspace.as_ref()
+    }
+
+    /// Get the default address space of this processor
+    pub fn get_default_code_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.defaultcodespace.as_ref()
+    }
+
+    /// Get the default address space where data is stored
+    pub fn get_default_data_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.defaultdataspace.as_ref()
+    }
+
+    /// Get the constant space
+    pub fn get_constant_space(&self) -> Option<&Rc<AddrSpace>> {
+        self.constantspace.as_ref()
+    }
+
+    /// Get a constant encoded as an Address (panics if the constant space
+    /// has not been registered — C++ would build an Address around null).
+    pub fn get_constant(&self, val: u64) -> Address {
+        Address::new(
+            Rc::clone(
+                self.constantspace
+                    .as_ref()
+                    .expect("constant space not registered"),
+            ),
+            val,
+        )
+    }
+
+    /// Create a constant address encoding an address space (C++
+    /// `createConstFromSpace`).
+    ///
+    /// This routine is used to encode a pointer to an address space as a
+    /// \e constant Address, for use in \b LOAD and \b STORE operations.
+    /// The C++ stores the raw `AddrSpace *` heap pointer in the offset; the
+    /// Rust port stores the space's manager index, matching
+    /// `crate::num::pcoderaw` (losses ledger LOSS-015).
+    pub fn create_const_from_space(&self, spc: &Rc<AddrSpace>) -> Address {
+        Address::new(
+            Rc::clone(
+                self.constantspace
+                    .as_ref()
+                    .expect("constant space not registered"),
+            ),
+            spc.get_index() as u64, // cast: non-negative space index (LOSS-015)
+        )
+    }
+
+    /// Set the range of addresses that can be inferred as pointers (C++
+    /// protected `setInferPtrBounds`).
+    ///
+    /// This method establishes for a single address space, what range of
+    /// constants are checked as possible symbol starts, when it is not known
+    /// apriori that a constant is a pointer.
+    /// \param range is the range of values for a single address space
+    pub fn set_infer_ptr_bounds(&self, range: &crate::base::address::Range) {
+        range.get_space().pointer_lower_bound.set(range.get_first());
+        range.get_space().pointer_upper_bound.set(range.get_last());
+    }
+
+    /// Get the number of address spaces for this processor
+    pub fn num_spaces(&self) -> i32 {
+        self.baselist.len() as i32
+    }
+
+    /// Get an address space via its index (C++ `baselist[i]`: an
+    /// out-of-range index is UB there and panics here; an unregistered slot
+    /// is a null pointer there and `None` here).
+    pub fn get_space(&self, i: i32) -> Option<&Rc<AddrSpace>> {
+        self.baselist[i as usize].as_ref()
+    }
+
+    /// Get the address space associated with the indicated \e spacebase register
+    /// (C++ `Architecture::getSpaceBySpacebase`, `architecture.cc:265`).
+    ///
+    /// If the location of the \e stack \e pointer is passed in, this returns a
+    /// pointer to the \b stack space.  `None` if no corresponding space is found
+    /// (the C++ throws `LowlevelError`; the only caller — `RuleLoadVarnode::
+    /// correctSpacebase` — wraps the call in a context that has already verified
+    /// the Varnode is `isSpacebase`, so a miss returns `None` to mean "not the
+    /// right space").
+    pub fn get_space_by_spacebase(&self, loc: &Address, size: i32) -> Option<Rc<AddrSpace>> {
+        let sz = self.num_spaces();
+        for i in 0..sz {
+            let id = match self.get_space(i) {
+                Some(s) => s,
+                None => continue,
+            };
+            let numspace = id.num_spacebase();
+            for j in 0..numspace {
+                let point = match id.get_spacebase(j) {
+                    Ok(p) => p,
+                    Err(_) => continue,
+                };
+                if point.size as i32 != size {
+                    continue;
+                }
+                let point_space = match &point.space {
+                    Some(s) => s,
+                    None => continue,
+                };
+                let loc_space = match loc.get_space() {
+                    Some(s) => s,
+                    None => continue,
+                };
+                if point_space.get_index() != loc_space.get_index() {
+                    continue;
+                }
+                if point.offset != loc.get_offset() {
+                    continue;
+                }
+                return Some(Rc::clone(id));
+            }
+        }
+        None
+    }
+
+    /// Get the next \e contiguous address space.
+    ///
+    /// Get the next space in the absolute order of addresses.  This ordering
+    /// is determined by the AddrSpace index.  The C++ uses the null pointer
+    /// ("before the first space") and ~0 ("after the last space") as
+    /// sentinels; those map to [`AddrSpacePtr::Null`] and
+    /// [`AddrSpacePtr::Max`].
+    pub fn get_next_space_in_order(&self, spc: &AddrSpacePtr) -> AddrSpacePtr {
+        match spc {
+            AddrSpacePtr::Null => match &self.baselist[0] {
+                Some(s) => AddrSpacePtr::Spc(Rc::clone(s)),
+                None => AddrSpacePtr::Null,
+            },
+            AddrSpacePtr::Max => AddrSpacePtr::Null,
+            AddrSpacePtr::Spc(s) => {
+                let mut index = s.get_index() + 1;
+                while (index as usize) < self.baselist.len() {
+                    if let Some(res) = &self.baselist[index as usize] {
+                        return AddrSpacePtr::Spc(Rc::clone(res));
+                    }
+                    index += 1;
+                }
+                AddrSpacePtr::Max
+            }
+        }
+    }
+
+    /// Install the [`RegisterLookup`] consulted by register-name paths (the
+    /// register half of the C++ `trans` back-pointer; the C++ sets it per
+    /// space at construction time, kuna sets it once on the manager).
+    pub fn set_register_lookup(&mut self, lookup: Rc<dyn RegisterLookup>) {
+        self.lookup.0 = Some(lookup);
+    }
+
+    /// The installed [`RegisterLookup`], if any.
+    pub fn register_lookup(&self) -> Option<&Rc<dyn RegisterLookup>> {
+        self.lookup.0.as_ref()
+    }
+
+    /// Copy spaces from another manager.
+    ///
+    /// Different managers may need to share the same spaces. I.e. if
+    /// different programs being analyzed share the same processor. This
+    /// routine pulls in a reference of every space in `op2` in order to
+    /// manage it from within `self`.
+    pub fn copy_spaces(&mut self, op2: &AddrSpaceManager) -> SlaResult<()> {
+        // Insert every space in -op2- into -this- manager
+        for spc in op2.baselist.iter().flatten() {
+            self.insert_space(Rc::clone(spc))?;
+        }
+        // C++ dereferences op2's default spaces unconditionally (null is UB)
+        self.set_default_code_space(
+            op2.get_default_code_space()
+                .expect("copySpaces: source manager has no default code space (C++ UB)")
+                .get_index(),
+        )?;
+        self.set_default_data_space(
+            op2.get_default_data_space()
+                .expect("copySpaces: source manager has no default data space (C++ UB)")
+                .get_index(),
+        )
+    }
+
+    /// Set the base register of a spacebase space (C++ protected
+    /// `addSpacebasePointer`, the \e privileged friend access to
+    /// `SpacebaseSpace::setBaseRegister`).
+    /// \param basespace is the virtual space (must be a spacebase space)
+    /// \param ptrdata is the location data for the base register
+    /// \param trunc_size is the size of the space covered by the base register
+    /// \param stack_growth is true if the stack grows "normally" towards address 0
+    pub fn add_spacebase_pointer(
+        &self,
+        basespace: &AddrSpace,
+        ptrdata: &VarnodeStorage,
+        trunc_size: i32,
+        stack_growth: bool,
+    ) -> SlaResult<()> {
+        basespace.set_base_register(ptrdata, trunc_size, stack_growth)
+    }
+
+    /// Override the base resolver for a space (C++ protected
+    /// `insertResolver`).  The manager takes ownership of the resolver.
+    /// \param spc is the space to which the resolver is associated
+    /// \param rsolv is the new resolver object
+    pub fn insert_resolver(&mut self, spc: &AddrSpace, rsolv: Box<dyn AddressResolver>) {
+        // A negative index would index out of bounds in C++ (UB) => panic
+        assert!(
+            spc.get_index() >= 0,
+            "insertResolver: AddrSpace with negative index"
+        );
+        let ind = spc.get_index() as usize;
+        while self.resolvelist.0.len() <= ind {
+            self.resolvelist.0.push(None);
+        }
+        // (the C++ deletes any previously installed resolver; drop here)
+        self.resolvelist.0[ind] = Some(rsolv);
+    }
+
+    /// \brief Resolve a native constant into an Address
+    ///
+    /// If there is a special resolver for the AddrSpace, this is invoked,
+    /// otherwise basic wordsize conversion and wrapping is performed. If the
+    /// address encoding is partial (as in a \e near pointer) and the full
+    /// encoding can be recovered, it is passed back.  The \e sz parameter
+    /// indicates the number of bytes in the constant and is used to
+    /// determine if the constant is a partial or full pointer encoding. A
+    /// value of -1 indicates the value is known to be a full encoding.
+    /// \param spc is the space to generate the address from
+    /// \param val is the constant encoding of the address
+    /// \param sz is the size of the constant encoding (or -1)
+    /// \param point is the context address (for recovering full encoding
+    ///        info if necessary)
+    /// \param full_encoding is used to pass back the recovered full encoding
+    ///        of the pointer
+    /// \return the formal Address associated with the encoding
+    pub fn resolve_constant(
+        &self,
+        spc: &Rc<AddrSpace>,
+        val: u64,
+        sz: i32,
+        point: &Address,
+        full_encoding: &mut u64,
+    ) -> SlaResult<Address> {
+        let ind = spc.get_index();
+        // mixed comparison: int4 ind vs size_t list length (C++ converts ind
+        // up; negative ind never enters the branch there or here)
+        if ind >= 0 && (ind as usize) < self.resolvelist.0.len() {
+            if let Some(resolve) = &self.resolvelist.0[ind as usize] {
+                return resolve.resolve(val, sz, point, full_encoding);
+            }
+        }
+        *full_encoding = val;
+        let val = AddrSpace::address_to_byte(val, spc.get_word_size());
+        let val = spc.wrap_offset(val);
+        Ok(Address::new(Rc::clone(spc), val))
+    }
+
+    /// \brief Parse a string with just an \e address \e space name and a hex
+    /// offset (C++ `parseAddressSimple`)
+    ///
+    /// The string \e must contain a hexadecimal offset.  The offset may be
+    /// optionally prepended with "0x".  The string may optionally start with
+    /// the name of the address space to associate with the offset, followed
+    /// by ':' to separate it from the offset.  If the name is not present,
+    /// the default data space is assumed.
+    /// \param val is the string to parse
+    /// \return the parsed address
+    pub fn parse_address_simple(&self, val: &str) -> SlaResult<Address> {
+        let bytes = val.as_bytes();
+        let col = bytes.iter().position(|&c| c == b':');
+        let spc: Rc<AddrSpace>;
+        let mut col = match col {
+            None => {
+                // C++ dereferences a null default data space below (UB)
+                spc = Rc::clone(
+                    self.get_default_data_space()
+                        .expect("parseAddressSimple: no default data space (C++ UB)"),
+                );
+                0
+            }
+            Some(col) => {
+                let spc_name = &val[..col];
+                spc = match self.get_space_by_name(spc_name) {
+                    Some(spc) => Rc::clone(spc),
+                    None => {
+                        return Err(SlaError::lowlevel(format!(
+                            "Unknown address space: {spc_name}"
+                        )))
+                    }
+                };
+                col + 1
+            }
+        };
+        if col + 2 <= bytes.len() && bytes[col] == b'0' && bytes[col + 1] == b'x' {
+            col += 2;
+        }
+        // istringstream `s >> hex >> off`
+        let off = cxx_istream_hex_u64(&bytes[col..]);
+        Ok(Address::new(
+            Rc::clone(&spc),
+            AddrSpace::address_to_byte(off, spc.get_word_size()),
+        ))
+    }
+
+    /// Add a space to the model based on a stream element (C++ protected
+    /// `decodeSpace`; the `Translate *` parameter is only the C++
+    /// back-pointer and is dropped, and the receiver is `&self` — the C++
+    /// uses `this` only as another back-pointer for the constructors).
+    ///
+    /// This routine initializes a single address space from a decoder
+    /// element.  It knows which class derived from AddrSpace to instantiate
+    /// based on the ElementId.
+    /// \param decoder is the stream decoder
+    /// \return the initialized AddrSpace
+    pub fn decode_space(&self, decoder: &mut dyn Decoder) -> SlaResult<Rc<AddrSpace>> {
+        let elem_id = decoder.peek_element()?;
+        let mut res: AddrSpace = if elem_id == ELEM_SPACE_BASE.get_id() {
+            SpacebaseSpace::new_for_decode()
+        } else if elem_id == ELEM_SPACE_UNIQUE.get_id() {
+            UniqueSpace::new_for_decode()
+        } else if elem_id == ELEM_SPACE_OTHER.get_id() {
+            OtherSpace::new_for_decode()
+        } else if elem_id == ELEM_SPACE_OVERLAY.get_id() {
+            OverlaySpace::new()
+        } else {
+            AddrSpace::new_for_decode(spacetype::IPTR_PROCESSOR)
+        };
+
+        res.decode(decoder)?;
+        Ok(Rc::new(res))
+    }
+
+    /// Restore address spaces in the model from a stream (C++ protected
+    /// `decodeSpaces`).
+    ///
+    /// This routine initializes (almost) all the address spaces used for a
+    /// particular processor by using a \b \<spaces\> element, which contains
+    /// child elements for the specific address spaces.  This also
+    /// instantiates the builtin \e constant space. It should probably also
+    /// instantiate the \b iop, \b fspec, and \b join spaces, but this is
+    /// currently done by the Architecture class.
+    ///
+    /// A decoder borrowing this manager cannot be passed while `self` is
+    /// mutably borrowed. Callers that need each child to resolve previously
+    /// inserted spaces use a fresh decoder for each `decode_space` call,
+    /// ending that borrow before `insert_space`.
+    /// \param decoder is the stream decoder
+    pub fn decode_spaces(&mut self, decoder: &mut dyn Decoder) -> SlaResult<()> {
+        // The first space should always be the constant space
+        self.insert_space(Rc::new(ConstantSpace::new()))?;
+
+        let elem_id = decoder.open_element_id(&ELEM_SPACES)?;
+        let defname =
+            String::from_utf8_lossy(&decoder.read_string_id(&ATTRIB_DEFAULTSPACE)?).into_owned();
+        while decoder.peek_element()? != 0 {
+            let spc = self.decode_space(decoder)?;
+            self.insert_space(spc)?;
+        }
+        decoder.close_element(elem_id)?;
+        let spc = match self.get_space_by_name(&defname) {
+            Some(spc) => Rc::clone(spc),
+            None => {
+                return Err(SlaError::lowlevel(format!(
+                    "Bad 'defaultspace' attribute: {defname}"
+                )))
+            }
+        };
+        self.set_default_code_space(spc.get_index())
+    }
+}
+
+/// The C++ `map<int4,AddrSpace*>` shortcut key is the (signed, on x86)
+/// `char` converted to `int4`: bytes >= 0x80 become negative keys.
+fn cxx_char_to_int(c: u8) -> i32 {
+    (c as i8) as i32
+}
+
+/// `istringstream >> hex >> off` into a `uintb` (parseAddressSimple):
+/// num_get skips leading whitespace, accepts an optional sign and an
+/// optional "0x"/"0X" prefix, then hex digits.  A failed extraction stores 0
+/// (C++11); overflow saturates at ULLONG_MAX; a '-' sign negates modularly.
+fn cxx_istream_hex_u64(bytes: &[u8]) -> u64 {
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i] as char).is_ascii_whitespace() {
+        i += 1;
+    }
+    let mut negative = false;
+    if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
+        negative = bytes[i] == b'-';
+        i += 1;
+    }
+    if i + 1 < bytes.len() && bytes[i] == b'0' && (bytes[i + 1] == b'x' || bytes[i + 1] == b'X') {
+        i += 2;
+    }
+    let mut val: u64 = 0;
+    let mut overflow = false;
+    let mut any = false;
+    while i < bytes.len() {
+        let digit = match (bytes[i] as char).to_digit(16) {
+            Some(d) => u64::from(d),
+            None => break,
+        };
+        any = true;
+        let (shifted, ovf1) = val.overflowing_mul(16);
+        let (next, ovf2) = shifted.overflowing_add(digit);
+        overflow |= ovf1 || ovf2;
+        val = next;
+        i += 1;
+    }
+    if !any {
+        return 0;
+    }
+    if overflow {
+        return u64::MAX;
+    }
+    if negative {
+        val.wneg()
+    } else {
+        val
+    }
+}

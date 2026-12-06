@@ -9,7 +9,7 @@ Ghidra is an indispensable reference for sleigh semantics and regression compari
 
 ## Decision
 
-Local Ghidra checkouts are **reference-only**. Packaged Ghidra-derived **data** lives under [`utils/ghidra-data/`](https://github.com/fission-systems/Fission/tree/main/utils/ghidra-data) with explicit notices ([`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md)).
+Local Ghidra checkouts are **reference-only**. Packaged Ghidra-derived **data** lives under [`crates/fission-resources/data/ghidra-data/`](https://github.com/fission-systems/Fission/tree/main/crates/fission-resources/data/ghidra-data) (`utils/ghidra-data/` until [ADR 0022](0022-one-binary-embedded-resources.md) step 5) with explicit notices ([`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md)).
 
 Production semantics ship from **`fission-sleigh` + `fission-pcode`** contracts, validated—not duplicated—from Ghidra behavior.
 

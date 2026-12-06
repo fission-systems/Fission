@@ -79,6 +79,16 @@ def affected_packages(
             full_workspace = True
             continue
 
+        if path.startswith("crates/fission-sleigh/specs/"):
+            # The SLEIGH spec source (crate fission-sleigh-specs) is compiled
+            # into the binary through fission-core, so its dependents follow
+            # below. fission-slacomp's parity test compiles every spec against
+            # compiled.sha256 without depending on that crate.
+            owners.update(
+                name for name in ("fission-sleigh-specs", "fission-slacomp") if name in packages
+            )
+            continue
+
         matching_dirs = [
             directory
             for directory in manifest_dirs
@@ -89,15 +99,7 @@ def affected_packages(
             owners.add(manifest_dirs[owner_dir])
             continue
 
-        if path.startswith("utils/sleigh-specs/"):
-            owners.add("fission-sleigh")
-        elif path.startswith("utils/signatures/"):
-            owners.update(
-                name
-                for name in ("fission-core", "fission-loader", "fission-signatures", "fission-static")
-                if name in packages
-            )
-        elif path.startswith(("utils/", "crates/")):
+        if path.startswith(("utils/", "crates/")):
             # Unknown checked-in resources or a deleted/new crate need the broad
             # workspace lane until an owner mapping is added here.
             full_workspace = True

@@ -33,6 +33,7 @@ use fission_decompiler::{MlilPreviewOptions, render_nir_with_context_output};
 use fission_pcode_ir::block_cfg::{
     block_terminator_op, build_address_to_index_map, build_layout_fallthrough_map,
     build_successor_index_map, resolve_branch_target_index,
+    same_block_backward_branch_target_op_idx, same_block_forward_branch_target_op_idx,
 };
 use fission_pcode_ir::space::{
     REGISTER_SPACE_ID, RUST_SLEIGH_ALT_REGISTER_SPACE_ID, RUST_SLEIGH_REGISTER_SPACE_ID,
@@ -906,7 +907,8 @@ pub fn transform_edge_split_and_permute(
     if units.len() > 2 {
         let tail = &mut units[1..];
         for i in (1..tail.len()).rev() {
-            let j = (rng.next_u64() as usize) % (i + 1);
+            // Reduced in u64, so the permutation is the same on a 32-bit host.
+            let j = (rng.next_u64() % (i as u64 + 1)) as usize;
             tail.swap(i, j);
         }
         // Guarantee a genuine non-identity block permutation when >= 2 movable units exist.
@@ -935,6 +937,9 @@ pub enum PcodeEvalError {
     OutOfMemoryRead(u64),
     EmptyFunction,
     FellThroughWithoutReturn,
+    /// A value wider than 8 bytes (a vector register, a 16-byte load): the
+    /// tiny model computes in `u64` and refuses rather than truncate it.
+    WideValue(u32),
 }
 
 impl fmt::Display for PcodeEvalError {
@@ -950,6 +955,7 @@ impl fmt::Display for PcodeEvalError {
             Self::OutOfMemoryRead(addr) => write!(f, "uninitialized RAM read at {addr:#x}"),
             Self::EmptyFunction => f.write_str("empty PcodeFunction"),
             Self::FellThroughWithoutReturn => f.write_str("execution fell through past last block"),
+            Self::WideValue(size) => write!(f, "{size}-byte value is wider than the tiny model"),
         }
     }
 }
@@ -998,15 +1004,102 @@ fn sign_extend_u64(val: u64, size_bytes: u32) -> i64 {
     ((masked << shift) as i64) >> shift
 }
 
-fn is_reg_space(space_id: u64) -> bool {
-    space_id == REGISTER_SPACE_ID
-        || space_id == RUST_SLEIGH_REGISTER_SPACE_ID
-        || space_id == RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+/// Where a taken branch in the tiny model goes: `(block, op)`.
+///
+/// An instruction-local skip (a `cmov`'s guarded copy, x86 `BSF`'s internal
+/// loop) lands on an op inside the current block, so it must not restart that
+/// block from its first op; only a branch to another instruction lands on a
+/// block start.
+fn tiny_branch_target(
+    pcode: &PcodeFunction,
+    addr_to_idx: &rustc_hash::FxHashMap<u64, usize>,
+    block_idx: usize,
+    op_idx: usize,
+    op: &PcodeOp,
+    target_vn: &Varnode,
+) -> Option<(usize, usize)> {
+    let block = &pcode.blocks[block_idx];
+    if let Some(idx) =
+        same_block_forward_branch_target_op_idx(block, op_idx, block.ops.len(), op, target_vn)
+    {
+        return Some((block_idx, idx));
+    }
+    if let Some(idx) = same_block_backward_branch_target_op_idx(block, op_idx, op, target_vn) {
+        return Some((block_idx, idx));
+    }
+    resolve_branch_target_index(pcode, addr_to_idx, block_idx, op, target_vn).map(|b| (b, 0))
 }
 
-fn is_uniq_space(space_id: u64) -> bool {
-    space_id == UNIQUE_SPACE_ID || space_id == RUST_SLEIGH_UNIQUE_SPACE_ID
+/// What a varnode's space is, under the numbering its function uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TinySpace {
+    Constant,
+    Register,
+    Unique,
+    Ram,
+    Other,
 }
+
+/// The two space numberings p-code reaches the tiny model in, which disagree
+/// about space 3: Ghidra's legacy numbering (`REGISTER_SPACE_ID` = 1,
+/// `UNIQUE_SPACE_ID` = 3), used by hand-built fixtures, and Rust-Sleigh's
+/// (unique 2, RAM 3, registers 4/5), which every lifted function uses. Reading
+/// a lifted RAM operand as a temporary silently returns zero -- the emulator
+/// cross-check found exactly that on a global read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpaceNumbering {
+    Legacy,
+    RustSleigh,
+}
+
+impl SpaceNumbering {
+    /// Rust-Sleigh unless the function names a legacy register and no
+    /// Rust-Sleigh one.
+    fn of(pcode: &PcodeFunction) -> Self {
+        let mut legacy_register = false;
+        let mut rust_sleigh = false;
+        for op in pcode.blocks.iter().flat_map(|b| b.ops.iter()) {
+            for vn in op.inputs.iter().chain(op.output.iter()) {
+                if vn.is_constant {
+                    continue;
+                }
+                match vn.space_id {
+                    REGISTER_SPACE_ID => legacy_register = true,
+                    RUST_SLEIGH_REGISTER_SPACE_ID
+                    | RUST_SLEIGH_ALT_REGISTER_SPACE_ID
+                    | RUST_SLEIGH_UNIQUE_SPACE_ID => rust_sleigh = true,
+                    _ => {}
+                }
+            }
+        }
+        if legacy_register && !rust_sleigh {
+            Self::Legacy
+        } else {
+            Self::RustSleigh
+        }
+    }
+
+    fn classify(self, vn: &Varnode) -> TinySpace {
+        if vn.is_constant || vn.space_id == CONSTANT_SPACE_ID {
+            return TinySpace::Constant;
+        }
+        match (self, vn.space_id) {
+            (Self::Legacy, REGISTER_SPACE_ID) => TinySpace::Register,
+            (Self::Legacy, UNIQUE_SPACE_ID) => TinySpace::Unique,
+            (
+                Self::RustSleigh,
+                RUST_SLEIGH_REGISTER_SPACE_ID | RUST_SLEIGH_ALT_REGISTER_SPACE_ID,
+            ) => TinySpace::Register,
+            (Self::RustSleigh, RUST_SLEIGH_UNIQUE_SPACE_ID) => TinySpace::Unique,
+            (Self::RustSleigh, RUST_SLEIGH_RAM_SPACE_ID) => TinySpace::Ram,
+            _ => TinySpace::Other,
+        }
+    }
+}
+
+/// Rust-Sleigh's RAM space: the one its lifted direct memory operands
+/// (`mov rax, [abs]`) name.
+const RUST_SLEIGH_RAM_SPACE_ID: u64 = 3;
 
 /// Evaluates `pcode` directly with an independent, self-contained P-code CFG
 /// interpreter (no Fission midend/structurer/HIR dependencies).
@@ -1022,6 +1115,78 @@ pub fn eval_pcode_tiny_model(
     ram_init: &[(u64, u8)],
     scratch_base: u64,
 ) -> std::result::Result<SemanticObservation, PcodeEvalError> {
+    let run = run_pcode_tiny_model(pcode, reg_inits, ram_init, &TinyModelOptions::default())?;
+    let ret = run.return_value.unwrap_or_else(|| run.register(0x00, 8));
+    let byte = |offset: u64| {
+        run.memory
+            .get(&(scratch_base + offset))
+            .copied()
+            .unwrap_or(0)
+    };
+    Ok(SemanticObservation {
+        return_value: ret as u32,
+        buffer: [byte(0), byte(1), byte(2), byte(3)],
+    })
+}
+
+/// How far [`run_pcode_tiny_model`] may go and where its memory comes from.
+pub struct TinyModelOptions<'a> {
+    /// P-code ops executed before the run fails with
+    /// [`PcodeEvalError::BudgetExceeded`].
+    pub max_steps: usize,
+    /// Memory nothing preloaded or stored: the program image, say. `None`
+    /// makes every such read an [`PcodeEvalError::OutOfMemoryRead`].
+    pub backing: Option<&'a dyn Fn(u64) -> Option<u8>>,
+}
+
+impl Default for TinyModelOptions<'_> {
+    fn default() -> Self {
+        Self {
+            max_steps: TINY_MODEL_MAX_STEPS,
+            backing: None,
+        }
+    }
+}
+
+/// Everything one [`run_pcode_tiny_model`] run leaves behind at its `Return`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TinyModelRun {
+    /// The `Return` op's value operand, when it has one.
+    pub return_value: Option<u64>,
+    /// Every register byte the run started with or wrote, by register-space
+    /// offset.
+    pub registers: BTreeMap<u64, u8>,
+    /// Preloaded memory plus every byte stored, with its final value.
+    pub memory: BTreeMap<u64, u8>,
+    /// Only the bytes the run stored, with their final values.
+    pub stores: BTreeMap<u64, u8>,
+    pub steps: usize,
+}
+
+impl TinyModelRun {
+    /// `size` bytes of the register file at `offset`, little-endian; a byte
+    /// nothing set reads as zero.
+    #[must_use]
+    pub fn register(&self, offset: u64, size: u32) -> u64 {
+        let n = size.clamp(1, 8);
+        let mut val = 0u64;
+        for i in 0..u64::from(n) {
+            let b = self.registers.get(&(offset + i)).copied().unwrap_or(0);
+            val |= u64::from(b) << (i * 8);
+        }
+        val
+    }
+}
+
+/// [`eval_pcode_tiny_model`]'s interpreter, returning the whole machine state
+/// at `Return` instead of a fixed observation, for checking it against the
+/// emulator on lifted functions (`crate::oracle_cross`).
+pub fn run_pcode_tiny_model(
+    pcode: &PcodeFunction,
+    reg_inits: &[(u64, u32, u64)],
+    ram_init: &[(u64, u8)],
+    options: &TinyModelOptions<'_>,
+) -> std::result::Result<TinyModelRun, PcodeEvalError> {
     if pcode.blocks.is_empty() {
         return Err(PcodeEvalError::EmptyFunction);
     }
@@ -1029,7 +1194,31 @@ pub fn eval_pcode_tiny_model(
     let addr_to_idx = build_address_to_index_map(pcode);
     let mut regs = ByteStorage::default();
     let mut uniqs = ByteStorage::default();
-    let mut ram: BTreeMap<u64, u8> = ram_init.iter().copied().collect();
+    let ram: std::cell::RefCell<BTreeMap<u64, u8>> =
+        std::cell::RefCell::new(ram_init.iter().copied().collect());
+    let stores: std::cell::RefCell<BTreeMap<u64, u8>> = std::cell::RefCell::new(BTreeMap::new());
+    let numbering = SpaceNumbering::of(pcode);
+    let read_byte = |at: u64| -> std::result::Result<u8, PcodeEvalError> {
+        ram.borrow()
+            .get(&at)
+            .copied()
+            .or_else(|| options.backing.and_then(|backing| backing(at)))
+            .ok_or(PcodeEvalError::OutOfMemoryRead(at))
+    };
+    let read_ram = |addr: u64, size: u32| -> std::result::Result<u64, PcodeEvalError> {
+        let mut loaded = 0u64;
+        for i in 0..u64::from(size.clamp(1, 8)) {
+            loaded |= u64::from(read_byte(addr.wrapping_add(i))?) << (i * 8);
+        }
+        Ok(loaded)
+    };
+    let write_ram = |addr: u64, size: u32, val: u64| {
+        for i in 0..u64::from(size.clamp(1, 8)) {
+            let byte = ((val >> (i * 8)) & 0xff) as u8;
+            ram.borrow_mut().insert(addr.wrapping_add(i), byte);
+            stores.borrow_mut().insert(addr.wrapping_add(i), byte);
+        }
+    };
 
     for &(off, size, val) in reg_inits {
         regs.write_u64(off, size, val);
@@ -1039,15 +1228,15 @@ pub fn eval_pcode_tiny_model(
                    regs: &ByteStorage,
                    uniqs: &ByteStorage|
      -> std::result::Result<u64, PcodeEvalError> {
-        if vn.is_constant || vn.space_id == CONSTANT_SPACE_ID {
-            Ok(truncate_u64(vn.constant_val as u64, vn.size))
-        } else if is_reg_space(vn.space_id) {
-            Ok(regs.read_u64(vn.offset, vn.size))
-        } else if is_uniq_space(vn.space_id) {
-            Ok(uniqs.read_u64(vn.offset, vn.size))
-        } else {
-            // Direct RAM varnode reads not used directly unless Load is used.
-            Err(PcodeEvalError::UnsupportedOpcode(PcodeOpcode::Unknown))
+        if vn.size > 8 && numbering.classify(vn) != TinySpace::Constant {
+            return Err(PcodeEvalError::WideValue(vn.size));
+        }
+        match numbering.classify(vn) {
+            TinySpace::Constant => Ok(truncate_u64(vn.constant_val as u64, vn.size)),
+            TinySpace::Register => Ok(regs.read_u64(vn.offset, vn.size)),
+            TinySpace::Unique => Ok(uniqs.read_u64(vn.offset, vn.size)),
+            TinySpace::Ram => read_ram(vn.offset, vn.size),
+            TinySpace::Other => Err(PcodeEvalError::UnsupportedOpcode(PcodeOpcode::Unknown)),
         }
     };
 
@@ -1056,15 +1245,18 @@ pub fn eval_pcode_tiny_model(
                     regs: &mut ByteStorage,
                     uniqs: &mut ByteStorage|
      -> std::result::Result<(), PcodeEvalError> {
-        if is_reg_space(vn.space_id) {
-            regs.write_u64(vn.offset, vn.size, val);
-            Ok(())
-        } else if is_uniq_space(vn.space_id) {
-            uniqs.write_u64(vn.offset, vn.size, val);
-            Ok(())
-        } else {
-            Err(PcodeEvalError::UnsupportedOpcode(PcodeOpcode::Unknown))
+        if vn.size > 8 {
+            return Err(PcodeEvalError::WideValue(vn.size));
         }
+        match numbering.classify(vn) {
+            TinySpace::Register => regs.write_u64(vn.offset, vn.size, val),
+            TinySpace::Unique => uniqs.write_u64(vn.offset, vn.size, val),
+            TinySpace::Ram => write_ram(vn.offset, vn.size, val),
+            TinySpace::Constant | TinySpace::Other => {
+                return Err(PcodeEvalError::UnsupportedOpcode(PcodeOpcode::Unknown));
+            }
+        }
+        Ok(())
     };
 
     let mut block_idx = 0usize;
@@ -1072,7 +1264,7 @@ pub fn eval_pcode_tiny_model(
     let mut steps = 0usize;
 
     loop {
-        if steps >= TINY_MODEL_MAX_STEPS {
+        if steps >= options.max_steps {
             return Err(PcodeEvalError::BudgetExceeded(steps));
         }
         steps += 1;
@@ -1090,20 +1282,16 @@ pub fn eval_pcode_tiny_model(
         let op = &block.ops[op_idx];
         match op.opcode {
             PcodeOpcode::Return => {
-                let ret = if let Some(val_vn) = op.inputs.get(1) {
-                    read_vn(val_vn, &regs, &uniqs)?
-                } else {
-                    regs.read_u64(0x00, 8)
+                let return_value = match op.inputs.get(1) {
+                    Some(val_vn) => Some(read_vn(val_vn, &regs, &uniqs)?),
+                    None => None,
                 };
-                let buffer = [
-                    ram.get(&scratch_base).copied().unwrap_or(0),
-                    ram.get(&(scratch_base + 1)).copied().unwrap_or(0),
-                    ram.get(&(scratch_base + 2)).copied().unwrap_or(0),
-                    ram.get(&(scratch_base + 3)).copied().unwrap_or(0),
-                ];
-                return Ok(SemanticObservation {
-                    return_value: ret as u32,
-                    buffer,
+                return Ok(TinyModelRun {
+                    return_value,
+                    registers: regs.bytes.into_iter().collect(),
+                    memory: ram.into_inner(),
+                    stores: stores.into_inner(),
+                    steps,
                 });
             }
             PcodeOpcode::Branch => {
@@ -1111,17 +1299,12 @@ pub fn eval_pcode_tiny_model(
                     .inputs
                     .first()
                     .ok_or(PcodeEvalError::InvalidOperandCount(PcodeOpcode::Branch))?;
-                if target_vn.is_constant || target_vn.space_id == CONSTANT_SPACE_ID {
-                    if let Some(target_idx) =
-                        resolve_branch_target_index(pcode, &addr_to_idx, block_idx, op, target_vn)
-                    {
-                        block_idx = target_idx;
-                        op_idx = 0;
-                        continue;
-                    }
-                    return Err(PcodeEvalError::UnresolvedBranch(target_vn.offset));
-                }
-                return Err(PcodeEvalError::UnresolvedBranch(target_vn.offset));
+                let (to_block, to_op) =
+                    tiny_branch_target(pcode, &addr_to_idx, block_idx, op_idx, op, target_vn)
+                        .ok_or(PcodeEvalError::UnresolvedBranch(target_vn.offset))?;
+                block_idx = to_block;
+                op_idx = to_op;
+                continue;
             }
             PcodeOpcode::CBranch => {
                 if op.inputs.len() < 2 {
@@ -1130,11 +1313,11 @@ pub fn eval_pcode_tiny_model(
                 let cond = read_vn(&op.inputs[1], &regs, &uniqs)?;
                 if (cond & 1) != 0 {
                     let target_vn = &op.inputs[0];
-                    let target_idx =
-                        resolve_branch_target_index(pcode, &addr_to_idx, block_idx, op, target_vn)
+                    let (to_block, to_op) =
+                        tiny_branch_target(pcode, &addr_to_idx, block_idx, op_idx, op, target_vn)
                             .ok_or(PcodeEvalError::UnresolvedBranch(target_vn.offset))?;
-                    block_idx = target_idx;
-                    op_idx = 0;
+                    block_idx = to_block;
+                    op_idx = to_op;
                     continue;
                 }
                 op_idx += 1;
@@ -1161,14 +1344,10 @@ pub fn eval_pcode_tiny_model(
                     .output
                     .as_ref()
                     .ok_or(PcodeEvalError::InvalidOperandCount(PcodeOpcode::Load))?;
-                let mut loaded = 0u64;
-                for i in 0..u64::from(out.size.clamp(1, 8)) {
-                    let byte = ram
-                        .get(&addr.saturating_add(i))
-                        .copied()
-                        .ok_or_else(|| PcodeEvalError::OutOfMemoryRead(addr.saturating_add(i)))?;
-                    loaded |= u64::from(byte) << (i * 8);
+                if out.size > 8 {
+                    return Err(PcodeEvalError::WideValue(out.size));
                 }
+                let loaded = read_ram(addr, out.size)?;
                 write_vn(out, loaded, &mut regs, &mut uniqs)?;
                 op_idx += 1;
             }
@@ -1179,10 +1358,10 @@ pub fn eval_pcode_tiny_model(
                 let addr = read_vn(&op.inputs[1], &regs, &uniqs)?;
                 let val_vn = &op.inputs[2];
                 let val = read_vn(val_vn, &regs, &uniqs)?;
-                let n = val_vn.size.clamp(1, 8);
-                for i in 0..u64::from(n) {
-                    ram.insert(addr.saturating_add(i), ((val >> (i * 8)) & 0xff) as u8);
+                if val_vn.size > 8 {
+                    return Err(PcodeEvalError::WideValue(val_vn.size));
                 }
+                write_ram(addr, val_vn.size, val);
                 op_idx += 1;
             }
             PcodeOpcode::IntZExt => {
@@ -1780,6 +1959,129 @@ pub fn sha256_file(path: &std::path::Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vn(space_id: u64, offset: u64, size: u32) -> Varnode {
+        Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    fn op(
+        seq_num: u32,
+        opcode: PcodeOpcode,
+        output: Option<Varnode>,
+        inputs: Vec<Varnode>,
+    ) -> PcodeOp {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address: 0x1000,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    }
+
+    /// A lifted `mov rax, [0x2000]; mov [0x3000], eax; ret` in Rust-Sleigh's
+    /// numbering, where space 3 is RAM. The tiny model once read space 3 as a
+    /// temporary (Ghidra's legacy numbering), so the load returned 0 and the
+    /// store vanished; the emulator cross-check caught it on a global read.
+    #[test]
+    fn rust_sleigh_space_3_is_ram_not_a_temporary() {
+        let rax = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+        let eax = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+        let pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(rax), vec![vn(3, 0x2000, 8)]),
+                    op(1, PcodeOpcode::Copy, Some(vn(3, 0x3000, 4)), vec![eax]),
+                    op(2, PcodeOpcode::Return, None, vec![Varnode::constant(0, 8)]),
+                ],
+            }],
+        };
+        let backing = |addr: u64| Some(if addr == 0x2000 { 7 } else { 0 });
+        let run = run_pcode_tiny_model(
+            &pcode,
+            &[],
+            &[],
+            &TinyModelOptions {
+                backing: Some(&backing),
+                ..TinyModelOptions::default()
+            },
+        )
+        .expect("runs");
+        assert_eq!(run.register(0, 8), 7, "the global was read from memory");
+        assert_eq!(
+            run.stores.get(&0x3000),
+            Some(&7),
+            "the store to a direct memory operand is recorded"
+        );
+    }
+
+    /// A 16-byte copy (an XMM register, `movdqu`) does not fit the tiny
+    /// model's `u64` arithmetic. It once stored the low 8 bytes and dropped the
+    /// rest; it must refuse instead.
+    #[test]
+    fn a_wide_value_is_refused_not_truncated() {
+        let xmm = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x1200, 16);
+        let pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(vn(3, 0x3000, 16)), vec![xmm]),
+                    op(1, PcodeOpcode::Return, None, vec![Varnode::constant(0, 8)]),
+                ],
+            }],
+        };
+        let backing = |_: u64| Some(0u8);
+        let result = run_pcode_tiny_model(
+            &pcode,
+            &[],
+            &[],
+            &TinyModelOptions {
+                backing: Some(&backing),
+                ..TinyModelOptions::default()
+            },
+        );
+        assert_eq!(result, Err(PcodeEvalError::WideValue(16)));
+    }
+
+    /// The same space number in a legacy-numbered fixture is a temporary.
+    #[test]
+    fn legacy_space_3_stays_a_temporary() {
+        let rax = vn(REGISTER_SPACE_ID, 0, 8);
+        let tmp = vn(UNIQUE_SPACE_ID, 0x10, 8);
+        let pcode = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(tmp.clone()),
+                        vec![Varnode::constant(5, 8)],
+                    ),
+                    op(1, PcodeOpcode::Copy, Some(rax), vec![tmp]),
+                    op(2, PcodeOpcode::Return, None, vec![Varnode::constant(0, 8)]),
+                ],
+            }],
+        };
+        let run =
+            run_pcode_tiny_model(&pcode, &[], &[], &TinyModelOptions::default()).expect("runs");
+        assert_eq!(run.register(0, 8), 5);
+        assert!(run.stores.is_empty(), "a temporary is not memory");
+    }
 
     #[test]
     fn sha256_matches_nist_abc_vector() {

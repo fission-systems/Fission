@@ -21,12 +21,24 @@ pub(super) fn collect_binding_use_roles(
     }
 }
 
+#[inline]
+fn role_entry<'a>(
+    out: &'a mut HashMap<String, BindingUseRole>,
+    name: &str,
+) -> &'a mut BindingUseRole {
+    if !out.contains_key(name) {
+        out.insert(name.to_owned(), BindingUseRole::default());
+    }
+    out.get_mut(name).unwrap()
+}
+
 fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, BindingUseRole>) {
     match stmt {
         PreHirStmt::Assign { lhs, rhs, .. } => {
             if let PreHirLValue::Var(name) = lhs {
-                let role = out.entry(name.clone()).or_default();
-                if matches!(expr_type(rhs), NirType::Ptr(_)) {
+                let is_ptr = matches!(expr_type(rhs), NirType::Ptr(_));
+                let role = role_entry(out, name);
+                if is_ptr {
                     role.pointer_value_definition = true;
                 } else {
                     role.non_pointer_value_definition = true;
@@ -156,7 +168,7 @@ fn collect_binding_use_roles_expr(expr: &PreHirExpr, out: &mut HashMap<String, B
 fn mark_address_role(expr: &PreHirExpr, out: &mut HashMap<String, BindingUseRole>) {
     match expr {
         PreHirExpr::Var(name) => {
-            out.entry(name.clone()).or_default().address_use = true;
+            role_entry(out, name).address_use = true;
         }
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::Unary { expr, .. }
@@ -177,7 +189,7 @@ fn mark_address_role(expr: &PreHirExpr, out: &mut HashMap<String, BindingUseRole
 fn mark_scalar_role(expr: &PreHirExpr, out: &mut HashMap<String, BindingUseRole>) {
     match expr {
         PreHirExpr::Var(name) => {
-            out.entry(name.clone()).or_default().scalar_use = true;
+            role_entry(out, name).scalar_use = true;
         }
         PreHirExpr::Cast { expr, .. }
         | PreHirExpr::Unary { expr, .. }
@@ -248,41 +260,47 @@ pub(super) fn restore_scalar_only_pointer_locals(
     dependencies: &DefinitionDependencyMap,
     scalar_induction: &type_infer::ScalarInductionEvidence,
 ) -> bool {
-    let pointer_compare_peers =
-        type_infer::pointer_compare_peer_promotions_with_evidence(func, scalar_induction);
-    let transitive_address_locals = type_infer::transitive_address_pointer_locals_with_evidence(
-        func,
-        dependencies,
-        scalar_induction,
-    );
+    let mut pointer_compare_peers: Option<HashMap<String, NirType>> = None;
+    let mut transitive_address_locals: Option<HashMap<String, NirType>> = None;
     let scalar_ty = NirType::Int {
         bits: if func.is_64bit { 64 } else { 32 },
         signed: false,
     };
     let mut changed = false;
-    for binding in &mut func.locals {
-        if !matches!(binding.ty, NirType::Ptr(_)) {
+    let mut to_restore: Vec<usize> = Vec::new();
+    for (idx, binding) in func.locals.iter().enumerate() {
+        if !matches!(binding.ty, NirType::Ptr(_)) || binding.surface_type_name.is_some() {
             continue;
         }
         let role = roles.get(&binding.name);
-        if binding.surface_type_name.is_some() {
-            continue;
-        }
         let scalar_evidence = role.is_some_and(|role| role.scalar_use)
             || has_exact_scalar_constraint(constraints.get(&binding.name));
         let address_use = role.is_some_and(|role| role.address_use);
         let exclusively_pointer_defined = role.is_some_and(|role| {
             role.pointer_value_definition && !role.non_pointer_value_definition
         });
-        if scalar_evidence
-            && !address_use
-            && !exclusively_pointer_defined
-            && !pointer_compare_peers.contains_key(&binding.name)
-            && !transitive_address_locals.contains_key(&binding.name)
-        {
-            binding.ty = scalar_ty.clone();
-            changed = true;
+        if scalar_evidence && !address_use && !exclusively_pointer_defined {
+            let peers = pointer_compare_peers.get_or_insert_with(|| {
+                type_infer::pointer_compare_peer_promotions_with_evidence(func, scalar_induction)
+            });
+            if peers.contains_key(&binding.name) {
+                continue;
+            }
+            let transitive = transitive_address_locals.get_or_insert_with(|| {
+                type_infer::transitive_address_pointer_locals_with_evidence(
+                    func,
+                    dependencies,
+                    scalar_induction,
+                )
+            });
+            if !transitive.contains_key(&binding.name) {
+                to_restore.push(idx);
+            }
         }
+    }
+    for idx in to_restore {
+        func.locals[idx].ty = scalar_ty.clone();
+        changed = true;
     }
     changed
 }

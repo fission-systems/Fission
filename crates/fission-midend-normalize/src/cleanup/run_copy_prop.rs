@@ -198,9 +198,15 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         any = true;
     }
     if any {
-        let live = count_reads(&func.body);
+        // A binding goes only when nothing names it any more. A write with no
+        // reader -- `xVar18 = f();`, kept because the call is not this pass's
+        // to delete -- still needs its declaration.
+        let uses = crate::analysis::defuse::DefUseMap::build(&func.body);
         func.locals.retain(|b| {
-            !scratch.contains(&b.name) || addr_taken.contains(&b.name) || live.contains_key(&b.name)
+            !scratch.contains(&b.name)
+                || addr_taken.contains(&b.name)
+                || uses.use_count.contains_key(&b.name)
+                || uses.def_count.contains_key(&b.name)
         });
     }
     any
@@ -211,11 +217,6 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
 fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
     let mut out = HashMap::default();
     fn expr(e: &PreHirExpr, out: &mut HashMap<String, usize>) {
-        let mut names = HashSet::default();
-        collect_expr_vars(e, &mut names);
-        // collect_expr_vars dedupes per expression; count occurrences instead
-        // so `x + x` keeps `x` out of the single-read class.
-        let _ = &names;
         count_occurrences(e, out);
     }
     fn walk(stmts: &[PreHirStmt], out: &mut HashMap<String, usize>) {
@@ -292,16 +293,95 @@ fn count_reads(stmts: &[PreHirStmt]) -> HashMap<String, usize> {
 /// Read counts contributed by one statement, used to decide whether a value is
 /// observed before it is overwritten.
 fn walk_one(s: &PreHirStmt, out: &mut HashMap<String, usize>) {
-    let slice = std::slice::from_ref(s);
-    for (k, v) in count_reads(slice) {
-        *out.entry(k).or_insert(0) += v;
+    match s {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            match lhs {
+                PreHirLValue::Var(_) => {}
+                PreHirLValue::Deref { ptr, .. } => count_occurrences(ptr, out),
+                PreHirLValue::Index { base, index, .. } => {
+                    count_occurrences(base, out);
+                    count_occurrences(index, out);
+                }
+                PreHirLValue::FieldAccess { base, .. } => count_occurrences(base, out),
+            }
+            count_occurrences(rhs, out);
+        }
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => count_occurrences(e, out),
+        PreHirStmt::VaStart { va_list, .. } => count_occurrences(va_list, out),
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            ..
+        } => {
+            count_occurrences(cond, out);
+            for stmt in then_body.iter() {
+                walk_one(stmt, out);
+            }
+            for stmt in else_body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+            count_occurrences(cond, out);
+            for stmt in body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            ..
+        } => {
+            for h in [init, update].into_iter().flatten() {
+                walk_one(h, out);
+            }
+            if let Some(c) = cond {
+                count_occurrences(c, out);
+            }
+            for stmt in body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::Switch {
+            expr: d,
+            cases,
+            default,
+            ..
+        } => {
+            count_occurrences(d, out);
+            for c in cases {
+                for stmt in c.body.iter() {
+                    walk_one(stmt, out);
+                }
+            }
+            for stmt in default.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::Block(body) => {
+            for stmt in body.iter() {
+                walk_one(stmt, out);
+            }
+        }
+        PreHirStmt::Return(None, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => {}
     }
 }
 
 fn count_occurrences(e: &PreHirExpr, out: &mut HashMap<String, usize>) {
     match e {
         PreHirExpr::Var(n) | PreHirExpr::AddressOfLocal(n) => {
-            *out.entry(n.clone()).or_insert(0) += 1
+            if let Some(cnt) = out.get_mut(n.as_str()) {
+                *cnt += 1;
+            } else {
+                out.insert(n.clone(), 1);
+            }
         }
         PreHirExpr::AddressOfGlobal(_) | PreHirExpr::Const(..) => {}
         PreHirExpr::Cast { expr, .. }
@@ -897,6 +977,36 @@ mod tests {
         );
         assert!(propagate_copies_in_runs(&mut f));
         assert_eq!(f.body.len(), 1, "{}", render(&f));
+    }
+
+    /// `xVar1 = local_4; local_8 = xVar1; xVar2 = f();` -- the alias folds and
+    /// `xVar1` goes; `xVar2` is never read but its write stays, and so must its
+    /// declaration, or the body assigns an undeclared name.
+    #[test]
+    fn a_written_but_unread_temp_keeps_its_declaration() {
+        let call = PreHirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: ty(),
+        };
+        let mut f = func(
+            vec![
+                temp("xVar1"),
+                temp("xVar2"),
+                local("local_4"),
+                local("local_8"),
+            ],
+            vec![
+                set("xVar1", var("local_4")),
+                set("local_8", var("xVar1")),
+                set("xVar2", call),
+            ],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        assert!(render(&f).contains("xVar2"), "{}", render(&f));
+        let names: Vec<_> = f.locals.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["xVar2", "local_4", "local_8"]);
     }
 
     /// A temp read twice is not single-read and must keep its own statement.

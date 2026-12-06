@@ -105,6 +105,7 @@ pub enum StartConvention {
 #[derive(Clone)]
 struct Context {
     registers: RegisterState,
+    last_error: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -400,12 +401,13 @@ impl WindowsThreads {
         self.switch(emu)
     }
 
-    /// Complete `api`'s return in the running thread and keep its registers.
+    /// Complete `api`'s return and save the running thread's context.
     fn save_current(&mut self, emu: &mut Emulator, api: &str) -> Result<()> {
         emu.simulate_return_for(api)?;
         let me = self.current_tid();
         let context = Context {
             registers: emu.register_state_at(emu.pc),
+            last_error: emu.win_last_error,
         };
         if let Some(thread) = self.threads.get_mut(&me) {
             thread.context = Some(context);
@@ -491,6 +493,7 @@ impl WindowsThreads {
             .ok_or_else(|| anyhow::anyhow!("thread {tid} has no saved context"))?;
         self.current = Some(tid);
         emu.restore_thread_register_state(&context.registers)?;
+        emu.win_last_error = context.last_error;
         set_segment_base(emu, teb);
         emu.current_tid = tid;
         emu.pc_override = Some(context.registers.pc);
@@ -591,7 +594,10 @@ impl WindowsThreads {
             Thread {
                 handle,
                 teb,
-                context: Some(Context { registers }),
+                context: Some(Context {
+                    registers,
+                    last_error: 0,
+                }),
                 status: if suspended {
                     Status::Suspended
                 } else {

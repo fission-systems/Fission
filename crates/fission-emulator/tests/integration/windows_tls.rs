@@ -390,6 +390,60 @@ fn tls_get_value_clears_last_error_on_success_and_reports_invalid_indices() {
 }
 
 #[test]
+fn successful_tls_get_clears_only_the_calling_threads_last_error() {
+    const MAIN_ERROR: u64 = 0x1234;
+    const WORKER_ERROR: u64 = 0x5678;
+    const WORKER_RETURN: u64 = 0x1400_0400;
+
+    for fixture in ["testdata/win_x64_exit.exe", "testdata/x86_control_flow.exe"] {
+        let mut emu = windows_emulator(fixture);
+        let main_teb = current_teb(&emu);
+        dispatch(&mut emu, "TlsAlloc", &[], MAIN_RETURN);
+        let index = ret(&mut emu);
+        assert_eq!(index, 0);
+
+        dispatch(&mut emu, "SetLastError", &[MAIN_ERROR], MAIN_RETURN);
+        dispatch(
+            &mut emu,
+            "CreateThread",
+            &[0, 0, THREAD_START, 0, 0, 0],
+            MAIN_RETURN,
+        );
+        assert!(matches!(
+            dispatch(&mut emu, "SwitchToThread", &[], MAIN_RETURN),
+            HleResult::Schedule
+        ));
+        assert_eq!(resumes_at(&mut emu), THREAD_START);
+        let worker_teb = current_teb(&emu);
+        assert_ne!(worker_teb, main_teb);
+        dispatch(&mut emu, "GetLastError", &[], WORKER_RETURN);
+        let initial_worker_error = ret(&mut emu);
+        dispatch(&mut emu, "SetLastError", &[WORKER_ERROR], WORKER_RETURN);
+        dispatch(&mut emu, "TlsGetValue", &[index], WORKER_RETURN);
+        assert_eq!(ret(&mut emu), 0, "{fixture}");
+
+        assert!(matches!(
+            dispatch(&mut emu, "SwitchToThread", &[], WORKER_RETURN),
+            HleResult::Schedule
+        ));
+        assert_eq!(resumes_at(&mut emu), MAIN_RETURN);
+        assert_eq!(current_teb(&emu), main_teb);
+        dispatch(&mut emu, "GetLastError", &[], MAIN_RETURN);
+        assert_eq!(ret(&mut emu), MAIN_ERROR, "{fixture}");
+        assert_eq!(initial_worker_error, ERROR_SUCCESS, "{fixture}");
+
+        assert!(matches!(
+            dispatch(&mut emu, "SwitchToThread", &[], MAIN_RETURN),
+            HleResult::Schedule
+        ));
+        assert_eq!(resumes_at(&mut emu), WORKER_RETURN);
+        assert_eq!(current_teb(&emu), worker_teb);
+        dispatch(&mut emu, "GetLastError", &[], WORKER_RETURN);
+        assert_eq!(ret(&mut emu), ERROR_SUCCESS, "{fixture}");
+    }
+}
+
+#[test]
 fn tls_alloc_memory_fault_does_not_publish_index_with_stale_slots() {
     let mut emu = windows_emulator("testdata/win_x64_exit.exe");
     emu.state.enforce_page_faults = true;

@@ -24,33 +24,51 @@ use super::memory::{MemoryError, MemoryRegion};
 
 // Shared by the `ptrace` backends; compiled everywhere so its tests run on
 // every host.
-#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(all(
+        feature = "interactive_runtime",
+        any(target_os = "linux", target_os = "macos")
+    )),
+    allow(dead_code)
+)]
 pub(crate) mod trap;
 
 // Pure procfs start-time parsing and lifetime-token format for the Linux
 // backends; compiled everywhere so its tests run on every host.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "interactive_runtime", target_os = "linux")),
+    allow(dead_code)
+)]
 pub(crate) mod proc_identity;
 
 // The byte layouts the Windows backend reads; compiled everywhere so their
 // tests run on every host.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "interactive_runtime", target_os = "windows")),
+    allow(dead_code)
+)]
 pub(crate) mod windows_layout;
 
 // Platform-specific modules
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
 pub mod windows;
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
 pub use windows::{WindowsDebugger as PlatformDebugger, WindowsMemory, enumerate_processes};
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(target_os = "linux", target_os = "android")
+))]
 pub mod linux;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(target_os = "linux", target_os = "android")
+))]
 pub use linux::{LinuxDebugger as PlatformDebugger, LinuxMemory, enumerate_processes};
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
 pub mod macos;
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
 pub use macos::{MacOSDebugger as PlatformDebugger, MacOSMemory, enumerate_processes};
 
 /// Platform-agnostic trait for process memory operations
@@ -119,14 +137,60 @@ pub trait PlatformMemory: Send {
 // ============================================================================
 
 /// The platform-specific memory implementation for the current OS
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
 pub type PlatformMemoryImpl = WindowsMemory;
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(target_os = "linux", target_os = "android")
+))]
 pub type PlatformMemoryImpl = LinuxMemory;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
 pub type PlatformMemoryImpl = MacOSMemory;
+
+/// Where there is no live debugger -- a host the debugger does not support,
+/// a build without `interactive_runtime`, or wasm -- there is no process to
+/// open: every operation says so instead of the module failing to build.
+#[cfg(not(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
+)))]
+pub type PlatformMemoryImpl = NoProcessMemory;
+
+/// The memory backend of a build with no live debugger: there is never a
+/// process, so every call reports [`MemoryError::NoProcess`].
+#[derive(Debug, Default)]
+pub struct NoProcessMemory;
+
+impl NoProcessMemory {
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl PlatformMemory for NoProcessMemory {
+    fn open_process(&mut self, _pid: u32) -> Result<(), MemoryError> {
+        Err(MemoryError::NoProcess)
+    }
+    fn read_into(&self, _address: u64, _buffer: &mut [u8]) -> Result<usize, MemoryError> {
+        Err(MemoryError::NoProcess)
+    }
+    fn write(&self, _address: u64, _data: &[u8]) -> Result<usize, MemoryError> {
+        Err(MemoryError::NoProcess)
+    }
+    fn query_regions(&self) -> Result<Vec<MemoryRegion>, MemoryError> {
+        Err(MemoryError::NoProcess)
+    }
+    fn is_open(&self) -> bool {
+        false
+    }
+}
 
 /// Create a new platform-specific memory manager
 pub fn new_platform_memory() -> PlatformMemoryImpl {
