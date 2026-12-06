@@ -653,6 +653,11 @@ impl MachineState {
             unique_file: _,
             register_shadowed,
             unique_shadowed,
+            // Kept, not copied: an entry is valid only while its page map's
+            // generation is current, and `page_map` (generation included) is
+            // copied below. Generations are never reused, so an entry from
+            // before the restore matches only the mappings it was read from.
+            ram_tlb: _,
         } = src;
         self.spaces = spaces.clone();
         self.page_map.clone_from(page_map);
