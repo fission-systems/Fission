@@ -2752,6 +2752,89 @@ impl Emulator {
             .is_some_and(|event| event.step_index == self.inst_count && event.source == source)
     }
 
+    /// Consume a recorded failed Linux host-file open at the current guest
+    /// instruction. Failed lookups are inputs too: the same path may exist
+    /// during replay even though `openat` returned `ENOENT` while recording.
+    pub(crate) fn ttd_replay_host_file_open_error(&mut self, name: &str) -> Result<Option<i32>> {
+        if !(self.replaying_external_inputs || self.strict_external_input_replay) {
+            return Ok(None);
+        }
+        let source = format!("host_file_open_error:{name}");
+        loop {
+            let Some(event) = self
+                .ttd
+                .external_inputs()
+                .get(self.external_input_cursor)
+                .cloned()
+            else {
+                return Ok(None);
+            };
+            if event.step_index < self.inst_count {
+                if self.strict_external_input_replay {
+                    anyhow::bail!(
+                        "host file open replay skipped recorded input at instruction {}",
+                        event.step_index
+                    );
+                }
+                self.external_input_cursor += 1;
+                continue;
+            }
+            if event.step_index > self.inst_count {
+                if self.strict_external_input_replay
+                    && event.source.starts_with("host_file_open_error:")
+                    && event.source != source
+                {
+                    anyhow::bail!(
+                        "host file open replay reached `{name}` at instruction {} before recorded failed open `{}` at {}",
+                        self.inst_count,
+                        event.source,
+                        event.step_index
+                    );
+                }
+                return Ok(None);
+            }
+            if event.source == source {
+                anyhow::ensure!(
+                    event.request_len == 0,
+                    "recorded failed host open has invalid request width"
+                );
+                let ExternalInputResult::Error(errno) = event.result else {
+                    anyhow::bail!("recorded failed host open has a malformed result");
+                };
+                self.external_input_cursor += 1;
+                return Ok(Some(errno));
+            }
+            if self.strict_external_input_replay
+                && event.source.starts_with("host_file_open_error:")
+            {
+                anyhow::bail!(
+                    "host file open replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                    self.inst_count,
+                    event.source
+                );
+            }
+            return Ok(None);
+        }
+    }
+
+    /// Retain a failed host-file lookup so replay does not depend on whether
+    /// that path appears or disappears on the host after recording.
+    pub(crate) fn ttd_record_host_file_open_error(&mut self, name: &str, errno: i32) -> Result<()> {
+        if !self.ttd.is_recording() {
+            return Ok(());
+        }
+        TtdBackend::try_record_external_input(
+            self,
+            ExternalInputEvent {
+                step_index: self.inst_count,
+                source: format!("host_file_open_error:{name}"),
+                request_len: 0,
+                result: ExternalInputResult::Error(errno),
+            },
+        )?;
+        Ok(())
+    }
+
     /// Read the host-backed file size for Windows CRT stat calls while
     /// journaling the result. Replays consume this metadata event rather than
     /// consulting a potentially changed host filesystem.

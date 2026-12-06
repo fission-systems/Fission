@@ -351,6 +351,10 @@ impl SimProcedure for SysOpenat {
             filename,
             flags
         );
+        if let Some(errno) = emu.ttd_replay_host_file_open_error(&filename)? {
+            emu.set_syscall_return((-(i64::from(errno))) as u64)?;
+            return Ok(HleResult::Continue);
+        }
         // O_DIRECTORY / missing file: still return a seed fd when path is registered.
         let fd = emu.open_vfs_file(
             &filename,
@@ -370,6 +374,10 @@ impl SimProcedure for SysOpenat {
                 && !filename.is_empty()
                 && filename.starts_with('/')
             {
+                // The failed existence check is a host input. Preserve it so
+                // replay cannot turn ENOENT into a successful open if the
+                // path appears on the host later.
+                emu.ttd_record_host_file_open_error(&filename, 2)?;
                 let _ = emu.vfs.close(fd);
                 // ENOENT = 2
                 emu.set_syscall_return((-2i64) as u64)?;
