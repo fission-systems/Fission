@@ -252,7 +252,7 @@ pub struct Emulator {
     /// Linux signal pending/actions/blocked mask (user-mode).
     pub signals: crate::os::linux::signal::SignalState,
 
-    /// Windows `GetLastError` / `SetLastError` thread state (deterministic HLE).
+    /// Windows `GetLastError` / `SetLastError` state of the running guest thread.
     pub win_last_error: u32,
 
     /// If set, the next TB exit / outer PC update uses this instead of the
@@ -2361,7 +2361,7 @@ impl Emulator {
     /// registers a machine has.
     pub fn register_state(&mut self) -> RegisterState {
         let names = std::mem::take(&mut self.snapshot_registers);
-        let mut state = RegisterState::at(self.pc);
+        let mut state = RegisterState::from_register_storage(self.pc);
         for name in &names {
             let Ok((space, offset, size)) = self.register_location(name) else {
                 continue;
@@ -3570,6 +3570,13 @@ impl Emulator {
         tracing::info!("Emulator metrics: {}", self.metrics.summary_line());
         Ok(outcome)
     }
+}
+
+/// Synchronous instruction exception observed at a guest instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GuestTrap {
+    #[error("invalid guest instruction at {pc:#x}")]
+    InvalidInstruction { pc: u64 },
 }
 
 /// A guest memory access that faulted: what a CPU reports and what Linux

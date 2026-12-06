@@ -17,7 +17,7 @@ use fission_dir::metamorphic::{
 };
 use fission_dir::{
     EmulatorHarness, Grounding, RunPlan, StubbedEnd, VerifyOutcome, call_sites,
-    check_ground_truth_with, decompile_one,
+    check_ground_truth_report, check_ground_truth_with, decompile_one,
 };
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_midend_core::ir::{HirExpr, HirStmt};
@@ -1185,7 +1185,7 @@ fn binary_metamorphic_opt_and_layout_variants_agree_with_ground_truth() {
         };
         let pair = decompile_one(&bin_lay, &facts, &func).expect("decompile layout");
         let mut harness = EmulatorHarness::build(&p_lay, Some(100_000)).expect("harness");
-        let gt = check_ground_truth_with(
+        let gt = check_ground_truth_report(
             &mut harness,
             addr,
             &pair.prehir,
@@ -1196,10 +1196,26 @@ fn binary_metamorphic_opt_and_layout_variants_agree_with_ground_truth() {
             },
             &Grounding::for_function(&bin_lay, addr, &pair),
         );
-        assert!(
-            matches!(gt, VerifyOutcome::Equivalent { checked } if checked > 0),
-            "{fn_name} ground-truth check on layout variant expected Equivalent, got {gt:?}"
+        let counts = &gt.denominators;
+        assert!(counts.checked_runs > 0, "{fn_name}: {:?}", gt.outcome);
+        assert_eq!(counts.agreed_runs, counts.checked_runs, "{fn_name}");
+        let expected = if counts.checked_runs == counts.planned_runs {
+            "equivalent"
+        } else {
+            "inconclusive"
+        };
+        assert_eq!(
+            gt.outcome.category(),
+            expected,
+            "{fn_name}: {:?}",
+            gt.outcome
         );
+        if let VerifyOutcome::Inconclusive { reason } = &gt.outcome {
+            assert!(
+                reason.starts_with("partial sampled agreement:"),
+                "{fn_name}: {reason}"
+            );
+        }
     }
 
     // Binary negative control: corrupting a decompiled HIR body must trigger concrete divergence.

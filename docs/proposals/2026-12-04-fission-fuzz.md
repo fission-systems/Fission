@@ -631,5 +631,7 @@ with and without `--features fuzz`, same tree):
       `stdout`, `optind`). Until the emulator stopped there, these were false
       `memory_fault` crashes.
     - 1 stopped on unmodelled calls; it was a timeout before this rule.
-- **Default feature.** Whether `fuzz` becomes default is the owner's call,
-  once the size numbers are in.
+- **Default feature.** Decided: `fuzz` is a default feature of
+  `fission-cli`. The owner accepted the measured +0.60% binary size (§12).
+  `--no-default-features` still builds without it, and CI checks that
+  build.
