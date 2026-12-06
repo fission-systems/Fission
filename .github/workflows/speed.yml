@@ -72,6 +72,18 @@ jobs:
               break
             fi
           done
+      # The baseline CLI reads resources laid out as at its own commit. Run it
+      # against main's utils/ and it fails at start-up whenever the layout
+      # changed in between (the .sla removal, FID moving out of tree), which
+      # turned the night red with no instruction count at all.
+      - name: Check out the baseline's resources
+        if: steps.baseline.outputs.found == 'true'
+        env:
+          BASE_COMMIT: ${{ steps.baseline.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$BASE_COMMIT"
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE_COMMIT"
       - name: Install valgrind
         if: steps.baseline.outputs.found == 'true'
         run: |
@@ -84,6 +96,7 @@ jobs:
         run: |
           python3 scripts/ci/speed_compare.py --data "$RUNNER_TEMP/freshbench" \
             --base-cli baseline/fission_cli --head-cli speed-cli/fission_cli \
+            --base-resources "$RUNNER_TEMP/base/utils" \
             --title "Decompile cost, ${BASE_COMMIT:0:9} -> $(git rev-parse --short HEAD)" \
             --out speed-report --fail-on-regression
       - name: Record whether the instructions rose
