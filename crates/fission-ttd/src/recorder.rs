@@ -63,6 +63,9 @@ pub enum RecordingStatus {
 /// Why an external input event was not appended to its recording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalInputRecordError {
+    /// The backend does not accept external-input events through the common
+    /// recording contract.
+    Unsupported,
     /// The recorder was not actively recording.
     NotRecording,
     /// Appending this event would make the input history go backwards in time.
@@ -74,6 +77,7 @@ pub enum ExternalInputRecordError {
 impl std::fmt::Display for ExternalInputRecordError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unsupported => f.write_str("TTD backend does not accept external input events"),
             Self::NotRecording => f.write_str("TTD recorder is not recording"),
             Self::OutOfOrder => f.write_str("external input event is out of order"),
             Self::MemoryLimitReached => {
@@ -888,7 +892,9 @@ impl TtdBackend for TTDRecorder {
             deterministic_replay: CapabilitySupport::Unsupported,
             memory_history: CapabilitySupport::Available,
             shadow_history: CapabilitySupport::Available,
-            external_inputs: CapabilitySupport::Unsupported,
+            // The recorder can retain input events, but cannot execute a
+            // machine or guarantee that those events are sufficient to replay.
+            external_inputs: CapabilitySupport::Partial,
         }
     }
 
@@ -908,6 +914,13 @@ impl TtdBackend for TTDRecorder {
 
     fn ttd_external_inputs(&self) -> Option<&[ExternalInputEvent]> {
         Some(&self.external_inputs)
+    }
+
+    fn try_record_external_input(
+        &mut self,
+        event: ExternalInputEvent,
+    ) -> Result<(), ExternalInputRecordError> {
+        TTDRecorder::try_record_external_input(self, event)
     }
 }
 
@@ -941,6 +954,26 @@ mod tests {
             CapabilitySupport::Unsupported
         );
         assert!(recorder.create_checkpoint().is_err());
+    }
+
+    #[test]
+    fn common_backend_contract_records_and_reports_external_inputs() {
+        let mut recorder = recording();
+        let event = ExternalInputEvent {
+            step_index: 3,
+            source: "test_input".to_string(),
+            request_len: 2,
+            result: crate::ExternalInputResult::Bytes(vec![0x41, 0x42]),
+        };
+
+        TtdBackend::try_record_external_input(&mut recorder, event.clone())
+            .expect("common external-input recording");
+
+        assert_eq!(recorder.ttd_external_inputs(), Some([event].as_slice()));
+        assert_eq!(
+            recorder.ttd_capabilities().external_inputs,
+            CapabilitySupport::Partial
+        );
     }
 
     fn record(rec: &mut TTDRecorder, step: u64) {

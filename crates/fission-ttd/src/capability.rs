@@ -1,6 +1,6 @@
 //! Shared contracts for backend TTD guarantees and retained-history coverage.
 
-use crate::{BackendCheckpoint, ExternalInputEvent, TraceArchive};
+use crate::{BackendCheckpoint, ExternalInputEvent, ExternalInputRecordError, TraceArchive};
 use serde::{Deserialize, Serialize};
 
 /// How much of a TTD operation a backend guarantees.
@@ -191,6 +191,18 @@ pub trait TtdBackend {
     /// replay guarantee.
     fn ttd_external_inputs(&self) -> Option<&[ExternalInputEvent]> {
         None
+    }
+
+    /// Append an externally supplied input to the active recording.
+    ///
+    /// The event source is responsible for recording the observed result at
+    /// the instruction position where it became available. Backends that do
+    /// not own a recordable input journal reject this operation.
+    fn try_record_external_input(
+        &mut self,
+        _event: ExternalInputEvent,
+    ) -> Result<(), ExternalInputRecordError> {
+        Err(ExternalInputRecordError::Unsupported)
     }
 
     /// Return a versioned report suitable for machine-readable consumers.

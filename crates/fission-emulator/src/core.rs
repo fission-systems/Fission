@@ -2725,13 +2725,15 @@ impl Emulator {
                     | HostStdinError::RecordingFailed,
                 ) => ExternalInputResult::Error(5),
             };
-            let record_result = self.ttd.try_record_external_input(ExternalInputEvent {
-                step_index: self.inst_count,
-                source: "host_stdin".to_string(),
-                request_len: buf.len(),
-                result,
-            });
-            self.prune_ttd_runtime_snapshots_to_history();
+            let record_result = TtdBackend::try_record_external_input(
+                self,
+                ExternalInputEvent {
+                    step_index: self.inst_count,
+                    source: "host_stdin".to_string(),
+                    request_len: buf.len(),
+                    result,
+                },
+            );
             if let Err(error) = record_result {
                 tracing::error!(%error, "failed to record host stdin input; reporting EIO");
                 return Err(HostStdinError::RecordingFailed);
@@ -2835,13 +2837,15 @@ impl Emulator {
                 Ok(size) => ExternalInputResult::Bytes(size.to_le_bytes().to_vec()),
                 Err(_) => ExternalInputResult::Error(2),
             };
-            let record_result = self.ttd.try_record_external_input(ExternalInputEvent {
-                step_index: self.inst_count,
-                source,
-                request_len: std::mem::size_of::<u64>(),
-                result,
-            });
-            self.prune_ttd_runtime_snapshots_to_history();
+            let record_result = TtdBackend::try_record_external_input(
+                self,
+                ExternalInputEvent {
+                    step_index: self.inst_count,
+                    source,
+                    request_len: std::mem::size_of::<u64>(),
+                    result,
+                },
+            );
             record_result?;
         }
         Ok(size.ok())
@@ -2943,13 +2947,15 @@ impl Emulator {
                 .is_some_and(|file| file.host_path.is_some())
         {
             let bytes = self.vfs.file_bytes(fd, 0, usize::MAX)?.to_vec();
-            let record_result = self.ttd.try_record_external_input(ExternalInputEvent {
-                step_index: self.inst_count,
-                source,
-                request_len: bytes.len(),
-                result: ExternalInputResult::Bytes(bytes),
-            });
-            self.prune_ttd_runtime_snapshots_to_history();
+            let record_result = TtdBackend::try_record_external_input(
+                self,
+                ExternalInputEvent {
+                    step_index: self.inst_count,
+                    source,
+                    request_len: bytes.len(),
+                    result: ExternalInputResult::Bytes(bytes),
+                },
+            );
             if let Err(error) = record_result {
                 let _ = self.vfs.close(fd);
                 anyhow::bail!("failed to record host file input: {error}");
@@ -5515,6 +5521,15 @@ impl TtdBackend for Emulator {
         Some(self.ttd.external_inputs())
     }
 
+    fn try_record_external_input(
+        &mut self,
+        event: ExternalInputEvent,
+    ) -> Result<(), fission_ttd::ExternalInputRecordError> {
+        self.ttd.try_record_external_input(event)?;
+        self.prune_ttd_runtime_snapshots_to_history();
+        Ok(())
+    }
+
     fn create_checkpoint(&self) -> Result<BackendCheckpoint> {
         BackendCheckpoint::new(
             "fission-emulator",
@@ -6010,6 +6025,26 @@ mod tests {
         )
         .unwrap();
         assert!(emulator.restore_checkpoint(&foreign).is_err());
+    }
+
+    #[test]
+    fn common_ttd_backend_contract_records_emulator_external_inputs() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let event = ExternalInputEvent {
+            step_index: 0,
+            source: "test_input".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![0x5a]),
+        };
+
+        TtdBackend::try_record_external_input(&mut emulator, event.clone())
+            .expect("common external-input recording");
+
+        assert_eq!(
+            TtdBackend::ttd_external_inputs(&emulator),
+            Some([event].as_slice())
+        );
     }
 
     #[test]
