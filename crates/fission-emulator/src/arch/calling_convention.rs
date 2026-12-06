@@ -21,6 +21,14 @@ pub trait CallingConvention: Send + Sync {
     /// x86-64 SysV:  offset = 0x00 + n * 8  (no shadow space)
     fn stack_arg_offset(&self, n: usize) -> u64;
 
+    /// The callee returns to `return_addr_reg() + return_addr_offset()`.
+    /// MicroBlaze `brlid r15` leaves the call's own address in r15 and
+    /// `rtsd r15, 8` returns past the call and its delay slot; link-register
+    /// ABIs that hold the return address itself, and stack-return ones, use 0.
+    fn return_addr_offset(&self) -> u64 {
+        0
+    }
+
     /// The integer registers a callee may leave holding anything: the ABI's
     /// caller-saved set, the return register included. A caller that needs
     /// one of them after a call saves it first, so a stand-in for the callee
@@ -415,8 +423,10 @@ impl CallingConvention for PpcElfCc {
 /// Integer args: r2–r6; return address in r14
 pub struct S390xCc;
 impl CallingConvention for S390xCc {
+    /// r6 carries the fifth argument but is call-saved: the ELF ABI
+    /// supplement preserves r6–r13 and r15 across a call.
     fn killed_by_call(&self) -> &[&'static str] {
-        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r14"]
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r14"]
     }
     fn arg_regs(&self) -> &[&'static str] {
         &["r2", "r3", "r4", "r5", "r6"]
@@ -439,7 +449,7 @@ impl CallingConvention for AlphaUnixCc {
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "a0", "a1", "a2", "a3", "a4",
-            "a5", "t8", "t9", "t10", "t11", "ra",
+            "a5", "t8", "t9", "t10", "t11", "ra", "t12", "at",
         ]
     }
     fn arg_regs(&self) -> &[&'static str] {
@@ -462,7 +472,7 @@ pub struct MicroBlazeCc;
 impl CallingConvention for MicroBlazeCc {
     fn killed_by_call(&self) -> &[&'static str] {
         &[
-            "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+            "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r15",
         ]
     }
     fn arg_regs(&self) -> &[&'static str] {
@@ -477,6 +487,9 @@ impl CallingConvention for MicroBlazeCc {
     fn stack_arg_offset(&self, n: usize) -> u64 {
         28 + n as u64 * 4
     }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
 }
 
 /// Altera/Intel Nios II 32-bit ABI
@@ -486,7 +499,7 @@ impl CallingConvention for Nios2Cc {
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
-            "r15",
+            "r15", "ra",
         ]
     }
     fn arg_regs(&self) -> &[&'static str] {
@@ -627,32 +640,51 @@ mod killed_by_call_tests {
     use super::*;
 
     /// Every register an argument or the result travels in is the callee's
-    /// to overwrite, under every convention that names its killed set.
+    /// to overwrite, under every convention that names its killed set, but
+    /// for the one argument register an ABI says the callee preserves.
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
-        let conventions: [&dyn CallingConvention; 15] = [
-            &Win64Cc,
-            &SysV64Cc,
-            &Cdecl32Cc,
-            &Stdcall32Cc,
-            &Aarch64Cc,
-            &Arm32Cc,
-            &MipsO32Cc,
-            &PpcElfCc,
-            &S390xCc,
-            &AlphaUnixCc,
-            &MicroBlazeCc,
-            &Nios2Cc,
-            &SuperH32Cc,
-            &RxCc,
-            &MmixCc,
+        // (convention, argument registers its ABI makes call-saved)
+        let conventions: [(&dyn CallingConvention, &[&str]); 15] = [
+            (&Win64Cc, &[]),
+            (&SysV64Cc, &[]),
+            (&Cdecl32Cc, &[]),
+            (&Stdcall32Cc, &[]),
+            (&Aarch64Cc, &[]),
+            (&Arm32Cc, &[]),
+            (&MipsO32Cc, &[]),
+            (&PpcElfCc, &[]),
+            (&S390xCc, &["r6"]),
+            (&AlphaUnixCc, &[]),
+            (&MicroBlazeCc, &[]),
+            (&Nios2Cc, &[]),
+            (&SuperH32Cc, &[]),
+            (&RxCc, &[]),
+            (&MmixCc, &[]),
         ];
-        for cc in conventions {
+        for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
             assert!(killed.contains(&cc.return_reg()), "{killed:?}");
             for arg in cc.arg_regs() {
+                if preserved.contains(arg) {
+                    continue;
+                }
                 assert!(killed.contains(arg), "{arg} missing from {killed:?}");
             }
         }
+    }
+
+    /// The killed sets the ABIs give: s390x preserves r6 (an argument
+    /// register); Alpha's procedure value t12 (r27) and assembler temporary
+    /// at (r28) are scratch; a MicroBlaze or Nios II call overwrites its
+    /// link register (r15, ra).
+    #[test]
+    fn killed_sets_follow_their_abis() {
+        assert!(!S390xCc.killed_by_call().contains(&"r6"));
+        for reg in ["t12", "at"] {
+            assert!(AlphaUnixCc.killed_by_call().contains(&reg), "{reg}");
+        }
+        assert!(MicroBlazeCc.killed_by_call().contains(&"r15"));
+        assert!(Nios2Cc.killed_by_call().contains(&"ra"));
     }
 }

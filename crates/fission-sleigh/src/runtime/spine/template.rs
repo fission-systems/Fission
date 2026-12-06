@@ -143,6 +143,7 @@ where
             template_source: Some(state.constructor_template.template_source),
             pending_context_commits: Vec::new(),
             userops: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            delay_slot_bytes: 0,
         })
     }
 }

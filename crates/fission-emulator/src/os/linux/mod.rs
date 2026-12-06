@@ -19,6 +19,19 @@ use crate::os::env::{HleResult, OsEnvironment};
 use crate::os::procedure::SimOS;
 use crate::pcode::state::MachineState;
 use anyhow::Result;
+
+/// `value` as the `width` low bytes of a guest word, in the guest's byte
+/// order (`width` at most 8).
+pub(crate) fn guest_bytes(emu: &Emulator, value: u64, width: usize) -> Vec<u8> {
+    let width = width.min(8);
+    crate::pcode::state::encode_u64(value, width, emu.state.spaces_layout.big_endian)[..width]
+        .to_vec()
+}
+
+/// The guest word in `bytes` (at most 8 of them), in the guest's byte order.
+pub(crate) fn guest_load(emu: &Emulator, bytes: &[u8]) -> u64 {
+    crate::pcode::state::decode_u64(bytes, emu.state.spaces_layout.big_endian)
+}
 use fission_loader::loader::LoadedBinary;
 
 pub const MAGIC_BASE: u64 = 0xFFFFFFF100000000;
@@ -363,7 +376,8 @@ impl OsEnvironment for LinuxEnv {
                     addr,
                     mark
                 );
-                let mark_bytes = mark.to_le_bytes();
+                let mark_bytes =
+                    crate::pcode::state::encode_u64(mark, ptr_size, state.spaces_layout.big_endian);
                 state.write_space(state.ram_space(), addr, &mark_bytes[..ptr_size])?;
             }
             self.set_plt_lazy(table);
@@ -375,11 +389,7 @@ impl OsEnvironment for LinuxEnv {
             // already holds a non-magic guest VA, leave it alone.
             if let Ok(cur) = state.read_space(state.ram_space(), addr, ptr_size) {
                 if cur.len() == ptr_size {
-                    let val = if is_64bit {
-                        u64::from_le_bytes(cur.try_into().unwrap_or([0; 8]))
-                    } else {
-                        u32::from_le_bytes(cur.try_into().unwrap_or([0; 4])) as u64
-                    };
+                    let val = crate::pcode::state::decode_u64(&cur, state.spaces_layout.big_endian);
                     if dynlink::is_bound_got_slot(state, binary, val) {
                         tracing::debug!(
                             "PLT/GOT keep resolved: {} @ 0x{:X} → 0x{:X}",
@@ -398,7 +408,11 @@ impl OsEnvironment for LinuxEnv {
                 addr,
                 trampoline
             );
-            let tramp_bytes = trampoline.to_le_bytes();
+            let tramp_bytes = crate::pcode::state::encode_u64(
+                trampoline,
+                ptr_size,
+                state.spaces_layout.big_endian,
+            );
             state.write_space(state.ram_space(), addr, &tramp_bytes[..ptr_size])?;
         }
         Ok(())
