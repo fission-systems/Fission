@@ -132,19 +132,22 @@ pub fn float_binop_bits(
 /// `out_size` bytes. A NaN, an infinity and a value outside that width's
 /// signed range become what the guest architecture's [`TruncOverflow`] says.
 pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) -> u64 {
+    if rule == TruncOverflow::Modulo {
+        return softfloat::float_to_int_modular(fmt, bits, out_size);
+    }
     let width = out_size.clamp(1, 8) * 8;
     let min = 1u64 << (width - 1);
     let max = min - 1;
     let value = match softfloat::float_to_int(fmt, bits, out_size) {
         Truncated::Value(v) => v as u64,
         Truncated::Nan => match rule {
-            TruncOverflow::Indefinite => min,
             TruncOverflow::Saturate => 0,
+            _ => min,
         },
         Truncated::OutOfRange { negative } => match rule {
-            TruncOverflow::Indefinite => min,
             TruncOverflow::Saturate if negative => min,
             TruncOverflow::Saturate => max,
+            _ => min,
         },
     };
     mask_int(value, out_size)
@@ -562,7 +565,7 @@ mod tests {
     /// Arm ARM `FPToFixed`, not the host.
     #[test]
     fn trunc_out_of_range_is_the_guest_rule_at_the_output_width() {
-        use TruncOverflow::{Indefinite, Saturate};
+        use TruncOverflow::{Indefinite, Modulo, Saturate};
         let d =
             |v: f64, bytes, rule| float_trunc(Format::Double, u128::from(v.to_bits()), bytes, rule);
         let f =
@@ -600,5 +603,27 @@ mod tests {
         // Two bytes (Arm half-precision conversions).
         assert_eq!(d(70000.0, 2, Indefinite), 0x8000);
         assert_eq!(d(70000.0, 2, Saturate), 0x7fff);
+        // Modulo (FJCVTZS / JavaScript ToInt32): the low 32 bits of the exact
+        // truncated integer, a NaN and an infinity are 0.
+        for (v, want) in [
+            (3e9, 0xb2d0_5e00u64), // 3_000_000_000
+            (-3e9, 0x4d2f_a200),   // 2^32 - 3e9
+            (4294967296.0, 0),     // 2^32
+            (4294967297.9, 1),
+            (-4294967297.9, 0xffff_ffff),
+            (2147483648.0, 0x8000_0000),
+            // Past i64: still the exact integer's low bits (Python int(v) % 2**32).
+            (1e20, 0x6310_0000),
+            (9.3e18, 0xfb22_0000),
+            (f64::NAN, 0),
+            (f64::INFINITY, 0),
+            (f64::NEG_INFINITY, 0),
+            (-2.9, 0xffff_fffe),
+            (0.99, 0),
+        ] {
+            assert_eq!(d(v, 4, Modulo), want, "modulo {v:e} -> 4 bytes");
+        }
+        assert_eq!(d(-1.0, 8, Modulo), u64::MAX);
+        assert_eq!(f(3e9, 4, Modulo), 0xb2d0_5e00);
     }
 }

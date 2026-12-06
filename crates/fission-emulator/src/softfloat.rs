@@ -630,6 +630,35 @@ pub fn float_to_int(fmt: Format, bits: u128, out_bytes: u32) -> Truncated {
     }
 }
 
+/// The low `out_bytes` bytes (as an unsigned value) of the exact integer a
+/// float truncates to, in two's complement: the modular conversion of Arm
+/// `FJCVTZS` (JavaScript `ToInt32`). A NaN and an infinity are 0.
+pub fn float_to_int_modular(fmt: Format, bits: u128, out_bytes: u32) -> u64 {
+    let width = out_bytes.clamp(1, 8) * 8;
+    let u = unpack(fmt, bits);
+    let Class::Finite { e, m } = u.class else {
+        return 0;
+    };
+    let mag: u128 = if e >= 0 {
+        if e as u32 >= width {
+            0 // every set bit is above the kept width
+        } else {
+            m << e as u32
+        }
+    } else if (-e) as u32 >= 128 {
+        0
+    } else {
+        m >> (-e) as u32
+    };
+    let low = mag as u64;
+    let signed = if u.sign { low.wrapping_neg() } else { low };
+    if width == 64 {
+        signed
+    } else {
+        signed & ((1u64 << width) - 1)
+    }
+}
+
 /// `bits` with its sign bit flipped (`FLOAT_NEG`); payload untouched.
 pub fn negate(fmt: Format, bits: u128) -> u128 {
     bits ^ (1u128 << fmt.sign_shift())

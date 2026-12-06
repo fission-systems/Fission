@@ -64,6 +64,12 @@ pub enum TruncOverflow {
     /// `FPToFixed` (`FCVTZS`). The MIPS and PowerPC entries use this as a
     /// stand-in that has not been checked against their manuals.
     Saturate,
+    /// The low bits of the exact truncated integer, modulo 2^width; a NaN and
+    /// an infinity are 0. AArch64 `FJCVTZS` (JavaScript `ToInt32`, Arm ARM
+    /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
+    /// `FLOAT_TRUNC`; the saturating `FCVTZS` family is guarded in p-code and
+    /// never reaches this rule.
+    Modulo,
 }
 
 impl NanPolicy {
@@ -191,7 +197,7 @@ impl ArchInfo {
             endian: Endianness::Little,
             nan_policy: NanPolicy::SignalingFirst,
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::Saturate,
+            trunc_overflow: TruncOverflow::Modulo,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[

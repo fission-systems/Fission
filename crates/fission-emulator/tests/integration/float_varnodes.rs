@@ -1043,7 +1043,8 @@ fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
             0x8000_0000u32,
             0x8000_0000u32,
         ),
-        (ArchInfo::aarch64(), 0x7fff_ffff, 0x8000_0000, 0),
+        // AArch64's raw FLOAT_TRUNC serves only FJCVTZS: modulo 2^32, NaN 0.
+        (ArchInfo::aarch64(), 0xb2d0_5e00, 0x4d2f_a200, 0),
     ];
     for (arch, over, under, nan) in cases {
         for (value, want) in [
