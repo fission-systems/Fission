@@ -60,6 +60,9 @@ x64 acc_gcc_O0 gcc O0 "$src/acc.c"
 x64 acc_gcc_Os gcc Os "$src/acc.c"
 x64 qa2_gcc_Os gcc Os "$here/qa2.c"
 x64 vec_clang_O2 clang O2 "$src/vec.c"
+x64 pint_clang_O0 clang O0 "$src/pint.c"
+x64 qa1_gcc_O1 gcc O1 "$here/qa1.c"
+x64 qa1_gcc_O2 gcc O2 "$here/qa1.c"
 
 python3 - "$cli" <<'EOF'
 import json, subprocess, sys
@@ -97,6 +100,9 @@ CTL = [
     ('qa2_gcc_Os', 'hash_str', '#2015', 'diverged'),
     ('acc_gcc_O0', 'overflow_add', '#2016', 'diverged'),
     ('vec_clang_O2', 'fact', '#2018', 'diverged'),
+    ('pint_clang_O0', 'parse_int', '#2020 (pointer arg: synthetic-only evidence)', 'diverged'),
+    ('qa1_gcc_O1', 'fact', '#2021 (stubbed call: synthetic-only)', 'diverged'),
+    ('qa1_gcc_O2', 'popc', '#2022', 'diverged'),
 ]
 
 def addr_of(binary, fn):
