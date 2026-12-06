@@ -18,10 +18,10 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 | Correctness (x86-64 ELF, promised) | **FAIL** | 10 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below). |
 | Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | No ground truth on any 32-bit ELF (#1978). #1982 and #1998 reproduce on PE x86; #1998 also on ELF x86-32; #1987 on PE x64. |
 | Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). |
-| Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 (numbers below). The binaries are small, so this says nothing about large inputs. |
+| Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 on 20 small binaries × 3 runs. On five public system binaries (93 KB–1.4 MB, up to 2,345 functions), main uses 3% more CPU in total, from one run each, so within the noise seen on the small set (numbers below). |
 | Compatibility / CLI JSON contract | **CONDITIONAL PASS** | Two schema/contract breaks (#1966, #1967) and one ambient-config hazard (#1965). The x86-64 output is deterministic across runs. |
-| Reliability (malformed input, determinism) | **PASS** | 33 malformed inputs × the input-taking commands = 137 runs: 0 crashes, panics or timeouts. `decomp --all` and `verify` JSON were byte-identical across repeated runs. |
-| Installation | **NOT EVALUATED** | Built from source only. Release archives and `scripts/install-resources.sh` were not exercised. |
+| Reliability (malformed input, determinism, cancellation) | **PASS** | 33 malformed inputs × the input-taking commands = 137 runs: 0 crashes, panics or timeouts. `decomp --all` and `verify` JSON were byte-identical across repeated runs, and so was `decomp --all` on gzip (3 runs). SIGINT/SIGTERM mid-run on bash exit in 0.01 s with no orphan workers. A timed-out row loses its name (#1999, P3). |
+| Installation | **CONDITIONAL PASS** | Linux x86-64 only: `install.sh` (v0.8.0 release), the `.deb` and `scripts/install-resources.sh` all work, checksums are verified, and a corrupt archive is refused (section below). macOS, Windows, rpm, Homebrew and Scoop were not exercised. |
 | Documentation | **FAIL** | `docs/CLI.md` lists ELF x86-32 as a tested emulator target, and the 1.0 matrix promises ELF x86-32/ARM32 ground truth. Neither works (#1978). |
 | Known issues | **CONDITIONAL PASS** | Every defect found is filed with a reproduction (list below). `verify` counts shifted after #1916, which needs a release note (see "Verify counts"). |
 
@@ -77,6 +77,7 @@ Not every one of the 138 was triaged. The triaged shapes are the issues below. P
 | #1987 | P2 | prototype recovery | Win64 clang -O0 `push rax`/`pop rax` alignment is read as a return value |
 | #1966 | P3 | CLI contract | `list --json` emits `origin`/`kind` = `null` against the schema |
 | #1967 | P3 | CLI contract | A directory as input exits `unclassified` (1) instead of `input_not_found` (3) |
+| #1999 | P3 | CLI batch rows | A row stopped by `--timeout-ms` reports `"name": ""`; the docs place `_meta.batch_accounting` outside `--benchmark` |
 
 Every P0/P1 decompiler issue also reproduces on v0.8.0. Each issue names whether PreHIR is already wrong (lift/build) or only HIR (presentation), so the owner is known before anyone opens the code. AArch64 issues carry P1 labels because AArch64 is a best-effort cell. Their defects are P0-class.
 
@@ -117,17 +118,44 @@ The cross-ISA sweep used 409 s CPU and peaked at 807 MB. Its slowest binary was 
 
 The binaries are 3–18 KB. None of this predicts behavior on large inputs.
 
+### Larger public binaries (`decomp --all --json`, one run each, version order alternated per binary)
+
+Inputs are the host's stripped system binaries, read only. The cwd has no `fission.toml`.
+
+| binary | size | functions | main wall / CPU / peak RSS | v0.8.0 wall / CPU / peak RSS |
+|---|---:|---:|---|---|
+| gzip | 93 KB | 77 | 5.4 s / 13.1 s / 318 MB | 5.4 s / 12.6 s / 314 MB |
+| ls | 142 KB | 188 | 4.6 s / 17.3 s / 400 MB | 4.5 s / 17.2 s / 403 MB |
+| make | 260 KB | 346 | 7.6 s / 29.5 s / 387 MB | 7.4 s / 28.4 s / 415 MB |
+| tar | 440 KB | 609 | 13.2 s / 51.1 s / 544 MB | 12.7 s / 49.3 s / 516 MB |
+| bash | 1.4 MB | 2,345 | 55.5 s / 215.7 s / 1,404 MB | 53.5 s / 209.6 s / 1,303 MB |
+| **total** | | 3,565 | 86.3 s / 326.7 s | 83.4 s / 317.1 s |
+
+- Every run exited 0. All 3,565 rows on both versions are `rust_sleigh` with no `fell_back`, no `timed_out`, no `budget_exhausted` and no empty `code`. Those fields are present when they trip: I forced them with `--timeout-ms 1` and `--work-limit render_work=10`.
+- CPU is +3.0% in total (per binary +0.6% to +4.0%), and bash's peak RSS is +7.7%. Each figure is one run. The small-binary repeat spread was a median of 4.1% and a maximum of 12.8%, so this is not a demonstrated regression. A claim either way needs repeated runs.
+- Memory grows with function count: bash peaks at 1.3–1.4 GB.
+- Output change is large: 605 of 3,565 functions print the same text on both versions (17%), against 61% on the synthetic corpus. Nothing here says whether the changes are improvements. That needs `verify` on these binaries (see "Not evaluated").
+
+### Installation (Linux x86-64, scratch `HOME` and prefix)
+
+| path | result |
+|---|---|
+| `install.sh --prefix` with `FISSION_VERSION=v0.8.0` | rc 0 in 2.2 s, and the release checksum is verified. `--version`, `resources status`, `info`, `list`, `disasm`, `decomp` and `inventory program-metadata` all work |
+| release binary vs a local v0.8.0 source build | identical `decomp --all` text on all 1,762 corpus functions |
+| `.deb` | the sha256 matches; `Depends: libc6 (>= 2.35)`; the extracted `/usr/bin/fission_cli` runs (host glibc 2.39). `apt install` itself was not run |
+| `scripts/install-resources.sh` | `--dest` installs 66 MB and `resources status` reports `fid_present: true`. The default location is found by v0.8.0 and by main. A second run says "already installed". A corrupt `--archive` is refused (rc 1, hash mismatch) |
+
 ## Verify counts after #1916
 
 The same binaries report 214 fewer `equivalent` and 218 more `inconclusive` on `main` than on v0.8.0. No decompiler output changed. Release notes and any dashboards that compare `equivalent` counts across this boundary should say so. Otherwise the drop reads as a regression.
 
 ## Not evaluated / partial
 
-- Installation from release archives; `resources status` against the installed FID bundle.
+- Installation on macOS and Windows, and the rpm, Homebrew, Scoop and `apt install` paths (Linux x86-64 `install.sh`, `.deb` contents and `install-resources.sh` were exercised; see above).
 - Symbolic tier (`--tier symbolic`). Only ground truth was swept.
 - FreshBench M1 (285,875 rows). This pass makes no similarity claim.
 - Local tests beyond the six core crates above, doctests (`cargo test --doc`) and the optional-feature suites CI runs.
-- Large or real-world binaries, and long-run, cancellation and timeout behaviour beyond the malformed-input runs.
+- Correctness on large or real-world binaries: they were only decompiled, timed, cancelled and run with forced timeouts; `verify` was not swept over them except the gzip sample below.
 
 ## Reproduce
 
