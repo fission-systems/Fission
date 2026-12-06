@@ -107,6 +107,89 @@ fn ttd_seek_reports_registers_and_memory_at_the_step() {
     assert!(plain.get("ttd_state").is_none());
 }
 
+/// The CLI can persist one recording's start checkpoint and trace archive,
+/// replay that pair to an instruction position, and reject a checkpoint paired
+/// with another run's archive.
+#[test]
+fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
+    let checkpoint_a = scratch("run-a.ttdcp");
+    let archive_a = scratch("run-a.ttd");
+    let checkpoint_b = scratch("run-b.ttdcp");
+    let archive_b = scratch("run-b.ttd");
+
+    for (input, checkpoint, archive) in [
+        ("A", &checkpoint_a, &archive_a),
+        ("B", &checkpoint_b, &archive_b),
+    ] {
+        let checkpoint = checkpoint.to_str().unwrap();
+        let archive = archive.to_str().unwrap();
+        let out = run(&[
+            "sandbox",
+            CONCOLIC,
+            "--stdin-mock",
+            input,
+            "--ttd-record",
+            "1",
+            "--ttd-checkpoint-out",
+            checkpoint,
+            "--ttd-archive-out",
+            archive,
+            "--json",
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(std::fs::metadata(checkpoint).unwrap().len() > 0);
+        assert!(std::fs::metadata(archive).unwrap().len() > 0);
+    }
+
+    let replay = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint_a.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_a.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+        "--json",
+    ]);
+    assert_eq!(replay["ttd_state"]["step"], 8, "{replay}");
+    assert_eq!(replay["ttd_state"]["registers"]["RAX"], 1, "{replay}");
+
+    let beyond_recording = run(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint_a.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_a.to_str().unwrap(),
+        "--ttd-replay-to",
+        "9999",
+    ]);
+    assert!(!beyond_recording.status.success(), "{beyond_recording:?}");
+    let beyond_recording_stderr = String::from_utf8_lossy(&beyond_recording.stderr);
+    assert!(
+        beyond_recording_stderr.contains("exceeds the")
+            && beyond_recording_stderr.contains("last retained trace snapshot"),
+        "{beyond_recording:?}"
+    );
+
+    let mismatched = run(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint_a.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_b.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+    ]);
+    assert!(!mismatched.status.success(), "{mismatched:?}");
+    assert!(
+        String::from_utf8_lossy(&mismatched.stderr).contains("same recording"),
+        "{mismatched:?}"
+    );
+}
+
 /// A snapshot taken right after the program read `A` carries that byte: a
 /// run restored from it with `B` on stdin takes the `A` branch (exit 0),
 /// where a run from the start with `B` exits 1. A restore that did nothing

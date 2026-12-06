@@ -658,6 +658,8 @@ states are listed, and the rest are counted in `omitted`.
 
 ```sh
 fission_cli sandbox ./guest.elf --ttd-record 1 --ttd-seek 8 --ttd-read 0x400078:4 --json
+fission_cli sandbox ./guest.elf --ttd-record 1 --ttd-checkpoint-out start.ttdcp --ttd-archive-out run.ttd
+fission_cli sandbox ./guest.elf --ttd-replay-checkpoint start.ttdcp --ttd-replay-archive run.ttd --ttd-replay-to 5000
 fission_cli sandbox ./guest.elf --snapshot-at 0x401000 --snapshot-out at_main.snapshot
 fission_cli sandbox ./guest.elf --restore-snapshot at_main.snapshot --json
 ```
@@ -669,6 +671,15 @@ recorded snapshot fails rather than guessing. `--snapshot-out` writes the
 (the address must start a translated block). `--dump-trace` writes the
 emulator's event trace -- decode errors and HLE dispatches, not every
 instruction; use `--coverage` for which code ran.
+
+`--ttd-checkpoint-out` saves the initialized machine before execution and
+`--ttd-archive-out` saves the retained trace and external-input journal after a
+successful run. Both require `--ttd-record` with a positive interval. Replay
+requires the checkpoint and archive from the same recording and an instruction
+target at or after the checkpoint. The emulator validates their recording and
+binary identities, and refuses incomplete input journals. Durable emulator
+checkpoints still exclude symbolic solver history and opaque host OS/device
+state; unsupported checkpoint state fails to serialize.
 
 ### Engine, time and linking
 

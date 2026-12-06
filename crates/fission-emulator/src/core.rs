@@ -2486,6 +2486,13 @@ impl Emulator {
             checkpoint.external_input_cursor <= archive.external_inputs().len(),
             "checkpoint input cursor exceeds the archived input journal"
         );
+        let (_, recorded_end) = archive
+            .step_range()
+            .ok_or_else(|| anyhow::anyhow!("trace archive contains no instruction snapshots"))?;
+        anyhow::ensure!(
+            target_step <= recorded_end,
+            "replay target {target_step} exceeds the last retained trace snapshot at {recorded_end}"
+        );
         anyhow::ensure!(
             archive
                 .manifest()
@@ -3101,8 +3108,8 @@ impl Emulator {
     }
 
     /// Run from the current state until `target_step` instructions have
-    /// retired (or the program stops first), recording as the run loop
-    /// always does.
+    /// retired, recording as the run loop always does. Propagate execution
+    /// failures and reject a clean halt before the requested position.
     fn ttd_run_forward_to(&mut self, target_step: u64) -> Result<()> {
         if target_step == self.inst_count {
             return Ok(());
@@ -3112,11 +3119,19 @@ impl Emulator {
         self.max_inst = Some(target_step);
         self.halt_requested = false;
         self.sym_stop_requested = false;
-        let _ = self.run();
+        let run_result = self.run();
+        let reached_target = self.inst_count >= target_step;
         self.max_inst = saved_max;
         if !self.halt_requested {
             self.halt_requested = saved_halt;
         }
+        run_result?;
+        anyhow::ensure!(
+            reached_target,
+            "execution stopped at instruction {} before TTD target {}",
+            self.inst_count,
+            target_step
+        );
         Ok(())
     }
 
@@ -4456,6 +4471,37 @@ mod tests {
     }
 
     #[test]
+    fn ttd_forward_seek_propagates_execution_failures() {
+        let mut emulator = fixture_emulator();
+        emulator.pc = u64::MAX;
+
+        let error = emulator
+            .ttd_seek(1)
+            .expect_err("seeking through an invalid PC must report execution failure");
+        assert_eq!(emulator.inst_count, 0);
+        assert!(
+            !error.to_string().contains("before TTD target"),
+            "the underlying execution error should be preserved: {error:#}"
+        );
+    }
+
+    #[test]
+    fn ttd_forward_seek_rejects_a_halt_before_the_requested_position() {
+        let mut emulator = fixture_emulator();
+        emulator.set_allowed_code_pcs(Some(Arc::new(std::collections::BTreeSet::from([0]))));
+
+        let error = emulator
+            .ttd_seek(1)
+            .expect_err("a clean stop before the requested position is not a successful seek");
+        assert!(
+            error
+                .to_string()
+                .contains("stopped at instruction 0 before TTD target 1"),
+            "expected an early-stop diagnostic, got {error:#}"
+        );
+    }
+
+    #[test]
     fn checkpoint_replay_imports_complete_archive_input_history() {
         let mut emulator = fixture_emulator();
         emulator.ttd.start_recording();
@@ -4474,11 +4520,15 @@ mod tests {
                 operating_system: None,
                 backend: "fission-emulator".to_string(),
             },
-            Vec::new(),
+            vec![fission_ttd::ExecutionSnapshot::new(
+                1,
+                RegisterState::at(0),
+                0,
+            )],
             vec![event],
             TraceCompleteness {
-                retained_range: None,
-                retained_snapshots: Some(0),
+                retained_range: Some((1, 1)),
+                retained_snapshots: Some(1),
                 evicted_snapshots: Some(0),
                 retained_external_inputs: Some(1),
                 evicted_external_inputs: Some(0),

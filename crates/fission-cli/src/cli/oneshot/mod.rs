@@ -1411,7 +1411,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     crate::cli::unpack::require_runtime_resources()?;
     let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
         .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
-
     let mut state = fission_emulator::MachineState::new();
 
     // Load binary sections into emulator RAM (format-aware)
@@ -1464,6 +1463,15 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let lang_id = load_spec.pair.language_id.as_str();
     let arch = fission_emulator::ArchInfo::from_language_id(lang_id, Some(&binary))
         .with_context(|| format!("Unsupported architecture: {}", lang_id))?;
+    let ttd_manifest = fission_emulator::TraceManifest {
+        binary_sha256: Some(binary.hash.clone()),
+        architecture: Some(arch.name.to_string()),
+        operating_system: Some(match binary.format.as_str() {
+            "PE" => "windows".to_string(),
+            _ => "linux".to_string(),
+        }),
+        backend: "fission-emulator".to_string(),
+    };
 
     // Choose OS environment based on binary format
     let os: Box<dyn fission_emulator::OsEnvironment> = match binary.format.as_str() {
@@ -1498,6 +1506,18 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
     if let Some(info) = pe_image {
         emu.apply_windows_image(info)?;
+    }
+
+    if args.ttd_checkpoint_out.is_some() || args.ttd_archive_out.is_some() {
+        anyhow::ensure!(
+            args.ttd_record.is_some_and(|interval| interval > 0),
+            "--ttd-checkpoint-out and --ttd-archive-out require --ttd-record with a positive interval"
+        );
+    }
+    if let Some(path) = &args.ttd_checkpoint_out {
+        emu.ttd_checkpoint()
+            .save_atomic(path)
+            .with_context(|| format!("write TTD checkpoint to {}", path.display()))?;
     }
 
     // Setup Ctrl+C handler
@@ -1550,6 +1570,18 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         sym_runner.explore()?;
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
+    } else if let Some(checkpoint_path) = &args.ttd_replay_checkpoint {
+        let checkpoint = fission_emulator::EmulatorCheckpoint::load_from_disk(checkpoint_path)
+            .with_context(|| format!("read TTD checkpoint from {}", checkpoint_path.display()))?;
+        let archive_path = args
+            .ttd_replay_archive
+            .as_ref()
+            .expect("clap requires a replay archive with a checkpoint");
+        let archive = fission_emulator::TraceArchive::open(archive_path)
+            .with_context(|| format!("read TTD trace archive from {}", archive_path.display()))?;
+        let target_step = args.ttd_replay_to.expect("clap requires a replay target");
+        emu.ttd_replay_from_checkpoint_with_archive(&checkpoint, &archive, target_step)
+            .with_context(|| format!("replay TTD recording to instruction {target_step}"))?;
     } else {
         let outcome = emu.run().map(|_| ());
         // A run that failed still observed something; the trace says it is
@@ -1566,12 +1598,24 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         outcome?;
     }
 
+    if let Some(path) = &args.ttd_archive_out {
+        // Pin the successful run's exact endpoint so replay targets cannot
+        // silently continue beyond the recorded execution.
+        emu.record_ttd_snapshot();
+        let archive = fission_emulator::TraceArchive::from_recorder(ttd_manifest, &emu.ttd)?;
+        archive
+            .save_atomic(path)
+            .with_context(|| format!("write TTD trace archive to {}", path.display()))?;
+    }
+
     let mut ttd_state = None;
     if let Some(seek_step) = args.ttd_seek {
         tracing::info!("Seeking to TTD step {} after execution", seek_step);
         emu.ttd_seek(seek_step)?;
         tracing::info!("PC after seek: 0x{:X}", emu.pc);
         ttd_state = Some(emu.machine_state_report(&args.ttd_read));
+    } else if args.ttd_replay_to.is_some() {
+        ttd_state = Some(emu.machine_state_report(&[]));
     }
 
     if let Some(path) = &args.snapshot_out {

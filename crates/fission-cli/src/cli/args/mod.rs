@@ -946,6 +946,36 @@ pub struct SandboxArgs {
     #[arg(long)]
     pub ttd_record: Option<u64>,
 
+    /// Save the initialized machine as a durable TTD checkpoint before running
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "ttd_record",
+        conflicts_with = "ttd_replay_checkpoint"
+    )]
+    pub ttd_checkpoint_out: Option<PathBuf>,
+
+    /// Save the completed run's retained snapshots and external-input journal
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "ttd_record",
+        conflicts_with = "ttd_replay_checkpoint"
+    )]
+    pub ttd_archive_out: Option<PathBuf>,
+
+    /// Restore a durable TTD checkpoint and replay from its paired trace archive
+    #[arg(long, value_name = "FILE", requires = "binary", requires_all = ["ttd_replay_archive", "ttd_replay_to"], conflicts_with_all = ["ttd_checkpoint_out", "ttd_archive_out", "ttd_seek", "sym_explore", "stdin_mock"])]
+    pub ttd_replay_checkpoint: Option<PathBuf>,
+
+    /// Trace archive paired with `--ttd-replay-checkpoint`
+    #[arg(long, value_name = "FILE", requires = "ttd_replay_checkpoint")]
+    pub ttd_replay_archive: Option<PathBuf>,
+
+    /// Instruction count to replay to from the paired checkpoint
+    #[arg(long, value_name = "STEP", requires = "ttd_replay_checkpoint")]
+    pub ttd_replay_to: Option<u64>,
+
     /// Seek to a specific instruction step (via TTD) after execution halts
     ///
     /// Needs `--ttd-record`. The machine at that step -- registers, and any
