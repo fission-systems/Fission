@@ -240,6 +240,13 @@ fission_cli --contract v1 decomp hello --name sum_to --json
 /plugin install fission@fission
 ```
 
+Claude Desktop(또는 MCP 번들을 설치하는 다른 클라이언트)에서는
+[최신 릴리스](https://github.com/fission-systems/Fission/releases/latest)의 `fission-mcp.mcpb`를 내려받아 열면 됩니다. 번들에
+macOS, Linux x86_64, Windows x86_64용 `fission_cli`가 들어 있어 따로 설치할
+것이 없습니다. 공식 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)에도
+`io.github.fission-systems/fission`으로 올라 있고, [Glama](https://glama.ai/mcp/servers/fission-systems/Fission)에도
+등록되어 있습니다.
+
 MCP 서버는 `fission_cli mcp`입니다. 도구는 `info`, `list_functions`,
 `decompile`, `xrefs`, `verify` 다섯 개이며, 각각 이름에 해당하는 명령을
 `--contract v1`으로 실행해 그 envelope을 돌려주므로 에이전트는 명령줄과 같은

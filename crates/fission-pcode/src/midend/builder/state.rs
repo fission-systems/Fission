@@ -272,6 +272,12 @@ pub(crate) struct PreviewBuilder<'a> {
     /// lowered again, so a second decode finds no bound and gives up.
     pub(crate) branchind_jump_table_targets:
         HashMap<u64, (Vec<u64>, Vec<(i64, u64)>, usize, &'static str)>,
+    /// Constants every path into each block agrees on (conditional constant
+    /// propagation over this function's p-code), computed on first use: only
+    /// a dispatch whose own block does not name its table asks. `Some(None)`
+    /// once the analysis ran and gave nothing usable.
+    pub(crate) dispatch_entry_constants:
+        Option<Option<fission_pcode_ir::pcode::optimizer::passes::ConditionalConstFacts>>,
     pub(crate) active_trace_id: Option<u64>,
     pub(crate) last_trace_id: Option<u64>,
     pub(crate) next_trace_id: u64,

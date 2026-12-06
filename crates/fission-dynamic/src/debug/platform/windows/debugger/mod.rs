@@ -164,6 +164,12 @@ pub struct WindowsDebugger {
     pub(crate) queued_step_offs: std::collections::VecDeque<StepOffBreakpoint>,
     /// Why the target last stopped: the label of the last reported event.
     pub(crate) last_stop: Option<String>,
+    /// A launched WOW64 process raises a second loader breakpoint, in its
+    /// 32-bit ntdll (`STATUS_WX86_BREAKPOINT`), after the 64-bit one the
+    /// launch stops at. It is the loader's, not the user's: set at launch
+    /// and cleared when that breakpoint has been absorbed. An attach raises
+    /// no such breakpoint, so a 32-bit `INT3` there is never taken for it.
+    pub(crate) wow64_loader_breakpoint_pending: bool,
     #[cfg(test)]
     pub(crate) test_memory: Option<std::collections::BTreeMap<u64, u8>>,
 }
@@ -187,6 +193,7 @@ impl WindowsDebugger {
             held_for_step_off: Vec::new(),
             queued_step_offs: std::collections::VecDeque::new(),
             last_stop: None,
+            wow64_loader_breakpoint_pending: false,
             #[cfg(test)]
             test_memory: None,
         }
@@ -348,6 +355,7 @@ impl WindowsDebugger {
                     Some(crate::debug::types::DebugEvent::ProcessExited { .. })
                 ) {
                     self.continue_pending_debug_event()?;
+                    self.forget_exited_process();
                 } else if event.is_some() && self.state.status == DebugStatus::Running {
                     // Every thread is stopped until `ContinueDebugEvent`, a DLL
                     // load or a new thread no less than a breakpoint. Saying
@@ -368,6 +376,23 @@ impl WindowsDebugger {
                 "WaitForDebugEvent failed: {error:?}"
             ))),
         }
+    }
+
+    /// The process has exited and its exit event is continued: nothing is
+    /// attached any more, as on the other backends. `is_attached` used to stay
+    /// true after the exit, and the process handle stayed open.
+    fn forget_exited_process(&mut self) {
+        self.state.attached_pid = None;
+        self.state.status = DebugStatus::Terminated;
+        if let Some(handle) = self.process_handle.take() {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        }
+        self.is_wow64 = None;
+        self.wow64_loader_breakpoint_pending = false;
+        self.pending_continue_status = None;
+        self.stop_ttd_recording();
     }
 
     fn continue_pending_debug_event(&mut self) -> FissionResult<()> {
@@ -435,8 +460,27 @@ impl WindowsDebugger {
                 );
                 // Register main module
                 let base = info.lpBaseOfImage as u64;
-                let module_name =
+                let mut module_name =
                     self.read_image_name_safe(info.lpImageName as usize as u64, info.fUnicode != 0);
+                // `lpImageName` is optional and, for the process image, is
+                // in practice never readable this early (launch or attach):
+                // the image was listed as `<unknown>`. The process knows its
+                // own image path.
+                if module_name == "<unknown>" {
+                    if let Some(path) = file_handle_path(info.hFile)
+                        .or_else(|| process::process_image_path(info.hProcess))
+                        .or_else(|| self.process_handle.and_then(process::process_image_path))
+                    {
+                        module_name = path;
+                    }
+                }
+                // The image's file handle is the debugger's to close; it was
+                // leaked, once per process.
+                if !info.hFile.is_invalid() {
+                    unsafe {
+                        let _ = CloseHandle(info.hFile);
+                    }
+                }
                 let short = module_short_name(&module_name);
                 let mod_size = self.get_module_size(base) as u64;
                 self.state.modules.insert(
@@ -505,8 +549,16 @@ impl WindowsDebugger {
             LOAD_DLL_DEBUG_EVENT => {
                 let info = unsafe { debug_event.u.LoadDll };
                 let base = info.lpBaseOfDll as u64;
-                let name =
+                let mut name =
                     self.read_image_name_safe(info.lpImageName as usize as u64, info.fUnicode != 0);
+                // `lpImageName` is optional. In a WOW64 process some 64-bit
+                // DLLs arrive without one and were listed as `<unknown>`;
+                // the event's file handle names the file mapped.
+                if name == "<unknown>" {
+                    if let Some(path) = file_handle_path(info.hFile) {
+                        name = path;
+                    }
+                }
                 let short = module_short_name(&name);
                 let mod_size = self.get_module_size(base) as u64;
                 self.state.modules.insert(
@@ -547,7 +599,22 @@ impl WindowsDebugger {
                 let address = record.ExceptionAddress as u64;
                 let code_raw: u32 = record.ExceptionCode.0 as u32;
 
-                if is_breakpoint_exception(code_raw) {
+                if code_raw == STATUS_WX86_BREAKPOINT
+                    && self.wow64_loader_breakpoint_pending
+                    && self.state.system_breakpoint_consumed
+                    && !self.software_breakpoint_set_at(address)
+                {
+                    // The 32-bit loader's breakpoint in a launched WOW64
+                    // process. The launch already stopped at the 64-bit one;
+                    // this was reported as a second `BreakpointHit`, at an
+                    // address nobody set (#1812). Absorbed: continued as the
+                    // loader expects, with nothing reported.
+                    self.wow64_loader_breakpoint_pending = false;
+                    self.state.last_event = Some(format!(
+                        "WOW64 loader breakpoint at 0x{address:x} (absorbed)"
+                    ));
+                    (None, DBG_CONTINUE)
+                } else if is_breakpoint_exception(code_raw) {
                     // System breakpoint (first ntdll break): consume silently
                     if !self.state.system_breakpoint_consumed {
                         self.state.system_breakpoint_consumed = true;
@@ -1140,6 +1207,45 @@ impl Default for WindowsDebugger {
     }
 }
 
+/// The path of the file behind a debug event's `hFile`, in its Win32 form
+/// (`C:\...`, without the `\\?\` prefix), or `None` if there is no handle
+/// or the system cannot name it.
+fn file_handle_path(file: HANDLE) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
+        VOLUME_NAME_DOS,
+    };
+    if file.is_invalid() {
+        return None;
+    }
+    let mut buffer = vec![0u16; 1024];
+    loop {
+        // SAFETY: `file` is the event's open file handle; the buffer is
+        // writable for its length.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file,
+                &mut buffer,
+                GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0),
+            )
+        } as usize;
+        if length == 0 || length > 32_768 {
+            return None;
+        }
+        if length < buffer.len() {
+            let path = String::from_utf16_lossy(&buffer[..length]);
+            let path = path
+                .strip_prefix(r"\\?\UNC\")
+                .map(|rest| format!(r"\\{rest}"))
+                .or_else(|| path.strip_prefix(r"\\?\").map(str::to_string))
+                .unwrap_or(path);
+            return Some(path);
+        }
+        // Too small: `length` is the size needed, terminator included.
+        buffer.resize(length, 0);
+    }
+}
+
 impl Drop for WindowsDebugger {
     fn drop(&mut self) {
         if self.state.attached_pid.is_some() {
@@ -1562,6 +1668,97 @@ mod tests {
         assert_eq!(status, DBG_CONTINUE);
         assert_eq!(dbg.read_raw_memory(0x401000, 1).unwrap(), [0xCC]);
         assert!(dbg.step_off.is_none());
+    }
+
+    /// A module whose debug event carries no readable name is named from the
+    /// event's file handle: its Win32 path, without the `\\?\` prefix. No
+    /// process; the name puts it in the pre-merge Windows job.
+    #[test]
+    fn windows_native_backend_a_file_handle_is_named_by_its_win32_path() {
+        use std::os::windows::io::AsRawHandle;
+        let dir = std::env::temp_dir().join(format!("fission-win-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("module.dll");
+        std::fs::write(&path, b"MZ").unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let named =
+            file_handle_path(HANDLE(file.as_raw_handle() as isize)).expect("the file is named");
+        assert!(!named.starts_with(r"\\?\"), "{named}");
+        assert!(named.ends_with("module.dll"), "{named}");
+        // The temp directory may be spelled with 8.3 names; compare the files.
+        assert_eq!(
+            std::fs::canonicalize(&named).unwrap(),
+            std::fs::canonicalize(&path).unwrap()
+        );
+        assert_eq!(file_handle_path(HANDLE(0)), None);
+        assert_eq!(file_handle_path(HANDLE(-1)), None);
+        drop(file);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After its exit event is continued, the process is forgotten: not
+    /// attached, terminated, its WOW64 state and pending status gone.
+    /// No process; the name puts it in the pre-merge Windows job.
+    #[test]
+    fn windows_native_backend_an_exited_process_is_no_longer_attached() {
+        let mut dbg = WindowsDebugger::new();
+        dbg.state.attached_pid = Some(1234);
+        dbg.state.status = DebugStatus::Suspended;
+        dbg.is_wow64 = Some(true);
+        dbg.wow64_loader_breakpoint_pending = true;
+        dbg.pending_continue_status = Some(DBG_CONTINUE);
+        dbg.forget_exited_process();
+        assert!(!dbg.is_attached());
+        assert_eq!(dbg.attached_pid(), None);
+        assert_eq!(dbg.state.status, DebugStatus::Terminated);
+        assert_eq!(dbg.is_wow64, None);
+        assert!(!dbg.wow64_loader_breakpoint_pending);
+        assert!(dbg.pending_continue_status.is_none());
+        assert!(dbg.process_handle.is_none());
+    }
+
+    /// A launched WOW64 process raises a second loader breakpoint, in its
+    /// 32-bit ntdll. It was reported as a `BreakpointHit` at an address
+    /// nobody set (#1812). It is absorbed once, for a launch only; a later
+    /// 32-bit `INT3`, an attached process's, and one of ours are reported.
+    /// No process; the name puts it in the pre-merge Windows job.
+    #[test]
+    fn windows_native_backend_a_launched_wow64_loader_breakpoint_is_not_a_users() {
+        let launched = || {
+            let mut dbg = debugger_with_breakpoint();
+            dbg.is_wow64 = Some(true);
+            dbg.wow64_loader_breakpoint_pending = true;
+            dbg
+        };
+        fn hit_at(event: &Option<DebugEvent>, at: u64) -> bool {
+            matches!(event, Some(DebugEvent::BreakpointHit { address, .. }) if *address == at)
+        }
+
+        let mut dbg = launched();
+        let (event, status) =
+            dbg.process_debug_event(&exception_event(7, STATUS_WX86_BREAKPOINT, 0x7700_1000));
+        assert!(event.is_none(), "the loader's: {event:?}");
+        assert_eq!(status, DBG_CONTINUE);
+        assert!(!dbg.wow64_loader_breakpoint_pending);
+        let (event, status) =
+            dbg.process_debug_event(&exception_event(7, STATUS_WX86_BREAKPOINT, 0x7700_2000));
+        assert!(hit_at(&event, 0x7700_2000), "only the first: {event:?}");
+        assert_eq!(status, DBG_CONTINUE);
+
+        // Attached: no loader breakpoint is pending, so none is absorbed.
+        let mut dbg = debugger_with_breakpoint();
+        dbg.is_wow64 = Some(true);
+        let (event, _) =
+            dbg.process_debug_event(&exception_event(7, STATUS_WX86_BREAKPOINT, 0x7700_1000));
+        assert!(hit_at(&event, 0x7700_1000), "{event:?}");
+
+        // Ours, even while the loader's is pending.
+        let mut dbg = launched();
+        let (event, _) =
+            dbg.process_debug_event(&exception_event(7, STATUS_WX86_BREAKPOINT, 0x401000));
+        assert!(hit_at(&event, 0x401000), "{event:?}");
+        assert_eq!(dbg.state.breakpoints[&0x401000].hits, 1);
+        assert!(dbg.wow64_loader_breakpoint_pending);
     }
 
     /// The instruction a step off a breakpoint runs can raise an exception

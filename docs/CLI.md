@@ -21,7 +21,7 @@ Run `fission_cli --help` for the installed command list and
 | Save decisions and write a patched copy | `db`, `patch` |
 | Automate and inspect the installation | `inventory`, `script`, `resources`, `languages`, `schema`, `skill`, `mcp` |
 
-Legacy flat invocations remain available as deprecated compatibility shims. Use subcommands for new integrations.
+Every invocation names its command first: `fission_cli <command> <binary> ...`, optionally after global flags. The flat form (`fission_cli app.exe --info`) was removed before 1.0; see [Removed before 1.0](#removed-before-10).
 
 ---
 
@@ -456,7 +456,9 @@ The text form is intended for inspection; Agents should use `--json`.
 
 The default native backend uses `ptrace` on Linux and Mach process-control APIs
 on macOS. macOS launch and attach depend on task-port access and debugger policy.
-Windows native operations require the `windows_native_debugger` build feature. Check
+Windows uses the Win32 debug API for x86-64 processes and for 32-bit x86 processes
+under WOW64. It is the `windows_native_debugger` build feature, on by default in
+release builds; a build without default features leaves it out. Check
 `debug capabilities` on the installed build for operation-level availability.
 
 Linux launch starts
@@ -1137,46 +1139,6 @@ fission_cli decomp app.exe --addr 0x140001000 --lang rust
 fission_cli decomp app.exe --all --lang go --json
 ```
 
-#### `--profile <PROFILE>`
-
-Selects the decompilation profile.
-
-Current documented values:
-
-- `balanced`
-- `quality`
-- `speed`
-- `nir`
-
-Compatibility note:
-
-- `mlil-preview` remains a deprecated alias in compatibility paths
-
-#### `--engine <ENGINE>`
-
-Selects the decompilation engine.
-
-Current documented values:
-
-- `auto`
-- `nir`
-- `rust-sleigh`
-
-Compatibility note:
-
-- `mlil-preview` remains a deprecated alias
-- `legacy` is hidden compatibility behavior, not the canonical public surface
-
-#### `--compiler-id <ID>`
-
-Overrides compiler ABI hints:
-
-- `auto`
-- `windows`
-- `gcc`
-- `clang`
-- `default`
-
 #### `--timeout-ms <MS>`
 
 Per-function watchdog in milliseconds (default 300000, five minutes; `0` turns it off).
@@ -1229,8 +1191,7 @@ bounded separately by the lift's instruction and byte budgets.
 The same names are the keys of the `[decompiler.work_limits]` table in
 `fission.toml`; a flag overrides the file, and a key left out keeps the default.
 An unknown name, a missing `=`, or a value that is not a non-negative integer is
-rejected when the command line is parsed. The deprecated flat syntax does not
-accept this flag.
+rejected when the command line is parsed.
 
 ```toml
 [decompiler.work_limits]
@@ -1824,11 +1785,7 @@ fission_cli inventory function-facts app.exe \
 
 ### Decomp-related execution controls
 
-- `--compiler-id <ID>`
-- `--profile <PROFILE>`
 - `--timeout-ms <MS>`
-
-Use these only when inventory emission needs to align with a specific analysis configuration.
 
 ---
 
@@ -1863,8 +1820,6 @@ fission_cli inventory preview-candidates app.exe \
 
 ### Execution tuning
 
-- `--compiler-id <ID>`
-- `--profile <PROFILE>`
 - `--timeout-ms <MS>`
 - `--quiet-batch-errors`
 
@@ -1910,31 +1865,30 @@ Do not treat `inventory` as a cosmetic alias for `decomp --all`. It owns a diffe
 
 ---
 
-## Legacy Compatibility
+## Removed before 1.0
 
-Legacy flat syntax is still accepted for one transition period.
+The last 0.x release removed the compatibility surface rather than carry it
+into the 1.0 promise ([`VERSIONING.md`](VERSIONING.md#deprecation-policy)).
+Each of these is now a usage error (exit 2; `usage_error` under
+`--contract v1`), not a warning:
 
-Examples of deprecated forms:
+| Removed | Use instead |
+|---|---|
+| `fission_cli app.exe --info` (and `-i`, `--sections`, `--imports`, `--exports`) | `fission_cli info app.exe [--sections\|--imports\|--exports]` |
+| `fission_cli app.exe --funcs` / `--list` / `-l` | `fission_cli list app.exe` |
+| `fission_cli app.exe --asm ADDR` / `--disasm ADDR` / `--asm-func ADDR` | `fission_cli disasm app.exe --addr ADDR [--function]` |
+| `fission_cli app.exe --decomp ADDR` / `--address ADDR` / `--decomp-all [--decomp-limit N]` | `fission_cli decomp app.exe --addr ADDR` / `--all [--limit N]` |
+| `fission_cli app.exe --strings [N]` | `fission_cli strings app.exe [--min-len N]` |
+| `fission_cli app.exe --emit-function-facts-inventory`, `--preview-candidate-*` | `fission_cli inventory function-facts` / `preview-candidates` |
+| `decomp --engine` (including the `mlil-preview` alias) | nothing: one engine runs |
+| `decomp --profile`, `inventory ... --profile` | nothing: one configuration runs |
+| `decomp --compiler-id`, `inventory ... --compiler-id` | nothing: the compiler comes from the loader |
+| `decomp --format` | nothing: the format is detected |
+| `decomp --layer` | nothing: one output surface ([ADR 0015](adr/0015-single-output-surface.md)) |
+| `decomp --dir` | `decomp --prehir` |
 
-```bash
-fission_cli app.exe --info
-fission_cli app.exe --funcs
-fission_cli app.exe --asm 0x140001000
-fission_cli app.exe --decomp 0x140001000
-```
-
-When used, the CLI emits a deprecation warning and internally normalizes into the canonical subcommand execution path.
-
-Canonical replacements:
-
-```bash
-fission_cli info app.exe
-fission_cli list app.exe
-fission_cli disasm app.exe --addr 0x140001000
-fission_cli decomp app.exe --addr 0x140001000
-```
-
-New scripts, docs, and operator workflows should not introduce new uses of the flat syntax.
+The batch JSON `_meta.profile` field, which only echoed `--profile`, went with
+the flag.
 
 ---
 
@@ -2004,7 +1958,6 @@ cargo run -p fission-cli -- strings --help
 cargo run -p fission-cli -- inventory --help
 ```
 
-If you change compatibility behavior, also verify at least one legacy flat invocation still routes correctly and emits a deprecation warning.
 
 ## Decompilation line provenance
 
@@ -2035,8 +1988,8 @@ renumbered by position. No code or effect transformation is added.
 
 `--layer` and the `code_nir`, `code_hir`, `layer`, `line_mappings_nir` and
 `line_mappings_hir` JSON fields were removed with the NIR/HIR split
-([ADR 0015](adr/0015-single-output-surface.md)); `--layer` is still accepted
-and ignored.
+([ADR 0015](adr/0015-single-output-surface.md)); `--layer` itself was removed
+before 1.0.
 
 ## Agent guide (`skill`)
 
@@ -2128,11 +2081,17 @@ fission_cli schema --error-codes   # stable error codes, kinds, exit codes
 | 70 | internal | The command crashed or panicked. |
 
 `data` is the command's existing JSON output, unchanged (arrays stay arrays).
-`fission_cli schema info`, `fission_cli schema list`,
-`fission_cli schema decomp`, `fission_cli schema quotient`, and
-`fission_cli schema hex` include the corresponding v1 `data` schemas.
-`fission_cli schema --list` lists these commands under `typed_data_commands`.
-The generic envelope and commands without a published payload schema mark
-`data` as `x-data-schema: untyped`. The
+Every contract command has a published v1 `data` schema:
+`fission_cli schema <command>` embeds it as the envelope's `data`, and
+`fission_cli schema --list` lists the commands under `typed_data_commands`
+(`schema --capabilities --topic schemas` reports `untyped_data_commands`,
+which is empty). Only the generic envelope, `fission_cli schema` with no
+command, marks `data` as `x-data-schema: untyped`. Where a payload carries
+internal telemetry (`nir_build_stats`, `preview_hint_stats`, the Rust-SLEIGH
+pipeline record) or caller-defined values (a script finding's `data`), the
+schema pins only that it is an object or any JSON value. `fuzz` has a schema
+but returns `data` only from a build with `--features fuzz`.
+`inventory program-metadata` always prints JSON and accepts `--json` so that
+it can run under the contract. The
 [committed schemas](https://github.com/fission-systems/Fission/tree/main/docs/schemas)
 allow additional fields and preserve the existing payload version and format.

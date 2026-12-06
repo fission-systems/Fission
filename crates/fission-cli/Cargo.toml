@@ -1,6 +1,6 @@
 [package]
 name = "fission-cli"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission CLI and entrypoint"
@@ -28,7 +28,13 @@ path = "src/lib.rs"
 # "Debugger support is not compiled into this build" -- breakpoints,
 # watchpoints, stepping, sessions and machine scripting all shipped in
 # nothing. Measured cost of including it: 19.44 MB -> 19.82 MB, 2%.
-default = ["allocator-mimalloc", "debugger", "script"]
+#
+# The live Win32 debugger is on by default too: it is part of the 1.0 promise
+# for PE x64 and x86 (WOW64) targets. Cargo has no per-target features, but
+# nothing it turns on is compiled outside Windows -- `fission-dynamic` gates
+# its Win32 backend on `target_os = "windows"` and the `windows` crate is a
+# Windows-only dependency -- so on Linux and macOS it changes no code.
+default = ["allocator-mimalloc", "debugger", "script", "windows_native_debugger"]
 debugger = ["script", "dep:fission-dynamic", "dep:windows-sys", "fission-script/emulator"]
 # The `script` command's Rhai host. Off in builds that embed the library
 # without a command line (the wasm module).

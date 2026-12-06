@@ -121,6 +121,35 @@ jobs:
             "${CLI}" --version
           fi
 
+      # The Win32 debugger is a default feature, so the Windows archive must
+      # carry it: its capability report names the native Windows backend as
+      # available, with launch and attach not refused. The live behaviour
+      # (x64 and WOW64 x86) is tested by ci.yml's platform-debugger job.
+      - name: Windows native debugger is in the release build
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          "${CLI}" debug capabilities --json | python -c '
+          import json, sys
+          text = sys.stdin.read()
+          report = json.loads(text[text.index("{"):])
+          ops = {op["operation"]: op["support"]["status"] for op in report["operations"]}
+          backend, availability = report["backend"], report["availability"]
+          problems = []
+          if backend != "windows_native":
+              problems.append(f"backend is {backend}")
+          if availability["status"] != "available":
+              problems.append(f"availability is {availability}")
+          for name in ("launch", "attach", "software_breakpoints", "register_read", "memory_read", "module_list"):
+              if ops.get(name) in (None, "unsupported"):
+                  problems.append(f"{name} is {ops.get(name)}")
+          if problems:
+              sys.exit("the release build lacks the Win32 debugger: " + "; ".join(problems))
+          print("Win32 debugger present:", backend)
+          '
+
       # ADR 0022: the binary alone, in an empty directory with a fresh HOME
       # and no checkout, decompiles the fixtures exactly as it does from the
       # checkout; the negative control removes one embedded resource from a
@@ -161,7 +190,7 @@ jobs:
           "${CLI}" info "${BIN}"
           "${CLI}" list "${BIN}" --json
           ADDR="$("${CLI}" list "${BIN}" --json | python3 .github/scripts/pick_pe_smoke_decomp_addr.py)"
-          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --profile speed --timeout-ms 180000 --json)
+          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --timeout-ms 180000 --json)
           echo "${OUT}" | python3 .github/scripts/check_decomp_output.py
           SESSION=$("${CLI}" debug --emulator session "${BIN}" -c step -c step -c regs --json)
           echo "${SESSION}" | python3 .github/scripts/check_debug_session.py

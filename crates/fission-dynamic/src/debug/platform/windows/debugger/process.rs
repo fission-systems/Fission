@@ -90,6 +90,11 @@ fn get_process_name(handle: HANDLE) -> Option<String> {
     }
 }
 
+/// The full path of the process's image, from a handle to it.
+pub(super) fn process_image_path(handle: HANDLE) -> Option<String> {
+    get_process_exe_path(handle)
+}
+
 /// Get the full executable path from handle
 fn get_process_exe_path(handle: HANDLE) -> Option<String> {
     let mut path_buf = [0u16; MAX_PATH as usize * 2];
@@ -123,6 +128,10 @@ impl WindowsDebugger {
             ));
         }
         self.state.status = DebugStatus::Attaching;
+        // Per-process: the break-in of this attach is its system breakpoint,
+        // and an attach raises no WOW64 loader breakpoint.
+        self.state.system_breakpoint_consumed = false;
+        self.wow64_loader_breakpoint_pending = false;
 
         if let Err(error) = unsafe { DebugActiveProcess(pid) } {
             self.state.status = DebugStatus::Detached;
@@ -303,6 +312,8 @@ impl WindowsDebugger {
         self.state.attached_pid = Some(pid);
         self.state.status = DebugStatus::Running;
         self.state.last_event = Some(format!("Launched PID {} ({})", pid, path));
+        // Per-process: this launch's first breakpoint is its system one.
+        self.state.system_breakpoint_consumed = false;
 
         // Open process handle immediately
         let _ = self.ensure_process_handle();
@@ -319,6 +330,9 @@ impl WindowsDebugger {
                 self.is_wow64 = Some(false);
             }
         }
+        // A launched 32-bit process stops at the 64-bit loader breakpoint and
+        // then raises one more in its 32-bit ntdll; see `process_debug_event`.
+        self.wow64_loader_breakpoint_pending = self.is_wow64 == Some(true);
 
         // Auto-start TTD recording if a timeline is already attached
         self.start_ttd_recording();

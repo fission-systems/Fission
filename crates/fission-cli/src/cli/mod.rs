@@ -16,8 +16,8 @@ pub(crate) mod unpack;
 mod args;
 
 pub use args::{
-    LegacyInvocationKind, OneShotArgs, ParsedInvocation, ParsedOneShotArgs, ScriptCmd,
-    ScriptInvocation, parse_hex_address, parse_oneshot_args,
+    OneShotArgs, ParsedInvocation, ScriptCmd, ScriptInvocation, parse_hex_address,
+    parse_oneshot_args,
 };
 pub use oneshot::{
     build_functions_response, build_protocol_callgraph, function_info_to_fn_entry, run_oneshot,

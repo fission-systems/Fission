@@ -89,5 +89,5 @@ jobs:
           CLI="./target/${FISSION_IN_PROFILE}/fission_cli"
           ADDR="$("${CLI}" list "${BIN}" --json | python3 "${{ github.workspace }}/.github/scripts/pick_pe_smoke_decomp_addr.py")"
           echo "decomp addr: ${ADDR}"
-          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --profile speed --timeout-ms 180000 --json)
+          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --timeout-ms 180000 --json)
           echo "$OUT" | python3 "${{ github.workspace }}/.github/scripts/check_decomp_output.py"
