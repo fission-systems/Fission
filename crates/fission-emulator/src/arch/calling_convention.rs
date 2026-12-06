@@ -670,6 +670,224 @@ impl CallingConvention for WasmCc {
     }
 }
 
+/// EFI Byte Code (EBC, UEFI Spec Ch. 22)
+/// Args on stack starting at R0+8 (64-bit) or SP32+8 (32-bit); result in R7.
+pub struct EbcCc {
+    pub arg_stride: u64,
+}
+impl CallingConvention for EbcCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R7"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        8 + n as u64 * self.arg_stride
+    }
+}
+
+/// AMDGPU (GCN / RDNA / CDNA) scalar+vector default kernel ABI
+pub struct AmdgpuCc;
+impl CallingConvention for AmdgpuCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["s0_1", "s2_3", "s4_5", "s6_7", "s8_9", "v0", "v1", "v2"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["s0_1", "s2_3", "s4_5", "s6_7", "s8_9", "v0", "v1", "v2"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("s30_31")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Synopsys ARC (ARCompact / ARCv2 ELF ABI)
+/// Integer args in r0-r7, return value in r0, return address in blink.
+pub struct ArcCc;
+impl CallingConvention for ArcCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+            "blink",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("blink")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// C-SKY ABIv2 (CK801-CK860)
+/// Integer args in r0-r3, return value in r0, return address in r15.
+pub struct CskyV2Cc;
+impl CallingConvention for CskyV2Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r12", "r13", "r15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// C-SKY ABIv1 (CK510 / CK610)
+/// Integer args in r2-r7, return value in r2, return address in r15.
+pub struct CskyV1Cc;
+impl CallingConvention for CskyV1Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4", "r5", "r6", "r7", "r15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Analog Devices Blackfin ABI
+/// Args in R0-R2, result in R0, return address in RETS.
+pub struct BlackfinCc;
+impl CallingConvention for BlackfinCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "P0", "P1", "P2", "RETS"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R0", "R1", "R2"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RETS")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        12 + n as u64 * 4
+    }
+}
+
+/// Renesas RL78 GCC ABI
+/// Stack-passed arguments starting at SP+4; return value in RB1_AX (r8-r9).
+pub struct Rl78Cc;
+impl CallingConvention for Rl78Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["A", "X", "BC", "DE", "HL", "RB1_X", "RB1_AX", "RB1_BCAX"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "RB1_AX"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 2
+    }
+}
+
+/// TI PRU EABI
+/// Args in r14-r19, return value in r14, return address in ra.w2.
+pub struct PruCc;
+impl CallingConvention for PruCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r0", "r1", "r14", "r15", "r16", "r17", "r18", "r19", "ra.w2",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r14", "r15", "r16", "r17", "r18", "r19"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r14"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra.w2")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Renesas M32R ABI
+/// Args in r0-r3, return value in r0, link register in lr.
+pub struct M32rCc;
+impl CallingConvention for M32rCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "lr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Cell Broadband Engine SPU ABI
+/// Scalar word0 args in r3_w0..r8_w0, return value in r3_w0, link in lr_w0.
+pub struct SpuCc;
+impl CallingConvention for SpuCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r3_w0", "r4_w0", "r5_w0", "r6_w0", "r7_w0", "r8_w0", "lr_w0",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r3_w0", "r4_w0", "r5_w0", "r6_w0", "r7_w0", "r8_w0"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r3_w0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr_w0")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        32 + n as u64 * 16
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -735,7 +953,7 @@ mod killed_by_call_tests {
     /// to overwrite, under every convention that names its killed set.
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
-        let conventions: [&dyn CallingConvention; 20] = [
+        let conventions: [&dyn CallingConvention; 30] = [
             &Win64Cc,
             &SysV64Cc,
             &Cdecl32Cc,
@@ -756,8 +974,20 @@ mod killed_by_call_tests {
             &XcoreCc,
             &SbpfCc,
             &WasmCc,
+            &EbcCc { arg_stride: 8 },
+            &EbcCc { arg_stride: 4 },
+            &AmdgpuCc,
+            &ArcCc,
+            &CskyV2Cc,
+            &CskyV1Cc,
+            &BlackfinCc,
+            &Rl78Cc,
+            &PruCc,
+            &M32rCc,
         ];
-        for cc in conventions {
+        let mut all_conventions: Vec<&dyn CallingConvention> = conventions.to_vec();
+        all_conventions.push(&SpuCc);
+        for cc in all_conventions {
             let killed = cc.killed_by_call();
             assert!(killed.contains(&cc.return_reg()), "{killed:?}");
             for arg in cc.arg_regs() {

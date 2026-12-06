@@ -683,9 +683,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -715,9 +716,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -747,9 +749,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -779,9 +782,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -811,9 +815,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -843,9 +848,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -875,9 +881,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -907,9 +914,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -939,9 +947,10 @@
         "amdgcn_gfx9_mem.sinc",
         "amdgcn_gfx9_valu.sinc",
         "amdgcn_gfx9_vop3p.sinc",
-        "amdgpu.ldefs"
+        "amdgpu.ldefs",
+        "amdgpu.opinion"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -957,13 +966,14 @@
       "variant_class": "ARCompact",
       "imported_aux_files": [
         "arc.ldefs",
+        "arc.opinion",
         "arcompact.sinc",
         "arcv2.pspec",
         "arcv2.sinc",
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -979,13 +989,14 @@
       "variant_class": "ARCompact",
       "imported_aux_files": [
         "arc.ldefs",
+        "arc.opinion",
         "arcompact.sinc",
         "arcv2.pspec",
         "arcv2.sinc",
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -1001,13 +1012,14 @@
       "variant_class": "ARCv2",
       "imported_aux_files": [
         "arc.ldefs",
+        "arc.opinion",
         "arcompact.sinc",
         "arcv2.pspec",
         "arcv2.sinc",
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -1023,13 +1035,14 @@
       "variant_class": "ARCv2",
       "imported_aux_files": [
         "arc.ldefs",
+        "arc.opinion",
         "arcompact.sinc",
         "arcv2.pspec",
         "arcv2.sinc",
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2434,9 +2447,10 @@
       "imported_aux_files": [
         "blackfin.cspec",
         "blackfin.ldefs",
+        "blackfin.opinion",
         "blackfin.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2764,6 +2778,7 @@
       "imported_aux_files": [
         "csky.cspec",
         "csky.ldefs",
+        "csky.opinion",
         "csky.pspec",
         "csky.sinc",
         "csky_dsp.sinc",
@@ -2774,7 +2789,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2791,6 +2806,7 @@
       "imported_aux_files": [
         "csky.cspec",
         "csky.ldefs",
+        "csky.opinion",
         "csky.pspec",
         "csky.sinc",
         "csky_dsp.sinc",
@@ -2801,7 +2817,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2818,6 +2834,7 @@
       "imported_aux_files": [
         "csky.cspec",
         "csky.ldefs",
+        "csky.opinion",
         "csky.pspec",
         "csky.sinc",
         "csky_dsp.sinc",
@@ -2828,7 +2845,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2845,6 +2862,7 @@
       "imported_aux_files": [
         "csky.cspec",
         "csky.ldefs",
+        "csky.opinion",
         "csky.pspec",
         "csky.sinc",
         "csky_dsp.sinc",
@@ -2855,7 +2873,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2872,6 +2890,7 @@
       "imported_aux_files": [
         "csky.cspec",
         "csky.ldefs",
+        "csky.opinion",
         "csky.pspec",
         "csky.sinc",
         "csky_dsp.sinc",
@@ -2882,7 +2901,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2899,6 +2918,7 @@
       "imported_aux_files": [
         "csky.cspec",
         "csky.ldefs",
+        "csky.opinion",
         "csky.pspec",
         "csky.sinc",
         "csky_dsp.sinc",
@@ -2909,7 +2929,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -2931,7 +2951,7 @@
         "spu.pspec",
         "spu.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3630,7 +3650,7 @@
         "EBC32.cspec",
         "EBC32.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -3653,7 +3673,7 @@
         "EBC32.cspec",
         "EBC32.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -4599,9 +4619,10 @@
       "imported_aux_files": [
         "m32r.cspec",
         "m32r.ldefs",
+        "m32r.opinion",
         "m32r.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6731,7 +6752,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6752,7 +6773,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6773,7 +6794,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6794,7 +6815,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -6815,7 +6836,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8223,7 +8244,7 @@
         "rl78.sinc",
         "rl78_base.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -8246,7 +8267,7 @@
         "rl78.sinc",
         "rl78_base.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {

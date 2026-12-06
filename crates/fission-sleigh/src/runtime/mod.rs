@@ -888,8 +888,8 @@ mod tests {
             .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
             .count();
         let compile_only = registry.frontends().len() - executable_candidates;
-        assert_eq!(executable_candidates, 214);
-        assert_eq!(compile_only, 180);
+        assert_eq!(executable_candidates, 245);
+        assert_eq!(compile_only, 149);
 
         for language_id in [
             "s390x:BE:64:default",
@@ -910,6 +910,18 @@ mod tests {
             "Wasm:LE:32:default",
             "sBPF:LE:64:v1",
             "xCORE:LE:32:XS3",
+            "EBC:LE:64:default",
+            "EBC:LE:32:default",
+            "AMDGPU:LE:64:GFX10",
+            "ARC:LE:32:ARCv2",
+            "ARC:BE:32:ARCompact",
+            "CSKY:LE:32:v2",
+            "CSKY:LE:32:v1",
+            "Blackfin:LE:32:default",
+            "RL78:LE:16:default",
+            "PRU:LE:32:v4",
+            "M32R:BE:32:default",
+            "SPU:BE:32:default",
         ] {
             let frontend = RuntimeSleighFrontend::new_for_language(language_id)
                 .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));

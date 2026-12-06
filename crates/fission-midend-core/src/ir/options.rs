@@ -1603,6 +1603,14 @@ mod resource_limits_tests {
             ("xCORE:LE:32:XS3", false, false),
             ("sBPF:LE:64:v1", true, false),
             ("Wasm:LE:32:default", false, false),
+            ("EBC:LE:64:default", true, false),
+            ("AMDGPU:LE:64:GFX10", true, false),
+            ("ARC:LE:32:ARCv2", false, false),
+            ("CSKY:LE:32:v2", false, false),
+            ("Blackfin:LE:32:default", false, false),
+            ("PRU:LE:32:v4", false, false),
+            ("M32R:BE:32:default", false, true),
+            ("SPU:BE:32:default", false, true),
         ] {
             let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
             let mut parts = lang_id.split(':');

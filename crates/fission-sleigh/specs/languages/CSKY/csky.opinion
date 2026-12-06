@@ -1,0 +1,17 @@
+<opinions>
+    <!-- EM_CSKY = 252. Bits 31..28 carry ABI version (0x10000000 = ABIv1, 0x20000000 = ABIv2);
+         bits 4..0 identify CPU (0x0b = CK860, 0x08 = CK810), bit 14 (0x4000) = DSP.
+         Unmasked v2 catches generic/other ABIv2 ELFs without overlapping ck860/ck810v. -->
+    <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+        <constraint primary="252" processor="CSKY" endian="little" size="32" variant="v1"
+            secondary="0b0001 .... .... .... .... .... .... ...."/>
+        <constraint primary="252" processor="CSKY" endian="big" size="32" variant="v1"
+            secondary="0b0001 .... .... .... .... .... .... ...."/>
+        <constraint primary="252" processor="CSKY" endian="little" size="32" variant="ck860"
+            secondary="0b0010 .... .... .... .... .... ...0 1011"/>
+        <constraint primary="252" processor="CSKY" endian="little" size="32" variant="ck810v"
+            secondary="0b0010 .... .... .... .1.. .... ...0 1000"/>
+        <constraint primary="252" processor="CSKY" endian="little" size="32" variant="v2"/>
+        <constraint primary="252" processor="CSKY" endian="big" size="32" variant="v2"/>
+    </constraint>
+</opinions>
