@@ -24,7 +24,7 @@ use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::block::{GuestInsn, remap_relative_branches};
-use crate::core::Emulator;
+use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{Evaluator, StepResult};
 
 /// How a block stopped.
@@ -801,7 +801,7 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
-                    self.call_other(userop_id, &input_vals, output_size);
+                    self.call_other(userop_id, &input_vals, output_size)?;
                     if let Some(out) = flat[idx].output.clone() {
                         // The userop's data result, not its control result
                         // (halt, jump, continue): AArch64's
@@ -842,7 +842,12 @@ impl Emulator {
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
     /// (`halt_requested`, `pc_override`, `task_switch_requested`).
-    pub(crate) fn call_other(&mut self, userop_id: u32, input_vals: &[u64], output_size: u32) {
+    pub(crate) fn call_other(
+        &mut self,
+        userop_id: u32,
+        input_vals: &[u64],
+        output_size: u32,
+    ) -> Result<()> {
         use crate::os::env::HleResult;
         let userop_name = self
             .userop_map
@@ -852,6 +857,14 @@ impl Emulator {
         tracing::debug!("CallOther: {} (id={})", userop_name, userop_id);
         self.metrics.note_userop(&userop_name);
 
+        // The in-process emulator has no guest handler for this exception.
+        // Stop before the lifted indirect branch consumes a userop result.
+        if userop_name == "invalidInstructionException" {
+            return Err(GuestTrap::InvalidInstruction {
+                pc: self.current_instruction_pc(),
+            }
+            .into());
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
@@ -879,6 +892,7 @@ impl Emulator {
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
         }
+        Ok(())
     }
 
     /// The inputs of `op` as they were before it ran: concrete values and
