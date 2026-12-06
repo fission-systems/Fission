@@ -9,24 +9,31 @@ Scope: crates/fission-sleigh
 
 Current ownership:
 
-- language/spec path resolution (`utils/sleigh-specs/languages/<Processor>/**/*.slaspec`)
-- checked-in compiled `.sla` overlay (`utils/sleigh-specs/compiled/<arch>/<entry>.sla`) — **required** for production lift
+- the spec source, `specs/` (crate `fission-sleigh-specs`, compiled into the binary; ADR 0022), and
+  language/spec path resolution (`<spec root>/languages/<Processor>/**/*.slaspec`)
+- the compiled `.sla` overlay — **required** for production lift: compiled from source by
+  `fission-slacomp` on first use, checked against the `compiled.sha256` compiled into the binary
+  (`fission_sleigh_specs::pinned_digests`, never the spec root's copy), cached by source key,
+  checked once per process when resolved, and parsed from the checked bytes
+  (`compiler::discovery::VerifiedSla`; never re-read the cached file); a spec root's `compiled/`
+  is ignored
 - compiler-only Sleigh front-end generation (`src/compiler/`, `target/fission-sleigh/generated/<Processor>/<entry-id>/`)
 - compiled runtime registry and decode/lift contracts (`src/runtime/`)
 - typed fail-closed runtime errors while generated p-code execution is incomplete
 - p-code CFG block reconstruction consumed by NIR rendering
 
-Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the checked-in `.sla` overlay on the production path. `compile_frontend_for_entry_spec_from_source` lowers the same tables from `fission-slacomp`'s in-memory compile of the `.slaspec` instead; a test requires its frontend to equal the `.sla` one for every entry, and it replaces the `.sla` only in a later #1199 stage. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
+Execution model: **SpecDerived-only ConstructTpl**. Slaspec lowering collects metadata, layout, and codegen inventory; executable subtables, decision trees, and ConstructTpl templates come exclusively from the `.sla` overlay on the production path (an image compiled from the spec source and verified against its pinned digest). `compile_frontend_for_entry_spec_from_source` lowers the same tables from `fission-slacomp`'s in-memory compile of the `.slaspec`; a test requires its frontend to equal the `.sla`-image one for every entry. The runtime does not read the compiler's bincode cache: `runtime::frontend_artifact` keeps its own per-entry artifact (own format version, `.sla` key and source fingerprint), checks a digest of the whole file and every constructor range when reading it, and decodes each executable constructor on first use (`ExecutableConstructors`); a constructor that then fails to decode is `RuntimeSleighError::CorruptRuntimeArtifact`, never skipped. There is no native decode DLL path and no slaspec-derived decision-tree fallback on the success path.
 
 ## Structure
 
 ```text
 crates/fission-sleigh/
+├── specs/                     # Spec source (crate fission-sleigh-specs; embedded, see specs/README.md)
 ├── src/
 │   ├── lib.rs
 │   ├── compiler/
 │   │   ├── mod.rs             # Public compiler facade; required `.sla` overlay application
-│   │   ├── discovery.rs       # Spec root, manifest, compiled `.sla` resolver
+│   │   ├── discovery.rs       # Spec root, manifest, `.sla` resolver (compile from source + digest check + cache)
 │   │   ├── policy.rs          # Runtime status, executable candidate, alias/canonical mapping policy
 │   │   ├── token.rs           # Handwritten line tokenizer
 │   │   ├── preprocessor.rs    # @include/@define/conditional expansion
@@ -49,6 +56,7 @@ crates/fission-sleigh/
 │   └── runtime/
 │       ├── mod.rs             # Public runtime facade, decode contracts, shared types
 │       ├── frontend.rs        # Frontend construction and registry selection
+│       ├── frontend_artifact.rs # Runtime frontend artifact: lazily decoded constructors, digest + range checks (#1199)
 │       ├── decode.rs          # Instruction/window decode contract handling
 │       ├── lift.rs            # Instruction-to-function lifting orchestration
 │       ├── diagnostics.rs     # Runtime trace/debug env ownership
@@ -84,9 +92,10 @@ crates/fission-sleigh/
    - Upstream specs are input data, not ground truth: AArch64 FCVT/FRINT were wrong upstream (#834/#838).
      Semantics are checked against the architecture manual or native execution, never against
      Ghidra's p-code, which comes from the same `.sla` ([ADR 0017](../../docs/adr/0017-ghidra-is-not-an-oracle.md)).
-   - Production resources live under `utils/sleigh-specs/` (`languages/`, `compiled/`, manifest).
-   - Keep the checked-in `utils/sleigh-specs` snapshot aligned with
-     `utils/sleigh-specs/ghidra_language_manifest.json`.
+   - Production resources live under `specs/` (`languages/`, `ghidra_language_manifest.json`,
+     `compiled.sha256`); no `.sla` is checked in.
+   - Keep the `specs/` snapshot aligned with `specs/ghidra_language_manifest.json`, and a spec
+     edit with its digests in `specs/compiled.sha256` (`specs/README.md`, *Changing a spec*).
 2. Keep runtime behavior deterministic and fail-closed.
    - Do not emit fake p-code for generated front-ends that are not executable.
    - Unsupported generated semantics must return typed runtime errors.
@@ -109,7 +118,8 @@ The crate is intentionally structured for a future split into compiler/runtime/S
 crates. Keep dependency direction clean even while everything still lives in one
 crate:
 
-- `compiler::discovery` owns paths, manifest lookup, and `utils/sleigh-specs/compiled/` resolution.
+- `compiler::discovery` owns paths, manifest lookup, and `.sla` resolution (compile from
+  source, digest check, cache).
 - `compiler::policy` owns runtime status, executable candidate, compatibility
   aliases, and canonical processor mapping. Do not duplicate this policy in runtime.
 - `compiler::ir` owns generated artifact shapes. Preserve serde field names and
@@ -144,7 +154,7 @@ Clean-room owner mapping is fixed as:
 - `ConstructTpl` -> `CompiledConstructTpl` / `CompiledConstructorTemplate`
 - `PcodeEmit` -> `runtime::spine::RuntimePcodeEmitter`
 
-Runtime policy is driven by checked-in `.sla` decision trees, token/context fields,
+Runtime policy is driven by the `.sla` decision trees, token/context fields,
 operand specs, display templates, and `ConstructTpl` execution with
 `CompiledTemplateSource::SpecDerived`. `token.rs` reads SLA token field metadata;
 `BoundOperand` is display/debug-only and must not become a pcode emit fallback.

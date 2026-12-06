@@ -7,6 +7,19 @@ use super::operator_constraints::{
 use crate::HashMap;
 use crate::prelude::*;
 
+#[inline]
+fn push_constraint(
+    out: &mut HashMap<String, Vec<UseConstraint>>,
+    name: &str,
+    constraint: UseConstraint,
+) {
+    if let Some(items) = out.get_mut(name) {
+        items.push(constraint);
+    } else {
+        out.insert(name.to_owned(), vec![constraint]);
+    }
+}
+
 /// Accumulate use-site constraints for all named variables in `stmts`.
 pub(super) fn collect_constraints(
     stmts: &[PreHirStmt],
@@ -94,9 +107,7 @@ fn collect_constraints_stmt(
             // is a bare variable, constrain that variable to the return type.
             if *return_type != NirType::Unknown {
                 if let PreHirExpr::Var(name) = expr {
-                    out.entry(name.clone())
-                        .or_default()
-                        .push(UseConstraint::Exact(return_type.clone()));
+                    push_constraint(out, name, UseConstraint::Exact(return_type.clone()));
                 }
             }
             collect_constraints_expr(expr, return_type, known_binding_types, out);
@@ -111,25 +122,19 @@ fn collect_constraints_lvalue(lhs: &PreHirLValue, out: &mut HashMap<String, Vec<
         PreHirLValue::Deref { ptr, ty } => {
             // Storing through *ptr → ptr must be Ptr(ty).
             if let PreHirExpr::Var(name) = ptr.as_ref() {
-                out.entry(name.clone())
-                    .or_default()
-                    .push(UseConstraint::Ptr(ty.clone()));
+                push_constraint(out, name, UseConstraint::Ptr(ty.clone()));
             }
         }
         PreHirLValue::Index { base, elem_ty, .. } => {
             // base[idx] → base is Ptr(elem_ty).
             if let PreHirExpr::Var(name) = base.as_ref() {
-                out.entry(name.clone())
-                    .or_default()
-                    .push(UseConstraint::Ptr(elem_ty.clone()));
+                push_constraint(out, name, UseConstraint::Ptr(elem_ty.clone()));
             }
         }
         PreHirLValue::Var(_) => {}
         PreHirLValue::FieldAccess { base, ty, .. } => {
             if let PreHirExpr::Var(name) = base.as_ref() {
-                out.entry(name.clone())
-                    .or_default()
-                    .push(UseConstraint::Ptr(ty.clone()));
+                push_constraint(out, name, UseConstraint::Ptr(ty.clone()));
             }
         }
     }
@@ -173,14 +178,10 @@ fn collect_constraints_cast_source(
             // cast.
             match ty {
                 NirType::Int { .. } | NirType::Bool => {
-                    out.entry(name.clone())
-                        .or_default()
-                        .push(UseConstraint::Exact(ty.clone()));
+                    push_constraint(out, name, UseConstraint::Exact(ty.clone()));
                 }
                 NirType::Ptr(pointee) => {
-                    out.entry(name.clone())
-                        .or_default()
-                        .push(UseConstraint::Ptr(pointee.as_ref().clone()));
+                    push_constraint(out, name, UseConstraint::Ptr(pointee.as_ref().clone()));
                 }
                 _ => {}
             }
@@ -208,9 +209,7 @@ fn collect_constraints_expr(
         PreHirExpr::Load { ptr, ty } => {
             // Loading through *ptr → ptr is Ptr(ty).
             if let PreHirExpr::Var(name) = ptr.as_ref() {
-                out.entry(name.clone())
-                    .or_default()
-                    .push(UseConstraint::Ptr(ty.clone()));
+                push_constraint(out, name, UseConstraint::Ptr(ty.clone()));
             }
             // Recurse into the pointer expression itself.
             collect_constraints_expr(ptr, return_type, known_binding_types, out);
@@ -240,9 +239,7 @@ fn collect_constraints_expr(
                         .or_else(|| expr_int_bits(lhs.as_ref(), known_binding_types))
                         .unwrap_or(32);
                     if let PreHirExpr::Var(name) = lhs.as_ref() {
-                        out.entry(name.clone())
-                            .or_default()
-                            .push(UseConstraint::Signed { bits });
+                        push_constraint(out, name, UseConstraint::Signed { bits });
                     }
                 }
                 // Logical right-shift (p-code INT_RIGHT / x86 SHR): lhs must be unsigned
@@ -257,13 +254,13 @@ fn collect_constraints_expr(
                         .or_else(|| expr_int_bits(lhs.as_ref(), known_binding_types))
                         .unwrap_or(32);
                     if let PreHirExpr::Var(name) = lhs.as_ref() {
-                        out.entry(name.clone())
-                            .or_default()
-                            .push(UseConstraint::LogicalShiftUnsigned { bits });
+                        push_constraint(out, name, UseConstraint::LogicalShiftUnsigned { bits });
                     } else if let PreHirExpr::Var(name) = strip_unsigned_view(lhs, bits) {
-                        out.entry(name.clone())
-                            .or_default()
-                            .push(UseConstraint::LogicalShiftViewUnsigned { bits });
+                        push_constraint(
+                            out,
+                            name,
+                            UseConstraint::LogicalShiftViewUnsigned { bits },
+                        );
                     }
                 }
                 PreHirBinaryOp::Add
@@ -291,9 +288,7 @@ fn collect_constraints_expr(
         }
         PreHirExpr::Call { target, args, .. } => {
             if let Some(name) = indirect_call_target_binding_name(target) {
-                out.entry(name.to_owned())
-                    .or_default()
-                    .push(UseConstraint::Ptr(NirType::Unknown));
+                push_constraint(out, name, UseConstraint::Ptr(NirType::Unknown));
             }
             for arg in args {
                 collect_constraints_expr(arg, return_type, known_binding_types, out);
@@ -301,9 +296,7 @@ fn collect_constraints_expr(
         }
         PreHirExpr::PtrOffset { base, .. } | PreHirExpr::FieldAccess { base, .. } => {
             if let PreHirExpr::Var(base_name) = base.as_ref() {
-                out.entry(base_name.clone())
-                    .or_default()
-                    .push(UseConstraint::Ptr(NirType::Unknown));
+                push_constraint(out, base_name, UseConstraint::Ptr(NirType::Unknown));
             }
             collect_constraints_expr(base, return_type, known_binding_types, out);
         }
@@ -317,17 +310,17 @@ fn collect_constraints_expr(
         } => {
             // base[index] → base is Ptr(elem_ty).
             if let PreHirExpr::Var(name) = base.as_ref() {
-                out.entry(name.clone())
-                    .or_default()
-                    .push(UseConstraint::Ptr(elem_ty.clone()));
+                push_constraint(out, name, UseConstraint::Ptr(elem_ty.clone()));
             }
             if let PreHirExpr::Var(name) = index.as_ref() {
-                out.entry(name.clone())
-                    .or_default()
-                    .push(UseConstraint::Exact(NirType::Int {
+                push_constraint(
+                    out,
+                    name,
+                    UseConstraint::Exact(NirType::Int {
                         bits: 32,
                         signed: false,
-                    }));
+                    }),
+                );
             }
             collect_constraints_expr(base, return_type, known_binding_types, out);
             collect_constraints_expr(index, return_type, known_binding_types, out);

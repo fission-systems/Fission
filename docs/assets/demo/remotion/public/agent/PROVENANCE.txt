@@ -1,0 +1,7 @@
+claude: 2.1.334 (Claude Code)
+model: claude-sonnet-5-5
+fission_cli: fission_cli 0.7.0 (not a release build)
+commit: 435961af536bd640520588caccecd0125a3b0315
+sample: docs/assets/demo/crackme.c built by ../build.sh (zig cc 0.15.2, x86_64-linux-gnu -O1)
+sample sha256: dbb28568722d4442b192bdcca7b947a09a971aa940b37d9e6000d204170febfb
+captured: 2026-12-04T12:36:45Z on Darwin arm64

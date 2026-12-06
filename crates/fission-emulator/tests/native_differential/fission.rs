@@ -112,16 +112,21 @@ impl FissionMachine {
     }
 
     pub fn lift(&self, bytes: &[u8], pc: u64) -> Option<Lifted> {
+        self.try_lift(bytes, pc).ok()
+    }
+
+    /// [`Self::lift`], with the reason when it does not lift.
+    pub fn try_lift(&self, bytes: &[u8], pc: u64) -> Result<Lifted, String> {
         let (decoded, ops, len, _) = self
             .emu
             .sleigh
             .decode_instruction_and_lift_with_context_override(bytes, pc, None)
-            .ok()?;
-        let len = usize::try_from(len).ok()?;
+            .map_err(|e| e.to_string())?;
+        let len = usize::try_from(len).map_err(|e| e.to_string())?;
         if len == 0 || len > bytes.len() {
-            return None;
+            return Err(format!("length {len} outside 1..={}", bytes.len()));
         }
-        Some(Lifted {
+        Ok(Lifted {
             mnemonic: decoded.mnemonic.to_ascii_uppercase(),
             text: format!("{} {}", decoded.mnemonic, decoded.operands_text)
                 .trim()

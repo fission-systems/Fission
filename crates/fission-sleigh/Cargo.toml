@@ -1,6 +1,6 @@
 [package]
 name = "fission-sleigh"
-version = "0.6.0"
+version = "0.8.0"
 edition = "2021"
 authors = ["Fission Dev Team"]
 description = "Ghidra Sleigh compiler/runtime integration for Fission"
@@ -15,6 +15,8 @@ anyhow = "1.0.102"
 fission-core = { path = "../fission-core" }
 fission-pcode-ir = { path = "../fission-pcode-ir" }
 fission-slacomp = { path = "../fission-slacomp" }
+fission-sleigh-specs = { path = "specs" }
+fission-util = { path = "../fission-util" }
 flate2 = "1.1"
 serde = { version = "1.0.228", features = ["derive", "rc"] }
 serde_json = "1.0.145"
@@ -26,4 +28,3 @@ smallvec = "1.15"
 [dev-dependencies]
 fission-loader = { path = "../fission-loader" }
 fission-static = { path = "../fission-static" }
-fission-util = { path = "../fission-util" }

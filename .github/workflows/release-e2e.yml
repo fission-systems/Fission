@@ -31,7 +31,6 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  FISSION_SLEIGH_SPEC_DIR: ${{ github.workspace }}/utils/sleigh-specs
 
 jobs:
   release-e2e:
@@ -104,7 +103,7 @@ jobs:
           "${CLI}" list "${BIN}" --json | tee /tmp/release_e2e_list.json
           ADDR="$(python3 .github/scripts/pick_pe_smoke_decomp_addr.py < /tmp/release_e2e_list.json)"
           echo "primary decomp addr: ${ADDR}"
-          OUT="$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --profile speed --timeout-ms 180000 --json)"
+          OUT="$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --timeout-ms 180000 --json)"
           echo "${OUT}" | python3 .github/scripts/check_decomp_output.py
           "${CLI}" raw-pcode "${BIN}" --addr "${ADDR}" | sed -n '1,40p'
           echo "raw_pcode_ok"

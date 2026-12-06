@@ -13,10 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use fission_midend_core::ir::HirFunction;
+use fission_midend_core::ir::{HirFunction, NirType};
 use fission_midend_prehir::PreHirFunction;
 
-use crate::eval::{UndefinedRead, interpret_hir, interpret_prehir};
+use crate::eval::{UndefinedRead, interpret_hir, interpret_prehir, normalize};
 use crate::report::{Divergence, UnsupportedReason, VerifyOutcome};
 
 /// Bounded, deterministic category for why a concrete evaluation sample failed.
@@ -193,6 +193,15 @@ fn classify_eval_error(err: &anyhow::Error) -> SampleErrorKind {
     }
 }
 
+fn normalize_return_value(value: Option<i64>, return_type: &NirType) -> Option<i64> {
+    match (value, return_type) {
+        (Some(v), NirType::Int { .. }) => Some(normalize(v, return_type)),
+        // Bool truth conversion and low-bit truncation disagree for values such as 2.
+        // Preserve the observed result until both tiers model that conversion.
+        (other, _) => other,
+    }
+}
+
 /// Differentially interpret `prehir` and `hir` over `samples`, returning full
 /// reconciled sample accounting, bounded error categories, and explicit
 /// complete/partial/no-comparable-evidence status alongside [`VerifyOutcome`].
@@ -208,8 +217,10 @@ pub fn diff_prehir_hir_detailed(
     };
 
     for args in samples {
-        let prehir_r = interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args);
-        let hir_r = interpret_hir(&hir.body, &hir.params, &hir.locals, args);
+        let prehir_r = interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
+            .map(|v| normalize_return_value(v, &prehir.return_type));
+        let hir_r = interpret_hir(&hir.body, &hir.params, &hir.locals, args)
+            .map(|v| normalize_return_value(v, &hir.return_type));
 
         match (prehir_r, hir_r) {
             (Ok(prehir_result), Ok(hir_result)) => {
@@ -892,5 +903,93 @@ mod tests {
             Some(&1)
         );
         assert!(matches!(asym_report.outcome, VerifyOutcome::Diverged(ref d) if d.len() == 2));
+    }
+
+    #[test]
+    fn concrete_diff_keeps_noncanonical_boolean_returns_distinct() {
+        let word_type = i32_ty();
+        let prehir = PreHirFunction {
+            return_type: NirType::Bool,
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(2, word_type)),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let hir = HirFunction {
+            return_type: NirType::Bool,
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, NirType::Bool)),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+
+        let report = diff_prehir_hir_detailed(&prehir, &hir, &[vec![]]);
+        assert!(
+            matches!(
+                report.outcome,
+                VerifyOutcome::Diverged(ref cases)
+                    if cases.len() == 1
+                        && cases[0].prehir_result == Some(2)
+                        && cases[0].hir_result == Some(0)
+            ),
+            "{:?}",
+            report.outcome
+        );
+    }
+
+    #[test]
+    fn concrete_diff_converts_returned_expression_to_each_sides_declared_return_type() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut pre_ret_local = prehir_param("tmp", 0);
+        pre_ret_local.origin = None;
+
+        // PreHIR stores an unsigned expression into an `int` local before returning it,
+        // while HIR returns the inlined unsigned expression directly from an `int`-returning
+        // function (C11 6.8.6.4p3 conversion on return). Both represent `-1640531579`.
+        let pre = PreHirFunction {
+            return_type: i32_ty(),
+            locals: vec![pre_ret_local],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("tmp".into()),
+                    rhs: PreHirExpr::Const(0x9e37_7985, u32_ty.clone()),
+                    origin: Default::default(),
+                },
+                PreHirStmt::Return(Some(prehir_var("tmp")), Default::default()),
+            ],
+            ..Default::default()
+        };
+        let hir = HirFunction {
+            return_type: i32_ty(),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0x9e37_7985, u32_ty.clone())),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let agreed = diff_prehir_hir_detailed(&pre, &hir, &[vec![]]);
+        assert!(
+            matches!(agreed.outcome, VerifyOutcome::Equivalent { .. }),
+            "expected equivalent under matching i32 return types, got {:?}",
+            agreed.outcome
+        );
+
+        // Negative control: genuine return-type signedness mismatch between PreHIR and HIR
+        // still reports Diverged.
+        let mut pre_unsigned_ret = pre;
+        pre_unsigned_ret.return_type = u32_ty;
+        let mismatched = diff_prehir_hir_detailed(&pre_unsigned_ret, &hir, &[vec![]]);
+        assert!(matches!(
+            mismatched.outcome,
+            VerifyOutcome::Diverged(ref d)
+                if d.len() == 1
+                    && d[0].prehir_result == Some(0x9e37_7985)
+                    && d[0].hir_result == Some(-1640531579)
+        ));
     }
 }

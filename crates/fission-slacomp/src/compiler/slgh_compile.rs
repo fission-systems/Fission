@@ -304,6 +304,12 @@ pub struct SleighCompile {
     /// `.sla` stay as written, so compiling `x.slaspec` with this set to its
     /// directory records what `sleigh x.slaspec` run from there records.
     base_dir: Option<std::path::PathBuf>,
+    /// Where diagnostics go: `None` prints them to stderr, as `sleigh` does;
+    /// `Some` collects them for a library caller ([`Self::collect_diagnostics`]).
+    diagnostics: Option<Vec<String>>,
+    /// How spec and `@include` files are read: `None` reads the host file
+    /// system; `Some` is a library caller's reader ([`Self::set_source_reader`]).
+    reader: Option<crate::SourceReader>,
 }
 
 impl SleighCompile {
@@ -313,6 +319,29 @@ impl SleighCompile {
             lenientconflicterrors: true,
             failinsensitivedups: true,
             ..Default::default()
+        }
+    }
+
+    /// Collect warnings and errors instead of printing them to stderr, for
+    /// callers that are not the `fission_slacomp` command line (a library
+    /// must not write to its host's stderr). Read them with
+    /// [`Self::take_diagnostics`].
+    pub fn collect_diagnostics(&mut self) {
+        self.diagnostics.get_or_insert_with(Vec::new);
+    }
+
+    /// The diagnostics collected since [`Self::collect_diagnostics`].
+    pub fn take_diagnostics(&mut self) -> Vec<String> {
+        self.diagnostics
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn emit(&mut self, line: String) {
+        match self.diagnostics.as_mut() {
+            Some(collected) => collected.push(line),
+            None => eprintln!("{line}"),
         }
     }
 
@@ -337,10 +366,21 @@ impl SleighCompile {
         self.base_dir = Some(dir.into());
     }
 
+    /// Read spec and `@include` files through `reader` instead of the host
+    /// file system, for a caller whose sources are not files (a WebAssembly
+    /// host serving them from memory).
+    pub fn set_source_reader(&mut self, reader: crate::SourceReader) {
+        self.reader = Some(reader);
+    }
+
     fn read_source(&self, path: &str) -> Option<Vec<u8>> {
-        match &self.base_dir {
-            Some(dir) => std::fs::read(dir.join(path)).ok(),
-            None => std::fs::read(path).ok(),
+        let path = match &self.base_dir {
+            Some(dir) => dir.join(path),
+            None => std::path::PathBuf::from(path),
+        };
+        match self.reader {
+            Some(read) => read(&path).ok(),
+            None => std::fs::read(&path).ok(),
         }
     }
 
@@ -375,7 +415,7 @@ impl SleighCompile {
     fn compile_source(&mut self, filein: &str) -> SlaResult<bool> {
         self.parse_from_new_file(filein.as_bytes());
         let Some(src) = self.read_source(filein) else {
-            eprintln!("Unable to open specfile: {filein}");
+            self.emit(format!("Unable to open specfile: {filein}"));
             return Ok(false);
         };
         let mut scanner = crate::compiler::slghscan::SleighScanner::new();
@@ -384,7 +424,7 @@ impl SleighCompile {
         let parseres = match parser.parse(self) {
             Ok(code) => code,
             Err(e) => {
-                eprintln!("Unrecoverable error: {}", e.explain());
+                self.emit(format!("Unrecoverable error: {}", e.explain()));
                 return Ok(false);
             }
         };
@@ -394,7 +434,7 @@ impl SleighCompile {
         if parseres == 0 && self.num_errors() == 0 {
             Ok(true)
         } else {
-            eprintln!("No output produced");
+            self.emit("No output produced".to_string());
             Ok(false)
         }
     }
@@ -480,12 +520,13 @@ impl SleighCompile {
 
     /// `reportError(msg)` (slgh_compile.cc:2430).
     pub fn report_error(&mut self, msg: &str) {
-        eprintln!(
+        let line = format!(
             "{}:{} - ERROR {}",
             String::from_utf8_lossy(self.filename.last().map(|f| f.as_slice()).unwrap_or(b"")),
             self.lineno.last().copied().unwrap_or(0),
             msg
         );
+        self.emit(line);
         self.errors += 1;
     }
 
@@ -496,7 +537,7 @@ impl SleighCompile {
 
     /// `reportWarning(msg)` (slgh_compile.cc:2454).
     pub fn report_warning(&mut self, msg: &str) {
-        eprintln!("WARN  {msg}");
+        self.emit(format!("WARN  {msg}"));
     }
 
     fn report_warning_loc(&mut self, loc: Option<&Location>, msg: &str) {
