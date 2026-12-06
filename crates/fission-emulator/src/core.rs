@@ -5565,6 +5565,72 @@ mod tests {
     }
 
     #[test]
+    fn host_file_metadata_recording_failure_is_reported() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-host-metadata-order-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"file").unwrap();
+        let guest_path = "C:\\inputs\\ordered.bin";
+        let mut emulator = fixture_emulator();
+        emulator.vfs.alias_host(guest_path, &path);
+        emulator.ttd.start_recording();
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        }));
+
+        let error = emulator
+            .host_file_size(guest_path, &path)
+            .expect_err("out-of-order metadata must not be returned unrecorded");
+        assert!(error.to_string().contains("out of order"), "{error:#}");
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn windows_stat_records_host_metadata_for_replay() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-windows-stat-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"old").unwrap();
+        let guest_path = "C:\\inputs\\stat.bin";
+        let mut emulator = fixture_emulator();
+        emulator.vfs.alias_host(guest_path, &path);
+        let globals =
+            crate::os::windows::crt_data::CrtGlobals::build(&mut emulator.state, true).unwrap();
+        let ram = emulator.state.ram_space();
+        let mut path_bytes = guest_path.as_bytes().to_vec();
+        path_bytes.push(0);
+        emulator
+            .state
+            .write_space(ram, globals.program_name, &path_bytes)
+            .unwrap();
+        let stat_buffer = globals.iob + 0x200;
+        emulator
+            .set_call_frame(&[globals.program_name, stat_buffer], 0x1000)
+            .unwrap();
+        emulator.ttd.start_recording();
+
+        crate::os::windows::crt_stdio::stat64(&mut emulator, &globals, true).unwrap();
+        let size = emulator.state.read_space(ram, stat_buffer + 24, 8).unwrap();
+        assert_eq!(u64::from_le_bytes(size.try_into().unwrap()), 3);
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+
+        fs::remove_file(&path).unwrap();
+        emulator.external_input_cursor = 0;
+        emulator.replaying_external_inputs = true;
+        emulator.strict_external_input_replay = true;
+        crate::os::windows::crt_stdio::stat64(&mut emulator, &globals, true).unwrap();
+        let replayed_size = emulator.state.read_space(ram, stat_buffer + 24, 8).unwrap();
+        assert_eq!(u64::from_le_bytes(replayed_size.try_into().unwrap()), 3);
+        assert_eq!(emulator.external_input_cursor, 1);
+    }
+
+    #[test]
     fn host_file_recording_failure_closes_the_unreturned_vfs_handle() {
         let path = std::env::temp_dir().join(format!(
             "fission-ttd-host-file-order-{}.bin",
