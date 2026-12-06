@@ -61,16 +61,24 @@ const EXECUTABLE_CANDIDATE_ENTRY_IDS: &[&str] = &[
     "eBPF_le",
 ];
 
-pub(super) fn runtime_status_for_entry(entry_id: &str) -> Result<String> {
-    Ok(if is_executable_candidate_entry(entry_id)? {
+const IMPORTED_COMPILE_ONLY_PROCESSORS: &str =
+    include_str!("../../specs/compile-only-processors.txt");
+
+pub(super) fn runtime_status_for_entry(processor: &str, entry_id: &str) -> Result<String> {
+    Ok(if is_executable_candidate_entry(processor, entry_id)? {
         "executable_candidate".to_string()
     } else {
         "registered_compile_only".to_string()
     })
 }
 
-pub(super) fn is_executable_candidate_entry(_entry_id: &str) -> Result<bool> {
-    Ok(true)
+pub(super) fn is_executable_candidate_entry(processor: &str, _entry_id: &str) -> Result<bool> {
+    Ok(!IMPORTED_COMPILE_ONLY_PROCESSORS
+        .lines()
+        .map(str::trim)
+        .any(|candidate| {
+            !candidate.is_empty() && !candidate.starts_with('#') && candidate == processor
+        }))
 }
 
 pub(super) fn language_aliases_for(processor: &str) -> Vec<String> {

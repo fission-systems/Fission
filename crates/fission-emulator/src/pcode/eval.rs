@@ -106,18 +106,24 @@ impl<'a> Evaluator<'a> {
             });
         }
         let size = vn.size as usize;
+        let big_endian = self.state.spaces_layout.big_endian;
         if size <= 8 {
             // Into a stack buffer: this is the read behind nearly every op,
             // and `read_space` allocates a `Vec` for each one.
             let mut buf = [0u8; 8];
             self.state
                 .read_into(vn.space_id, vn.offset, &mut buf[..size])?;
-            return Ok(u64::from_le_bytes(buf));
+            return Ok(crate::pcode::state::decode_u64(&buf[..size], big_endian));
         }
         let data = self
             .state
             .read_space(vn.space_id, vn.offset, vn.size as usize)?;
-        Ok(le_bytes_to_u64(&data))
+        if big_endian {
+            let tail_start = data.len().saturating_sub(8);
+            Ok(crate::pcode::state::be_load(&data[tail_start..]))
+        } else {
+            Ok(le_bytes_to_u64(&data))
+        }
     }
 
     /// Every byte of a varnode, however wide.
@@ -131,10 +137,17 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn read_varnode_bytes(&mut self, vn: &Varnode) -> Result<Vec<u8>> {
         let size = vn.size as usize;
         if vn.is_constant {
+            let big_endian = self.state.spaces_layout.big_endian;
             let mut out = vec![0u8; size];
-            let bytes = (vn.constant_val as u64).to_le_bytes();
-            for (slot, b) in out.iter_mut().zip(bytes) {
-                *slot = b;
+            if big_endian {
+                let bytes = (vn.constant_val as u64).to_be_bytes();
+                let take = size.min(8);
+                out[size - take..].copy_from_slice(&bytes[8 - take..]);
+            } else {
+                let bytes = (vn.constant_val as u64).to_le_bytes();
+                for (slot, b) in out.iter_mut().zip(bytes) {
+                    *slot = b;
+                }
             }
             return Ok(out);
         }
@@ -165,15 +178,27 @@ impl<'a> Evaluator<'a> {
             .read_space(vn.space_id, vn.offset, vn.size as usize)?;
         let mut bytes = [0u8; 16];
         let take = data.len().min(16);
-        bytes[..take].copy_from_slice(&data[..take]);
-        Ok(u128::from_le_bytes(bytes))
+        if self.state.spaces_layout.big_endian {
+            let src_start = data.len() - take;
+            bytes[16 - take..].copy_from_slice(&data[src_start..]);
+            Ok(u128::from_be_bytes(bytes))
+        } else {
+            bytes[..take].copy_from_slice(&data[..take]);
+            Ok(u128::from_le_bytes(bytes))
+        }
     }
 
     pub(crate) fn write_varnode_u128(&mut self, vn: &Varnode, val: u128) -> Result<()> {
-        let bytes = val.to_le_bytes();
         let size = (vn.size as usize).min(16);
-        self.state
-            .write_space(vn.space_id, vn.offset, &bytes[..size])
+        if self.state.spaces_layout.big_endian {
+            let bytes = val.to_be_bytes();
+            self.state
+                .write_space(vn.space_id, vn.offset, &bytes[16 - size..])
+        } else {
+            let bytes = val.to_le_bytes();
+            self.state
+                .write_space(vn.space_id, vn.offset, &bytes[..size])
+        }
     }
 
     fn max_varnode_size(op: &PcodeOp) -> u32 {
@@ -698,9 +723,9 @@ impl<'a> Evaluator<'a> {
     }
 
     pub(crate) fn write_varnode_u64(&mut self, vn: &Varnode, val: u64) -> Result<()> {
-        let bytes = val.to_le_bytes();
         // Clamp to 8 bytes — SIMD varnodes (XMM = 16B, YMM = 32B) are wider than u64
         let size = (vn.size as usize).min(8);
+        let bytes = crate::pcode::state::encode_u64(val, size, self.state.spaces_layout.big_endian);
         self.state
             .write_space(vn.space_id, vn.offset, &bytes[..size])
     }
@@ -738,10 +763,32 @@ impl<'a> Evaluator<'a> {
         let data = self
             .state
             .read_space(vn.space_id, vn.offset, vn.size as usize)?;
+        let be = self.state.spaces_layout.big_endian;
         Ok(match vn.size {
-            2 => f16_to_f64(u16::from_le_bytes(data[..2].try_into().unwrap())),
-            4 => f32::from_bits(u32::from_le_bytes(data[..4].try_into().unwrap())) as f64,
-            8 => f64::from_bits(u64::from_le_bytes(data[..8].try_into().unwrap())),
+            2 => {
+                let raw = data[..2].try_into().unwrap();
+                f16_to_f64(if be {
+                    u16::from_be_bytes(raw)
+                } else {
+                    u16::from_le_bytes(raw)
+                })
+            }
+            4 => {
+                let raw = data[..4].try_into().unwrap();
+                f32::from_bits(if be {
+                    u32::from_be_bytes(raw)
+                } else {
+                    u32::from_le_bytes(raw)
+                }) as f64
+            }
+            8 => {
+                let raw = data[..8].try_into().unwrap();
+                f64::from_bits(if be {
+                    u64::from_be_bytes(raw)
+                } else {
+                    u64::from_le_bytes(raw)
+                })
+            }
             10 => x87_to_f64(&data[..10]),
             _ => {
                 tracing::warn!("read_varnode_f64: unsupported float size {}", vn.size);
@@ -751,17 +798,21 @@ impl<'a> Evaluator<'a> {
     }
 
     fn write_varnode_f64(&mut self, vn: &Varnode, val: f64) -> Result<()> {
+        let be = self.state.spaces_layout.big_endian;
         match vn.size {
             2 => {
-                let bits = f64_to_f16(val).to_le_bytes();
+                let v = f64_to_f16(val);
+                let bits = if be { v.to_be_bytes() } else { v.to_le_bytes() };
                 self.state.write_space(vn.space_id, vn.offset, &bits)
             }
             4 => {
-                let bits = (val as f32).to_bits().to_le_bytes();
+                let v = (val as f32).to_bits();
+                let bits = if be { v.to_be_bytes() } else { v.to_le_bytes() };
                 self.state.write_space(vn.space_id, vn.offset, &bits)
             }
             8 => {
-                let bits = val.to_bits().to_le_bytes();
+                let v = val.to_bits();
+                let bits = if be { v.to_be_bytes() } else { v.to_le_bytes() };
                 self.state.write_space(vn.space_id, vn.offset, &bits)
             }
             10 => self
@@ -842,27 +893,36 @@ impl<'a> Evaluator<'a> {
                 // is concolic execution, and a symbolic pointer still has a
                 // concrete value. It used to load zero instead.
                 let addr = self.read_varnode_u64(&op.inputs[1])?;
-                let raw = self.state.read_space(space_id, addr, out.size as usize)?;
-                let node = if !self.track_shadow {
-                    None
-                } else if let Some(ptr_node) = addr_node {
-                    // Symbolic pointer: the angr-style mixin.
-                    Some(
-                        crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
-                            self.state,
-                            self.solver,
-                            space_id,
-                            ptr_node,
-                            out.size,
-                        )?,
-                    )
+                if space_id == self.state.spaces_layout.const_space {
+                    // SLEIGH dynamic `*[const]:N ptr` (Alpha `lda`, PPC `rldic`/`rldimi`, ...)
+                    // materializes the pointer integer directly into `out`.
+                    self.write_varnode_u64(out, addr)?;
+                    if let Some(id) = addr_node {
+                        self.write_varnode_shadow(out, id);
+                    }
                 } else {
-                    self.state.get_shadow_memory(space_id, addr)
-                };
-                self.state.write_space(out.space_id, out.offset, &raw)?;
-                // After the concrete bytes, which clear the shadow they cover.
-                if let Some(id) = node {
-                    self.write_varnode_shadow(out, id);
+                    let raw = self.state.read_space(space_id, addr, out.size as usize)?;
+                    let node = if !self.track_shadow {
+                        None
+                    } else if let Some(ptr_node) = addr_node {
+                        // Symbolic pointer: the angr-style mixin.
+                        Some(
+                            crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
+                                self.state,
+                                self.solver,
+                                space_id,
+                                ptr_node,
+                                out.size,
+                            )?,
+                        )
+                    } else {
+                        self.state.get_shadow_memory(space_id, addr)
+                    };
+                    self.state.write_space(out.space_id, out.offset, &raw)?;
+                    // After the concrete bytes, which clear the shadow they cover.
+                    if let Some(id) = node {
+                        self.write_varnode_shadow(out, id);
+                    }
                 }
             }
 

@@ -30,6 +30,10 @@ Licensed under the Apache License, Version 2.0.
   compiler, made through kuna (below). The upstream LICENSE, NOTICE and
   DISCLAIMER are in crates/fission-resources/data/ghidra-data/ and are
   compiled into fission_cli: `fission_cli resources notices` prints them.
+  Additional compile-only SLEIGH processor packages imported from
+  coleleavitt/unlace are attributed in licenses/sleigh/unlace/NOTICE; their
+  individual license texts are embedded beside it and printed by the same
+  command.
 
 ------------------------------------------------------------------------------
 kuna

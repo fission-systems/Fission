@@ -242,6 +242,165 @@ impl ArchInfo {
         }
     }
 
+    // ── Imported Verified ELF Architectures ─────────────────────────────────
+
+    /// IBM z/Architecture (s390x) 64-bit big-endian ELF
+    pub fn s390x() -> Self {
+        Self {
+            name: "s390x:BE:64:default",
+            pointer_size: 8,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "PC",
+            sp_reg: "r15",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+                "r13", "r14", "r15",
+            ],
+            cc: Box::new(S390xCc),
+        }
+    }
+
+    /// DEC Alpha 64-bit little-endian Unix ELF
+    pub fn alpha_unix() -> Self {
+        Self {
+            name: "21264:LE:64:unix",
+            pointer_size: 8,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "s0", "s1", "s2", "s3", "s4",
+                "s5", "FP", "a0", "a1", "a2", "a3", "a4", "a5", "ra", "GP", "SP",
+            ],
+            cc: Box::new(AlphaUnixCc),
+        }
+    }
+
+    /// Xilinx MicroBlaze 32-bit ELF
+    pub fn microblaze32(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "MicroBlaze:BE:32:default"
+            } else {
+                "MicroBlaze:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "pc",
+            sp_reg: "r1",
+            gp_regs: &[
+                "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13",
+                "r14", "r15", "r18", "r19",
+            ],
+            cc: Box::new(MicroBlazeCc),
+        }
+    }
+
+    /// Altera/Intel Nios II 32-bit ELF
+    pub fn nios2(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "nios2:BE:32:R1"
+            } else {
+                "nios2:LE:32:R1"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+                "r15", "ra", "fp", "sp",
+            ],
+            cc: Box::new(Nios2Cc),
+        }
+    }
+
+    /// Renesas/Hitachi SuperH 32-bit ELF (SH-2E / SH-3 / SH-3E / SH4AL-DSP)
+    pub fn superh32(big_endian: bool) -> Self {
+        Self {
+            name: if big_endian {
+                "sh3:BE:32:default"
+            } else {
+                "sh3:LE:32:default"
+            },
+            pointer_size: 4,
+            endian: if big_endian {
+                Endianness::Big
+            } else {
+                Endianness::Little
+            },
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "PC",
+            sp_reg: "R15",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15", "PR",
+            ],
+            cc: Box::new(SuperH32Cc),
+        }
+    }
+
+    /// Renesas RX 32-bit little-endian ELF
+    pub fn rx32() -> Self {
+        Self {
+            name: "RX:LE:32:RXv3",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "PC",
+            sp_reg: "R0",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12",
+                "R13", "R14", "R15",
+            ],
+            cc: Box::new(RxCc),
+        }
+    }
+
+    /// Knuth MMIX 64-bit big-endian ELF
+    pub fn mmix() -> Self {
+        Self {
+            name: "MMIX:BE:64:default",
+            pointer_size: 8,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "pc",
+            sp_reg: "rO",
+            gp_regs: &["retval", "rJ", "rO", "rG", "rL"],
+            cc: Box::new(MmixCc),
+        }
+    }
+
+    /// MIPS Allegrex (PSP) / EmotionEngine R5900 (PS2) 32-bit little-endian ELF
+    pub fn allegrex() -> Self {
+        Self {
+            name: "Allegrex:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "a0", "a1", "a2", "a3", "v0", "v1", "t0", "t1", "t2", "t3", "s0", "s1", "gp", "ra",
+                "s8",
+            ],
+            cc: Box::new(MipsO32Cc),
+        }
+    }
+
     // ── Factory ──────────────────────────────────────────────────────────────
 
     /// Derive `ArchInfo` from a Sleigh Language ID and (optionally) a binary.
@@ -274,6 +433,38 @@ impl ArchInfo {
             s if s.contains("MIPS:LE:32") => ArchInfo::mips32le(),
             s if s.contains("PowerPC:BE:32") => ArchInfo::ppc32(),
             s if s.contains("PowerPC:BE:64") => ArchInfo::ppc64(),
+            s if s.starts_with("s390x:BE:64") => ArchInfo::s390x(),
+            s if (s.starts_with("21064:LE:64")
+                || s.starts_with("21164:LE:64")
+                || s.starts_with("21264:LE:64")
+                || s.starts_with("21364:LE:64")
+                || s.starts_with("21464:LE:64"))
+                && s.ends_with(":unix") =>
+            {
+                ArchInfo::alpha_unix()
+            }
+            s if s.starts_with("MicroBlaze:BE:32") => ArchInfo::microblaze32(true),
+            s if s.starts_with("MicroBlaze:LE:32") => ArchInfo::microblaze32(false),
+            s if s.starts_with("nios2:BE:32") => ArchInfo::nios2(true),
+            s if s.starts_with("nios2:LE:32") => ArchInfo::nios2(false),
+            s if s.starts_with("sh2e:BE:32")
+                || s.starts_with("sh3:BE:32")
+                || s.starts_with("sh3e:BE:32")
+                || s.starts_with("SH4ALDSP:BE:32") =>
+            {
+                ArchInfo::superh32(true)
+            }
+            s if s.starts_with("sh3:LE:32")
+                || s.starts_with("sh3e:LE:32")
+                || s.starts_with("SH4ALDSP:LE:32") =>
+            {
+                ArchInfo::superh32(false)
+            }
+            s if s.starts_with("RX:LE:32") => ArchInfo::rx32(),
+            s if s.starts_with("MMIX:BE:64") => ArchInfo::mmix(),
+            s if s.starts_with("Allegrex:LE:32") || s.starts_with("r5900:LE:32") => {
+                ArchInfo::allegrex()
+            }
             _ => bail!("Unsupported Sleigh Language ID: {}", lang_id),
         };
         tracing::debug!(

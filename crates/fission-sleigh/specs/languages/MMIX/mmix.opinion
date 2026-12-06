@@ -1,0 +1,6 @@
+<opinions>
+  <!-- EM_MMIX = 80 (0x50): Knuth MMIX 64-bit big-endian ELF -->
+  <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+    <constraint primary="80" processor="MMIX" endian="big" size="64" variant="default"/>
+  </constraint>
+</opinions>

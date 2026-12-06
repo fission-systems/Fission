@@ -383,7 +383,7 @@ pub fn build_ghidra_language_manifest() -> Result<GhidraLanguageManifest> {
                 processor_spec,
                 variant_class,
                 imported_aux_files: aux_files.clone(),
-                runtime_status: if is_executable_candidate_entry(&spec.entry_id)? {
+                runtime_status: if is_executable_candidate_entry(&spec.arch, &spec.entry_id)? {
                     "executable_candidate".to_string()
                 } else {
                     "registered_compile_only".to_string()
@@ -441,7 +441,7 @@ fn discover_all_entry_specs_from_manifest() -> Result<Option<Vec<EntrySpec>>> {
     )
     .with_context(|| format!("parse manifest {}", manifest_path.display()))?;
     // `spec_root_for_arch` would re-read and re-parse the manifest once per
-    // entry (150 times) just to canonicalise a processor name this loop already
+    // entry (394 times) just to canonicalise a processor name this loop already
     // holds; resolve each distinct processor once against the parsed manifest.
     let languages_root = sleigh_languages_root();
     let mut processor_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -1421,14 +1421,14 @@ mod tests {
     #[test]
     fn discovers_all_checked_in_entry_specs_in_stable_order() {
         let entries = discover_all_entry_specs().expect("discover all entry specs");
-        assert_eq!(entries.len(), 150);
+        assert_eq!(entries.len(), 394);
         assert_eq!(
             entries.first().map(|entry| entry.entry_spec.as_str()),
-            Some("6502.slaspec")
+            Some("2650.slaspec")
         );
         assert_eq!(
             entries.get(1).map(|entry| entry.entry_spec.as_str()),
-            Some("65c02.slaspec")
+            Some("4004.slaspec")
         );
         assert_eq!(
             entries
@@ -1460,8 +1460,8 @@ mod tests {
     #[test]
     fn ghidra_language_manifest_covers_all_checked_in_variants() {
         let manifest = build_ghidra_language_manifest().expect("build ghidra language manifest");
-        assert_eq!(manifest.processor_count, 39);
-        assert_eq!(manifest.variant_count, 150);
+        assert_eq!(manifest.processor_count, 177);
+        assert_eq!(manifest.variant_count, 394);
         let x86_64 = manifest
             .entries
             .iter()
@@ -1490,6 +1490,12 @@ mod tests {
             .find(|entry| entry.entry_id == "riscv.lp64d")
             .expect("riscv.lp64d manifest entry");
         assert_eq!(riscv.runtime_status, "executable_candidate");
+        let imported = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.processor == "4004" && entry.entry_id == "4004")
+            .expect("imported 4004 manifest entry");
+        assert_eq!(imported.runtime_status, "registered_compile_only");
     }
 
     #[test]
@@ -1499,7 +1505,8 @@ mod tests {
                 .expect("parse checked-in manifest");
         for entry in manifest.entries {
             assert_eq!(
-                policy::runtime_status_for_entry(&entry.entry_id).expect("runtime status"),
+                policy::runtime_status_for_entry(&entry.processor, &entry.entry_id)
+                    .expect("runtime status"),
                 entry.runtime_status,
                 "{} runtime_status must match policy allowlist",
                 entry.entry_id

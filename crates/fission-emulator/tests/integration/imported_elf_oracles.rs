@@ -1,0 +1,358 @@
+//! Oracle-pinned execution tests for imported SLEIGH ELF architectures.
+//!
+//! Each byte sequence and expected register output below was validated
+//! independently against external execution oracles (QEMU user/system modes,
+//! Unicorn, and Capstone) before promoting the corresponding processor family out
+//! of `registered_compile_only`.
+
+use fission_emulator::MachineState;
+use fission_emulator::arch::ArchInfo;
+use fission_emulator::core::{Emulator, RunOutcome};
+use fission_emulator::os::LinuxEnv;
+use fission_emulator::pcode::page_map::prot;
+use fission_loader::loader::LoadedBinary;
+use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+const BASE_ADDR: u64 = 0x0040_0000;
+const DATA_ADDR: u64 = 0x0050_0000;
+const STOP_ADDR: u64 = 0x0040_f000;
+
+fn push_u16(buf: &mut Vec<u8>, v: u16, be: bool) {
+    buf.extend_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+}
+
+fn push_u32(buf: &mut Vec<u8>, v: u32, be: bool) {
+    buf.extend_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+}
+
+fn push_u64(buf: &mut Vec<u8>, v: u64, be: bool) {
+    buf.extend_from_slice(&if be { v.to_be_bytes() } else { v.to_le_bytes() });
+}
+
+/// Build a valid single-segment ET_EXEC ELF32 image with `code` mapped RWX at
+/// `BASE_ADDR + 0x54`.
+fn make_elf32(e_machine: u16, be: bool, e_flags: u32, code: &[u8]) -> (Vec<u8>, u64) {
+    const HDR_LEN: usize = 52 + 32;
+    let entry = BASE_ADDR + HDR_LEN as u64;
+    let file_size = (HDR_LEN + code.len()) as u32;
+    let mem_size = file_size + 0x4000;
+
+    let mut out = Vec::with_capacity(file_size as usize);
+    out.extend_from_slice(&[
+        0x7f,
+        b'E',
+        b'L',
+        b'F',
+        1,
+        if be { 2 } else { 1 },
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]);
+    push_u16(&mut out, 2, be); // ET_EXEC
+    push_u16(&mut out, e_machine, be);
+    push_u32(&mut out, 1, be); // EV_CURRENT
+    push_u32(&mut out, entry as u32, be);
+    push_u32(&mut out, 52, be); // e_phoff
+    push_u32(&mut out, 0, be); // e_shoff
+    push_u32(&mut out, e_flags, be);
+    push_u16(&mut out, 52, be); // e_ehsize
+    push_u16(&mut out, 32, be); // e_phentsize
+    push_u16(&mut out, 1, be); // e_phnum
+    push_u16(&mut out, 0, be);
+    push_u16(&mut out, 0, be);
+    push_u16(&mut out, 0, be);
+
+    // PT_LOAD (RWX)
+    push_u32(&mut out, 1, be); // p_type = PT_LOAD
+    push_u32(&mut out, 0, be); // p_offset
+    push_u32(&mut out, BASE_ADDR as u32, be); // p_vaddr
+    push_u32(&mut out, BASE_ADDR as u32, be); // p_paddr
+    push_u32(&mut out, file_size, be); // p_filesz
+    push_u32(&mut out, mem_size, be); // p_memsz
+    push_u32(&mut out, 7, be); // p_flags = PF_R | PF_W | PF_X
+    push_u32(&mut out, 0x1000, be); // p_align
+    out.extend_from_slice(code);
+    (out, entry)
+}
+
+/// Build a valid single-segment ET_EXEC ELF64 image with `code` mapped RWX at
+/// `BASE_ADDR + 0x78`.
+fn make_elf64(e_machine: u16, be: bool, e_flags: u32, code: &[u8]) -> (Vec<u8>, u64) {
+    const HDR_LEN: usize = 64 + 56;
+    let entry = BASE_ADDR + HDR_LEN as u64;
+    let file_size = (HDR_LEN + code.len()) as u64;
+    let mem_size = file_size + 0x4000;
+
+    let mut out = Vec::with_capacity(file_size as usize);
+    out.extend_from_slice(&[
+        0x7f,
+        b'E',
+        b'L',
+        b'F',
+        2,
+        if be { 2 } else { 1 },
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]);
+    push_u16(&mut out, 2, be); // ET_EXEC
+    push_u16(&mut out, e_machine, be);
+    push_u32(&mut out, 1, be); // EV_CURRENT
+    push_u64(&mut out, entry, be);
+    push_u64(&mut out, 64, be); // e_phoff
+    push_u64(&mut out, 0, be); // e_shoff
+    push_u32(&mut out, e_flags, be);
+    push_u16(&mut out, 64, be); // e_ehsize
+    push_u16(&mut out, 56, be); // e_phentsize
+    push_u16(&mut out, 1, be); // e_phnum
+    push_u16(&mut out, 0, be);
+    push_u16(&mut out, 0, be);
+    push_u16(&mut out, 0, be);
+
+    // PT_LOAD (RWX)
+    push_u32(&mut out, 1, be); // p_type = PT_LOAD
+    push_u32(&mut out, 7, be); // p_flags = PF_R | PF_W | PF_X
+    push_u64(&mut out, 0, be); // p_offset
+    push_u64(&mut out, BASE_ADDR, be); // p_vaddr
+    push_u64(&mut out, BASE_ADDR, be); // p_paddr
+    push_u64(&mut out, file_size, be); // p_filesz
+    push_u64(&mut out, mem_size, be); // p_memsz
+    push_u64(&mut out, 0x1000, be); // p_align
+    out.extend_from_slice(code);
+    (out, entry)
+}
+
+fn build_emulator_with_spec(
+    binary: LoadedBinary,
+    expected_lang_id: &str,
+    max_inst: u64,
+) -> (Emulator, u64) {
+    let load_spec = binary
+        .load_spec()
+        .expect("ELF must auto-select load spec")
+        .clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+
+    let mut state = MachineState::new();
+    let info =
+        fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("load_elf");
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("candidate frontends")
+        .into_iter()
+        .next()
+        .expect("sleigh frontend");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("ArchInfo");
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("Emulator::new")
+        .with_max_inst(Some(max_inst));
+    emu.apply_linux_image(info).expect("apply_linux_image");
+    emu.state
+        .page_map
+        .map_region(DATA_ADDR, 0x1_0000, prot::RW, true);
+    emu.state
+        .page_map
+        .map_region(STOP_ADDR & !0xfff, 0x1000, prot::RX, true);
+    let entry = emu.pc;
+    (emu, entry)
+}
+
+fn build_emulator(elf_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> (Emulator, u64) {
+    let binary = LoadedBinary::from_bytes(elf_bytes, "oracle.elf".into()).expect("load ELF bytes");
+    build_emulator_with_spec(binary, expected_lang_id, max_inst)
+}
+
+#[test]
+fn s390x_big_endian_arith_and_mem_sext_match_qemu_and_unicorn() {
+    // Compiled from s390x_suite.c: fn_arith_shift_rot(a=0x1234, b=-7) -> 0x25a12
+    let arith_code = [
+        0xb9, 0x08, 0x00, 0x23, 0xb9, 0x00, 0x00, 0x02, 0xeb, 0x12, 0x00, 0x25, 0x00, 0x0d, 0xec,
+        0x12, 0x00, 0x22, 0x1d, 0x57, 0xeb, 0x21, 0x00, 0x20, 0x00, 0x0a, 0xb9, 0x08, 0x00, 0x20,
+        0x07, 0xfe,
+    ];
+    let (elf, _) = make_elf64(22, true, 0, &arith_code);
+    let (mut emu, _) = build_emulator(elf, "s390x:BE:64:default", 256);
+    emu.write_register_u64("r2", 0x1234).unwrap();
+    emu.write_register_u64("r3", (-7i64) as u64).unwrap();
+    emu.write_register_u64("r14", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("s390x arith run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 0x25a12);
+
+    // fn_mem_sext(val=0x818203ff, buf=DATA_ADDR) -> *(s8*)(buf+3) + *(s16*)(buf+2) = -1 + 0x03ff = 0x3fe
+    let mem_code = [
+        0x50, 0x20, 0x30, 0x00, 0xe3, 0x10, 0x30, 0x03, 0x00, 0x77, 0xe3, 0x20, 0x30, 0x02, 0x00,
+        0x15, 0x41, 0x21, 0x20, 0x00, 0x07, 0xfe,
+    ];
+    let (elf, _) = make_elf64(22, true, 0, &mem_code);
+    let (mut emu, _) = build_emulator(elf, "s390x:BE:64:default", 256);
+    emu.write_register_u64("r2", 0x8182_03ff).unwrap();
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    emu.write_register_u64("r14", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("s390x mem run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 0x3fe);
+}
+
+#[test]
+fn alpha_unix_arith_cmov_loop_and_mem_match_qemu() {
+    // 148-byte sequence up to `nop` before `callsys`, verified via qemu-alpha
+    let code: [u8; 148] = [
+        0x34, 0x12, 0x1f, 0x22, 0xf9, 0xff, 0x3f, 0x22, 0x01, 0x04, 0x11, 0x42, 0x22, 0x05, 0x30,
+        0x42, 0xff, 0xff, 0x7f, 0x20, 0x83, 0x36, 0x64, 0x48, 0x04, 0x30, 0x60, 0x40, 0x05, 0x74,
+        0x00, 0x4e, 0x26, 0x97, 0x00, 0x4a, 0x87, 0x76, 0x20, 0x4a, 0x88, 0x77, 0x20, 0x4a, 0x12,
+        0x01, 0x26, 0x44, 0x13, 0x08, 0x25, 0x44, 0x00, 0x00, 0x9f, 0x22, 0x0a, 0x00, 0xbf, 0x22,
+        0xb6, 0x09, 0x30, 0x42, 0xb7, 0x03, 0x30, 0x42, 0xd7, 0x74, 0xcc, 0x46, 0x14, 0x04, 0x95,
+        0x42, 0x35, 0x35, 0xa0, 0x42, 0xfd, 0xff, 0xbf, 0xfe, 0x80, 0xff, 0x1e, 0x23, 0x82, 0x81,
+        0x3f, 0x27, 0xff, 0x03, 0x39, 0x23, 0x40, 0x00, 0x38, 0xb7, 0x40, 0x00, 0x58, 0xa7, 0x40,
+        0x00, 0x78, 0xa3, 0x44, 0x00, 0x98, 0xa3, 0x00, 0x00, 0x38, 0xb4, 0x08, 0x00, 0x58, 0xb4,
+        0x10, 0x00, 0x98, 0xb4, 0x18, 0x00, 0xf8, 0xb4, 0x20, 0x00, 0x18, 0xb5, 0x28, 0x00, 0x58,
+        0xb6, 0x30, 0x00, 0x98, 0xb6, 0x38, 0x00, 0xf8, 0xb6, 0x48, 0x00, 0x78, 0xb7,
+    ];
+    // Alpha `callsys` trailer or `nop`s past code so block lookahead at `stop_pc` doesn't hit zeros
+    let mut padded = code.to_vec();
+    padded.extend_from_slice(&[0x1f, 0x04, 0xff, 0x47, 0x1f, 0x04, 0xff, 0x47]);
+    let (elf, entry) = make_elf64(36902, false, 0, &padded);
+    let (mut emu, _) = build_emulator(elf, "21264:LE:64:unix", 512);
+    emu.write_register_u64("SP", DATA_ADDR + 0x8000).unwrap();
+    let stop_pc = entry + code.len() as u64;
+    let outcome = emu.run_until_pc(stop_pc).expect("Alpha run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("t0").unwrap(), 0x122d);
+    assert_eq!(emu.read_register_u64("t1").unwrap(), 0xffff_ffff_ffff_edc5);
+    assert_eq!(emu.read_register_u64("t3").unwrap(), 0xffff_ffff_8000_0000);
+    assert_eq!(emu.read_register_u64("t6").unwrap(), 0x1fff_ffff_ffff_ffff);
+    assert_eq!(emu.read_register_u64("t7").unwrap(), 0xffff_ffff_ffff_ffff);
+    assert_eq!(emu.read_register_u64("a2").unwrap(), 0x102d);
+    assert_eq!(emu.read_register_u64("a4").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("t9").unwrap(), 0x63);
+    assert_eq!(emu.read_register_u64("ra").unwrap(), 0xffff_ffff_8182_03ff);
+}
+
+#[test]
+fn microblaze_be32_and_nios2_le32_match_qemu() {
+    // MicroBlaze BE32: addi r3,r0,0x1234; addi r4,r0,-7; add r5,r3,r4; rtsd r15,8; or r0,r0,r0
+    let mb_code = [
+        0x30, 0x60, 0x12, 0x34, 0x30, 0x80, 0xff, 0xf9, 0x00, 0xa3, 0x20, 0x00, 0xb6, 0x0f, 0x00,
+        0x08, 0x80, 0x00, 0x00, 0x00,
+    ];
+    let (elf, _) = make_elf32(189, true, 0, &mb_code);
+    let (mut emu, _) = build_emulator(elf, "MicroBlaze:BE:32:default", 128);
+    emu.write_register_u64("r15", STOP_ADDR - 8).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("MicroBlaze run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r5").unwrap(), 0x122d);
+
+    // Nios II LE32: r6 = sum(1..10) = 0x37, cmplt r8=1, cmpltu r9=0
+    let mut n2_code = vec![
+        0x04, 0x00, 0x80, 0x01, 0x84, 0x02, 0x00, 0x01, 0xc4, 0xfe, 0xff, 0x01, 0x3a, 0x80, 0x10,
+        0x39, 0x3a, 0x80, 0x13, 0x39, 0x3a, 0x88, 0x0d, 0x31, 0xc4, 0xff, 0x3f, 0x21, 0x1e, 0xfd,
+        0x3f, 0x20,
+    ];
+    let n2_len = n2_code.len() as u64;
+    // Append Nios II `nop` (add r0, r0, r0 = 0x0001883a LE) so block lookahead doesn't hit zero
+    n2_code.extend_from_slice(&[0x3a, 0x88, 0x01, 0x00, 0x3a, 0x88, 0x01, 0x00]);
+    let (elf, entry) = make_elf32(113, false, 0, &n2_code);
+    let (mut emu, _) = build_emulator(elf, "nios2:LE:32:R1", 256);
+    let stop_pc = entry + n2_len;
+    let outcome = emu.run_until_pc(stop_pc).expect("NiosII run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("r8").unwrap(), 1);
+    assert_eq!(emu.read_register_u64("r9").unwrap(), 0);
+}
+
+#[test]
+fn sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles() {
+    // SH3 LE32 (EM_SH=42, e_flags=3): mov #0,R0; mov #10,R1; mov #0,R4; loop: add R1,R0; dt R1; bf/s loop; add #1,R4; rts; nop
+    let sh3_code = [
+        0x00, 0xe0, 0x0a, 0xe1, 0x00, 0xe4, 0x1c, 0x30, 0x10, 0x41, 0xfc, 0x8f, 0x01, 0x74, 0x0b,
+        0x00, 0x09, 0x00,
+    ];
+    let (elf, _) = make_elf32(42, false, 3, &sh3_code);
+    let (mut emu, _) = build_emulator(elf, "sh3:LE:32:default", 256);
+    emu.write_register_u64("PR", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("SH3 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0);
+    assert_eq!(emu.read_register_u64("R4").unwrap(), 0x0a);
+
+    // RX LE32 (EM_RX=173): sum 1..10 = 0x37 then `rts` popping STOP_ADDR from [R0]
+    let rx_code = [
+        0x66, 0x01, 0x66, 0xa2, 0x4b, 0x21, 0x60, 0x12, 0x61, 0x02, 0x21, 0xfa, 0x02,
+    ];
+    let (elf, _) = make_elf32(173, false, 0, &rx_code);
+    let (mut emu, _) = build_emulator(elf, "RX:LE:32:RXv3", 256);
+    let sp = DATA_ADDR + 0x4000;
+    let ram = emu.state.ram_space();
+    emu.state
+        .write_space(ram, sp, &(STOP_ADDR as u32).to_le_bytes())
+        .unwrap();
+    emu.write_register_u64("R0", sp).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("RX run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R2").unwrap(), 0);
+
+    // Allegrex LE32 (PSP `--language` selection: fn_arith_shift(a0=0x1234, a1=-7) -> v0=0xd861 via jr ra + xor delay slot)
+    let allegrex_code = [
+        0x21, 0x08, 0xa4, 0x00, 0x40, 0x10, 0x01, 0x00, 0x21, 0x10, 0x41, 0x00, 0x82, 0x18, 0x05,
+        0x00, 0x23, 0x10, 0x43, 0x00, 0x80, 0x10, 0x02, 0x00, 0xc2, 0x08, 0x01, 0x00, 0x08, 0x00,
+        0xe0, 0x03, 0x26, 0x10, 0x41, 0x00,
+    ];
+    let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        "allegrex.elf".into(),
+        fission_loader::loader::DataBuffer::Heap(allegrex_code.to_vec()),
+    )
+    .format("ELF")
+    .is_64bit(false)
+    .image_base(BASE_ADDR)
+    .entry_point(BASE_ADDR)
+    .add_section(fission_loader::loader::SectionInfo {
+        name: ".text".into(),
+        virtual_address: BASE_ADDR,
+        virtual_size: 0x1000,
+        file_offset: 0,
+        file_size: allegrex_code.len() as u64,
+        is_executable: true,
+        is_readable: true,
+        is_writable: false,
+    })
+    .arch_spec("Allegrex:LE:32:default")
+    .build()
+    .expect("build allegrex binary");
+    let (mut emu, _) = build_emulator_with_spec(binary, "Allegrex:LE:32:default", 256);
+    emu.write_register_u64("a0", 0x1234).unwrap();
+    emu.write_register_u64("a1", (-7i32) as u32 as u64).unwrap();
+    emu.write_register_u64("ra", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("Allegrex run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("v0").unwrap(), 0xd861);
+
+    // EmotionEngine R5900 LE32 (auto-selected via EF_MIPS_MACH=0x92 -> e_flags=0x2092_4001)
+    let (r5900_elf, _) = make_elf32(8, false, 0x2092_4001, &allegrex_code);
+    let (mut emu, _) = build_emulator(r5900_elf, "r5900:LE:32:default", 256);
+    emu.write_register_u64("a0", 0x1234).unwrap();
+    emu.write_register_u64("a1", (-7i32) as u32 as u64).unwrap();
+    emu.write_register_u64("ra", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("R5900 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("v0").unwrap() & 0xffff_ffff, 0xd861);
+}

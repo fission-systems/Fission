@@ -1,0 +1,258 @@
+SLEIGH specifications imported from coleleavitt/unlace, snapshot d508b6c0c2fc5419b73e4b12c302378ce6160b34 (2026-12-04).
+Unlace is an Apache-2.0 fork of kuna; these processor-specific source notices are reproduced from that snapshot. Full license texts for packages with separate licenses are preserved beside this file under the same processor name.
+
+specs/Ghidra/Processors/M6800 vendors the MC6800, MC6801, HD6301 and MC68HC11
+SLEIGH specifications of GhidraMC6800 (https://github.com/sigurasg/GhidraMC6800),
+released under the Apache License, Version 2.0, Copyright 2022-2025 Sigurdur
+Asgeirsson.
+
+specs/Ghidra/Processors/STM8 vendors the STM8 SLEIGH specification of ghidra_STM8
+(https://github.com/esaulenka/ghidra_STM8), released under the Apache License,
+Version 2.0 (its LICENSE is in that directory).
+
+specs/Ghidra/Processors/65816 vendors the WDC 65816 SLEIGH specification of
+ghidra-65816 (https://github.com/achan1989/ghidra-65816), Copyright (c) 2019
+achan1989, released under the MIT License (its LICENSE is in that directory).
+
+specs/Ghidra/Processors/SM83 vendors the Sharp SM83 (Game Boy LR35902) SLEIGH specification of
+aleph-void/ghidra-sm83 (https://github.com/aleph-void/ghidra-sm83), a fork of minorum/ghidra-sm83, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/Alpha vendors the DEC Alpha (21064-21364) SLEIGH specification of
+aleph-void/ghidra-alpha (https://github.com/aleph-void/ghidra-alpha), a fork of kkaempf/ghidra-alpha, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/TLCS900H vendors the Toshiba TLCS-900/H SLEIGH specification of
+aleph-void/ghidra-tlcs900h (https://github.com/aleph-void/ghidra-tlcs900h), a fork of nevesnunes/ghidra-tlcs900h, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/LM32 vendors the Lattice LatticeMico32 SLEIGH specification of
+aleph-void/ghidra-lm32 (https://github.com/aleph-void/ghidra-lm32), a fork of jevinskie/ghidra-lm32, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/EBC vendors the EFI Byte Code SLEIGH specification of
+aleph-void/Ghidra-EFI-Byte-Code-Processor (https://github.com/aleph-void/Ghidra-EFI-Byte-Code-Processor), a fork of meromwolff/Ghidra-EFI-Byte-Code-Processor, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/SPC700 vendors the Sony SPC700 (SNES audio) SLEIGH specification of
+aleph-void/SPCdra (https://github.com/aleph-void/SPCdra), a fork of qwertymodo/SPCdra, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/EmotionEngine vendors the PlayStation 2 Emotion Engine (R5900, MMI, VU) SLEIGH specification of
+aleph-void/ghidra-emotionengine-reloaded (https://github.com/aleph-void/ghidra-emotionengine-reloaded), a fork of chaoticgd/ghidra-emotionengine-reloaded, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/Allegrex vendors the PSP Allegrex (with VFPU) SLEIGH specification of
+aleph-void/ghidra-allegrex (https://github.com/aleph-void/ghidra-allegrex), a fork of kotcrab/ghidra-allegrex, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/DSP56300 vendors the Motorola DSP563xx SLEIGH specification of
+aleph-void/ghidra-dsp56300 (https://github.com/aleph-void/ghidra-dsp56300), a fork of roblg/ghidra-dsp56300, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/NS32000 vendors the National Semiconductor NS32000 SLEIGH specification of
+aleph-void/ghidra-NS32016 (https://github.com/aleph-void/ghidra-NS32016), a fork of raybellis/ghidra-NS32016, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/A29K vendors the AMD Am29000 SLEIGH specification of
+aleph-void/ghidra_a29k (https://github.com/aleph-void/ghidra_a29k), a fork of mumbel/ghidra_a29k, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/uPD78xx vendors the NEC 78K0 / 78K0S / 78K4 (uPD78xx) SLEIGH specification of
+aleph-void/ghidra-upd78xx (https://github.com/aleph-void/ghidra-upd78xx), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/F2MC16 vendors the Fujitsu F2MC-16L / 16LX SLEIGH specification of
+aleph-void/F2MC-16LX (https://github.com/aleph-void/F2MC-16LX), a fork of mehmooda/F2MC-16LX, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/8008 vendors the Intel 8008 SLEIGH specification of
+aleph-void/ghidra-8008 (https://github.com/aleph-void/ghidra-8008), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/F8 vendors the Fairchild F8 SLEIGH specification of
+aleph-void/ghidra-f8 (https://github.com/aleph-void/ghidra-f8), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/JieLi vendors the JieLi audio SoC SLEIGH specification of
+aleph-void/ghidra-jieli (https://github.com/aleph-void/ghidra-jieli), a fork of quarkslab/ghidra-jieli, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/M740 vendors the Mitsubishi MELPS 740 SLEIGH specification of
+aleph-void/ghidra-m740 (https://github.com/aleph-void/ghidra-m740), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/MN102 vendors the Panasonic MN10200 SLEIGH specification of
+aleph-void/ghidra-mn102-lang (https://github.com/aleph-void/ghidra-mn102-lang), a fork of Pokechu22/ghidra-mn102-lang, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/MN103 vendors the Panasonic MN10300 (AM33) SLEIGH specification of
+aleph-void/ghidra-mn103-extension (https://github.com/aleph-void/ghidra-mn103-extension), a fork of michaelbrandi/ghidra-mn103-extension, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/PDK vendors the Padauk PDK (PMS/PFS) SLEIGH specification of
+aleph-void/ghidra-pdk (https://github.com/aleph-void/ghidra-pdk), a fork of CUB3D/ghidra-pdk, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/PIC16F153xx vendors the Microchip PIC16F153xx enhanced midrange SLEIGH specification of
+aleph-void/ghidra-pic16f153xx (https://github.com/aleph-void/ghidra-pic16f153xx), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/PicoBlaze vendors the Xilinx PicoBlaze (KCPSM) SLEIGH specification of
+aleph-void/ghidra-picoblaze-kcpsm (https://github.com/aleph-void/ghidra-picoblaze-kcpsm), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/MC68HC16 vendors the Motorola MC68HC16 SLEIGH specification of
+aleph-void/Ghidra-Processor-MC68HC16Z (https://github.com/aleph-void/Ghidra-Processor-MC68HC16Z), a fork of HausRummel/Ghidra-Processor-MC68HC16Z, released under the
+
+specs/Ghidra/Processors/RadeonF32 vendors the AMD Radeon F32 microengine SLEIGH specification of
+aleph-void/ghidra-radeon-f32 (https://github.com/aleph-void/ghidra-radeon-f32), a fork of cyrozap/ghidra-radeon-f32, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/RL78 vendors the Renesas RL78 SLEIGH specification of
+aleph-void/ghidra-rl78 (https://github.com/aleph-void/ghidra-rl78), a fork of CUB3D/ghidra-rl78, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/N64RSP vendors the Nintendo 64 RSP SLEIGH specification of
+aleph-void/Ghidra-RSP (https://github.com/aleph-void/Ghidra-RSP), a fork of Random06457/Ghidra-RSP, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/SHARC vendors the Analog Devices SHARC (ADSP-21xxx) SLEIGH specification of
+aleph-void/ghidra-sharc (https://github.com/aleph-void/ghidra-sharc), a fork of roblg/ghidra-sharc, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/Si4440 vendors the Silicon Labs Si4440 SLEIGH specification of
+aleph-void/ghidra-si4440 (https://github.com/aleph-void/ghidra-si4440), released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/ST7 vendors the STMicro ST7 SLEIGH specification of
+aleph-void/ghidra-st7 (https://github.com/aleph-void/ghidra-st7), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/SuperFX vendors the SuperFX (GSU) SLEIGH specification of
+aleph-void/ghidra-superfx (https://github.com/aleph-void/ghidra-superfx), a fork of ChekeEdd/ghidra-superfx, released under the
+BSD 3-Clause License (its license file is in that directory).
+
+specs/Ghidra/Processors/TMS320C24x vendors the TI TMS320C24x SLEIGH specification of
+aleph-void/ghidra-tms320c24x (https://github.com/aleph-void/ghidra-tms320c24x), a fork of banksy-git/ghidra-tms320c24x, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/TMS320C54x vendors the TI TMS320C54x SLEIGH specification of
+aleph-void/ghidra-tms320c54x (https://github.com/aleph-void/ghidra-tms320c54x), a fork of gabtremblay/ghidra-tms320c54x, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/unSP vendors the Sunplus unSP SLEIGH specification of
+aleph-void/ghidra-unSP (https://github.com/aleph-void/ghidra-unSP), a fork of SamuelWAnderson45/ghidra-unSP, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/VideoCore4 vendors the Broadcom VideoCore IV SLEIGH specification of
+aleph-void/ghidra-videocore4 (https://github.com/aleph-void/ghidra-videocore4), released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/VMU vendors the Sega Dreamcast VMU (LC86K) SLEIGH specification of
+aleph-void/Ghidra-VMU-Processor (https://github.com/aleph-void/Ghidra-VMU-Processor), a fork of RossMeikleham/Ghidra-VMU-Processor, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/WE32100 vendors the AT&T WE32100 SLEIGH specification of
+aleph-void/ghidra-we32100 (https://github.com/aleph-void/ghidra-we32100), a fork of fletto2/ghidra-we32100, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/WonderSwan vendors the NEC V30MZ (WonderSwan) SLEIGH specification of
+aleph-void/ghidra-wonderswan (https://github.com/aleph-void/ghidra-wonderswan), a fork of JidouGhost-TL/ghidra-wonderswan, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/XaviX vendors the XaviX SLEIGH specification of
+aleph-void/ghidra-xavix (https://github.com/aleph-void/ghidra-xavix), released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/CellSPU vendors the Cell SPU (PS3) SLEIGH specification of
+aleph-void/GhidraSPU (https://github.com/aleph-void/GhidraSPU), a fork of aerosoul94/GhidraSPU, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/TMS34010 vendors the TI TMS34010 (GSP) SLEIGH specification of
+aleph-void/Ghidra_TMS34010 (https://github.com/aleph-void/Ghidra_TMS34010), a fork of ZPaul2Fresh8/Ghidra_TMS34010, released under the
+Apache License, Version 2.0 (its license file is in that directory).
+
+specs/Ghidra/Processors/TeakLite vendors the CEVA-TeakLite SLEIGH specification of
+aleph-void/TeakLite-SLEIGH (https://github.com/aleph-void/TeakLite-SLEIGH), a fork of SachinVin/TeakLite-SLEIGH, released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/PRU vendors the TI PRU / PRU-ICSS SLEIGH module PRU of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/MicroBlaze vendors the AMD/Xilinx MicroBlaze SLEIGH module MicroBlaze of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/xCORE vendors the XMOS xCORE SLEIGH module xCORE of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/C7x vendors the TI C7000 DSP SLEIGH module C7x of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/Z8 vendors the Zilog Z8 SLEIGH module Z8 of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/ST9 vendors the STMicro ST9 / ST9+ SLEIGH module ST9 of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/XA vendors the Philips/NXP XA SLEIGH module XA of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/TMS320C2x vendors the TI TMS320C2x / C5x SLEIGH module TMS320C2x of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/RX vendors the Renesas RX (RXv1-v3) SLEIGH module RX of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/i860 vendors the Intel i860 SLEIGH module i860 of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/ADSP218x vendors the Analog Devices ADSP-218x SLEIGH module ADSP218x of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/DSP56000 vendors the Motorola DSP56000 / DSP56156 SLEIGH module DSP56000 of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/SH4ALDSP vendors the Renesas SH4AL-DSP SLEIGH module SH4ALDSP of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/TC32 vendors the Telink TC32 (TLSR82xx/8x5x BLE SoCs) SLEIGH module TC32 of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/PXF vendors the Cisco PXF "Toaster" microcode (NSE-100) SLEIGH module PXF of
+Ghidra-Rare (https://github.com/aleph-void/Ghidra-Rare), released under the MIT
+License (its license files are in that directory).
+
+specs/Ghidra/Processors/ESRL vendors the Sharp ESR-L SLEIGH specification of
+benryves/GhidraESRL (https://github.com/benryves/GhidraESRL), released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/TopSM vendors the TI TopSM RF core SLEIGH specification of
+antoniovazquezblanco/GhidraTopSM (https://github.com/antoniovazquezblanco/GhidraTopSM), released under the
+MIT License (its license file is in that directory).
+
+specs/Ghidra/Processors/SH vendors the Renesas SuperH SH-2E/SH-3/SH-3E/SH-4A SLEIGH specification of
+aleph-void/ghidra-sh (https://github.com/aleph-void/ghidra-sh), a fork of will07c5/ghidra-sh, released under the
+MIT License (its license file is in that directory).
+
+kuna
+Copyright 2026 The kuna Authors
+
+kuna is derived from Ghidra (https://github.com/NationalSecurityAgency/ghidra),
+released under the Apache License, Version 2.0. The decompiler engine and the
+SLEIGH compiler are a Rust port of Ghidra's C++ decompiler and SLEIGH compiler
+(sleigh_opt); the SLEIGH processor specifications (

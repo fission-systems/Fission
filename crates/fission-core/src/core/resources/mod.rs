@@ -668,22 +668,34 @@ mod tests {
             .iter()
             .map(ResourceFile::describe)
             .collect();
-        // The exact set: a new compiled-in file that matches the name rule
-        // (for instance one deep inside ghidra-data/Ghidra/) must be looked
-        // at before `resources notices` starts printing it.
+        // The exact set outside the reviewed Unlace subtree: a new compiled-in
+        // file matching the name rule must be inspected before it is printed.
+        let mut expected = vec![
+            "embedded:ghidra-data/DISCLAIMER.md".to_owned(),
+            "embedded:ghidra-data/LICENSE".to_owned(),
+            "embedded:ghidra-data/NOTICE".to_owned(),
+            "embedded:licenses/angr/LICENSE".to_owned(),
+            "embedded:licenses/phnt/LICENSE".to_owned(),
+            "embedded:licenses/retdec/LICENSE".to_owned(),
+        ];
+        let unlace: Vec<_> = fission_resources::files_under("licenses/sleigh/unlace")
+            .filter(|(path, _)| {
+                let name = path.rsplit('/').next().unwrap_or(path).to_ascii_uppercase();
+                ["LICENSE", "LICENCE", "NOTICE", "COPYING", "DISCLAIMER"]
+                    .iter()
+                    .any(|stem| name.starts_with(stem))
+            })
+            .map(|(path, _)| format!("embedded:{path}"))
+            .collect();
         assert_eq!(
-            paths,
-            [
-                "embedded:ghidra-data/DISCLAIMER.md",
-                "embedded:ghidra-data/LICENSE",
-                "embedded:ghidra-data/NOTICE",
-                "embedded:licenses/angr/LICENSE",
-                "embedded:licenses/phnt/LICENSE",
-                "embedded:licenses/retdec/LICENSE",
-                "embedded:licenses/win32metadata/LICENSE",
-                "embedded:signatures/die/detect-it-easy/LICENSE",
-            ]
+            unlace.len(),
+            78,
+            "reviewed Unlace license/notice file count"
         );
+        expected.extend(unlace);
+        expected.push("embedded:licenses/win32metadata/LICENSE".to_owned());
+        expected.push("embedded:signatures/die/detect-it-easy/LICENSE".to_owned());
+        assert_eq!(paths, expected);
         for file in embedded_notice_files() {
             assert!(
                 !file.read_to_string().unwrap().trim().is_empty(),

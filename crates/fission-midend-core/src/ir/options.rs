@@ -236,6 +236,13 @@ pub struct NirRenderOptions {
     /// Auto-detected from binary format in `from_loaded_binary`; can be overridden.
     #[serde(default)]
     pub calling_convention: CallingConvention,
+    /// Selected SLEIGH language ID (`processor:endian:size:variant`), when known from the loader
+    /// or `--language`.
+    #[serde(default)]
+    pub language_id: Option<String>,
+    /// Selected Ghidra compiler spec ID (e.g. `"default"`, `"gcc"`, `"windows"`), when known.
+    #[serde(default)]
+    pub compiler_spec_id: Option<String>,
     /// User-defined p-code operations (<userop_head> index -> name)
     #[serde(default)]
     pub userops: HashMap<u32, String>,
@@ -777,6 +784,13 @@ impl NirRenderOptions {
         }
 
         // Detect calling convention from the selected SLEIGH language first, then format.
+        let load_spec = binary.load_spec();
+        let language_id = load_spec
+            .map(|spec| spec.pair.language_id.as_str().to_string())
+            .or_else(|| binary.sleigh_language_id().map(str::to_string));
+        let compiler_spec_id =
+            load_spec.map(|spec| spec.pair.compiler_spec_id.as_str().to_string());
+
         let fmt_upper = binary.format.to_ascii_uppercase();
         let lang_upper = binary
             .sleigh_language_id()
@@ -814,10 +828,23 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
-            CallingConvention::SystemVAmd64
+        } else if binary.sleigh_language_id().is_none()
+            && (binary.arch_spec.is_empty()
+                || lang_upper.contains("X86")
+                || lang_upper.contains("AMD64")
+                || lang_upper.contains("I386"))
+        {
+            if binary.is_64bit {
+                if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
+                    CallingConvention::SystemVAmd64
+                } else {
+                    CallingConvention::WindowsX64
+                }
+            } else {
+                CallingConvention::X86_32
+            }
         } else {
-            CallingConvention::WindowsX64
+            CallingConvention::Generic
         };
 
         let options = Self {
@@ -839,6 +866,8 @@ impl NirRenderOptions {
             declared_signatures,
             function_type_aliases: HashMap::new(),
             calling_convention,
+            language_id,
+            compiler_spec_id,
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
@@ -1555,5 +1584,49 @@ mod resource_limits_tests {
         let json = serde_json::to_string(&options).unwrap();
         let back: NirRenderOptions = serde_json::from_str(&json).unwrap();
         assert_eq!(back.resource_limits.structuring_total_work, 11);
+    }
+
+    #[test]
+    fn from_loaded_binary_populates_language_spec_and_uses_generic_cc_for_non_x86() {
+        use fission_core::architecture::{ArchitectureDescriptor, BinaryLoadSpec};
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+        for (lang_id, is_64bit, is_be) in [
+            ("s390x:BE:64:default", true, true),
+            ("21264:LE:64:unix", true, false),
+            ("MicroBlaze:BE:32:default", false, true),
+            ("nios2:LE:32:R1", false, false),
+            ("RX:LE:32:RXv3", false, false),
+            ("Allegrex:LE:32:default", false, false),
+        ] {
+            let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
+            let mut parts = lang_id.split(':');
+            let proc_name = parts.next().unwrap_or("");
+            let endian_str = if is_be { "big" } else { "little" };
+            let bits = if is_64bit { 64 } else { 32 };
+            let variant = parts.nth(2).unwrap_or("default");
+            let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .is_64bit(is_64bit)
+                .arch_spec(lang_id)
+                .architecture(ArchitectureDescriptor {
+                    processor: proc_name.into(),
+                    endian: endian_str.into(),
+                    bitness: bits,
+                    variant: variant.into(),
+                    abi: None,
+                    raw_machine: lang_id.into(),
+                })
+                .load_spec(load_spec)
+                .build()
+                .expect("fixture should build");
+
+            let options = NirRenderOptions::from_loaded_binary(&binary);
+            assert_eq!(options.language_id.as_deref(), Some(lang_id));
+            assert_eq!(options.compiler_spec_id.as_deref(), Some("default"));
+            assert_eq!(options.calling_convention, CallingConvention::Generic);
+            assert_eq!(options.is_64bit, is_64bit);
+            assert_eq!(options.is_big_endian, is_be);
+        }
     }
 }

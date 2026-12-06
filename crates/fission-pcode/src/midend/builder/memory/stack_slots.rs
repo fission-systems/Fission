@@ -1561,6 +1561,11 @@ impl<'a> PreviewBuilder<'a> {
                     0x14 => Some((StackBase::Rbp, self.rbp_frame_bias)),
                     _ => None,
                 },
+                CallingConvention::Generic => self
+                    .options
+                    .cspec_stack_pointer_offset
+                    .filter(|&off| ptr.offset == off)
+                    .map(|_| (StackBase::Rsp, 0)),
             };
             if whitelisted.is_some() {
                 return whitelisted;

@@ -1284,6 +1284,9 @@ pub fn seed_nir_render_options(binary: &fission_loader::loader::LoadedBinary) ->
         None => {
             let mut options = NirRenderOptions::from_loaded_binary(binary);
             apply::ensure_sla_register_map(&mut options);
+            if options.calling_convention == CallingConvention::Generic {
+                apply::ensure_cspec(&mut options, &SlaRegisterMap::default());
+            }
             let seeded = std::sync::Arc::new(options);
             let mut cache = SEEDED_OPTIONS
                 .lock()

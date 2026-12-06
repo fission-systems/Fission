@@ -34,6 +34,8 @@ mod tests {
             declared_signatures: Default::default(),
             function_type_aliases: Default::default(),
             calling_convention: Default::default(),
+            language_id: None,
+            compiler_spec_id: None,
             userops: Default::default(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,

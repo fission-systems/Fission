@@ -852,7 +852,7 @@ mod tests {
     #[test]
     fn runtime_registry_discovers_all_variants() {
         let registry = CompiledRuntimeRegistry::discover().expect("discover runtime registry");
-        assert_eq!(registry.frontends().len(), 150);
+        assert_eq!(registry.frontends().len(), 394);
         let x86_64 = registry.lookup("x86-64").expect("x86-64 registered");
         assert_eq!(x86_64.status, RuntimeFrontendStatus::ExecutableCandidate);
         assert_eq!(x86_64.processor, "x86");
@@ -880,13 +880,55 @@ mod tests {
             .map(|descriptor| descriptor.ghidra_processor.as_str())
             .collect::<BTreeSet<_>>();
 
-        assert_eq!(manifest_processors.len(), 39);
+        assert_eq!(manifest_processors.len(), 177);
         assert_eq!(registry_processors, manifest_processors);
-        // All 150 variants are promoted to ExecutableCandidate.
-        assert!(registry
+        let executable_candidates = registry
             .frontends()
             .iter()
-            .all(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate));
+            .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
+            .count();
+        let compile_only = registry.frontends().len() - executable_candidates;
+        assert_eq!(executable_candidates, 195);
+        assert_eq!(compile_only, 199);
+
+        for language_id in [
+            "s390x:BE:64:default",
+            "21264:LE:64:unix",
+            "MicroBlaze:BE:32:default",
+            "nios2:LE:32:R1",
+            "RX:LE:32:RXv3",
+            "MMIX:BE:64:default",
+            "STM8:BE:16:default",
+            "PDP-11:LE:16:default",
+            "SM83:LE:16:default",
+        ] {
+            let frontend = RuntimeSleighFrontend::new_for_language(language_id)
+                .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
+            assert_eq!(
+                frontend.status(),
+                RuntimeFrontendStatus::ExecutableCandidate,
+                "{language_id} must be ExecutableCandidate"
+            );
+        }
+
+        for compile_only_id in [
+            "Wasm:LE:32:default",
+            "VAX:LE:32:default",
+            "TC32:LE:32:default",
+            "Rabbit2000:LE:16:default",
+            "pdk13:LE:16:default",
+        ] {
+            let entry = registry
+                .frontends()
+                .iter()
+                .find(|entry| entry.language_ids.iter().any(|id| id == compile_only_id))
+                .unwrap_or_else(|| panic!("expected compile-only entry for {compile_only_id}"));
+            assert_eq!(
+                entry.status,
+                RuntimeFrontendStatus::RegisteredCompileOnly,
+                "{compile_only_id} must remain RegisteredCompileOnly"
+            );
+        }
     }
 
     #[test]

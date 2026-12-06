@@ -411,6 +411,160 @@ impl CallingConvention for PpcElfCc {
     }
 }
 
+/// IBM z/Architecture (s390x) ELF ABI
+/// Integer args: r2–r6; return address in r14
+pub struct S390xCc;
+impl CallingConvention for S390xCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r14"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r14")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        160 + n as u64 * 8
+    }
+}
+
+/// DEC Alpha Unix/OSF1/Linux ABI
+/// Integer args: a0–a5; return address in ra
+pub struct AlphaUnixCc;
+impl CallingConvention for AlphaUnixCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "a0", "a1", "a2", "a3", "a4",
+            "a5", "t8", "t9", "t10", "t11", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// Xilinx MicroBlaze 32-bit ABI
+/// Integer args: r5–r10; return in r3; link register r15
+pub struct MicroBlazeCc;
+impl CallingConvention for MicroBlazeCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r5", "r6", "r7", "r8", "r9", "r10"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r3"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        28 + n as u64 * 4
+    }
+}
+
+/// Altera/Intel Nios II 32-bit ABI
+/// Integer args: r4–r7; return in r2; link register ra
+pub struct Nios2Cc;
+impl CallingConvention for Nios2Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+            "r15",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Renesas/Hitachi SuperH 32-bit ABI (SH-2E / SH-3 / SH-3E / SH4AL-DSP)
+/// Integer args: R4–R7; return in R0; link register PR
+pub struct SuperH32Cc;
+impl CallingConvention for SuperH32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("PR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Renesas RX 32-bit ABI
+/// Integer args: R1–R4; return in R1; return address pushed to stack on call
+pub struct RxCc;
+impl CallingConvention for RxCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R1", "R2", "R3", "R4", "R5", "R14", "R15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R1", "R2", "R3", "R4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R1"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        0x04 + n as u64 * 4
+    }
+}
+
+/// Knuth MMIX 64-bit ABI
+pub struct MmixCc;
+impl CallingConvention for MmixCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["retval"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "retval"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("rJ")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -476,7 +630,7 @@ mod killed_by_call_tests {
     /// to overwrite, under every convention that names its killed set.
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
-        let conventions: [&dyn CallingConvention; 8] = [
+        let conventions: [&dyn CallingConvention; 15] = [
             &Win64Cc,
             &SysV64Cc,
             &Cdecl32Cc,
@@ -485,6 +639,13 @@ mod killed_by_call_tests {
             &Arm32Cc,
             &MipsO32Cc,
             &PpcElfCc,
+            &S390xCc,
+            &AlphaUnixCc,
+            &MicroBlazeCc,
+            &Nios2Cc,
+            &SuperH32Cc,
+            &RxCc,
+            &MmixCc,
         ];
         for cc in conventions {
             let killed = cc.killed_by_call();

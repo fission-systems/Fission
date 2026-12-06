@@ -29,6 +29,7 @@ mod fuzz_support;
 mod guest_faults;
 mod hle_coverage_smoke;
 mod hle_runtime_guard;
+mod imported_elf_oracles;
 mod instruction_budget;
 mod instruction_semantics;
 mod interp_block_cache;

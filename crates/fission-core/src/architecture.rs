@@ -299,9 +299,13 @@ struct OpinionCache {
 impl OpinionDatabase {
     fn load() -> Result<Self, String> {
         let ghidra = GhidraData::resolve();
-        let opinion_files = ghidra.files_with_extension("opinion");
-        let ldefs_paths =
-            collect_files_with_extension(&sleigh_specs_root().join("languages"), "ldefs");
+        let mut opinion_files = ghidra.files_with_extension("opinion");
+        let specs_root = sleigh_specs_root();
+        let languages_root = specs_root.join("languages");
+        let ldefs_paths = collect_files_with_extension(&languages_root, "ldefs");
+        let extra_opinions =
+            collect_extra_executable_opinion_files(&specs_root, &languages_root, &opinion_files);
+        opinion_files.extend(extra_opinions.into_iter().map(ResourceFile::File));
         Self::load_from(
             &ghidra.describe(),
             opinion_files,
@@ -1135,6 +1139,64 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
+fn collect_extra_executable_opinion_files(
+    specs_root: &Path,
+    languages_root: &Path,
+    base_opinions: &[ResourceFile],
+) -> Vec<PathBuf> {
+    let covered: HashSet<String> = base_opinions
+        .iter()
+        .filter_map(processor_dir_from_opinion_file)
+        .collect();
+    let Some(allowed) = executable_candidate_processors(specs_root) else {
+        return Vec::new();
+    };
+    collect_files_with_extension(languages_root, "opinion")
+        .into_iter()
+        .filter(|path| {
+            let Some(proc_name) = path
+                .strip_prefix(languages_root)
+                .ok()
+                .and_then(|rel| rel.components().next())
+                .and_then(|c| c.as_os_str().to_str())
+            else {
+                return false;
+            };
+            allowed.contains(proc_name) && !covered.contains(proc_name)
+        })
+        .collect()
+}
+
+fn processor_dir_from_opinion_file(file: &ResourceFile) -> Option<String> {
+    let desc = file.describe().replace('\\', "/");
+    let rest = desc
+        .split_once("Processors/")
+        .map(|(_, rest)| rest)
+        .or_else(|| desc.split_once("languages/").map(|(_, rest)| rest))?;
+    let proc_name = rest.split('/').next()?.trim();
+    if proc_name.is_empty() {
+        None
+    } else {
+        Some(proc_name.to_string())
+    }
+}
+
+fn executable_candidate_processors(specs_root: &Path) -> Option<HashSet<String>> {
+    let path = specs_root.join("ghidra_language_manifest.json");
+    let content = fs::read_to_string(&path).ok()?;
+    let manifest: LanguageManifest = serde_json::from_str(&content).ok()?;
+    let pinned = fission_sleigh_specs::pinned_digests();
+    Some(
+        manifest
+            .entries
+            .into_iter()
+            .filter(|e| e.runtime_status == "executable_candidate")
+            .filter(|e| pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id)))
+            .map(|e| e.processor)
+            .collect(),
+    )
+}
+
 fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
@@ -1527,8 +1589,8 @@ mod tests {
             "../../fission-sleigh/specs/ghidra_language_manifest.json"
         ))
         .expect("parse Ghidra language manifest");
-        assert_eq!(manifest["processor_count"], 39);
-        assert_eq!(manifest["variant_count"], 150);
+        assert_eq!(manifest["processor_count"], 177);
+        assert_eq!(manifest["variant_count"], 394);
 
         let entries = manifest["entries"].as_array().expect("entries array");
         for language_id in [
@@ -1549,5 +1611,83 @@ mod tests {
                 "missing selectable language {language_id}"
             );
         }
+    }
+
+    #[test]
+    fn selects_promoted_imported_elf_architectures_and_keeps_compile_only_excluded() {
+        let _guard = init_test_resources();
+
+        const EM_S390: u16 = 22;
+        const EM_SH: u16 = 42;
+        const EM_VAX: u16 = 75;
+        const EM_MMIX: u16 = 80;
+        const EM_ALTERA_NIOS2: u16 = 113;
+        const EM_RX: u16 = 173;
+        const EM_MICROBLAZE: u16 = 189;
+        const EM_ALPHA: u16 = 36902;
+
+        let (_, s390x) =
+            select_elf_load_spec(EM_S390, ELFCLASS64, ELFDATA2MSB, 0, 0).expect("s390x ELF");
+        assert_eq!(s390x.pair.language_id.as_str(), "s390x:BE:64:default");
+
+        let (_, alpha) =
+            select_elf_load_spec(EM_ALPHA, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("Alpha ELF");
+        assert_eq!(alpha.pair.language_id.as_str(), "21264:LE:64:unix");
+
+        let (_, mb_be) = select_elf_load_spec(EM_MICROBLAZE, ELFCLASS32, ELFDATA2MSB, 0, 0)
+            .expect("MicroBlaze BE32 ELF");
+        assert_eq!(mb_be.pair.language_id.as_str(), "MicroBlaze:BE:32:default");
+
+        let (_, mb_le) = select_elf_load_spec(EM_MICROBLAZE, ELFCLASS32, ELFDATA2LSB, 0, 0)
+            .expect("MicroBlaze LE32 ELF");
+        assert_eq!(mb_le.pair.language_id.as_str(), "MicroBlaze:LE:32:default");
+
+        let (_, nios2_le) = select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2LSB, 0, 0)
+            .expect("NiosII LE ELF");
+        assert_eq!(nios2_le.pair.language_id.as_str(), "nios2:LE:32:R1");
+
+        let (_, nios2_be) = select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2MSB, 0, 0)
+            .expect("NiosII BE ELF");
+        assert_eq!(nios2_be.pair.language_id.as_str(), "nios2:BE:32:R1");
+
+        let (_, rx) = select_elf_load_spec(EM_RX, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("RX ELF");
+        assert_eq!(rx.pair.language_id.as_str(), "RX:LE:32:RXv3");
+
+        let (_, mmix) =
+            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0).expect("MMIX ELF");
+        assert_eq!(mmix.pair.language_id.as_str(), "MMIX:BE:64:default");
+
+        let (_, sh4_default) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("SuperH4 default");
+        assert_eq!(
+            sh4_default.pair.language_id.as_str(),
+            "SuperH4:LE:32:default"
+        );
+
+        let (_, sh3) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 3, 0).expect("SH3 e_flags=3");
+        assert_eq!(sh3.pair.language_id.as_str(), "sh3:LE:32:default");
+
+        let (_, sh4aldsp) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0).expect("SH4ALDSP e_flags=6");
+        assert_eq!(sh4aldsp.pair.language_id.as_str(), "SH4ALDSP:LE:32:default");
+
+        let (_, mips_generic) =
+            select_elf_load_spec(EM_MIPS, ELFCLASS32, ELFDATA2LSB, 0x2000_0000, 0)
+                .expect("MIPS generic");
+        assert_eq!(mips_generic.pair.language_id.as_str(), "MIPS:LE:32:default");
+
+        let (_, r5900) = select_elf_load_spec(EM_MIPS, ELFCLASS32, ELFDATA2LSB, 0x2092_4001, 0)
+            .expect("EmotionEngine R5900");
+        assert_eq!(r5900.pair.language_id.as_str(), "r5900:LE:32:default");
+
+        assert!(matches!(
+            select_elf_load_spec(EM_VAX, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
+        let known = known_language_ids().expect("known_language_ids");
+        assert!(!known.contains("VAX:LE:32:default"));
+        assert!(!known.contains("TC32:LE:32:default"));
+        assert!(known.contains("s390x:BE:64:default"));
     }
 }
