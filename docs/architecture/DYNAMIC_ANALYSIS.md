@@ -88,33 +88,40 @@ Currently supported: **System V AMD64 ABI** (Linux x86-64), **Microsoft x64** (W
 
 ## Time-Travel Debugging (TTD)
 
-The `fission-ttd` crate provides a deterministic execution recorder and replayer. It is the backbone for all forms of non-linear execution analysis.
+TTD is a backend-neutral timeline model with backend-specific recording and
+replay guarantees. `fission-ttd` owns the shared register and snapshot types,
+the bounded in-memory recorder, and the persistent snapshot archive. The
+`fission-dynamic` timeline adapts the Fission emulator and, on Linux, Mozilla
+RR. These backends do not provide identical traces: sparse snapshots and
+timeline navigation are not by themselves proof of complete deterministic
+process replay. Consumers must rely on the active backend's explicit
+capabilities.
 
 ### How TTD Works
 
-1. **Recording Phase** — As the `Emulator` executes, every N instructions (configurable via `--ttd-record <N>`) it captures:
-   - Complete CPU register state (`RegisterState`)
+1. **Recording Phase** — A backend emits normalized snapshots. The emulator can capture snapshots every N instructions (configurable via `--ttd-record <N>`); debugger backends may emit snapshots at stop events. Each snapshot can hold:
+   - Named word or wide-register values and the program counter (`RegisterState`)
    - Memory write deltas: `(address, old_bytes, new_bytes)`
    - Shadow state (taint) deltas: `(space_id, address, old_node_id, new_node_id)`
 
-2. **Snapshot Storage** — Snapshots are stored in a bounded ring buffer (`TTDRecorder`) with configurable capacity. Older snapshots are evicted when capacity is reached.
+2. **Snapshot Storage** — The internal recorder stores snapshots in a bounded ring buffer (`TTDRecorder`) with configurable capacity. Older snapshots are evicted when capacity is reached. External record/replay backends retain their own native trace and expose it through the timeline adapter.
 
-3. **Seeking / Rewinding** — `Emulator::ttd_seek(step)` locates the most recent snapshot at or before `step`, then restores:
-   - All GP registers from `RegisterState`
-   - All memory bytes from `MemoryDelta` records
-   - All symbolic taint mappings from `ShadowDelta` records
+3. **Seeking / Rewinding** — A backend may navigate to a recorded position. State restoration is guaranteed only to the extent supported and reported by that backend; moving a timeline cursor does not imply that a native process, device state, or all guest memory has been restored.
 
-4. **Replay** — After rewinding, `emulator.run()` continues forward from the restored state.
+4. **Replay** — Forward execution after rewind is backend-specific. Deterministic replay requires recording and restoring nondeterministic inputs and other external state, beyond storing snapshots.
+
+5. **Persistence** — `TraceArchive` stores backend-neutral snapshots and identity metadata in a bounded, versioned file with checksum validation. It can preserve retained snapshot history for inspection, but it does not currently provide deterministic replay, a full machine checkpoint, or an adapter for every recording backend.
 
 ### TTD Data Structures
 
 | Type | Crate | Purpose |
 |---|---|---|
-| `TTDRecorder` | `fission-ttd` | Manages the ring buffer of `ExecutionSnapshot`s |
+| `TTDRecorder` | `fission-ttd` | Manages the bounded in-memory history of `ExecutionSnapshot`s |
 | `ExecutionSnapshot` | `fission-ttd` | Single-point snapshot: registers + memory + shadow deltas |
 | `MemoryDelta` | `fission-ttd` | Before/after memory diff for one address range |
 | `ShadowDelta` | `fission-ttd` | Before/after taint AST node diff for one byte position |
-| `RegisterState` | `fission-ttd` | Full x86-64 GP register snapshot |
+| `RegisterState` | `fission-ttd` | Named word and wide-register values plus the program counter |
+| `TraceArchive` | `fission-ttd` | Versioned persistence for backend-neutral snapshots; not a replay engine |
 
 ---
 

@@ -1,4 +1,4 @@
-//! Versioned, bounded persistence for the snapshots held by a TTD recorder.
+//! Versioned, bounded persistence for backend-neutral TTD snapshots.
 //!
 //! This archive preserves snapshot history for later inspection. It does not
 //! contain a complete initial machine image or nondeterministic inputs, so it
@@ -37,11 +37,14 @@ pub struct TraceManifest {
     pub backend: String,
 }
 
-/// A durable copy of a recorder's currently retained snapshots.
+/// A durable, backend-neutral copy of normalized execution snapshots.
 ///
 /// Since snapshot timestamps use process-local [`Instant`] values, opening an
 /// archive assigns fresh timestamps. Step indices and all recorded state are
-/// preserved, but elapsed wall-clock timing is not.
+/// preserved, but elapsed wall-clock timing is not. Backend adapters can use
+/// [`TraceArchive::new`] to serialize snapshots without depending on
+/// `TTDRecorder`; [`TraceArchive::from_recorder`] is a convenience for the
+/// in-memory recorder implementation.
 #[derive(Debug, Clone)]
 pub struct TraceArchive {
     manifest: TraceManifest,
