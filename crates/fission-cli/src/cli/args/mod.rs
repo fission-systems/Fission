@@ -977,7 +977,7 @@ pub struct SandboxArgs {
     pub ttd_archive_out: Option<PathBuf>,
 
     /// Restore a durable TTD checkpoint and replay from its paired trace archive
-    #[arg(long, value_name = "FILE", requires = "binary", requires_all = ["ttd_replay_archive", "ttd_replay_to"], conflicts_with_all = ["ttd_checkpoint_out", "ttd_archive_out", "ttd_seek", "sym_explore", "stdin_mock"])]
+    #[arg(long, value_name = "FILE", requires = "binary", requires_all = ["ttd_replay_archive", "ttd_replay_to"], conflicts_with_all = ["ttd_checkpoint_out", "ttd_archive_out", "ttd_seek", "ttd_reverse_step", "sym_explore", "stdin_mock"])]
     pub ttd_replay_checkpoint: Option<PathBuf>,
 
     /// Trace archive paired with `--ttd-replay-checkpoint`
@@ -994,6 +994,10 @@ pub struct SandboxArgs {
     /// `--ttd-read` ranges -- is reported under `ttd_state` with `--json`.
     #[arg(long)]
     pub ttd_seek: Option<u64>,
+
+    /// Move back one instruction after execution halts and report that state
+    #[arg(long, requires = "ttd_record", conflicts_with = "ttd_seek")]
+    pub ttd_reverse_step: bool,
 
     /// Memory to report after `--ttd-seek`, as `ADDR:SIZE` (hex address,
     /// decimal size); repeatable

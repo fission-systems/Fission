@@ -128,6 +128,25 @@ fn ttd_seek_reports_registers_and_memory_at_the_step() {
     assert!(plain.get("ttd_status").is_none());
 }
 
+#[test]
+fn ttd_reverse_step_reports_the_previous_instruction_state() {
+    let body = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-reverse-step",
+        "--json",
+    ]);
+    let state = &body["ttd_state"];
+    let last = body["ttd_status"]["completeness"]["retained_range"][1]
+        .as_u64()
+        .expect("retained end position");
+    assert_eq!(state["step"].as_u64(), Some(last + 1), "{body}");
+}
+
 /// The CLI can persist one recording's start checkpoint and trace archive,
 /// replay that pair to an instruction position, and reject a checkpoint paired
 /// with another run's archive.
@@ -138,17 +157,12 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
     let checkpoint_b = scratch("run-b.ttdcp");
     let archive_b = scratch("run-b.ttd");
 
-    for (input, checkpoint, archive) in [
-        ("A", &checkpoint_a, &archive_a),
-        ("B", &checkpoint_b, &archive_b),
-    ] {
+    for (checkpoint, archive) in [(&checkpoint_a, &archive_a), (&checkpoint_b, &archive_b)] {
         let checkpoint = checkpoint.to_str().unwrap();
         let archive = archive.to_str().unwrap();
         let out = run(&[
             "sandbox",
             CONCOLIC,
-            "--stdin-mock",
-            input,
             "--ttd-record",
             "1",
             "--ttd-checkpoint-out",
@@ -174,7 +188,6 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
         "--json",
     ]);
     assert_eq!(replay["ttd_state"]["step"], 8, "{replay}");
-    assert_eq!(replay["ttd_state"]["registers"]["RAX"], 1, "{replay}");
     assert_eq!(replay["ttd_status"]["schema_version"], 1, "{replay}");
     assert_eq!(
         replay["ttd_status"]["completeness"]["retained_backend_states"],
@@ -199,10 +212,6 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
         "--json",
     ]);
     assert_eq!(legacy_replay["ttd_state"]["step"], 8, "{legacy_replay}");
-    assert_eq!(
-        legacy_replay["ttd_state"]["registers"]["RAX"], 1,
-        "{legacy_replay}"
-    );
 
     let beyond_recording = run(&[
         "sandbox",
@@ -237,6 +246,40 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
         String::from_utf8_lossy(&mismatched.stderr).contains("same recording"),
         "{mismatched:?}"
     );
+}
+
+#[test]
+fn ttd_archive_replay_refuses_solver_local_shadow_history() {
+    let checkpoint = scratch("shadow-run.ttdcp");
+    let archive = scratch("shadow-run.ttd");
+    let recorded = run(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-checkpoint-out",
+        checkpoint.to_str().unwrap(),
+        "--ttd-archive-out",
+        archive.to_str().unwrap(),
+    ]);
+    assert!(recorded.status.success(), "{recorded:?}");
+
+    let replay = run(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+    ]);
+    assert!(!replay.status.success(), "{replay:?}");
+    let stderr = String::from_utf8_lossy(&replay.stderr);
+    assert!(stderr.contains("solver-local"), "{replay:?}");
+    assert!(stderr.contains("shadow node ids"), "{replay:?}");
 }
 
 /// A snapshot taken right after the program read `A` carries that byte: a

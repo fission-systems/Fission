@@ -1386,6 +1386,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
             "--ttd-checkpoint-out and --ttd-archive-out require --ttd-record with a positive interval"
         );
     }
+    if args.ttd_reverse_step {
+        anyhow::ensure!(
+            args.ttd_record.is_some_and(|interval| interval > 0),
+            "--ttd-reverse-step requires --ttd-record with a positive interval"
+        );
+    }
     if let Some(path) = &args.ttd_checkpoint_out {
         emu.create_checkpoint()
             .and_then(|checkpoint| checkpoint.save_atomic(path))
@@ -1486,6 +1492,13 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         emu.ttd_seek(seek_step)?;
         tracing::info!("PC after seek: 0x{:X}", emu.pc);
         ttd_state = Some(emu.machine_state_report(&args.ttd_read));
+    } else if args.ttd_reverse_step {
+        anyhow::ensure!(
+            emu.ttd_reverse_step()?,
+            "cannot reverse-step before the oldest retained TTD position"
+        );
+        tracing::info!("PC after reverse-step: 0x{:X}", emu.pc);
+        ttd_state = Some(emu.machine_state_report(&[]));
     } else if args.ttd_replay_to.is_some() {
         ttd_state = Some(emu.machine_state_report(&[]));
     }
@@ -1574,6 +1587,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         .with_guest_output(&emu.vfs);
     let ttd_status_requested = args.ttd_record.is_some()
         || args.ttd_seek.is_some()
+        || args.ttd_reverse_step
         || args.ttd_checkpoint_out.is_some()
         || args.ttd_archive_out.is_some()
         || args.ttd_replay_checkpoint.is_some();
