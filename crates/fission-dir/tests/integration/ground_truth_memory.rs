@@ -119,6 +119,33 @@ fn a_local_read_after_a_call_is_the_slot_written_before_it() {
     assert_frame_agreement(report);
 }
 
+/// `volatile int v[4]; ... return v[i & 3];`: the tree reads
+/// `*(&local_18 + (i & 3) * 4)`, whose pointer reaches the slots beside
+/// `local_18`, which the tree also names (`local_14`, `local_10`, `local_c`)
+/// and assigns. Those names stand for the same frame bytes, so a read through
+/// the pointer must see what they were assigned.
+#[test]
+fn a_pointer_into_the_frame_reads_what_the_neighbouring_locals_hold() {
+    match check("pick_local") {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
+        other => panic!("pick_local: expected agreement, got {other:?}"),
+    }
+}
+
+/// `mov rdi, [rsp]` at entry reads the word the caller left there (the return
+/// address; `argc` for a real `_start`). The tree reads it as a local nothing
+/// assigns, which is the machine's bytes at that slot, not an undefined
+/// variable.
+#[test]
+fn a_local_at_the_entry_stack_pointer_is_the_callers_word() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-emulator/testdata/indirect_dispatch_x64.elf");
+    match check_at(&path, "_start").outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
+        other => panic!("_start: expected agreement, got {other:?}"),
+    }
+}
+
 /// An `-O0` frame (`testdata/ground_truth_fixture_o0.c`): the buffer passed
 /// to a call lives in the whole-frame backing, counted from the steady-state
 /// stack pointer, while the frame pointer is the base the scalar slots are

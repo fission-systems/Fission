@@ -27,7 +27,9 @@ use crate::emu_driver::{
 };
 use crate::eval::{
     CallEvent, Run as InterpRun, UndefinedRead, World, hir_addressed_locals, hir_free_names,
-    hir_mentioned_names, normalize, prehir_addressed_locals, run_hir, run_prehir, width_of,
+    hir_local_addresses_reach_frame, hir_mentioned_names, hir_read_unassigned_locals, normalize,
+    prehir_addressed_locals, prehir_local_addresses_reach_frame, prehir_read_unassigned_locals,
+    run_hir, run_prehir, width_of,
 };
 use crate::initial_state::{
     InitialState, InitialStateIdentity, InitialStatePolicy, RunPlan, StateAdmissibility,
@@ -909,7 +911,12 @@ fn run_ground_truth_suite(
         .map_or(0, |&s| s + 1);
 
     let hir_local_offsets = match frame_offsets(
-        &hir_addressed_locals(&hir.body, &hir.locals),
+        &frame_resident_locals(
+            hir_addressed_locals(&hir.body, &hir.locals),
+            hir_local_addresses_reach_frame(&hir.body, &hir.locals),
+            hir.locals.iter().map(|local| local.name.as_str()),
+            &grounding.frame_offsets,
+        ),
         &grounding.frame_offsets,
     ) {
         Ok(offsets) => offsets,
@@ -921,7 +928,21 @@ fn run_ground_truth_suite(
         }
     };
     let prehir_local_offsets = frame_offsets(
-        &prehir_addressed_locals(&prehir.body, &prehir.locals),
+        &frame_resident_locals(
+            prehir_addressed_locals(&prehir.body, &prehir.locals),
+            prehir_local_addresses_reach_frame(&prehir.body, &prehir.locals),
+            prehir.locals.iter().map(|local| local.name.as_str()),
+            &grounding.frame_offsets,
+        ),
+        &grounding.frame_offsets,
+    );
+    // Locals the tree reads and never writes, at frame slots that may lie
+    // above the entry stack pointer: the caller's bytes (the return-address
+    // word, stack arguments), which each run's machine state defines.
+    let hir_inbound_offsets =
+        frame_slots_of(hir_read_unassigned_locals(hir), &grounding.frame_offsets);
+    let prehir_inbound_offsets = frame_slots_of(
+        prehir_read_unassigned_locals(prehir),
         &grounding.frame_offsets,
     );
 
@@ -1075,8 +1096,21 @@ fn run_ground_truth_suite(
                 .map(|(name, offset)| (name.clone(), cfa.wrapping_add_signed(*offset)))
                 .collect()
         };
-        let hir_locals = place(&hir_local_offsets);
-        let prehir_locals = prehir_local_offsets.as_deref().map(place);
+        let entry_sp = below_entry.end;
+        let place_inbound = |offsets: &[(String, i64)]| -> Vec<(String, i64)> {
+            offsets
+                .iter()
+                .filter(|(_, offset)| cfa.wrapping_add_signed(*offset) >= entry_sp)
+                .cloned()
+                .collect()
+        };
+        let mut hir_locals = place(&hir_local_offsets);
+        hir_locals.extend(place(&place_inbound(&hir_inbound_offsets)));
+        let prehir_locals = prehir_local_offsets.as_deref().map(|offsets| {
+            let mut placed = place(offsets);
+            placed.extend(place(&place_inbound(&prehir_inbound_offsets)));
+            placed
+        });
         let tls = harness
             .registers(&["fs_offset".to_string()])
             .first()
@@ -2724,6 +2758,38 @@ impl CallEffects<'_> {
 /// The offset from the canonical frame address of each local in
 /// `addressed`, as the decompiler placed its stack slot; or why one of them
 /// has no place in the frame.
+/// The locals of a tree that live in the machine's frame: those whose address
+/// it takes and, when a pointer derived from one can reach the slots beside it
+/// (`&local_18 + i * 4`), every declared local with a placed slot. A pointer
+/// into the frame reads and writes the same bytes the tree's other names stand
+/// for, so none of them can be a private variable.
+fn frame_resident_locals<'a>(
+    mut addressed: Vec<String>,
+    pointers_reach_frame: bool,
+    declared: impl Iterator<Item = &'a str>,
+    slots: &BTreeMap<String, i64>,
+) -> Vec<String> {
+    if pointers_reach_frame {
+        for name in declared {
+            if slots.contains_key(name) && !addressed.iter().any(|a| a == name) {
+                addressed.push(name.to_string());
+            }
+        }
+    }
+    addressed
+}
+
+/// The placed frame slot of each of `names` that has one.
+fn frame_slots_of(names: Vec<String>, slots: &BTreeMap<String, i64>) -> Vec<(String, i64)> {
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let offset = *slots.get(&name)?;
+            Some((name, offset))
+        })
+        .collect()
+}
+
 fn frame_offsets(
     addressed: &[String],
     slots: &BTreeMap<String, i64>,
