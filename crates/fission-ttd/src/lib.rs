@@ -13,7 +13,10 @@ pub use capability::{
     CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
 };
 pub use recorder::{RecordingStatus, TTDRecorder};
-pub use snapshot::{ExecutionSnapshot, MemoryDelta, ShadowDelta, SnapshotStats};
+pub use snapshot::{
+    ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, ShadowDelta,
+    SnapshotStats,
+};
 pub use types::{
     AARCH64_GP_REGISTERS, RegisterState, RegisterValue, X86_64_GP_REGISTERS, X86_GP_REGISTERS,
     aarch64_register_name, x86_64_register_name, x86_register_name,

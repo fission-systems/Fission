@@ -25,7 +25,7 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay or external-input capture | Stores register snapshots and accepts memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Can seek and restore recorded CPU/memory/shadow state; full HLE/device state is not included | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, and shadow deltas |
+| Fission `Emulator` | Instruction count | In-memory checkpoints restore interpreter state, simulated files, stdin buffer, and time counters; opaque HLE/device state and solver history are not included | Host stdin bytes/EOF/errors are journaled and replayed; other external inputs are not yet journaled | Registers, memory deltas, and shadow deltas |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
 | Linux Mozilla RR adapter | Native trace position | Native seek, reverse-step, reverse-continue, and state restore | Native deterministic replay with recorded external inputs | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
