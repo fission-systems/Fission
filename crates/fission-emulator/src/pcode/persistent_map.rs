@@ -6,13 +6,22 @@
 //! on every clone; this map clones in O(1) and pays for a change only where it
 //! is made.
 //!
-//! Layout: a power-of-two directory of buckets, the directory and each bucket
-//! behind their own `Arc`. A clone shares the whole directory. The first write
-//! through a clone copies the directory (one `Arc` bump per bucket); a write
-//! to one entry then copies that one bucket (a handful of entries). Reads
-//! never copy. Keys are placed with [`PcHasher`], as the maps this replaces
-//! were: the keys are address-space ids and page bases, which a guest cannot
-//! choose to collide any more than it chooses its own code layout.
+//! Two shapes, by size, chosen so the common case is one `Arc` deep:
+//!
+//! - **Small** (up to [`SMALL_MAX`] entries: the address-space map, and the
+//!   page map of a small guest): one `Arc`'d vector scanned linearly. A write
+//!   unshares it with one `Arc::make_mut`, the same single check a node of a
+//!   hash trie costs.
+//! - **Big**: a power-of-two directory of sorted buckets, the directory and each
+//!   bucket behind their own `Arc`. The directory is sized so a bucket holds
+//!   about as many entries as the directory has slots (both near the square
+//!   root of the length). A clone shares the directory; the first write
+//!   through a clone copies the directory (one `Arc` bump per bucket) and a
+//!   write to one entry then copies that one bucket. Reads never copy.
+//!
+//! Keys are placed with [`PcHasher`]: they are address-space ids and page
+//! bases, which a guest cannot choose to collide any more than it chooses its
+//! own code layout. A bucket is searched by key, not hash.
 //!
 //! Safe Rust only, and no dependency: this replaced `im`, whose `sized-chunks`
 //! is flagged unsound upstream with no fixed version.
@@ -28,35 +37,50 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::hash::Hasher;
 use std::sync::Arc;
 
-/// Buckets a map starts with once it holds anything.
-const MIN_BUCKETS: usize = 4;
-/// Entries per bucket, on average, above which the directory doubles.
-const MAX_LOAD: usize = 4;
+/// The most entries the single-vector shape holds.
+const SMALL_MAX: usize = 16;
+/// A Big map this small or smaller turns back into a Small one. Lower than
+/// [`SMALL_MAX`] so a map hovering at the edge does not flip shape each write.
+const BIG_TO_SMALL: usize = SMALL_MAX / 2;
+/// The fewest buckets a Big map has.
+const MIN_BUCKETS: usize = 8;
 
-type Bucket<V> = Arc<Vec<(u64, V)>>;
+type Entries<V> = Vec<(u64, V)>;
+type Bucket<V> = Arc<Entries<V>>;
 type Slot<V> = Option<Bucket<V>>;
 
+enum Repr<V> {
+    Small(Arc<Entries<V>>),
+    Big {
+        /// A power of two long, at least [`MIN_BUCKETS`]; buckets sorted by key.
+        dir: Arc<Vec<Slot<V>>>,
+        len: usize,
+    },
+}
+
 pub struct PersistentMap<V> {
-    /// Empty (no allocation) until the first insert, then a power of two long.
-    dir: Arc<Vec<Slot<V>>>,
-    len: usize,
+    repr: Repr<V>,
 }
 
 impl<V> Default for PersistentMap<V> {
     fn default() -> Self {
         Self {
-            dir: Arc::new(Vec::new()),
-            len: 0,
+            repr: Repr::Small(Arc::new(Vec::new())),
         }
     }
 }
 
-/// O(1): shares the directory.
+/// O(1): shares the storage.
 impl<V> Clone for PersistentMap<V> {
     fn clone(&self) -> Self {
         Self {
-            dir: Arc::clone(&self.dir),
-            len: self.len,
+            repr: match &self.repr {
+                Repr::Small(entries) => Repr::Small(Arc::clone(entries)),
+                Repr::Big { dir, len } => Repr::Big {
+                    dir: Arc::clone(dir),
+                    len: *len,
+                },
+            },
         }
     }
 }
@@ -68,21 +92,40 @@ fn slot_index(key: u64, buckets: usize) -> usize {
     (hasher.finish() as usize) & (buckets - 1)
 }
 
+/// Buckets for `len` entries: the smallest power of two whose square holds them.
+fn buckets_for(len: usize) -> usize {
+    let mut buckets = MIN_BUCKETS;
+    while buckets * buckets < len {
+        buckets *= 2;
+    }
+    buckets
+}
+
+#[inline]
+fn find<V>(entries: &[(u64, V)], key: u64) -> Result<usize, usize> {
+    entries.binary_search_by_key(&key, |(k, _)| *k)
+}
+
 impl<V> PersistentMap<V> {
     pub fn len(&self) -> usize {
-        self.len
+        match &self.repr {
+            Repr::Small(entries) => entries.len(),
+            Repr::Big { len, .. } => *len,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.len() == 0
     }
 
     pub fn get(&self, key: &u64) -> Option<&V> {
-        if self.len == 0 {
-            return None;
+        match &self.repr {
+            Repr::Small(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            Repr::Big { dir, .. } => {
+                let bucket = dir[slot_index(*key, dir.len())].as_ref()?;
+                find(bucket, *key).ok().map(|pos| &bucket[pos].1)
+            }
         }
-        let bucket = self.dir[slot_index(*key, self.dir.len())].as_ref()?;
-        bucket.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     pub fn contains_key(&self, key: &u64) -> bool {
@@ -90,10 +133,17 @@ impl<V> PersistentMap<V> {
     }
 
     pub fn iter(&self) -> Iter<'_, V> {
-        Iter {
-            slots: self.dir.iter(),
-            current: [].iter(),
-            left: self.len,
+        match &self.repr {
+            Repr::Small(entries) => Iter {
+                slots: [].iter(),
+                current: entries.iter(),
+                left: entries.len(),
+            },
+            Repr::Big { dir, len } => Iter {
+                slots: dir.iter(),
+                current: [].iter(),
+                left: *len,
+            },
         }
     }
 
@@ -104,40 +154,67 @@ impl<V> PersistentMap<V> {
     pub fn values(&self) -> impl Iterator<Item = &V> {
         self.iter().map(|(_, v)| v)
     }
+
+    /// Whether `self` and `other` are the same storage (a clone nothing has
+    /// written through yet).
+    #[cfg(test)]
+    fn shares_storage_with(&self, other: &Self) -> bool {
+        match (&self.repr, &other.repr) {
+            (Repr::Small(a), Repr::Small(b)) => Arc::ptr_eq(a, b),
+            (Repr::Big { dir: a, .. }, Repr::Big { dir: b, .. }) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// Take the entries out of a shared vector: moved if nothing else holds it,
+/// cloned if a clone does.
+fn take_entries<V: Clone>(bucket: Arc<Entries<V>>) -> Entries<V> {
+    Arc::try_unwrap(bucket).unwrap_or_else(|shared| (*shared).clone())
 }
 
 impl<V: Clone> PersistentMap<V> {
-    /// Unshare the directory (if it is shared) and return it.
-    fn dir_mut(&mut self) -> &mut Vec<Slot<V>> {
-        Arc::make_mut(&mut self.dir)
+    /// Where `key` is: (bucket, position in it); the bucket is 0 for a small map.
+    #[inline]
+    fn locate(&self, key: &u64) -> Option<(usize, usize)> {
+        match &self.repr {
+            Repr::Small(entries) => Some((0, entries.iter().position(|(k, _)| k == key)?)),
+            Repr::Big { dir, .. } => {
+                let at = slot_index(*key, dir.len());
+                Some((at, find(dir[at].as_ref()?, *key).ok()?))
+            }
+        }
+    }
+
+    /// The value at a location [`Self::locate`] returned, unsharing what is
+    /// shared on the way down.
+    #[inline]
+    fn at_mut(&mut self, (at, pos): (usize, usize)) -> &mut V {
+        match &mut self.repr {
+            Repr::Small(entries) => &mut Arc::make_mut(entries)[pos].1,
+            Repr::Big { dir, .. } => {
+                let bucket = Arc::make_mut(dir)[at].as_mut().expect("bucket present");
+                &mut Arc::make_mut(bucket)[pos].1
+            }
+        }
     }
 
     pub fn get_mut(&mut self, key: &u64) -> Option<&mut V> {
-        if self.len == 0 {
-            return None;
-        }
-        let at = slot_index(*key, self.dir.len());
-        let pos = self.dir[at].as_ref()?.iter().position(|(k, _)| k == key)?;
-        let bucket = self.dir_mut()[at].as_mut().expect("bucket present");
-        Some(&mut Arc::make_mut(bucket)[pos].1)
+        let at = self.locate(key)?;
+        Some(self.at_mut(at))
     }
 
     /// The value for `key`, inserting `make()` first when there is none: one
     /// lookup for the access every register and memory write goes through.
     pub fn get_or_insert_with(&mut self, key: u64, make: impl FnOnce() -> V) -> &mut V {
-        if self.len != 0 {
-            let at = slot_index(key, self.dir.len());
-            let found = self.dir[at]
-                .as_ref()
-                .and_then(|bucket| bucket.iter().position(|(k, _)| *k == key));
-            if let Some(pos) = found {
-                let bucket = self.dir_mut()[at].as_mut().expect("bucket present");
-                return &mut Arc::make_mut(bucket)[pos].1;
+        let at = match self.locate(&key) {
+            Some(at) => at,
+            None => {
+                self.push_new(key, make());
+                self.locate(&key).expect("entry just inserted")
             }
-        }
-        let (at, pos) = self.push_new(key, make());
-        let bucket = self.dir_mut()[at].as_mut().expect("bucket present");
-        &mut Arc::make_mut(bucket)[pos].1
+        };
+        self.at_mut(at)
     }
 
     /// Insert or replace; returns the value it replaced.
@@ -149,61 +226,110 @@ impl<V: Clone> PersistentMap<V> {
         None
     }
 
-    /// Add an entry known to be absent, growing the directory first when it
-    /// is full. Returns where it landed.
-    fn push_new(&mut self, key: u64, value: V) -> (usize, usize) {
-        if self.dir.is_empty() {
-            self.dir = Arc::new(vec![None; MIN_BUCKETS]);
-        } else if self.len + 1 > self.dir.len() * MAX_LOAD {
-            self.rehash(self.dir.len() * 2);
+    /// Add an entry known to be absent, changing shape or growing the
+    /// directory first when it is full.
+    fn push_new(&mut self, key: u64, value: V) {
+        match &mut self.repr {
+            Repr::Small(entries) if entries.len() < SMALL_MAX => {
+                Arc::make_mut(entries).push((key, value));
+                return;
+            }
+            Repr::Small(_) => {
+                let Repr::Small(entries) = std::mem::replace(&mut self.repr, Self::default().repr)
+                else {
+                    unreachable!("matched Small above")
+                };
+                let all = take_entries(entries);
+                self.repr = Self::distribute(all, buckets_for(SMALL_MAX + 1));
+            }
+            Repr::Big { dir, len } => {
+                let (buckets, full) = (dir.len(), *len + 1 > dir.len() * dir.len());
+                if full {
+                    self.rebuild(buckets * 2);
+                }
+            }
         }
-        let at = slot_index(key, self.dir.len());
-        self.len += 1;
-        let slot = &mut self.dir_mut()[at];
+        let Repr::Big { dir, len } = &mut self.repr else {
+            unreachable!("Big by now")
+        };
+        let at = slot_index(key, dir.len());
+        let slot = &mut Arc::make_mut(dir)[at];
         let bucket = Arc::make_mut(slot.get_or_insert_with(|| Arc::new(Vec::new())));
-        bucket.push((key, value));
-        (at, bucket.len() - 1)
+        let pos = find(bucket, key).expect_err("key absent");
+        bucket.insert(pos, (key, value));
+        *len += 1;
     }
 
     pub fn remove(&mut self, key: &u64) -> Option<V> {
-        if self.len == 0 {
-            return None;
-        }
-        let at = slot_index(*key, self.dir.len());
-        let pos = self.dir[at].as_ref()?.iter().position(|(k, _)| k == key)?;
-        let slot = &mut self.dir_mut()[at];
-        let bucket = Arc::make_mut(slot.as_mut().expect("bucket present"));
-        let (_, value) = bucket.swap_remove(pos);
-        if bucket.is_empty() {
-            *slot = None;
-        }
-        self.len -= 1;
-        if self.len == 0 {
-            // Give the directory back: an emptied map is a fresh one.
-            *self = Self::default();
-        } else if self.dir.len() > MIN_BUCKETS && self.len * MAX_LOAD < self.dir.len() {
-            // Well under a quarter of an average bucket per slot: halve.
-            self.rehash(self.dir.len() / 2);
+        let value = match &mut self.repr {
+            Repr::Small(entries) => {
+                let pos = entries.iter().position(|(k, _)| k == key)?;
+                Arc::make_mut(entries).swap_remove(pos).1
+            }
+            Repr::Big { dir, len } => {
+                let at = slot_index(*key, dir.len());
+                let pos = find(dir[at].as_ref()?, *key).ok()?;
+                let slot = &mut Arc::make_mut(dir)[at];
+                let bucket = Arc::make_mut(slot.as_mut().expect("bucket present"));
+                let (_, value) = bucket.remove(pos);
+                if bucket.is_empty() {
+                    *slot = None;
+                }
+                *len -= 1;
+                value
+            }
+        };
+        if let Repr::Big { dir, len } = &self.repr {
+            let (buckets, len) = (dir.len(), *len);
+            if len <= BIG_TO_SMALL {
+                let all = self.drain_all();
+                self.repr = Repr::Small(Arc::new(all));
+            } else if buckets > MIN_BUCKETS && len * 4 < buckets * buckets {
+                // Under a quarter of what the directory is sized for: halve it.
+                self.rebuild(buckets / 2);
+            }
         }
         Some(value)
     }
 
-    /// Redistribute every entry over `buckets` buckets. Entries move out of
-    /// buckets no clone shares and are cloned out of those some clone does.
-    fn rehash(&mut self, buckets: usize) {
-        debug_assert!(buckets.is_power_of_two());
-        let old = std::mem::replace(&mut self.dir, Arc::new(vec![None; buckets]));
-        let old = Arc::try_unwrap(old).unwrap_or_else(|shared| (*shared).clone());
-        let dir = Arc::get_mut(&mut self.dir).expect("directory just made");
-        for bucket in old.into_iter().flatten() {
-            let entries = Arc::try_unwrap(bucket).unwrap_or_else(|shared| (*shared).clone());
-            for (key, value) in entries {
-                let at = slot_index(key, buckets);
-                let target = dir[at].get_or_insert_with(|| Arc::new(Vec::new()));
-                Arc::get_mut(target)
-                    .expect("bucket just made")
-                    .push((key, value));
+    /// Every entry, in no order, leaving `self` empty.
+    fn drain_all(&mut self) -> Entries<V> {
+        match std::mem::replace(&mut self.repr, Self::default().repr) {
+            Repr::Small(entries) => take_entries(entries),
+            Repr::Big { dir, len } => {
+                let dir = Arc::try_unwrap(dir).unwrap_or_else(|shared| (*shared).clone());
+                let mut all = Vec::with_capacity(len);
+                for bucket in dir.into_iter().flatten() {
+                    all.extend(take_entries(bucket));
+                }
+                all
             }
+        }
+    }
+
+    /// Redistribute every entry over `buckets` buckets.
+    fn rebuild(&mut self, buckets: usize) {
+        debug_assert!(buckets.is_power_of_two() && buckets >= MIN_BUCKETS);
+        let all = self.drain_all();
+        self.repr = Self::distribute(all, buckets);
+    }
+
+    fn distribute(all: Entries<V>, buckets: usize) -> Repr<V> {
+        let len = all.len();
+        let mut dir: Vec<Slot<V>> = vec![None; buckets];
+        let mut fresh: Vec<Entries<V>> = (0..buckets).map(|_| Vec::new()).collect();
+        for (key, value) in all {
+            fresh[slot_index(key, buckets)].push((key, value));
+        }
+        for (slot, mut entries) in dir.iter_mut().zip(fresh) {
+            if !entries.is_empty() {
+                entries.sort_unstable_by_key(|(k, _)| *k);
+                *slot = Some(Arc::new(entries));
+            }
+        }
+        Repr::Big {
+            dir: Arc::new(dir),
+            len,
         }
     }
 }
@@ -380,7 +506,7 @@ mod tests {
             map.insert(i * 0x1000, i);
         }
         assert_eq!(map.len(), 2000);
-        assert!(map.dir.len() >= 2000 / MAX_LOAD);
+        assert!(matches!(&map.repr, Repr::Big { dir, .. } if dir.len() * dir.len() >= 2000));
         for i in 0..2000u64 {
             assert_eq!(map.get(&(i * 0x1000)), Some(&i));
         }
@@ -388,7 +514,10 @@ mod tests {
             assert_eq!(map.remove(&(i * 0x1000)), Some(i));
         }
         assert!(map.is_empty());
-        assert!(map.dir.is_empty(), "an emptied map releases its directory");
+        assert!(
+            matches!(&map.repr, Repr::Small(entries) if entries.is_empty()),
+            "an emptied map is a small one again"
+        );
         assert_eq!(map.get(&0), None);
         map.insert(7, 70);
         assert_eq!(map.get(&7), Some(&70));
@@ -403,11 +532,11 @@ mod tests {
             a.insert(i, i);
         }
         let b = a.clone();
-        assert!(Arc::ptr_eq(&a.dir, &b.dir), "a clone shares the directory");
+        assert!(a.shares_storage_with(&b), "a clone shares its storage");
         *a.get_mut(&5).unwrap() = 500;
         a.remove(&6);
         a.insert(1000, 1);
-        assert!(!Arc::ptr_eq(&a.dir, &b.dir));
+        assert!(!a.shares_storage_with(&b));
         assert_eq!(b.get(&5), Some(&5));
         assert_eq!(b.get(&6), Some(&6));
         assert_eq!(b.get(&1000), None);
