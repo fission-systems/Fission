@@ -380,7 +380,10 @@ impl Emulator {
 
         // Patch imports (IAT/PLT/MMIO) before execution starts. Only after
         // that does the environment know how wide this process is, and so
-        // where it put the trampolines.
+        // where it put the trampolines. The slots it writes are guest words,
+        // so the guest's byte order is known first (the rest of the space
+        // layout comes from the frontend below).
+        state.spaces_layout.big_endian = arch.endian == crate::arch::Endianness::Big;
         os.patch_imports(&mut state, &binary)?;
         let magic_range = os.magic_range();
 
@@ -2949,7 +2952,12 @@ impl Emulator {
             }
         }
         match self.arch.cc.return_addr_reg() {
-            Some(reg) => self.write_register_u64(reg, return_to)?,
+            // The callee returns to the link plus the ABI's offset
+            // (MicroBlaze `rtsd r15, 8`), so the link holds `return_to` less it.
+            Some(reg) => self.write_register_u64(
+                reg,
+                return_to.wrapping_sub(self.arch.cc.return_addr_offset()),
+            )?,
             None => {
                 let encoded = crate::pcode::state::encode_u64(return_to, width, big_endian);
                 self.state.write_space(ram, sp, &encoded[..width])?;
@@ -2971,7 +2979,7 @@ impl Emulator {
         let ptr_size = self.arch.pointer_size as usize;
         if let Some(lr) = self.arch.cc.return_addr_reg() {
             let ret_addr = self.read_register_u64(lr)?;
-            self.pc = ret_addr;
+            self.pc = ret_addr.wrapping_add(self.arch.cc.return_addr_offset());
         } else {
             let sp_reg = self.arch.sp_reg;
             let sp = self.read_register_u64(sp_reg)?;
@@ -3088,37 +3096,11 @@ impl Emulator {
                     .iter()
                     .any(|op| matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store));
 
-            // When SLEIGH expands a delay-slot instruction inline (MIPS/SPARC/SH/MicroBlaze),
-            // its emitted ops carry `op.address > cur` while `inst_len` only measures the branch
-            // opcode itself. Advance `len` past the delay-slot instruction so fallthrough does
-            // not re-execute the delay slot a second time.
-            let mut total_len = inst_len as u64;
-            if let Some(max_op_addr) = pcode_ops.iter().map(|op| op.address).max()
-                && max_op_addr > cur
-                && max_op_addr.saturating_sub(cur) <= 16
-            {
-                let slot_off = (max_op_addr - cur) as usize;
-                let slot_slice = bytes_vec.get(slot_off..);
-                let slot_owned;
-                let slot_bytes = if let Some(s) = slot_slice
-                    && s.len() >= 8
-                {
-                    s
-                } else {
-                    slot_owned = self
-                        .state
-                        .read_space(ram, max_op_addr, 16)
-                        .unwrap_or_default();
-                    &slot_owned
-                };
-                if let Ok((_, slot_len, _)) = self.sleigh.decode_and_lift_with_context_override(
-                    slot_bytes,
-                    max_op_addr,
-                    self.decode_context,
-                ) {
-                    total_len = (max_op_addr - cur).saturating_add(slot_len as u64);
-                }
-            }
+            // A delay-slot branch's p-code includes its slot instruction's
+            // (MIPS/SPARC/SH/MicroBlaze), so falling through must step past
+            // the slot too, or the slot runs a second time. The lifter reports
+            // how many slot bytes it emitted; `inst_len` covers the branch alone.
+            let total_len = inst_len.saturating_add(u64::from(details.delay_slot_bytes));
             let len = total_len as u32;
             out.push(GuestInsn {
                 pc: cur,

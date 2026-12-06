@@ -350,9 +350,10 @@ impl SimProcedure for Stat {
             st.st_nlink = 1;
             st.st_blksize = 4096;
         }
+        let bytes = st.to_bytes(layout, emu.state.spaces_layout.big_endian);
         let _ = emu
             .state
-            .write_space(emu.state.ram_space(), statbuf, &st.to_bytes(layout));
+            .write_space(emu.state.ram_space(), statbuf, &bytes);
         tracing::info!("SimProcedure: stat(\"{}\") -> 0", name);
         emu.write_return_val(0)?;
         Ok(HleResult::Continue)
@@ -482,12 +483,12 @@ fn initialize_hle_runtime_guards(emu: &mut Emulator) -> Result<()> {
     let auxv = emu.state.read_space(ram, auxv_address, auxv_len as usize)?;
     let mut random_address = None;
     for pair in auxv.chunks_exact(16) {
-        let key = u64::from_le_bytes(pair[..8].try_into()?);
+        let key = super::guest_load(emu, &pair[..8]);
         if key == at::NULL {
             break;
         }
         if key == at::RANDOM {
-            random_address = Some(u64::from_le_bytes(pair[8..].try_into()?));
+            random_address = Some(super::guest_load(emu, &pair[8..]));
             break;
         }
     }
@@ -498,8 +499,9 @@ fn initialize_hle_runtime_guards(emu: &mut Emulator) -> Result<()> {
     random[0] = 0;
     let thread_pointer = emu.heap_alloc(layout.header_size)?;
     for offset in layout.self_offsets {
+        let bytes = super::guest_bytes(emu, thread_pointer, 8);
         emu.state
-            .write_space(ram, thread_pointer + offset, &thread_pointer.to_le_bytes())?;
+            .write_space(ram, thread_pointer + offset, &bytes)?;
     }
     emu.state.write_space(
         ram,
@@ -788,9 +790,7 @@ impl SimProcedure for Getline {
             let ram = emu.state.ram_space();
             let addr = stream.saturating_add(MUSL_FILE_FD_OFFSET);
             match emu.state.read_space(ram, addr, 4) {
-                Ok(bytes) if bytes.len() == 4 => {
-                    i32::from_le_bytes(bytes.try_into().expect("checked len"))
-                }
+                Ok(bytes) if bytes.len() == 4 => super::guest_load(emu, &bytes) as u32 as i32,
                 _ => {
                     tracing::warn!(
                         "getline(stream=0x{stream:X}): could not read FILE.fd at +0x{MUSL_FILE_FD_OFFSET:X}; declining"
@@ -841,11 +841,12 @@ impl SimProcedure for Getline {
         let buf = emu.heap_alloc(line.len() as u64)?;
         emu.state.write_space(ram, buf, &line)?;
         if lineptr != 0 {
-            emu.state.write_space(ram, lineptr, &buf.to_le_bytes())?;
+            let bytes = super::guest_bytes(emu, buf, 8);
+            emu.state.write_space(ram, lineptr, &bytes)?;
         }
         if nptr != 0 {
-            emu.state
-                .write_space(ram, nptr, &(line.len() as u64).to_le_bytes())?;
+            let bytes = super::guest_bytes(emu, line.len() as u64, 8);
+            emu.state.write_space(ram, nptr, &bytes)?;
         }
         let read_len = (line.len() - 1) as u64; // excludes the NUL, includes '\n'
         tracing::info!("SimProcedure: getline(...) -> {read_len} bytes into 0x{buf:X}");
