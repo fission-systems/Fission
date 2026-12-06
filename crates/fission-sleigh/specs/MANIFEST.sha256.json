@@ -3,13 +3,13 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "84b0c002bc2a1c1412251e1e92d6b1abc6d68d9eaaadf198ab8acfffbee9f092",
-      "size": 30604,
+      "sha256": "2b50e5b8cb6032d911b8e893d46a468fd1cc644e4ed33e3ff49c4a62e248a1f6",
+      "size": 32026,
       "source_path": "local migration note"
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "38e65ca9adc49bca0923f63dc20abe1c97566c2b3cff16a526cf996d0321932a",
+      "sha256": "f393afa81d9b2715b98f2c596f8669384b95042d252f5c7f49d570c9e1310631",
       "size": 11626,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -2751,8 +2751,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_instructions.sinc",
-      "sha256": "530bf462aa5e6a66f6f063af7bda21e135f3fe63615c6e7bc9f32c8b7ef4b4bc",
-      "size": 101437,
+      "sha256": "a3d5e1494a4402d06d092b5e95c6c9c53ca0c2cda3303733fe205e4d71e383a4",
+      "size": 103993,
       "source_path": "vendor/ghidra/ghidra_12.2_PUBLIC/Ghidra/Processors/PowerPC/data/languages/ppc_instructions.sinc"
     },
     {

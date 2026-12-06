@@ -1081,32 +1081,58 @@ fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
     }
 }
 
-/// One A32 `vcvt` to a 32-bit integer on the ARMv8 language: `s1` (or `d1`)
-/// holds `src`, the result is `s0`. The ARM ELF only supplies the binary; the
-/// frontend is the v8 one, the language the `vcvt` constructors live in (the
-/// Linux image is not applied: its register names are the v7 frontend's).
-fn arm32_vcvt(insn: u32, src: u64) -> u32 {
+/// A machine whose sleigh frontend is `language` and whose first instruction
+/// is `insn` (the bytes as the guest stores them), padded with `pad`. The ARM
+/// ELF only supplies the `LoadedBinary`; no Linux image is applied (its
+/// register names are the v7 frontend's). Runs exactly one instruction.
+fn one_insn_machine(language: &str, arch: ArchInfo, insn: [u8; 4], pad: [u8; 4]) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fission-loader/testdata/arm_mixed_mode.elf");
-    let binary = LoadedBinary::from_file(&path).expect("load");
-    let state = MachineState::new();
-    let sleigh = RuntimeSleighFrontend::new_for_language("ARM:LE:32:v8").expect("v8 frontend");
-    let arch = ArchInfo::arm32();
-    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
-        .expect("emulator")
-        .with_max_inst(Some(1));
+    let mut binary = LoadedBinary::from_file(&path).expect("load");
+    // The emulator names registers and userops after the binary's own
+    // language; point it at the frontend under test instead.
+    binary
+        .load_spec
+        .as_mut()
+        .expect("load spec")
+        .pair
+        .language_id
+        .0 = language.to_string();
+    let sleigh = RuntimeSleighFrontend::new_for_language(language).expect("frontend");
+    let mut emu = Emulator::new(
+        MachineState::new(),
+        binary,
+        sleigh,
+        arch,
+        Box::new(LinuxEnv::new()),
+    )
+    .expect("emulator")
+    .with_max_inst(Some(1));
     emu.state
         .page_map
         .map_region(TEST_CODE, 0x1000, prot::RX, true);
     let ram = emu.state.ram_space();
-    let mut bytes = insn.to_le_bytes().to_vec();
+    let mut bytes = insn.to_vec();
     while bytes.len() < 0x40 {
-        bytes.extend_from_slice(&0xe320_f000u32.to_le_bytes()); // nop
+        bytes.extend_from_slice(&pad);
     }
     let enforce = std::mem::replace(&mut emu.state.enforce_page_faults, false);
     emu.state.write_space(ram, TEST_CODE, &bytes).expect("code");
     emu.state.enforce_page_faults = enforce;
     emu.pc = TEST_CODE;
+    emu
+}
+
+/// One A32 `vcvt` to a 32-bit integer: `s1` (or `d1`) holds `src`, the result
+/// is `s0`. `language` picks which constructor set lifts it: `ARM:LE:32:v8`
+/// has the `ARMv8.sinc` forms, `ARM:LE:32:v7` the `ARMneon.sinc` ones.
+fn arm32_vcvt(language: &str, insn: u32, src: u64) -> u32 {
+    let mut emu = one_insn_machine(
+        language,
+        ArchInfo::arm32(),
+        insn.to_le_bytes(),
+        0xe320_f000u32.to_le_bytes(), // nop
+    );
     // d1 overlaps s2/s3; s1 is the single-precision source.
     emu.write_register_u64("d1", src).unwrap();
     emu.write_register_u64("s1", src).unwrap();
@@ -1120,6 +1146,7 @@ fn arm32_vcvt(insn: u32, src: u64) -> u32 {
 /// once a signed four-byte FLOAT_TRUNC saturated.
 #[test]
 fn arm32_vcvt_to_integer_saturates_per_the_manual() {
+    const V8: &str = "ARM:LE:32:v8";
     let f = |v: f32| u64::from(v.to_bits());
     let d = |v: f64| v.to_bits();
     // vcvt.u32.f32 s0,s1 ; vcvt.s32.f32 s0,s1 ; vcvt.u32.f64 s0,d1 ; vcvt.s32.f64 s0,d1
@@ -1138,11 +1165,15 @@ fn arm32_vcvt_to_integer_saturates_per_the_manual() {
     ] {
         if v as f32 as f64 == v || v.is_nan() {
             let s = f(v as f32);
-            assert_eq!(arm32_vcvt(u32_f32, s), unsigned, "vcvt.u32.f32 {v:e}");
-            assert_eq!(arm32_vcvt(s32_f32, s), signed, "vcvt.s32.f32 {v:e}");
+            assert_eq!(arm32_vcvt(V8, u32_f32, s), unsigned, "vcvt.u32.f32 {v:e}");
+            assert_eq!(arm32_vcvt(V8, s32_f32, s), signed, "vcvt.s32.f32 {v:e}");
         }
-        assert_eq!(arm32_vcvt(u32_f64, d(v)), unsigned, "vcvt.u32.f64 {v:e}");
-        assert_eq!(arm32_vcvt(s32_f64, d(v)), signed, "vcvt.s32.f64 {v:e}");
+        assert_eq!(
+            arm32_vcvt(V8, u32_f64, d(v)),
+            unsigned,
+            "vcvt.u32.f64 {v:e}"
+        );
+        assert_eq!(arm32_vcvt(V8, s32_f64, d(v)), signed, "vcvt.s32.f64 {v:e}");
     }
 }
 
@@ -1251,5 +1282,125 @@ fn x87_integer_stores_write_the_integer_indefinite_out_of_range() {
             };
             assert_eq!(x87_integer_store(op, modrm, v, bytes), want, "{name} {v:e}");
         }
+    }
+}
+
+/// On ARM:LE:32:v7 the signed `vcvt.s32.f32` and `vcvt.s32.f16` are the
+/// `ARMneon.sinc` constructors (the `ARMv8.sinc` ones are not built). They
+/// saturate and give 0 for a NaN (F6.1.61), including an f16 infinity.
+#[test]
+fn arm32_v7_signed_vcvt_saturates_per_the_manual() {
+    const V7: &str = "ARM:LE:32:v7";
+    let (s32_f32, s32_f16) = (0xeebd_0ae0, 0xeebd_09e0);
+    for (bits, want) in [
+        (3e9f32.to_bits(), 0x7fff_ffffu32),
+        ((-3e9f32).to_bits(), 0x8000_0000),
+        (f32::NAN.to_bits(), 0),
+        (f32::INFINITY.to_bits(), 0x7fff_ffff),
+        (f32::NEG_INFINITY.to_bits(), 0x8000_0000),
+        ((-1.5f32).to_bits(), 0xffff_ffff),
+        (2147483520.0f32.to_bits(), 0x7fff_ff80),
+    ] {
+        assert_eq!(
+            arm32_vcvt(V7, s32_f32, u64::from(bits)),
+            want,
+            "vcvt.s32.f32 {:#x}",
+            bits
+        );
+    }
+    // binary16: 65504 is the largest finite value.
+    for (bits, want) in [
+        (0x7bffu64, 65504u32),
+        (0xfbff, (-65504i32) as u32),
+        (0x7c00, 0x7fff_ffff),
+        (0xfc00, 0x8000_0000),
+        (0x7e00, 0),
+        (0xbe00, 0xffff_ffff), // -1.5
+    ] {
+        assert_eq!(
+            arm32_vcvt(V7, s32_f16, bits),
+            want,
+            "vcvt.s32.f16 {bits:#x}"
+        );
+    }
+}
+
+/// One big-endian PowerPC instruction: `f2` holds `src`, the result is `f1`.
+fn ppc_fcti(language: &str, arch: ArchInfo, insn: u32, src: f64) -> u64 {
+    let mut emu = one_insn_machine(
+        language,
+        arch,
+        insn.to_be_bytes(),
+        0x6000_0000u32.to_be_bytes(),
+    );
+    emu.write_register_u64("f2", src.to_bits()).unwrap();
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 1, "ran the fcti");
+    emu.read_register_u64("f1").unwrap()
+}
+
+/// Power ISA `fctiw[z]`/`fctid[z]`: out of range saturates and a NaN gives the
+/// most negative value, in the constructor itself (the arch rule is `Saturate`,
+/// which would give a NaN 0).
+#[test]
+fn ppc_fcti_saturates_and_a_nan_is_the_most_negative_value() {
+    let d32 = "PowerPC:BE:32:default";
+    let d64 = "PowerPC:BE:64:default";
+    // fctiw f1,f2 ; fctiwz f1,f2 ; fctid f1,f2 ; fctidz f1,f2
+    let (fctiw, fctiwz, fctid, fctidz) = (0xfc20_101cu32, 0xfc20_101e, 0xfc20_165c, 0xfc20_165e);
+    for (v, w, dword) in [
+        (3e9, 0x7fff_ffffu32, 3_000_000_000u64),
+        (-3e9, 0x8000_0000, (-3_000_000_000i64) as u64),
+        (f64::NAN, 0x8000_0000, 0x8000_0000_0000_0000),
+        (f64::INFINITY, 0x7fff_ffff, 0x7fff_ffff_ffff_ffff),
+        (f64::NEG_INFINITY, 0x8000_0000, 0x8000_0000_0000_0000),
+        (2147483648.0, 0x7fff_ffff, 2147483648),
+        (-2147483648.0, 0x8000_0000, (-2147483648i64) as u64),
+        (-2.9, 0xffff_fffe, (-2i64) as u64),
+        (9.3e18, 0x7fff_ffff, 0x7fff_ffff_ffff_ffff),
+        (-9.3e18, 0x8000_0000, 0x8000_0000_0000_0000),
+    ] {
+        for (insn, name) in [(fctiw, "fctiw"), (fctiwz, "fctiwz")] {
+            let got = ppc_fcti(d32, ArchInfo::ppc32(), insn, v) as u32;
+            assert_eq!(got, w, "{name} {v:e}");
+        }
+        for (insn, name) in [(fctid, "fctid"), (fctidz, "fctidz")] {
+            let got = ppc_fcti(d64, ArchInfo::ppc64(), insn, v);
+            assert_eq!(got, dword, "{name} {v:e}");
+        }
+    }
+}
+
+/// The e500 SPE conversion shares the raw `FLOAT_TRUNC` with the PowerPC
+/// ones above, and its constructor clips with an unsigned compare: a NaN comes
+/// out as 0 and an over-large value as 0x7FFFFFFF. A NaN-gives-minimum arch
+/// rule would turn the NaN into 0x7FFFFFFF. Little-endian language: the
+/// big-endian one reads the wrong word of a unique (fission-systems/Fission#2010).
+/// The NaN-is-0 behaviour is pinned as it was before the rule existed; it is
+/// not re-derived from the e500 SPE PEM.
+#[test]
+fn e500_efdctsiz_a_nan_is_zero() {
+    // efdctsiz r5,r4 (binutils e500.d)
+    let insn = 0x10a0_22fau32;
+    for (v, want) in [
+        (f64::NAN, 0u64),
+        (3e9, 0x7fff_ffff),
+        (-3e9, 0x8000_0000),
+        (2.9, 2),
+    ] {
+        let mut emu = one_insn_machine(
+            "PowerPC:LE:32:e500",
+            ArchInfo::ppc32(),
+            insn.to_le_bytes(),
+            0x6000_0000u32.to_le_bytes(),
+        );
+        emu.write_register_u64("r4", v.to_bits()).unwrap();
+        emu.run().expect("run");
+        assert_eq!(emu.inst_count, 1);
+        assert_eq!(
+            emu.read_register_u64("r5").unwrap() & 0xffff_ffff,
+            want,
+            "efdctsiz {v:e}"
+        );
     }
 }

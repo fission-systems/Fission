@@ -142,13 +142,13 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
         Truncated::Value(v) => v as u64,
         Truncated::Nan => match rule {
             TruncOverflow::Saturate => 0,
-            TruncOverflow::Indefinite | TruncOverflow::SaturateNanMin => min,
+            TruncOverflow::Indefinite => min,
             TruncOverflow::Modulo => unreachable!("handled above"),
         },
         Truncated::OutOfRange { negative } => match rule {
             TruncOverflow::Indefinite => min,
-            TruncOverflow::Saturate | TruncOverflow::SaturateNanMin if negative => min,
-            TruncOverflow::Saturate | TruncOverflow::SaturateNanMin => max,
+            TruncOverflow::Saturate if negative => min,
+            TruncOverflow::Saturate => max,
             TruncOverflow::Modulo => unreachable!("handled above"),
         },
     };
@@ -626,16 +626,6 @@ mod tests {
             assert_eq!(d(v, 4, Modulo), want, "modulo {v:e} -> 4 bytes");
         }
         assert_eq!(d(-1.0, 8, Modulo), u64::MAX);
-        // Power ISA fctiwz/fctidz: saturate, but a NaN is the signed minimum.
-        use TruncOverflow::SaturateNanMin as Ppc;
-        assert_eq!(d(3e9, 4, Ppc), 0x7fff_ffff);
-        assert_eq!(d(-3e9, 4, Ppc), 0x8000_0000);
-        assert_eq!(d(f64::NAN, 4, Ppc), 0x8000_0000);
-        assert_eq!(d(f64::INFINITY, 4, Ppc), 0x7fff_ffff);
-        assert_eq!(d(f64::NEG_INFINITY, 4, Ppc), 0x8000_0000);
-        assert_eq!(d(f64::NAN, 8, Ppc), 0x8000_0000_0000_0000);
-        assert_eq!(d(9.3e18, 8, Ppc), 0x7fff_ffff_ffff_ffff);
-        assert_eq!(d(-2.9, 4, Ppc), 0xffff_fffe);
         assert_eq!(f(3e9, 4, Modulo), 0xb2d0_5e00);
     }
 }

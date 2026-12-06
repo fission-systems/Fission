@@ -68,8 +68,9 @@ and logged here.
 | 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
-| 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
+| 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
+| 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -368,11 +369,24 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   every value in [2^31, 2^32) (3e9 depended on what an out-of-range `FLOAT_TRUNC` returned), and
   the f64 forms truncated to eight bytes and kept the low four (modular, not saturating).
   The unsigned f32 form subtracts 2^31 before the signed `trunc` and restores the bit. Not
-  changed: the `vcvt<r>.u32` forms in `ARMneon.sinc` are user ops (`VectorFloatToUnsigned`), and
-  the rounding mode `r` is still ignored by the signed forms. Evidence:
+  changed: the scalar `vcvt<r>.u32.{f16,f32,f64}` and `vcvt<r>.s32.f64` in `ARMneon.sinc` are user
+  ops (`VectorFloatToUnsigned`/`VectorFloatToSigned`; the emulator has no handler, so they count as
+  unhandled userops and leave 0), and the rounding mode `r` is still ignored by the signed forms.
+  The `ARMv8.sinc` constructors exist only in the ARM8/ARM8m languages; ARM6/ARM7 move because of
+  the `ARMneon.sinc` `s32.f16`/`s32.f32` edit. Evidence:
   `float_varnodes::arm32_vcvt_to_integer_saturates_per_the_manual` (emulator, ARM:LE:32:v8; fails
   with the upstream spec on `vcvt.u32.f32 3e9`: 2147483647). Re-apply with
   `scripts/sleigh/apply_arm_vcvt_to_int_guards.py`.
+- `PowerPC/ppc_instructions.sinc` (and the 18 `PowerPC/ppc_*` digests in `compiled.sha256`):
+  `fctid`, `fctidz`, `fctiw`, `fctiwz` and their `.` forms select the result themselves
+  (`# Fission: FPToFixed`): saturate to the signed range of the result and a NaN gives the most
+  negative value (`0x80000000` / `0x8000000000000000`; Power ISA Book I, floating-point convert
+  to integer; the section number 4.6.7 was cited from memory and is not confirmed against the
+  PDF). Upstream wrote `trunc(fB)`, and an arch-wide `FLOAT_TRUNC` rule cannot serve both these
+  and the e500 SPE conversions (`efdctsiz` clips with an unsigned compare, so a NaN must be 0
+  there). Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
+  wrong (fission-systems/Fission#2009). Evidence: `float_varnodes::ppc_fcti_*` (emulator; the
+  first fails with the upstream spec). Re-apply with `scripts/sleigh/apply_ppc_fcti_guards.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

@@ -49,12 +49,17 @@ pub enum DefaultNan {
 
 /// What `FLOAT_TRUNC` returns for a float that has no integer of the output
 /// width (a NaN, an infinity, or a magnitude too large). P-code leaves it
-/// undefined, so it is a fact of the guest architecture.
+/// undefined, so it is a fact of the guest architecture, and it is one rule
+/// per architecture: a constructor that needs a different result selects it
+/// in p-code (`# Fission: FPToFixed`) rather than lean on this.
 ///
-/// A lift that selects the architectural result itself never reaches this: the
-/// AArch64 `FCVTZ*` and ARM32 `VCVT` constructors do (`# Fission: FPToFixed`).
-/// A raw `trunc` does reach it: x87 `FIST`/`FISTP`/`FISTTP`, AArch64
-/// `FJCVTZS`, and the PowerPC and MIPS conversions.
+/// Guarded that way: AArch64 `FCVTZ*`, ARM32 `VCVT` on the ARM8/ARM8m
+/// languages (ARM6/ARM7 lift the scalar `vcvt.u32.*` and `vcvt.s32.f64` as
+/// the `VectorFloatToUnsigned`/`VectorFloatToSigned` userops, which have no
+/// handler and are counted as unhandled), PowerPC `fctid[z]`/`fctiw[z]`.
+/// Reaching this rule: x87 `FIST`/`FISTP`/`FISTTP`, AArch64 `FJCVTZS`, the
+/// e500 SPE `ef*cts*`/`ef*ctu*` conversions, MIPS, and the PowerPC unsigned
+/// `fctidu[z]`/`fctiwu[z]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TruncOverflow {
     /// The "integer indefinite": the signed minimum of the output width
@@ -64,15 +69,11 @@ pub enum TruncOverflow {
     #[default]
     Indefinite,
     /// Saturate to the signed range of the output width; a NaN is 0. Arm ARM
-    /// `FPToFixed` (`FCVTZS`). The ARM32 and MIPS entries use this; MIPS is a
+    /// `FPToFixed` (`FCVTZS`); also what the e500 SPE conversions produce for
+    /// a NaN (kept from before this rule existed, not re-derived from the
+    /// SPE PEM). The ARM32, MIPS and PowerPC entries use this; MIPS is a
     /// stand-in that has not been checked against its manual.
     Saturate,
-    /// Saturate to the signed range of the output width, but a NaN is the
-    /// signed minimum, not 0. Power ISA Book I §4.6.7 (`fctiw`/`fctiwz`/
-    /// `fctid`/`fctidz`: a NaN result is `0x8000_0000`, `0x8000_0000_0000_0000`
-    /// for the doubleword form, with VXCVI set). The section number is from
-    /// memory; the PDF was not available to re-read.
-    SaturateNanMin,
     /// The low bits of the exact truncated integer, modulo 2^width; a NaN and
     /// an infinity are 0. AArch64 `FJCVTZS` (JavaScript `ToInt32`, Arm ARM
     /// `FPToFixedJS`), the one A64 conversion the SLEIGH spec leaves to a raw
@@ -286,7 +287,7 @@ impl ArchInfo {
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateNanMin,
+            trunc_overflow: TruncOverflow::Saturate,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
@@ -306,7 +307,7 @@ impl ArchInfo {
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
-            trunc_overflow: TruncOverflow::SaturateNanMin,
+            trunc_overflow: TruncOverflow::Saturate,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
