@@ -1,0 +1,3 @@
+{
+  "crc_gate.O2.aarch64": "the emulator runs it to a clean exit but rejects the right answer: at -O2 the compiler vectorizes the run-time CRC table fill into NEON code (the prologue saves d8-d15) and the table stays all zero in the emulator; the same program is accepted on x86-64 at every level and on AArch64 at -O0 and -Os"
+}

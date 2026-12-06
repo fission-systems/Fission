@@ -64,7 +64,7 @@ fn cast_pointer_arguments_in_stmts(
     let mut changed = false;
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 changed |= cast_pointer_arguments_in_lvalue(
                     lhs,
                     binding_types,
@@ -80,7 +80,7 @@ fn cast_pointer_arguments_in_stmts(
                     pointer_bits,
                 );
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 changed |= cast_pointer_arguments_in_expr(
                     expr,
                     binding_types,
@@ -113,6 +113,7 @@ fn cast_pointer_arguments_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed |= cast_pointer_arguments_in_expr(
                     cond,
@@ -141,6 +142,7 @@ fn cast_pointer_arguments_in_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     changed |= cast_pointer_arguments_in_stmts(
@@ -181,6 +183,7 @@ fn cast_pointer_arguments_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 changed |= cast_pointer_arguments_in_expr(
                     expr,
@@ -206,7 +209,7 @@ fn cast_pointer_arguments_in_stmts(
                     pointer_bits,
                 );
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -519,21 +522,22 @@ fn lvalue_uses_pointer_base(lvalue: &PreHirLValue, names: &HashSet<String>) -> b
 
 fn stmts_use_pointer_base(stmts: &[PreHirStmt], names: &HashSet<String>) -> bool {
     stmts.iter().any(|stmt| match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_uses_pointer_base(lhs, names) || expr_uses_pointer_base(rhs, names)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             expr_uses_pointer_base(expr, names)
         }
         PreHirStmt::VaStart { va_list, .. } => expr_uses_pointer_base(va_list, names),
         PreHirStmt::Block(body) => stmts_use_pointer_base(body, names),
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             expr_uses_pointer_base(cond, names) || stmts_use_pointer_base(body, names)
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_uses_pointer_base(cond, names)
                 || stmts_use_pointer_base(then_body, names)
@@ -544,6 +548,7 @@ fn stmts_use_pointer_base(stmts: &[PreHirStmt], names: &HashSet<String>) -> bool
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref()
                 .is_some_and(|stmt| stmts_use_pointer_base(std::slice::from_ref(stmt), names))
@@ -559,6 +564,7 @@ fn stmts_use_pointer_base(stmts: &[PreHirStmt], names: &HashSet<String>) -> bool
             expr,
             cases,
             default,
+            ..
         } => {
             expr_uses_pointer_base(expr, names)
                 || cases
@@ -566,7 +572,7 @@ fn stmts_use_pointer_base(stmts: &[PreHirStmt], names: &HashSet<String>) -> bool
                     .any(|case| stmts_use_pointer_base(&case.body, names))
                 || stmts_use_pointer_base(default, names)
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break

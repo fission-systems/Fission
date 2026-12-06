@@ -302,12 +302,21 @@ impl<'a> PreviewBuilder<'a> {
         let alias_expr = alias_expr.map(|expr| self.restore_table_base_literals(expr));
         let predecessor_expr = predecessor_expr.map(|expr| self.restore_table_base_literals(expr));
 
-        let best_jump_table_expr = exact_expr
+        let mut best_jump_table_expr = exact_expr
             .iter()
             .chain(alias_expr.iter())
             .chain(predecessor_expr.iter())
             .find(|expr| super::super::switch_table::has_jump_table_surface(expr, &self.options))
             .cloned();
+        // A table whose address was hoisted out of the dispatching loop: the
+        // block reads it from a register written before the loop, and every
+        // lowering above shows that register's variable, not the address.
+        if best_jump_table_expr.is_none()
+            && let Some(expr) = self.lower_branchind_target_with_entry_constants(idx, switch_var)
+            && super::super::switch_table::has_jump_table_surface(&expr, &self.options)
+        {
+            best_jump_table_expr = Some(expr);
+        }
 
         // Remember the first lowering that still shows the table, and fall back
         // to it when a later lowering only finds the variable it was stored in.
@@ -353,6 +362,196 @@ impl<'a> PreviewBuilder<'a> {
             (None, None, Some(alias), _) => Ok(alias),
             (None, None, None, Some(expr)) => Ok(expr),
             (None, None, None, None) => self.lower_wrapped_varnode(switch_var, visiting),
+        }
+    }
+
+    /// The dispatch's target rebuilt from its own block's p-code, with each
+    /// value the block reads on entry replaced by its constant when every path
+    /// into the block agrees on one.
+    ///
+    /// Only the table arithmetic is rebuilt -- copies, widenings, adds,
+    /// multiplies, shifts and the load. Anything else, and every block input
+    /// that is not a constant (the index), is lowered at its use site exactly
+    /// as the builder lowers it anywhere else. The constants come from
+    /// conditional constant propagation over this function's p-code, whose
+    /// CFG already carries the dispatch's own edges, so a case body that
+    /// rewrote the register on its way back to the loop would have made it
+    /// unknown here.
+    pub(super) fn lower_branchind_target_with_entry_constants(
+        &mut self,
+        idx: usize,
+        switch_var: &Varnode,
+    ) -> Option<PreHirExpr> {
+        let pcode_idx = self.pcode_block_idx(idx);
+        let block = self.pcode.blocks.get(pcode_idx)?;
+        let term_idx = self.block_terminator_index(block)?;
+        if block.ops[term_idx].opcode != PcodeOpcode::BranchInd {
+            return None;
+        }
+        if !indirect_branches_own_their_successors(self.pcode, pcode_idx) {
+            return None;
+        }
+        // The block's inputs: storage some op reads before any op writes it.
+        let mut written: Vec<&Varnode> = Vec::new();
+        let mut inputs: Vec<Varnode> = Vec::new();
+        for op in &block.ops[..=term_idx] {
+            for input in &op.inputs {
+                if !input.is_constant
+                    && !written.iter().any(|w| varnodes_overlap(w, input))
+                    && !inputs.contains(input)
+                {
+                    inputs.push(input.clone());
+                }
+            }
+            if let Some(output) = op.output.as_ref() {
+                written.push(output);
+            }
+        }
+        if self.dispatch_entry_constants.is_none() {
+            use fission_pcode_ir::pcode::optimizer::passes::{
+                AnalysisOutcome, ByteOrder, ConditionalConstConfig, ConditionalConstantAnalysis,
+            };
+            let byte_order = if self.options.is_big_endian {
+                ByteOrder::Big
+            } else {
+                ByteOrder::Little
+            };
+            let facts = ConditionalConstantAnalysis::new(ConditionalConstConfig {
+                byte_order,
+                ..ConditionalConstConfig::default()
+            })
+            .analyze(self.pcode);
+            self.dispatch_entry_constants =
+                Some((facts.outcome == AnalysisOutcome::Converged).then_some(facts));
+        }
+        let facts = self.dispatch_entry_constants.as_ref()?.as_ref()?;
+        let byte_order = if self.options.is_big_endian {
+            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Big
+        } else {
+            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Little
+        };
+        let entry_constants: Vec<(Varnode, u64)> = inputs
+            .into_iter()
+            .filter_map(|vn| {
+                facts
+                    .constant_at_entry(pcode_idx, &vn, byte_order)
+                    .map(|value| (vn, value))
+            })
+            .collect();
+        if entry_constants.is_empty() {
+            return None;
+        }
+        let mut visiting = HashSet::default();
+        let expr = self.rebuild_dispatch_value(
+            pcode_idx,
+            term_idx,
+            switch_var,
+            &entry_constants,
+            &mut visiting,
+            0,
+        )?;
+        Some(self.restore_table_base_literals(expr))
+    }
+
+    fn rebuild_dispatch_value(
+        &mut self,
+        pcode_idx: usize,
+        use_idx: usize,
+        vn: &Varnode,
+        entry_constants: &[(Varnode, u64)],
+        visiting: &mut HashSet<VarnodeKey>,
+        depth: usize,
+    ) -> Option<PreHirExpr> {
+        const MAX_DEPTH: usize = 16;
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        if vn.is_constant {
+            return Some(PreHirExpr::Const(
+                vn.constant_val,
+                type_from_size(vn.size, false),
+            ));
+        }
+        let block = &self.pcode.blocks[pcode_idx];
+        let def_idx = block.ops[..use_idx].iter().rposition(|op| {
+            op.output
+                .as_ref()
+                .is_some_and(|output| varnodes_overlap(output, vn))
+        });
+        let lower_at_use = |this: &mut Self, visiting: &mut HashSet<VarnodeKey>| {
+            let site = LoweringSite {
+                block_idx: pcode_idx,
+                op_idx: use_idx,
+            };
+            this.with_lowering_site(site, |this| this.lower_wrapped_varnode(vn, visiting))
+                .ok()
+        };
+        let Some(def_idx) = def_idx else {
+            if let Some((_, value)) = entry_constants.iter().find(|(input, _)| input == vn) {
+                return Some(PreHirExpr::Const(
+                    *value as i64,
+                    type_from_size(vn.size, false),
+                ));
+            }
+            return lower_at_use(self, visiting);
+        };
+        let def = block.ops[def_idx].clone();
+        // A partial write of the storage read here is not an expression of it.
+        if def.output.as_ref() != Some(vn) {
+            return lower_at_use(self, visiting);
+        }
+        let operand = |this: &mut Self, input: usize, visiting: &mut HashSet<VarnodeKey>| {
+            this.rebuild_dispatch_value(
+                pcode_idx,
+                def_idx,
+                def.inputs.get(input)?,
+                entry_constants,
+                visiting,
+                depth + 1,
+            )
+        };
+        let ty = type_from_size(vn.size, false);
+        let binary = |op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr, ty: NirType| {
+            PreHirExpr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+                ty,
+            }
+        };
+        match def.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast if def.inputs.len() == 1 => {
+                operand(self, 0, visiting)
+            }
+            // C widens by the source type, so the narrow operand is cast to
+            // the extension's signedness first: `(long)(char)x` sign-extends.
+            PcodeOpcode::IntZExt | PcodeOpcode::IntSExt if def.inputs.len() == 1 => {
+                let signed = def.opcode == PcodeOpcode::IntSExt;
+                Some(PreHirExpr::Cast {
+                    ty: type_from_size(vn.size, signed),
+                    expr: Box::new(PreHirExpr::Cast {
+                        ty: type_from_size(def.inputs[0].size, signed),
+                        expr: Box::new(operand(self, 0, visiting)?),
+                    }),
+                })
+            }
+            PcodeOpcode::IntAdd | PcodeOpcode::IntMult | PcodeOpcode::IntLeft
+                if def.inputs.len() == 2 =>
+            {
+                let lhs = operand(self, 0, visiting)?;
+                let rhs = operand(self, 1, visiting)?;
+                let op = match def.opcode {
+                    PcodeOpcode::IntAdd => PreHirBinaryOp::Add,
+                    PcodeOpcode::IntMult => PreHirBinaryOp::Mul,
+                    _ => PreHirBinaryOp::Shl,
+                };
+                Some(binary(op, lhs, rhs, ty))
+            }
+            PcodeOpcode::Load if def.inputs.len() == 2 => Some(PreHirExpr::Load {
+                ptr: Box::new(operand(self, 1, visiting)?),
+                ty,
+            }),
+            _ => lower_at_use(self, visiting),
         }
     }
 
@@ -699,8 +898,10 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
 
-        let pointer_size = u64::from(self.options.pointer_size.max(1));
-        let entry_width = selector.entry_size.min(pointer_size).max(4) as usize;
+        // A table of narrow scaled offsets is not read here (see
+        // `wide_entry_width`). The emulator fallback runs the dispatch itself
+        // for each index, which reads any entry width the code does.
+        let entry_width = selector.wide_entry_width(u64::from(self.options.pointer_size.max(1)))?;
         let little_endian = binary.is_little_endian();
         let decode_modes = branchind_decode_modes(
             selector.relative_entries,
@@ -1218,6 +1419,7 @@ impl<'a> PreviewBuilder<'a> {
                 cond,
                 true_target,
                 false_target,
+                ..
             } = self.lower_block_terminator(pred_idx).ok()?
             else {
                 return None;
@@ -1659,5 +1861,144 @@ fn combine_and_bounds(lhs: Option<u64>, rhs: Option<u64>, conjunction: bool) -> 
             (Some(l), Some(r)) => Some(l.max(r)),
             _ => None,
         }
+    }
+}
+
+/// Whether two varnodes share a byte of storage.
+fn varnodes_overlap(a: &Varnode, b: &Varnode) -> bool {
+    !a.is_constant
+        && !b.is_constant
+        && a.space_id == b.space_id
+        && a.offset < b.offset.saturating_add(u64::from(b.size))
+        && b.offset < a.offset.saturating_add(u64::from(a.size))
+}
+
+/// Whether the CFG shows every path around the dispatch in block `dispatch`,
+/// so a constant every path into it agrees on is the value it really has.
+///
+/// The decoder wires each dispatch whose table it resolved to that table's
+/// targets, and every other indirect branch to the union of all indirect
+/// targets in the function -- which holds every resolved table's targets too.
+/// It leaves a table it read with entry constants and then refuted with no
+/// successors (`fission_sleigh::runtime::confirm_cfg_dependent_dispatches`).
+/// So the dispatch must have successors, and no other indirect branch may be
+/// without its own: one with none, or whose successors contain the dispatch's
+/// (or are contained in them, when the dispatch is the one on the union), was
+/// not resolved, and its real targets may rewrite the base and come back.
+pub(super) fn indirect_branches_own_their_successors(
+    pcode: &PcodeFunction,
+    dispatch: usize,
+) -> bool {
+    let successor_set = |block: &crate::PcodeBasicBlock| {
+        block
+            .successors
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<u32>>()
+    };
+    let Some(own) = pcode.blocks.get(dispatch).map(successor_set) else {
+        return false;
+    };
+    if own.is_empty() {
+        return false;
+    }
+    pcode
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(idx, block)| {
+            *idx != dispatch
+                && block
+                    .ops
+                    .iter()
+                    .any(|op| op.opcode == PcodeOpcode::BranchInd)
+        })
+        .all(|(_, block)| {
+            let other = successor_set(block);
+            !other.is_empty() && !other.is_superset(&own) && !own.is_superset(&other)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::indirect_branches_own_their_successors;
+    use crate::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+
+    fn block(index: u32, opcode: PcodeOpcode, successors: Vec<u32>) -> PcodeBasicBlock {
+        let address = 0x1000 + u64::from(index) * 0x10;
+        let target = Varnode {
+            space_id: 1,
+            offset: 0,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        PcodeBasicBlock {
+            index,
+            start_address: address,
+            successors,
+            ops: vec![PcodeOp {
+                seq_num: 0,
+                opcode,
+                address,
+                output: None,
+                inputs: vec![target],
+                asm_mnemonic: None,
+            }],
+        }
+    }
+
+    /// Block 0 dispatches to cases 2 and 3; block 1 is another indirect
+    /// branch with `other` as its successors.
+    fn dispatch_and_another(other: Vec<u32>) -> PcodeFunction {
+        PcodeFunction {
+            blocks: vec![
+                block(0, PcodeOpcode::BranchInd, vec![2, 3]),
+                block(1, PcodeOpcode::BranchInd, other),
+                block(2, PcodeOpcode::Return, vec![]),
+                block(3, PcodeOpcode::Return, vec![]),
+                block(4, PcodeOpcode::Return, vec![]),
+            ],
+        }
+    }
+
+    #[test]
+    fn another_branch_with_its_own_targets_leaves_the_dispatch_its_paths() {
+        assert!(indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![4]),
+            0
+        ));
+    }
+
+    /// The union of indirect targets holds the dispatch's own: the other
+    /// branch was never resolved.
+    #[test]
+    fn another_branch_on_the_union_hides_paths() {
+        assert!(!indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![2, 3, 4]),
+            0
+        ));
+    }
+
+    /// Seen from the other side: the dispatch is the one on the union.
+    #[test]
+    fn a_dispatch_on_the_union_was_not_resolved() {
+        assert!(!indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![3]),
+            0
+        ));
+    }
+
+    /// No successors: a refuted table the decoder detached, or a branch it
+    /// knows nothing about in a function with no indirect targets.
+    #[test]
+    fn a_branch_with_no_successors_hides_paths() {
+        assert!(!indirect_branches_own_their_successors(
+            &dispatch_and_another(vec![]),
+            0
+        ));
+        let mut detached = dispatch_and_another(vec![4]);
+        detached.blocks[0].successors.clear();
+        assert!(!indirect_branches_own_their_successors(&detached, 0));
     }
 }

@@ -29,7 +29,7 @@ impl CopyMergeBarrierCollector {
 
     fn visit_stmt(&mut self, stmt: &PreHirStmt) {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 if let PreHirLValue::Var(lhs_name) = lhs
                     && self.expr_is_load_derived_barrier(rhs)
                 {
@@ -45,7 +45,7 @@ impl CopyMergeBarrierCollector {
                 self.visit_lvalue(lhs);
                 self.visit_expr(rhs);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => self.visit_expr(expr),
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => self.visit_expr(expr),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. } => {
@@ -55,6 +55,7 @@ impl CopyMergeBarrierCollector {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 self.visit_expr(cond);
                 self.visit_stmts(then_body);
@@ -65,6 +66,7 @@ impl CopyMergeBarrierCollector {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     self.visit_stmt(init);
@@ -81,6 +83,7 @@ impl CopyMergeBarrierCollector {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 self.visit_expr(expr);
                 for case in cases {
@@ -89,7 +92,7 @@ impl CopyMergeBarrierCollector {
                 self.visit_stmts(default);
             }
             PreHirStmt::VaStart { va_list, .. } => self.visit_expr(va_list),
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break

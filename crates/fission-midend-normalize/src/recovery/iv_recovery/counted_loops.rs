@@ -13,12 +13,13 @@ use crate::prelude::*;
 /// SCEV-lite IV detection.  Returns `true` if a transformation was applied.
 fn try_scev_upgrade(stmts: &mut Vec<PreHirStmt>, loop_idx: usize) -> bool {
     let (is_for, init, cond, body) = match &stmts[loop_idx] {
-        PreHirStmt::While { cond, body } => (false, None, cond.clone(), body.clone()),
+        PreHirStmt::While { cond, body, .. } => (false, None, cond.clone(), body.clone()),
         PreHirStmt::For {
             init,
             cond,
             update,
             body,
+            ..
         } if update.is_none() => (
             true,
             init.clone(),
@@ -50,6 +51,7 @@ fn try_scev_upgrade(stmts: &mut Vec<PreHirStmt>, loop_idx: usize) -> bool {
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs,
+            ..
         } = &body[update_idx]
         else {
             return false;
@@ -84,6 +86,7 @@ fn try_scev_upgrade(stmts: &mut Vec<PreHirStmt>, loop_idx: usize) -> bool {
         let update_stmt = body[update_idx].clone();
 
         stmts[loop_idx] = PreHirStmt::For {
+            origin: stmts[loop_idx].origin(),
             init,
             cond: Some(cond),
             update: Some(Box::new(update_stmt)),
@@ -108,6 +111,7 @@ fn try_scev_upgrade(stmts: &mut Vec<PreHirStmt>, loop_idx: usize) -> bool {
         let loop_idx = loop_idx - 1;
 
         stmts[loop_idx] = PreHirStmt::For {
+            origin: stmts[loop_idx].origin(),
             init: Some(Box::new(init_stmt)),
             cond: Some(cond),
             update: Some(Box::new(update_stmt)),
@@ -119,7 +123,7 @@ fn try_scev_upgrade(stmts: &mut Vec<PreHirStmt>, loop_idx: usize) -> bool {
 
 fn stmt_has_loop_exit_or_jump(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_)
+        PreHirStmt::Return(_, _)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
         | PreHirStmt::Continue
@@ -148,7 +152,7 @@ fn stmt_has_loop_exit_or_jump(stmt: &PreHirStmt) -> bool {
 
 fn stmt_has_non_break_exit_or_jump(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_)
+        PreHirStmt::Return(_, _)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Continue
         | PreHirStmt::Label(_) => true,
@@ -175,7 +179,7 @@ fn stmt_has_non_break_exit_or_jump(stmt: &PreHirStmt) -> bool {
 
 fn stmt_has_return_goto_or_label(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Label(_) => true,
+        PreHirStmt::Return(_, _) | PreHirStmt::Goto(_) | PreHirStmt::Label(_) => true,
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. }
@@ -263,6 +267,7 @@ pub(super) fn try_upgrade_infinite_for_with_tail_update(
             cond: None,
             update: None,
             body,
+            ..
         } => body.clone(),
         _ => return false,
     };
@@ -292,6 +297,7 @@ pub(super) fn try_upgrade_infinite_for_with_tail_update(
             cond,
             then_body,
             else_body,
+            ..
         } if else_body.is_empty() && matches!(then_body.as_slice(), [PreHirStmt::Break]) => {
             cond.clone()
         }
@@ -334,6 +340,7 @@ pub(super) fn try_upgrade_infinite_for_with_tail_update(
     let loop_idx = loop_idx - 1; // shifted after init removal
 
     stmts[loop_idx] = PreHirStmt::For {
+        origin: stmts[loop_idx].origin(),
         init: Some(Box::new(init_stmt)),
         cond: Some(loop_cond),
         update: Some(Box::new(iv_update)),
@@ -399,6 +406,7 @@ pub(super) fn apply_scev_upgrade_in_stmts(
                 then_body,
                 else_body,
                 cond,
+                ..
             } => {
                 active_guards.push(cond.clone());
                 changed |= apply_scev_upgrade_in_stmts(

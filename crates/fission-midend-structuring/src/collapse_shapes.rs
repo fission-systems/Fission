@@ -424,7 +424,10 @@ mod tests {
     use fission_midend_prehir::{PreHirExpr, PreHirStmt};
 
     fn body(name: &str) -> Vec<PreHirStmt> {
-        vec![PreHirStmt::Expr(PreHirExpr::Var(name.to_string()))]
+        vec![PreHirStmt::Expr(
+            PreHirExpr::Var(name.to_string()),
+            Default::default(),
+        )]
     }
 
     #[test]

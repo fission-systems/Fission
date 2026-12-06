@@ -46,7 +46,11 @@ fn aliasable_names(func: &PreHirFunction) -> HashSet<String> {
     let init_stmts: Vec<PreHirStmt> = func
         .locals
         .iter()
-        .filter_map(|b| b.initializer.clone().map(PreHirStmt::Expr))
+        .filter_map(|b| {
+            b.initializer
+                .clone()
+                .map(|expr| PreHirStmt::Expr(expr, Default::default()))
+        })
         .collect();
     if !init_stmts.is_empty() {
         out.extend(collect_address_taken_locals(&init_stmts));
@@ -114,6 +118,7 @@ fn eliminate_in_stmts(stmts: &mut Vec<PreHirStmt>, blocked: &HashSet<String>) ->
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = &stmts[idx]
         else {
             continue;
@@ -139,7 +144,7 @@ fn eliminate_in_stmts(stmts: &mut Vec<PreHirStmt>, blocked: &HashSet<String>) ->
 fn is_overwritten_before_read(rest: &[PreHirStmt], name: &str) -> bool {
     for stmt in rest {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 // A read anywhere in this statement keeps the earlier store,
                 // including a read through the destination (`*x = ...`).
                 if lvalue_reads_var(lhs, name) || expr_mentions_var(rhs, name) {
@@ -151,7 +156,7 @@ fn is_overwritten_before_read(rest: &[PreHirStmt], name: &str) -> bool {
                 // A store through a pointer may land on this name's storage
                 // only if the name is aliasable, and those never get here.
             }
-            PreHirStmt::Expr(expr) => {
+            PreHirStmt::Expr(expr, _) => {
                 if expr_mentions_var(expr, name) {
                     return false;
                 }
@@ -259,6 +264,7 @@ mod tests {
 
     fn set(dst: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.to_string()),
             rhs,
         }
@@ -279,6 +285,7 @@ mod tests {
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(n),
                     rhs,
+                    ..
                 } => Some((n.clone(), format!("{rhs:?}"))),
                 _ => None,
             })
@@ -295,7 +302,7 @@ mod tests {
             vec![
                 set("rax", konst(7)),
                 set("rax", konst(9)),
-                PreHirStmt::Return(Some(var("rax"))),
+                PreHirStmt::Return(Some(var("rax")), Default::default()),
             ],
         );
         assert!(eliminate_overwritten_assigns(&mut f));
@@ -404,8 +411,12 @@ mod tests {
             vec![
                 set("rax", konst(7)),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: konst(1),
-                    then_body: Rc::new(vec![PreHirStmt::Return(Some(var("rax")))]),
+                    then_body: Rc::new(vec![PreHirStmt::Return(
+                        Some(var("rax")),
+                        Default::default(),
+                    )]),
                     else_body: Rc::new(Vec::new()),
                 },
                 set("rax", konst(9)),
@@ -422,11 +433,12 @@ mod tests {
         let mut f = func(
             vec![binding("rax", Some(NirBindingOrigin::Temp))],
             vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: konst(1),
                 then_body: Rc::new(vec![
                     set("rax", konst(7)),
                     set("rax", konst(9)),
-                    PreHirStmt::Return(Some(var("rax"))),
+                    PreHirStmt::Return(Some(var("rax")), Default::default()),
                 ]),
                 else_body: Rc::new(Vec::new()),
             }],
@@ -444,14 +456,17 @@ mod tests {
             vec![binding("x", Some(NirBindingOrigin::Temp))],
             vec![
                 set("x", konst(1)),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "foo".to_string(),
-                    args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "foo".to_string(),
+                        args: vec![PreHirExpr::AddressOfLocal("x".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
                 set("x", konst(2)),
-                PreHirStmt::Return(Some(var("x"))),
+                PreHirStmt::Return(Some(var("x")), Default::default()),
             ],
         );
         assert!(!eliminate_overwritten_assigns(&mut f));

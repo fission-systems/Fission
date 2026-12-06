@@ -140,7 +140,7 @@ fn collect_pointer_return_evidence(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Return(Some(expr), _) => {
                 if let Some(pointer_ty) = pointer_return_type_for_expr(
                     expr,
                     defs,
@@ -157,7 +157,7 @@ fn collect_pointer_return_evidence(
                     *saw_non_pointer = true;
                 }
             }
-            PreHirStmt::Return(None) => *saw_bare_return = true,
+            PreHirStmt::Return(None, _) => *saw_bare_return = true,
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
@@ -299,7 +299,7 @@ fn collect_return_types_stmt(
     out: &mut Vec<NirType>,
 ) {
     match stmt {
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             let ty = match expr {
                 PreHirExpr::Var(name) => {
                     let mut visited = HashSet::default();
@@ -659,6 +659,7 @@ fn collect_var_assign_rhs_stmt<'a>(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(n),
             rhs,
+            ..
         } if n == name => out.push(rhs),
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
@@ -778,7 +779,7 @@ fn collect_zero_extended_return_candidates_stmt(
     out: &mut Vec<NirType>,
 ) -> usize {
     match stmt {
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             let ty = match expr {
                 PreHirExpr::Var(name)
                 | PreHirExpr::AddressOfGlobal(name)
@@ -795,7 +796,7 @@ fn collect_zero_extended_return_candidates_stmt(
             }
             1
         }
-        PreHirStmt::Return(None) => 0,
+        PreHirStmt::Return(None, _) => 0,
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
         | PreHirStmt::DoWhile { body: stmts, .. }
@@ -862,7 +863,7 @@ fn strip_zero_extended_return_casts(stmts: &mut [PreHirStmt], narrowed_ty: &NirT
 fn strip_zero_extended_return_casts_stmt(stmt: &mut PreHirStmt, narrowed_ty: &NirType) -> bool {
     match stmt {
         // Rewrite 64-bit integer constants to their narrowed 32-bit equivalent.
-        PreHirStmt::Return(Some(PreHirExpr::Const(value, const_ty))) => {
+        PreHirStmt::Return(Some(PreHirExpr::Const(value, const_ty)), _) => {
             let NirType::Int { bits: 64, .. } = const_ty else {
                 return false;
             };
@@ -887,7 +888,7 @@ fn strip_zero_extended_return_casts_stmt(stmt: &mut PreHirStmt, narrowed_ty: &Ni
                 false
             }
         }
-        PreHirStmt::Return(Some(PreHirExpr::Cast { ty, expr })) => {
+        PreHirStmt::Return(Some(PreHirExpr::Cast { ty, expr }), origin) => {
             let should_strip = matches!(
                 (ty, narrowed_ty),
                 (
@@ -903,7 +904,7 @@ fn strip_zero_extended_return_casts_stmt(stmt: &mut PreHirStmt, narrowed_ty: &Ni
             );
             if should_strip {
                 let inner = (**expr).clone();
-                *stmt = PreHirStmt::Return(Some(inner));
+                *stmt = PreHirStmt::Return(Some(inner), *origin);
                 true
             } else {
                 false
@@ -1186,7 +1187,7 @@ pub(super) fn promote_narrow_returned_temps_for_abi_return(func: &mut PreHirFunc
 fn collect_all_return_exprs<'a>(stmts: &'a [PreHirStmt], out: &mut Vec<&'a PreHirExpr>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Return(Some(expr)) => out.push(expr),
+            PreHirStmt::Return(Some(expr), _) => out.push(expr),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
@@ -1213,9 +1214,14 @@ fn collect_all_return_exprs<'a>(stmts: &'a [PreHirStmt], out: &mut Vec<&'a PreHi
 fn collect_returned_var_names(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Return(Some(
-                PreHirExpr::Var(n) | PreHirExpr::AddressOfGlobal(n) | PreHirExpr::AddressOfLocal(n),
-            )) => {
+            PreHirStmt::Return(
+                Some(
+                    PreHirExpr::Var(n)
+                    | PreHirExpr::AddressOfGlobal(n)
+                    | PreHirExpr::AddressOfLocal(n),
+                ),
+                _,
+            ) => {
                 out.insert(n.clone());
             }
             PreHirStmt::Block(body)
@@ -1259,10 +1265,10 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
         PreHirStmt::Assign { rhs, .. } => {
             rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty)
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             rewrite_i32_compatible_constants_in_expr(expr, narrowed_ty)
         }
-        PreHirStmt::Expr(expr) => rewrite_i32_compatible_constants_in_expr(expr, narrowed_ty),
+        PreHirStmt::Expr(expr, _) => rewrite_i32_compatible_constants_in_expr(expr, narrowed_ty),
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. } => rewrite_i32_compatible_constants_in_body(

@@ -1,5 +1,26 @@
 use super::*;
 
+pub(super) fn select_primary_constructor<'a>(
+    compiled: &'a CompiledFrontend,
+    ctx: &CompiledInstructionContext<'_>,
+    address: u64,
+    record_trace: bool,
+) -> Result<RuntimeSelection<'a>> {
+    select_constructor_in_with_mode(
+        compiled.subtables.get("instruction"),
+        "instruction",
+        ctx,
+        record_trace,
+    )?
+    .ok_or_else(|| {
+        RuntimeSleighError::DecodeNoMatch {
+            language: compiled.entry_id.clone(),
+            address,
+        }
+        .into()
+    })
+}
+
 pub(super) fn candidate_selections<'a>(
     compiled: &'a CompiledFrontend,
     ctx: &CompiledInstructionContext<'_>,
@@ -34,16 +55,51 @@ pub(super) fn select_constructor<'a>(
     table_name: &str,
     ctx: &CompiledInstructionContext<'_>,
 ) -> Result<Option<RuntimeSelection<'a>>> {
-    let subtable = compiled
-        .subtables
-        .get(table_name)
+    select_constructor_in(compiled.subtables.get(table_name), table_name, ctx)
+}
+
+/// The table's name as decoded states record it, shared across decodes.
+pub(super) fn subtable_shared_name(
+    subtable: &CompiledSubtableDefinition,
+    table_name: &str,
+) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(subtable.shared_name.get_or_init(|| table_name.into()))
+}
+
+/// [`select_constructor`] in a table the caller already looked up as
+/// `table_name` (`None` if there is no such table).
+pub(super) fn select_constructor_in<'a>(
+    subtable: Option<&'a CompiledSubtableDefinition>,
+    table_name: &str,
+    ctx: &CompiledInstructionContext<'_>,
+) -> Result<Option<RuntimeSelection<'a>>> {
+    select_constructor_in_with_mode(subtable, table_name, ctx, true)
+}
+
+pub(super) fn select_constructor_in_with_mode<'a>(
+    subtable: Option<&'a CompiledSubtableDefinition>,
+    table_name: &str,
+    ctx: &CompiledInstructionContext<'_>,
+    record_trace: bool,
+) -> Result<Option<RuntimeSelection<'a>>> {
+    let subtable = subtable
         .ok_or_else(|| anyhow!("missing subtable {table_name} for constructor selection"))?;
-    spine::select_constructor(
-        subtable,
-        table_name,
-        CompiledDecisionProbeEvaluator::new(ctx),
-        |constructor| constructor_matches(ctx, constructor),
-    )
+    let shared_name = subtable.shared_name.get_or_init(|| table_name.into());
+    if record_trace {
+        spine::select_constructor(
+            subtable,
+            shared_name,
+            CompiledDecisionProbeEvaluator::new(ctx),
+            |constructor| constructor_matches(ctx, constructor),
+        )
+    } else {
+        spine::decision::select_constructor_fast(
+            subtable,
+            shared_name,
+            CompiledDecisionProbeEvaluator::new(ctx),
+            |constructor| constructor_matches(ctx, constructor),
+        )
+    }
 }
 
 pub(super) struct CompiledDecisionProbeEvaluator<'a, 'b> {

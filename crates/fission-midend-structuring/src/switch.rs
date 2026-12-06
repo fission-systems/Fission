@@ -125,6 +125,7 @@ pub fn try_lower_switch(
         LinearExit::Return | LinearExit::End => max_skip,
     };
     let stmt = PreHirStmt::Switch {
+        origin: Default::default(),
         expr: parsed.selector,
         cases,
         default: std::rc::Rc::new(default_body),
@@ -254,6 +255,7 @@ fn statements_ahead_of_the_target_computation(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = &head[keep - 1]
         else {
             break;
@@ -421,10 +423,10 @@ fn terminator_reads(terminator: &LoweredTerminator, names: &[&str]) -> bool {
     let expr = match terminator {
         LoweredTerminator::Fallthrough(_)
         | LoweredTerminator::Goto(_)
-        | LoweredTerminator::Return(None) => return false,
+        | LoweredTerminator::Return(None, _) => return false,
         LoweredTerminator::Cond { cond, .. } => cond,
         LoweredTerminator::Switch { expr, .. } => expr,
-        LoweredTerminator::Return(Some(expr)) => expr,
+        LoweredTerminator::Return(Some(expr), _) => expr,
         LoweredTerminator::Unsupported { .. } => return true,
     };
     names
@@ -508,6 +510,7 @@ pub fn try_lower_direct_dispatcher_switch(
         default_target,
         min_val,
         proof,
+        ..
     } = host.lower_block_terminator(idx)?
     else {
         return Ok(None);
@@ -641,6 +644,7 @@ pub fn try_lower_direct_dispatcher_switch(
         host.bump_proof_payload_direct_emit();
     }
     let stmt = PreHirStmt::Switch {
+        origin: Default::default(),
         expr,
         cases,
         default,
@@ -684,6 +688,7 @@ pub fn parse_switch_chain(
             cond,
             true_target,
             false_target,
+            ..
         } = current_term
         else {
             return Ok(None);
@@ -934,6 +939,7 @@ mod tests {
 
     fn switch_whose_cases_are(bodies: Vec<Vec<PreHirStmt>>) -> PreHirStmt {
         PreHirStmt::Switch {
+            origin: Default::default(),
             expr: PreHirExpr::Var("x".to_string()),
             cases: bodies
                 .into_iter()
@@ -952,8 +958,14 @@ mod tests {
     #[test]
     fn a_switch_that_holds_every_skipped_block_owns_them() {
         let stmt = switch_whose_cases_are(vec![
-            vec![PreHirStmt::Label(label(2)), PreHirStmt::Return(None)],
-            vec![PreHirStmt::Label(label(3)), PreHirStmt::Return(None)],
+            vec![
+                PreHirStmt::Label(label(2)),
+                PreHirStmt::Return(None, Default::default()),
+            ],
+            vec![
+                PreHirStmt::Label(label(3)),
+                PreHirStmt::Return(None, Default::default()),
+            ],
         ]);
         assert!(skipped_blocks_are_owned(2..4, &|_| true, &label, &stmt));
     }
@@ -965,7 +977,10 @@ mod tests {
     fn a_goto_to_a_skipped_block_the_switch_does_not_define_is_not_owned() {
         let stmt = switch_whose_cases_are(vec![
             vec![PreHirStmt::Goto(label(3))],
-            vec![PreHirStmt::Label(label(2)), PreHirStmt::Return(None)],
+            vec![
+                PreHirStmt::Label(label(2)),
+                PreHirStmt::Return(None, Default::default()),
+            ],
         ]);
         assert!(!skipped_blocks_are_owned(2..5, &|_| true, &label, &stmt));
     }
@@ -976,12 +991,15 @@ mod tests {
     fn a_goto_the_switch_resolves_or_that_leaves_the_range_is_owned() {
         let inside = switch_whose_cases_are(vec![
             vec![PreHirStmt::Goto(label(3))],
-            vec![PreHirStmt::Label(label(3)), PreHirStmt::Return(None)],
+            vec![
+                PreHirStmt::Label(label(3)),
+                PreHirStmt::Return(None, Default::default()),
+            ],
         ]);
         assert!(skipped_blocks_are_owned(2..5, &|_| true, &label, &inside));
         let outside = switch_whose_cases_are(vec![
             vec![PreHirStmt::Goto(label(9))],
-            vec![PreHirStmt::Return(None)],
+            vec![PreHirStmt::Return(None, Default::default())],
         ]);
         assert!(skipped_blocks_are_owned(2..5, &|_| true, &label, &outside));
     }
@@ -998,6 +1016,7 @@ mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs,
         }
@@ -1090,6 +1109,7 @@ mod tests {
     #[test]
     fn a_store_ends_the_run() {
         let store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(var("p")),
                 ty: NirType::Bool,
@@ -1111,6 +1131,7 @@ mod tests {
         let stmts = vec![assign("zf", var("a")), work("elsewhere")];
         assert_eq!(names_a_block_assigns(&stmts), None);
         let store = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(var("p")),
                 ty: fission_midend_core::ir::NirType::Int {
@@ -1133,7 +1154,7 @@ mod tests {
             ),
             (
                 Vec::new(),
-                LoweredTerminator::Return(Some(var("x"))),
+                LoweredTerminator::Return(Some(var("x")), Default::default()),
                 Vec::new(),
             ),
         ];
@@ -1143,16 +1164,21 @@ mod tests {
     #[test]
     fn a_read_on_one_of_two_paths_is_a_read() {
         let cond = LoweredTerminator::Cond {
+            origin: Default::default(),
             cond: var("c"),
             true_target: 1,
             false_target: Some(2),
         };
         let blocks = vec![
             (Vec::new(), cond, vec![1, 2]),
-            (Vec::new(), LoweredTerminator::Return(None), Vec::new()),
+            (
+                Vec::new(),
+                LoweredTerminator::Return(None, Default::default()),
+                Vec::new(),
+            ),
             (
                 vec![assign("x", var("zf"))],
-                LoweredTerminator::Return(None),
+                LoweredTerminator::Return(None, Default::default()),
                 Vec::new(),
             ),
         ];
@@ -1169,7 +1195,7 @@ mod tests {
             ),
             (
                 vec![assign("x", var("zf"))],
-                LoweredTerminator::Return(None),
+                LoweredTerminator::Return(None, Default::default()),
                 Vec::new(),
             ),
         ];
@@ -1180,7 +1206,7 @@ mod tests {
     fn a_statement_that_reads_the_name_it_writes_is_a_read() {
         let blocks = vec![(
             vec![assign("zf", var("zf"))],
-            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None, Default::default()),
             Vec::new(),
         )];
         assert!(read_before_written(&["zf"], blocks));
@@ -1189,6 +1215,7 @@ mod tests {
     #[test]
     fn a_write_inside_a_branch_does_not_end_the_search() {
         let guarded = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("c"),
             then_body: std::rc::Rc::new(vec![assign("zf", var("a"))]),
             else_body: std::rc::Rc::new(Vec::new()),
@@ -1197,7 +1224,7 @@ mod tests {
             (vec![guarded], LoweredTerminator::Goto(1), vec![1]),
             (
                 Vec::new(),
-                LoweredTerminator::Return(Some(var("zf"))),
+                LoweredTerminator::Return(Some(var("zf")), Default::default()),
                 Vec::new(),
             ),
         ];
@@ -1207,6 +1234,7 @@ mod tests {
     #[test]
     fn the_way_a_block_ends_can_be_the_read() {
         let cond = LoweredTerminator::Cond {
+            origin: Default::default(),
             cond: var("zf"),
             true_target: 1,
             false_target: None,
@@ -1273,8 +1301,8 @@ mod tests {
     #[test]
     fn a_skipped_block_entered_from_elsewhere_is_not_owned() {
         let stmt = switch_whose_cases_are(vec![
-            vec![PreHirStmt::Return(None)],
-            vec![PreHirStmt::Return(None)],
+            vec![PreHirStmt::Return(None, Default::default())],
+            vec![PreHirStmt::Return(None, Default::default())],
         ]);
         assert!(!skipped_blocks_are_owned(
             2..5,
@@ -1294,35 +1322,44 @@ mod tests {
         let mut cases = vec![
             PreHirSwitchCase {
                 values: vec![1],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    1,
-                    NirType::Int {
-                        bits: 32,
-                        signed: false,
-                    },
-                )))]
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(
+                        1,
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    Default::default(),
+                )]
                 .into(),
             },
             PreHirSwitchCase {
                 values: vec![2],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    2,
-                    NirType::Int {
-                        bits: 32,
-                        signed: false,
-                    },
-                )))]
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(
+                        2,
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    Default::default(),
+                )]
                 .into(),
             },
             PreHirSwitchCase {
                 values: vec![3],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    1,
-                    NirType::Int {
-                        bits: 32,
-                        signed: false,
-                    },
-                )))]
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(
+                        1,
+                        NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    Default::default(),
+                )]
                 .into(),
             },
         ];
@@ -1421,7 +1458,7 @@ mod tests {
                 values: vec![1],
                 body: vec![
                     PreHirStmt::Label(next_label.clone()),
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
             },
@@ -1455,7 +1492,7 @@ mod tests {
                 values: vec![1],
                 body: vec![
                     PreHirStmt::Label("block_b".to_string()),
-                    PreHirStmt::Return(None),
+                    PreHirStmt::Return(None, Default::default()),
                 ]
                 .into(),
             },
@@ -1487,7 +1524,7 @@ mod tests {
         ];
         let default = vec![
             PreHirStmt::Label("block_0x3000".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let patched = detect_and_patch_case_fallthrough(&mut cases, Some(&default));
@@ -1730,13 +1767,16 @@ mod tests {
             _exit: LinearExit,
         ) -> Result<Option<(std::rc::Rc<Vec<PreHirStmt>>, usize)>, MlilPreviewError> {
             let mut body = self.stmts[start_idx].clone();
-            body.push(PreHirStmt::Return(Some(PreHirExpr::Const(
-                start_idx as i64,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            ))));
+            body.push(PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    start_idx as i64,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            ));
             Ok(Some((std::rc::Rc::new(body), start_idx + 1)))
         }
         fn lower_linear_body_with_budget(
@@ -2065,7 +2105,7 @@ mod tests {
             _: fission_midend_core::ir::UnsupportedControlEvidence,
             _: Option<PreHirExpr>,
         ) -> PreHirStmt {
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, Default::default())
         }
     }
 
@@ -2086,15 +2126,16 @@ mod tests {
         let proof = build_compare_chain_proof(&host, 0, &var("sel"), &[(0, 1), (1, 2)], 3);
         host.terminators = vec![
             LoweredTerminator::Switch {
+                origin: Default::default(),
                 expr: var("sel"),
                 targets: vec![clone1_key, clone2_key],
                 default_target: Some(default_key),
                 min_val: 0,
                 proof: Some(proof),
             },
-            LoweredTerminator::Return(None),
-            LoweredTerminator::Return(None),
-            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None, Default::default()),
+            LoweredTerminator::Return(None, Default::default()),
+            LoweredTerminator::Return(None, Default::default()),
         ];
         let (stmt, skip_to) = try_lower_direct_dispatcher_switch(&mut host, 0)
             .expect("switch lowering")

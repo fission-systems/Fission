@@ -223,7 +223,7 @@ fn arm_always_exits_switch(stmts: &[PreHirStmt]) -> bool {
         return false;
     };
     match last {
-        PreHirStmt::Break | PreHirStmt::Return(_) | PreHirStmt::Goto(_) => true,
+        PreHirStmt::Break | PreHirStmt::Return(_, _) | PreHirStmt::Goto(_) => true,
         PreHirStmt::Block(inner) => arm_always_exits_switch(inner),
         PreHirStmt::If {
             then_body,
@@ -360,6 +360,7 @@ fn refine_stmts(stmts: &mut Vec<PreHirStmt>, env: &RangeEnv, targets: &HashSet<S
             expr,
             cases,
             default,
+            ..
         } = &stmts[i]
             && !crate::util::expr_has_side_effecting_call(expr)
         {
@@ -418,6 +419,7 @@ fn refine_stmt(stmt: &mut PreHirStmt, env: &RangeEnv, targets: &HashSet<String>)
             expr,
             cases,
             default,
+            ..
         } => {
             let mut changed = false;
 
@@ -470,6 +472,7 @@ fn refine_stmt(stmt: &mut PreHirStmt, env: &RangeEnv, targets: &HashSet<String>)
             then_body,
             else_body,
             cond,
+            ..
         } => {
             let mut changed = refine_stmts(std::rc::Rc::make_mut(then_body), env, targets);
             if refine_stmts(std::rc::Rc::make_mut(else_body), env, targets) {
@@ -495,7 +498,7 @@ fn refine_stmt(stmt: &mut PreHirStmt, env: &RangeEnv, targets: &HashSet<String>)
             }
             changed
         }
-        PreHirStmt::While { body, cond } => {
+        PreHirStmt::While { body, cond, .. } => {
             let changed = refine_stmts(std::rc::Rc::make_mut(body), env, targets);
             // If condition is provably false, remove the loop.
             if !crate::util::expr_has_side_effecting_call(cond) {
@@ -507,7 +510,7 @@ fn refine_stmt(stmt: &mut PreHirStmt, env: &RangeEnv, targets: &HashSet<String>)
             }
             changed
         }
-        PreHirStmt::DoWhile { body, cond: _ } => {
+        PreHirStmt::DoWhile { body, cond: _, .. } => {
             refine_stmts(std::rc::Rc::make_mut(body), env, targets)
         }
         PreHirStmt::For {
@@ -559,11 +562,13 @@ mod tests {
                 },
             ],
             body: vec![PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Const(1, u32_ty()),
                 cases: vec![PreHirSwitchCase {
                     values: vec![1],
                     body: Rc::new(vec![
                         PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("y".to_string()),
                             rhs: PreHirExpr::Const(42, u32_ty()),
                         },
@@ -594,6 +599,7 @@ mod tests {
             locals: vec![],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Const(0, u32_ty()),
                     then_body: Rc::new(vec![PreHirStmt::Label("alive_target".to_string())]),
                     else_body: Rc::new(vec![]),
@@ -623,12 +629,14 @@ mod signed_case_regressions {
     fn resolve(const_value: i64, bits: u32, case_value: i64) -> u64 {
         let ty = int(bits, true);
         let assign = |v: i64| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("y".to_string()),
             rhs: PreHirExpr::Const(v, int(32, true)),
         };
         let mut func = PreHirFunction {
             name: "signed_case".to_string(),
             body: vec![PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Const(const_value, ty),
                 cases: vec![PreHirSwitchCase {
                     values: vec![case_value],
@@ -679,7 +687,8 @@ mod pr_review_regressions {
             bits: 32,
             signed: false,
         };
-        let ret = |v| PreHirStmt::Return(Some(PreHirExpr::Const(v, ty.clone())));
+        let ret =
+            |v| PreHirStmt::Return(Some(PreHirExpr::Const(v, ty.clone())), Default::default());
         let mut func = PreHirFunction {
             locals: vec![PreHirBinding {
                 name: "x".into(),
@@ -690,10 +699,12 @@ mod pr_review_regressions {
             }],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".into()),
                     rhs: PreHirExpr::Const(1, ty.clone()),
                 },
                 PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: PreHirExpr::Binary {
                         op: PreHirBinaryOp::SLt,
                         lhs: Box::new(PreHirExpr::Var("x".into())),
@@ -719,7 +730,7 @@ mod pr_review_regressions {
         assert!(
             !matches!(
                 &func.body[1],
-                PreHirStmt::Return(Some(PreHirExpr::Const(22, _)))
+                PreHirStmt::Return(Some(PreHirExpr::Const(22, _)), _)
             ),
             "x=1; signed x<0 is false, but Bool width truncation selected the true arm"
         );
@@ -732,18 +743,22 @@ mod pr_review_regressions {
             signed: false,
         };
         let assign = |name: &str, v: i64| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(v, u32_ty.clone()),
         };
         let mut func = PreHirFunction {
             name: "nested_if_breaks".to_string(),
             body: vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loop_cond".to_string()),
                 body: Rc::new(vec![PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: PreHirExpr::Const(1, u32_ty.clone()),
                     cases: vec![PreHirSwitchCase {
                         values: vec![1],
                         body: Rc::new(vec![PreHirStmt::If {
+                            origin: Default::default(),
                             cond: PreHirExpr::Var("c".to_string()),
                             then_body: Rc::new(vec![assign("y", 1), PreHirStmt::Break]),
                             else_body: Rc::new(vec![assign("y", 2), PreHirStmt::Break]),
@@ -779,19 +794,23 @@ mod pr_review_regressions {
             signed: false,
         };
         let assign = |name: &str, v: i64| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(v, u32_ty.clone()),
         };
         let mut func = PreHirFunction {
             name: "early_if_break".to_string(),
             body: vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("loop_cond".to_string()),
                 body: Rc::new(vec![PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: PreHirExpr::Const(1, u32_ty.clone()),
                     cases: vec![PreHirSwitchCase {
                         values: vec![1],
                         body: Rc::new(vec![
                             PreHirStmt::If {
+                                origin: Default::default(),
                                 cond: PreHirExpr::Var("c".to_string()),
                                 then_body: Rc::new(vec![assign("y", 1), PreHirStmt::Break]),
                                 else_body: Rc::new(vec![]),
@@ -829,6 +848,7 @@ mod pr_review_regressions {
             signed: false,
         };
         let assign = |name: &str, v: i64| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(v, u32_ty.clone()),
         };
@@ -837,13 +857,16 @@ mod pr_review_regressions {
         let mut with_inner_loop = PreHirFunction {
             name: "inner_loop_break".to_string(),
             body: vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("outer".to_string()),
                 body: Rc::new(vec![PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: PreHirExpr::Const(1, u32_ty.clone()),
                     cases: vec![PreHirSwitchCase {
                         values: vec![1],
                         body: Rc::new(vec![
                             PreHirStmt::While {
+                                origin: Default::default(),
                                 cond: PreHirExpr::Var("inner".to_string()),
                                 body: Rc::new(vec![PreHirStmt::Break]),
                             },
@@ -856,7 +879,7 @@ mod pr_review_regressions {
             ..Default::default()
         };
         assert!(apply_jump_resolver_pass(&mut with_inner_loop));
-        let PreHirStmt::While { body, .. } = &with_inner_loop.body[0] else {
+        let PreHirStmt::While { body, origin, .. } = &with_inner_loop.body[0] else {
             panic!("expected outer while");
         };
         assert_eq!(body.len(), 1);
@@ -870,15 +893,19 @@ mod pr_review_regressions {
         let mut with_partial_non_tail = PreHirFunction {
             name: "partial_non_tail_break".to_string(),
             body: vec![PreHirStmt::While {
+                origin: *origin,
                 cond: PreHirExpr::Var("outer".to_string()),
                 body: Rc::new(vec![PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: PreHirExpr::Const(1, u32_ty.clone()),
                     cases: vec![PreHirSwitchCase {
                         values: vec![1],
                         body: Rc::new(vec![
                             PreHirStmt::If {
+                                origin: *origin,
                                 cond: PreHirExpr::Var("c1".to_string()),
                                 then_body: Rc::new(vec![PreHirStmt::If {
+                                    origin: *origin,
                                     cond: PreHirExpr::Var("c2".to_string()),
                                     then_body: Rc::new(vec![assign("y", 1), PreHirStmt::Break]),
                                     else_body: Rc::new(vec![]),
@@ -908,12 +935,18 @@ mod pr_review_regressions {
             signed: true,
         };
         let f32_ty = NirType::Float { bits: 32 };
-        let ret = |v: i64| PreHirStmt::Return(Some(PreHirExpr::Const(v, i32_ty.clone())));
+        let ret = |v: i64| {
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(v, i32_ty.clone())),
+                Default::default(),
+            )
+        };
 
         // Signed Div `-4 / 2` must NOT fold to unsigned `0x7fff_fffe`.
         let mut div_func = PreHirFunction {
             name: "signed_div_guard".to_string(),
             body: vec![PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Div,
                     lhs: Box::new(PreHirExpr::Const(-4, i32_ty.clone())),
@@ -953,6 +986,7 @@ mod pr_review_regressions {
         let mut float_func = PreHirFunction {
             name: "float_guard".to_string(),
             body: vec![PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: float_eq,
                 cases: vec![
                     PreHirSwitchCase {
@@ -988,6 +1022,7 @@ mod pr_review_regressions {
         let mut call_func = PreHirFunction {
             name: "side_effect_guard".to_string(),
             body: vec![PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: call_masked,
                 cases: vec![PreHirSwitchCase {
                     values: vec![0],

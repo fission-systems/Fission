@@ -123,15 +123,20 @@ fn valid_acyclic_diamonds_and_backward_goto_joins_discharge_obligations() {
         body: vec![
             PreHirStmt::Goto("dispatch".to_string()),
             PreHirStmt::Label("finish_low".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Const(1, u4.clone()))),
+            PreHirStmt::Return(Some(PreHirExpr::Const(1, u4.clone())), Default::default()),
             PreHirStmt::Label("dispatch".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: pre_ult(
                     PreHirExpr::Var("x".to_string()),
                     PreHirExpr::Const(5, u4.clone()),
                 ),
                 then_body: vec![PreHirStmt::Goto("finish_low".to_string())].into(),
-                else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(2, u4.clone())))].into(),
+                else_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(2, u4.clone())),
+                    Default::default(),
+                )]
+                .into(),
             },
         ],
         ..Default::default()
@@ -142,15 +147,29 @@ fn valid_acyclic_diamonds_and_backward_goto_joins_discharge_obligations() {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4.clone(), 0)],
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: hir_ult(HirExpr::Var("x".to_string()), HirExpr::Const(5, u4.clone())),
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(1, u4.clone())))].into(),
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(1, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
             else_body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: hir_ult(
                     HirExpr::Var("x".to_string()),
                     HirExpr::Const(10, u4.clone()),
                 ),
-                then_body: vec![HirStmt::Return(Some(HirExpr::Const(2, u4.clone())))].into(),
-                else_body: vec![HirStmt::Return(Some(HirExpr::Const(2, u4.clone())))].into(),
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(2, u4.clone())),
+                    Default::default(),
+                )]
+                .into(),
+                else_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(2, u4.clone())),
+                    Default::default(),
+                )]
+                .into(),
             }]
             .into(),
         }],
@@ -257,12 +276,21 @@ fn missing_leaf_and_mutated_path_conditions_are_rejected() {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: pre_ult(
                 PreHirExpr::Var("x".to_string()),
                 PreHirExpr::Const(5, u4.clone()),
             ),
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(10, u4.clone())))].into(),
-            else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(10, u4.clone())))].into(),
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(10, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(10, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
         }],
         ..Default::default()
     };
@@ -270,9 +298,18 @@ fn missing_leaf_and_mutated_path_conditions_are_rejected() {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4.clone(), 0)],
         body: vec![HirStmt::If {
+            origin: Default::default(),
             cond: hir_ult(HirExpr::Var("x".to_string()), HirExpr::Const(5, u4.clone())),
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(10, u4.clone())))].into(),
-            else_body: vec![HirStmt::Return(Some(HirExpr::Const(10, u4.clone())))].into(),
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(10, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
+            else_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(10, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
         }],
         ..Default::default()
     };
@@ -380,13 +417,19 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
     let pre = PreHirFunction {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("x".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let hir = HirFunction {
         return_type: u4,
         params: vec![hir_param("x", u4_ty(), 0)],
-        body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("x".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -398,10 +441,12 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
     let consistent_overlap = LoweredFunctionPaths {
         leaves: vec![
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: lt_8.clone(),
                 exit: SymbolicExitKind::ReturnValue(x.clone()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: ge_4.clone(),
                 exit: SymbolicExitKind::ReturnValue(x.clone()),
             },
@@ -412,6 +457,7 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
     };
     let single_leaf = LoweredFunctionPaths {
         leaves: vec![SymbolicPathLeaf {
+            calls: Vec::new(),
             path_cond: SymExpr::Const { val: 1, size: 1 },
             exit: SymbolicExitKind::ReturnValue(x.clone()),
         }],
@@ -481,10 +527,12 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
     let conflicting_overlap = LoweredFunctionPaths {
         leaves: vec![
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: lt_8,
                 exit: SymbolicExitKind::ReturnValue(x.clone()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: ge_4,
                 exit: SymbolicExitKind::ReturnValue(SymExpr::new_xor(
                     x.clone(),
@@ -530,17 +578,25 @@ fn contradictory_precondition_is_rejected_while_satisfiable_domain_yields_condit
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: pre_ult(
                 PreHirExpr::Var("x".to_string()),
                 PreHirExpr::Const(8, u4.clone()),
             ),
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))].into(),
-            else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                rhs: Box::new(PreHirExpr::Const(1, u4.clone())),
-                ty: u4.clone(),
-            }))]
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )]
+            .into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                    rhs: Box::new(PreHirExpr::Const(1, u4.clone())),
+                    ty: u4.clone(),
+                }),
+                Default::default(),
+            )]
             .into(),
         }],
         ..Default::default()
@@ -548,7 +604,10 @@ fn contradictory_precondition_is_rejected_while_satisfiable_domain_yields_condit
     let hir = HirFunction {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4.clone(), 0)],
-        body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("x".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -661,21 +720,33 @@ fn unreachable_branch_is_explicitly_reported_without_breaking_coverage() {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Ne,
                 lhs: Box::new(PreHirExpr::Var("x".to_string())),
                 rhs: Box::new(PreHirExpr::Var("x".to_string())),
                 ty: NirType::Bool,
             },
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(7, u4.clone())))].into(),
-            else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))].into(),
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(7, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )]
+            .into(),
         }],
         ..Default::default()
     };
     let hir = HirFunction {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4, 0)],
-        body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("x".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -708,7 +779,10 @@ fn cyclic_gotos_and_incomplete_or_nonreturn_exits_are_refused() {
     let trivial_hir = HirFunction {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4.clone(), 0)],
-        body: vec![HirStmt::Return(Some(HirExpr::Const(0, u4.clone())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(0, u4.clone())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -737,12 +811,17 @@ fn cyclic_gotos_and_incomplete_or_nonreturn_exits_are_refused() {
         params: vec![pre_param("x", u4.clone(), 0)],
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: pre_ult(
                     PreHirExpr::Var("x".to_string()),
                     PreHirExpr::Const(2, u4.clone()),
                 ),
                 then_body: vec![PreHirStmt::Goto("a".to_string())].into(),
-                else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, u4.clone())))].into(),
+                else_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, u4.clone())),
+                    Default::default(),
+                )]
+                .into(),
             },
             PreHirStmt::Label("a".to_string()),
             PreHirStmt::Goto("b".to_string()),
@@ -765,12 +844,17 @@ fn cyclic_gotos_and_incomplete_or_nonreturn_exits_are_refused() {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: pre_ult(
                 PreHirExpr::Var("x".to_string()),
                 PreHirExpr::Const(2, u4.clone()),
             ),
-            then_body: vec![PreHirStmt::Return(None)].into(),
-            else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, u4.clone())))].into(),
+            then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(0, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
         }],
         ..Default::default()
     };
@@ -814,14 +898,17 @@ fn cyclic_gotos_and_incomplete_or_nonreturn_exits_are_refused() {
     let with_fault = LoweredFunctionPaths {
         leaves: vec![
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: is_zero,
                 exit: SymbolicExitKind::Fault("div_by_zero".to_string()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: is_one,
                 exit: SymbolicExitKind::NonReturning("abort".to_string()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: else_cond,
                 exit: SymbolicExitKind::ReturnValue(SymExpr::new_const(0, 4)),
             },
@@ -832,6 +919,7 @@ fn cyclic_gotos_and_incomplete_or_nonreturn_exits_are_refused() {
     };
     let ok_hir = LoweredFunctionPaths {
         leaves: vec![SymbolicPathLeaf {
+            calls: Vec::new(),
             path_cond: SymExpr::Const { val: 1, size: 1 },
             exit: SymbolicExitKind::ReturnValue(SymExpr::new_const(0, 4)),
         }],
@@ -871,6 +959,7 @@ fn path_exploration_and_obligation_budget_caps_stay_unproven() {
     let mut pre_body = Vec::new();
     for _ in 0..13 {
         pre_body.push(PreHirStmt::If {
+            origin: Default::default(),
             cond: pre_ult(
                 PreHirExpr::Var("x".to_string()),
                 PreHirExpr::Const(1, u4.clone()),
@@ -879,7 +968,10 @@ fn path_exploration_and_obligation_budget_caps_stay_unproven() {
             else_body: Vec::new().into(),
         });
     }
-    pre_body.push(PreHirStmt::Return(Some(PreHirExpr::Const(0, u4.clone()))));
+    pre_body.push(PreHirStmt::Return(
+        Some(PreHirExpr::Const(0, u4.clone())),
+        Default::default(),
+    ));
     let pre_blowup = PreHirFunction {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
@@ -889,7 +981,10 @@ fn path_exploration_and_obligation_budget_caps_stay_unproven() {
     let hir_const = HirFunction {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4.clone(), 0)],
-        body: vec![HirStmt::Return(Some(HirExpr::Const(0, u4.clone())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Const(0, u4.clone())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let blowup_rep = check_symbolic_equivalence_report(&pre_blowup, &hir_const);
@@ -907,12 +1002,21 @@ fn path_exploration_and_obligation_budget_caps_stay_unproven() {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: pre_ult(
                 PreHirExpr::Var("x".to_string()),
                 PreHirExpr::Const(3, u4.clone()),
             ),
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, u4.clone())))].into(),
-            else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, u4)))].into(),
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(0, u4.clone())),
+                Default::default(),
+            )]
+            .into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(0, u4)),
+                Default::default(),
+            )]
+            .into(),
         }],
         ..Default::default()
     };
@@ -988,18 +1092,34 @@ fn chain_functions(n: i64, commuted: bool) -> (PreHirFunction, HirFunction) {
     let mut hir_body = Vec::new();
     for i in 0..n {
         pre_body.push(PreHirStmt::If {
+            origin: Default::default(),
             cond: pre_eq_const("x", i, &u16),
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(i, u16.clone())))].into(),
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(i, u16.clone())),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         });
         hir_body.push(HirStmt::If {
+            origin: Default::default(),
             cond: hir_eq_const("x", i, &u16, commuted),
-            then_body: vec![HirStmt::Return(Some(HirExpr::Const(i, u16.clone())))].into(),
+            then_body: vec![HirStmt::Return(
+                Some(HirExpr::Const(i, u16.clone())),
+                Default::default(),
+            )]
+            .into(),
             else_body: Vec::new().into(),
         });
     }
-    pre_body.push(PreHirStmt::Return(Some(PreHirExpr::Const(n, u16.clone()))));
-    hir_body.push(HirStmt::Return(Some(HirExpr::Const(n, u16.clone()))));
+    pre_body.push(PreHirStmt::Return(
+        Some(PreHirExpr::Const(n, u16.clone())),
+        Default::default(),
+    ));
+    hir_body.push(HirStmt::Return(
+        Some(HirExpr::Const(n, u16.clone())),
+        Default::default(),
+    ));
     (
         PreHirFunction {
             return_type: u16.clone(),
@@ -1023,18 +1143,24 @@ fn caller_supplied_paths_that_do_not_match_the_bodies_are_never_equivalent() {
     let pre = PreHirFunction {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("x".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let hir = HirFunction {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4.clone(), 0)],
-        body: vec![HirStmt::Return(Some(HirExpr::Binary {
-            op: HirBinaryOp::Add,
-            lhs: Box::new(HirExpr::Var("x".to_string())),
-            rhs: Box::new(HirExpr::Const(1, u4)),
-            ty: u4_ty(),
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs: Box::new(HirExpr::Var("x".to_string())),
+                rhs: Box::new(HirExpr::Const(1, u4)),
+                ty: u4_ty(),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
     // Sanity: the lowering-driven entry point sees the divergence.
@@ -1047,6 +1173,7 @@ fn caller_supplied_paths_that_do_not_match_the_bodies_are_never_equivalent() {
     let x = SymExpr::new_var("x", 4);
     let claim_identity = LoweredFunctionPaths {
         leaves: vec![SymbolicPathLeaf {
+            calls: Vec::new(),
             path_cond: SymExpr::Const { val: 1, size: 1 },
             exit: SymbolicExitKind::ReturnValue(x.clone()),
         }],
@@ -1075,13 +1202,19 @@ fn caller_supplied_paths_that_match_the_bodies_keep_their_verdict() {
     let pre = PreHirFunction {
         return_type: u4.clone(),
         params: vec![pre_param("x", u4.clone(), 0)],
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("x".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let hir = HirFunction {
         return_type: u4.clone(),
         params: vec![hir_param("x", u4, 0)],
-        body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("x".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let x = SymExpr::new_var("x", 4);
@@ -1178,13 +1311,19 @@ fn aliased_param_vars_cannot_make_distinct_parameters_look_equal() {
     let pre = PreHirFunction {
         return_type: u4.clone(),
         params: vec![pre_param("a", u4.clone(), 0), pre_param("b", u4.clone(), 1)],
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("a".to_string())))],
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("a".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let hir = HirFunction {
         return_type: u4.clone(),
         params: vec![hir_param("a", u4.clone(), 0), hir_param("b", u4.clone(), 1)],
-        body: vec![HirStmt::Return(Some(HirExpr::Var("b".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("b".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     assert!(matches!(
@@ -1243,18 +1382,22 @@ fn lowered_leaves_partition_the_input_domain() {
             PreHirExpr::Const(lt, u4.clone()),
         )
     };
-    let ret = |v: i64| PreHirStmt::Return(Some(PreHirExpr::Const(v, u4.clone())));
+    let ret =
+        |v: i64| PreHirStmt::Return(Some(PreHirExpr::Const(v, u4.clone())), Default::default());
 
     let nested_with_join = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: x_of(8),
             then_body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: x_of(4),
                 then_body: vec![ret(1)].into(),
                 else_body: Vec::new().into(),
             }]
             .into(),
             else_body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: x_of(12),
                 then_body: vec![ret(2)].into(),
                 else_body: Vec::new().into(),
@@ -1269,6 +1412,7 @@ fn lowered_leaves_partition_the_input_domain() {
         ret(1),
         PreHirStmt::Label("dispatch".to_string()),
         PreHirStmt::If {
+            origin: Default::default(),
             cond: x_of(5),
             then_body: vec![PreHirStmt::Goto("finish_low".to_string())].into(),
             else_body: vec![ret(2)].into(),
@@ -1276,10 +1420,12 @@ fn lowered_leaves_partition_the_input_domain() {
     ];
     let block_in_if = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: x_of(3),
             then_body: vec![PreHirStmt::Block(
                 vec![
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: x_of(1),
                         then_body: vec![ret(7)].into(),
                         else_body: Vec::new().into(),
@@ -1355,7 +1501,7 @@ fn large_path_chain_that_really_differs_is_still_diverged() {
             signed: false,
         };
         *hir.body.last_mut().expect("final return") =
-            HirStmt::Return(Some(HirExpr::Const(999, u16)));
+            HirStmt::Return(Some(HirExpr::Const(999, u16)), Default::default());
         assert!(matches!(
             check_symbolic_equivalence_report(&pre, &hir).outcome,
             SymbolicOutcome::Diverged(_)

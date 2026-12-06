@@ -1,0 +1,18 @@
+[package]
+name = "fission-slacomp"
+version = "0.8.0"
+edition = "2021"
+authors = ["Fission Dev Team"]
+description = "SLEIGH compiler (.slaspec -> .sla) that builds Fission's languages from the spec source"
+repository = "https://github.com/fission-systems/Fission"
+license = "Apache-2.0"
+readme = "README.md"
+publish = false
+
+[[bin]]
+name = "fission_slacomp"
+path = "src/bin/fission_slacomp.rs"
+
+[dev-dependencies]
+flate2 = "1.1"
+fission-util = { path = "../fission-util" }

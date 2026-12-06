@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-types-data.v1.schema.json",
+  "title": "fission_cli types data (v1)",
+  "description": "Recovered types, sorted by `source` then `name`.",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "fields",
+      "kind",
+      "mangled_name",
+      "metadata_address",
+      "name",
+      "size",
+      "source",
+      "verified"
+    ],
+    "properties": {
+      "fields": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "name",
+            "offset",
+            "size",
+            "type"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "offset": {
+              "type": "integer"
+            },
+            "size": {
+              "type": "integer"
+            },
+            "type": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "kind": {
+        "type": "string"
+      },
+      "mangled_name": {
+        "type": "string"
+      },
+      "metadata_address": {
+        "description": "Address of the type's runtime metadata (Go, Swift, Objective-C), or null when it has none.",
+        "type": [
+          "string",
+          "null"
+        ],
+        "pattern": "^0x[0-9a-f]+$"
+      },
+      "name": {
+        "type": "string"
+      },
+      "size": {
+        "type": "integer"
+      },
+      "source": {
+        "description": "Where the type was recovered from (`dwarf`, `pdb`, `rtti`, `go`, `swift`, `objc`, ...).",
+        "type": "string"
+      },
+      "verified": {
+        "description": "False for recoveries no fixture tests (`go`, `swift`, ...).",
+        "type": "boolean"
+      }
+    },
+    "additionalProperties": true
+  }
+}

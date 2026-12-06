@@ -589,6 +589,7 @@ impl StructuringHost for MockVirtualGotoHost {
 
 fn assign_const(var: &str, value: i64) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(var.to_string()),
         rhs: PreHirExpr::Const(
             value,
@@ -667,6 +668,7 @@ fn contains_if_with_goto(stmts: &[PreHirStmt], expected_cond: &PreHirExpr, targe
             cond,
             then_body,
             else_body,
+            ..
         } => {
             (cond == expected_cond && contains_goto(then_body, target))
                 || contains_if_with_goto(then_body, expected_cond, target)
@@ -702,17 +704,19 @@ fn virtualized_cond_true_branch_is_declined_without_materialization_and_preserve
         ],
         vec![
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: cond0,
                 true_target: 0x1010,
                 false_target: Some(0x1020),
             },
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: cond1.clone(),
                 true_target: 0x1020,
                 false_target: Some(0x1030),
             },
-            LoweredTerminator::Return(None),
-            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None, Default::default()),
+            LoweredTerminator::Return(None, Default::default()),
         ],
     );
     assert!(apply_virtual_goto_edge(&mut host, 1, 2));
@@ -759,17 +763,19 @@ fn virtualized_cond_false_branch_negates_guard_and_preserves_target() {
         ],
         vec![
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: cond0,
                 true_target: 0x1010,
                 false_target: Some(0x1020),
             },
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: cond1.clone(),
                 true_target: 0x1020,
                 false_target: Some(0x1030),
             },
-            LoweredTerminator::Return(None),
-            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None, Default::default()),
+            LoweredTerminator::Return(None, Default::default()),
         ],
     );
     // Virtualize false branch (1 -> 3) while 0 also reaches 3 through no other edge? Wait:
@@ -777,6 +783,7 @@ fn virtualized_cond_false_branch_negates_guard_and_preserves_target() {
     host.successors = vec![vec![1, 3], vec![2, 3], vec![], vec![]];
     host.predecessors = vec![vec![], vec![0], vec![1], vec![0, 1]];
     host.terminators[0] = LoweredTerminator::Cond {
+        origin: Default::default(),
         cond: PreHirExpr::Var("c0".to_string()),
         true_target: 0x1010,
         false_target: Some(0x1030),
@@ -819,12 +826,13 @@ fn virtualized_fallthrough_edge_is_declined_without_materialization_and_preserve
         ],
         vec![
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: cond0,
                 true_target: 0x2010,
                 false_target: Some(0x2020),
             },
             LoweredTerminator::Fallthrough(Some(0x2020)),
-            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None, Default::default()),
         ],
     );
     assert!(apply_virtual_goto_edge(&mut host, 1, 2));
@@ -868,18 +876,21 @@ fn virtualized_both_cond_edges_materialize_conditional_and_fallback_goto() {
         ],
         vec![
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c0".to_string()),
                 true_target: 0x3010,
                 false_target: Some(0x3040),
             },
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: cond1.clone(),
                 true_target: 0x3020,
                 false_target: Some(0x3030),
             },
-            LoweredTerminator::Return(None),
-            LoweredTerminator::Return(None),
+            LoweredTerminator::Return(None, Default::default()),
+            LoweredTerminator::Return(None, Default::default()),
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c4".to_string()),
                 true_target: 0x3020,
                 false_target: Some(0x3030),

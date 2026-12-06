@@ -277,14 +277,10 @@ sudo dnf install https://github.com/{repo}/releases/download/{tag}/fission-cli.x
 
 {package_rows}
 
-**Cargo** builds from source. The processor specifications and signatures come
-from this release:
+**Cargo** builds from source; the binary carries its resources:
 
 ```bash
 cargo install --locked --git https://github.com/{repo} --tag {tag} fission-cli
-mkdir -p ~/.cargo/share/fission
-curl -fsSL https://github.com/{repo}/releases/download/{tag}/fission-resources.tar.gz \\
-  | tar -xz -C ~/.cargo/share/fission
 ```
 
 **Archives** are attached to the release for {NUMBER_WORDS.get(len(ARCHIVES), len(ARCHIVES))} targets:
@@ -293,8 +289,9 @@ curl -fsSL https://github.com/{repo}/releases/download/{tag}/fission-resources.t
 | --- | --- |
 {rows}
 
-Unpack one anywhere and run `bin/fission_cli`; it finds `share/fission/` next
-to itself. `SHA256SUMS` covers every asset.
+`bin/fission_cli` runs on its own: copy it anywhere. `fission_cli resources
+notices` prints the third-party notices of the data compiled into it.
+`SHA256SUMS` covers every asset.
 """.split("\n")
 
 

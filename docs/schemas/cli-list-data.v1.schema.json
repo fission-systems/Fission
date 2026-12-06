@@ -8,6 +8,7 @@
     "required": [
       "address",
       "name",
+      "name_is_generic",
       "origin",
       "kind",
       "source_section",
@@ -24,7 +25,13 @@
         "pattern": "^0x[0-9a-f]+$"
       },
       "name": {
-        "type": "string"
+        "type": "string",
+        "minLength": 1,
+        "description": "The function's symbol, or `sub_<hex address>` when it has none (for example a function known only from `.eh_frame`); `disasm`, `decomp` and `--name` use the same name."
+      },
+      "name_is_generic": {
+        "type": "boolean",
+        "description": "True when `name` was made from the address alone (`sub_<hex>`, or PE `.pdata`'s `FUN_0x<hex>`) rather than read from a symbol, debug info or a signature match."
       },
       "origin": {
         "type": "string"

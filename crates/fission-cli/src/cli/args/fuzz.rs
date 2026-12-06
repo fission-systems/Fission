@@ -1,0 +1,125 @@
+//! `fission_cli fuzz`: coverage-guided fuzzing inside the emulator.
+//!
+//! Always parsed, so `--help`, `schema` and the docs describe one surface;
+//! a build without the `fuzz` feature answers with an error saying so.
+
+use super::{parse_call_argument, parse_hex_address};
+use clap::{Args, ValueEnum};
+use std::path::PathBuf;
+
+/// What decides which inputs are kept.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FuzzFeedbackArg {
+    /// Inputs that reach new block edges join the corpus
+    #[default]
+    Coverage,
+    /// Mutate the seeds only, keeping nothing new (a baseline)
+    None,
+    /// Fresh uniform random inputs, no mutation (a baseline)
+    Random,
+}
+
+#[derive(Args, Clone, Debug, PartialEq, Eq)]
+#[command(group(clap::ArgGroup::new("function").args(["addr", "name"])))]
+#[command(
+    long_about = "Fuzz a function or a whole program inside Fission's emulator, guided by block-edge coverage.\n\nWith --addr or --name one function is called per execution: the input is placed in guest memory with an unmapped page right after its last byte, and the function's integer arguments come from --arg (`ptr` the input's address, `len` its length, or a number; default `--arg ptr --arg len`). Without them the whole program runs from its entry point and reads the input from stdin, or from the guest file --file names.\n\nEach execution restores one checkpoint of the loaded (or --snapshot-at) state, so executions do not see each other. Inputs that reach new edges join the corpus; the operands of the comparisons an admitted input made are tried in its bytes (cmp-log). A crash is a guest fault -- an access to unmapped or protected memory, an abort, a fatal signal or an undecodable instruction -- and is minimized and replayed. A timeout is an instruction budget (--max-inst), never wall-clock time; with one --seed every result is the same on every run.\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute. Builds include it only with the `fuzz` cargo feature.",
+    after_help = "Examples:\n  fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json\n  fission_cli fuzz app.elf --addr 0x401000 --arg ptr --arg len --seed 7 --stop-on-crash --json\n  fission_cli fuzz app.elf --stdin --execs 20000 --json\n  fission_cli fuzz app.elf --file input.bin --argv input.bin --dict tokens.txt --json"
+)]
+pub struct FuzzArgs {
+    /// Path to the binary (ELF on x86-64, x86-32 or AArch64; PE on x86-64 or x86-32)
+    pub binary: PathBuf,
+
+    /// Fuzz the function at this address instead of the whole program
+    #[arg(long, value_parser = parse_hex_address, conflicts_with = "name")]
+    pub addr: Option<u64>,
+
+    /// Fuzz the function with this name (exact, as `list` prints it)
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// A function argument, in order: `ptr` (the input's address), `len`
+    /// (its length) or an integer; repeatable. Default `ptr`, `len`
+    #[arg(
+        long = "arg",
+        value_name = "ptr|len|VALUE",
+        requires = "function",
+        allow_hyphen_values = true
+    )]
+    pub args: Vec<String>,
+
+    /// Whole program: the input is the program's stdin (the default)
+    #[arg(long, conflicts_with_all = ["file", "function"])]
+    pub stdin: bool,
+
+    /// Whole program: the input is the guest file at this path
+    #[arg(long, value_name = "GUEST_PATH", conflicts_with = "function")]
+    pub file: Option<String>,
+
+    /// Whole program: an argument after argv[0]; repeatable
+    #[arg(
+        long = "argv",
+        value_name = "ARG",
+        conflicts_with = "function",
+        allow_hyphen_values = true
+    )]
+    pub argv: Vec<String>,
+
+    /// Seed of every random choice; the same seed gives the same result
+    #[arg(long, default_value_t = 0, value_parser = parse_call_argument)]
+    pub seed: u64,
+
+    /// Search executions (seeds, cmp-log and minimization are counted apart)
+    #[arg(long, default_value_t = 100_000)]
+    pub execs: u64,
+
+    /// Guest instructions one execution may retire before it is a timeout
+    #[arg(long, default_value_t = 100_000)]
+    pub max_inst: u64,
+
+    /// Longest input generated
+    #[arg(long, default_value_t = 4096)]
+    pub max_len: usize,
+
+    /// Directory of seed inputs, one per file (read in name order)
+    #[arg(long, value_name = "DIR")]
+    pub corpus: Option<PathBuf>,
+
+    /// Dictionary: one token per line; `hex:` prefix for hex bytes; `#` comments
+    #[arg(long, value_name = "FILE")]
+    pub dict: Option<PathBuf>,
+
+    /// Write corpus/, crashes/ and report.json here
+    #[arg(long, value_name = "DIR")]
+    pub out: Option<PathBuf>,
+
+    /// What decides which inputs are kept
+    #[arg(long, value_enum, default_value_t = FuzzFeedbackArg::Coverage)]
+    pub feedback: FuzzFeedbackArg,
+
+    /// Turn off the cmp-log (input-to-state) stage
+    #[arg(long)]
+    pub no_cmplog: bool,
+
+    /// Stop the search at the first crash
+    #[arg(long)]
+    pub stop_on_crash: bool,
+
+    /// Run the program to this address once, and checkpoint there
+    #[arg(long, value_parser = parse_hex_address)]
+    pub snapshot_at: Option<u64>,
+
+    /// Executions each crash's minimization may spend
+    #[arg(long, default_value_t = 4096)]
+    pub minimize_execs: u64,
+
+    /// Print the report as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl FuzzArgs {
+    /// Whether one function is the target (`--addr` or `--name`).
+    pub fn is_function(&self) -> bool {
+        self.addr.is_some() || self.name.is_some()
+    }
+}

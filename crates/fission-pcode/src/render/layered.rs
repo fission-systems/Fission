@@ -25,6 +25,7 @@ use fission_signatures::{
     ApiSignature, SIGNATURE_RESOURCES, canonical_variadic_runtime_symbol,
     is_known_variadic_runtime_symbol, runtime_api_parameter_surface_type,
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) fn render_hir_function_with_global_decls(
@@ -59,18 +60,20 @@ pub(crate) fn printed_hir_tree(hir: &HirFunction, options: &MlilPreviewOptions) 
     // Presentation must know which names are file-scope, or its
     // dead-assignment pass deletes stores to globals -- the write is the
     // observable effect even when this function never reads it back.
-    let mut global_names = options
-        .global_names
-        .values()
-        .filter(|name| is_c_identifier(name))
-        .cloned()
-        .collect::<HashSet<_>>();
-    // A symbol name this function also declares as a param or local is that
-    // binding, not the global it shadows.
-    global_names.retain(|name| {
-        !hir.params.iter().any(|binding| binding.name == *name)
-            && !hir.locals.iter().any(|binding| binding.name == *name)
-    });
+    // Scan the function AST first so we touch `options.global_names` in at
+    // most a single filtered pass instead of cloning every symbol in the binary.
+    let candidates = collect_candidate_global_var_names(hir, false);
+    let mut global_names = HashSet::new();
+    if !candidates.is_empty() && !options.global_names.is_empty() {
+        for name in options.global_names.values() {
+            if candidates.contains(name.as_str()) {
+                global_names.insert(name.clone());
+                if global_names.len() == candidates.len() {
+                    break;
+                }
+            }
+        }
+    }
     // A global the binary carries no symbol for still prints under its address
     // (`tmp_1a004`, `DAT_1a004`), and it is no less a global for being
     // unnamed. Added after the shadowing filter, not before: the builder
@@ -135,6 +138,7 @@ mod layered_tests {
             }],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("value".into()),
                     rhs: HirExpr::Call {
                         origin: None,
@@ -143,7 +147,7 @@ mod layered_tests {
                         ty,
                     },
                 },
-                HirStmt::Return(Some(HirExpr::Var("value".into()))),
+                HirStmt::Return(Some(HirExpr::Var("value".into())), Default::default()),
             ],
             ..HirFunction::default()
         };
@@ -179,13 +183,16 @@ mod layered_tests {
         let symbol = sanitize_c_identifier("external.part.0");
         let hir = HirFunction {
             name: "caller".to_string(),
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                // Call-target recovery can reuse the C-safe address map.
-                target: symbol.clone(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    // Call-target recovery can reuse the C-safe address map.
+                    target: symbol.clone(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -208,12 +215,15 @@ mod layered_tests {
                 bits: 64,
                 signed: false,
             },
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "__fission_branchind".to_string(),
-                args: vec![HirExpr::Var("callee".to_string())],
-                ty: NirType::Unknown,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "__fission_branchind".to_string(),
+                    args: vec![HirExpr::Var("callee".to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -262,12 +272,16 @@ mod layered_tests {
                 initializer: None,
             }],
             body: vec![
-                HirStmt::Expr(call("conflicting", vec![])),
+                HirStmt::Expr(call("conflicting", vec![]), Default::default()),
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: call("conflicting", vec![HirExpr::Const(1, int.clone())]),
                     body: vec![HirStmt::Break],
                 },
-                HirStmt::Return(Some(call("sub_1234", vec![HirExpr::Var("value".into())]))),
+                HirStmt::Return(
+                    Some(call("sub_1234", vec![HirExpr::Var("value".into())])),
+                    Default::default(),
+                ),
             ],
             ..HirFunction::default()
         };
@@ -292,12 +306,15 @@ mod layered_tests {
         };
         let hir = HirFunction {
             name: "caller".into(),
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "take_string".into(),
-                args: vec![HirExpr::Const(address, int.clone())],
-                ty: int,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "take_string".into(),
+                    args: vec![HirExpr::Const(address, int.clone())],
+                    ty: int,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let options = MlilPreviewOptions {
@@ -327,17 +344,20 @@ mod layered_tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "take_pointer".into(),
-                args: vec![HirExpr::Binary {
-                    op: super::super::HirBinaryOp::Add,
-                    lhs: Box::new(HirExpr::Var("p".into())),
-                    rhs: Box::new(HirExpr::Const(1, int.clone())),
-                    ty: int.clone(),
-                }],
-                ty: int,
-            })],
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "take_pointer".into(),
+                    args: vec![HirExpr::Binary {
+                        op: super::super::HirBinaryOp::Add,
+                        lhs: Box::new(HirExpr::Var("p".into())),
+                        rhs: Box::new(HirExpr::Const(1, int.clone())),
+                        ty: int.clone(),
+                    }],
+                    ty: int,
+                },
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let output = render_hir_function_with_global_decls(&hir, &MlilPreviewOptions::default());
@@ -400,6 +420,7 @@ mod layered_tests {
             }],
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Index {
                         base: Box::new(HirExpr::PtrOffset {
                             base: Box::new(call("array_base")),
@@ -414,6 +435,7 @@ mod layered_tests {
                     },
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::FieldAccess {
                         base: Box::new(call("field_base")),
                         field_name: "member".into(),
@@ -496,15 +518,18 @@ mod layered_tests {
         let hir = HirFunction {
             name: "report_values".to_string(),
             params,
-            body: vec![HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "fprintf".to_string(),
-                args,
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: true,
+            body: vec![HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "fprintf".to_string(),
+                    args,
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
                 },
-            })],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
 
@@ -575,6 +600,7 @@ mod layered_tests {
             surface_return_type_name: Some("FILE*".into()),
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("rax".into()),
                     rhs: HirExpr::Call {
                         origin: None,
@@ -584,42 +610,46 @@ mod layered_tests {
                     },
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("saved".into()),
                     rhs: HirExpr::Var("rax".into()),
                 },
-                HirStmt::Expr(HirExpr::Call {
-                    origin: None,
-                    target: "setvbuf".into(),
-                    args: vec![
-                        HirExpr::Var("rax".into()),
-                        HirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 32,
-                                signed: true,
-                            },
-                        ),
-                        HirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 32,
-                                signed: true,
-                            },
-                        ),
-                        HirExpr::Const(
-                            4096,
-                            NirType::Int {
-                                bits: 64,
-                                signed: false,
-                            },
-                        ),
-                    ],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                HirStmt::Expr(
+                    HirExpr::Call {
+                        origin: None,
+                        target: "setvbuf".into(),
+                        args: vec![
+                            HirExpr::Var("rax".into()),
+                            HirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            ),
+                            HirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            ),
+                            HirExpr::Const(
+                                4096,
+                                NirType::Int {
+                                    bits: 64,
+                                    signed: false,
+                                },
+                            ),
+                        ],
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
-                HirStmt::Return(Some(HirExpr::Var("saved".into()))),
+                    Default::default(),
+                ),
+                HirStmt::Return(Some(HirExpr::Var("saved".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -676,7 +706,10 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".into())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".into())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let options = MlilPreviewOptions::default();
@@ -724,10 +757,14 @@ mod layered_tests {
                 signed: false,
             },
             body: vec![HirStmt::For {
+                origin: Default::default(),
                 init: None,
                 cond: None,
                 update: None,
-                body: vec![HirStmt::Return(Some(HirExpr::Var("tmp_14001040".into())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Var("tmp_14001040".into())),
+                    Default::default(),
+                )],
             }],
             ..Default::default()
         };
@@ -780,13 +817,16 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -833,13 +873,16 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -863,13 +906,16 @@ mod layered_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let mut options = MlilPreviewOptions::default();
@@ -913,7 +959,7 @@ pub(crate) fn render_hir_function_with_provenance(
         printable.body.clear();
         printable.locals.clear();
     }
-    let mut decls = collect_referenced_global_decls(&printable, options);
+    let (mut decls, address_spelling) = printed_global_decls(&printable, options);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -927,6 +973,7 @@ pub(crate) fn render_hir_function_with_provenance(
     // result to compile as a project rather than as one loose function.
     let undefined_types = collect_undefined_surface_types(&printable, options);
     let mut called_externs = collect_called_externs(&printable);
+    declare_internal_sentinels_as_printed(&mut called_externs, profile);
     let calls_stdio = called_externs
         .keys()
         .any(|name| is_stdio_declared_symbol(name) || called_api_uses_file_surface(name));
@@ -941,9 +988,10 @@ pub(crate) fn render_hir_function_with_provenance(
         && undefined_types.is_empty()
         && !include_stdio
     {
-        return super::printer::print_hir_function_with_provenance(
+        return super::printer::print_hir_function_with_address_spelling(
             &printable,
             Some(&options.global_names),
+            Some(&address_spelling),
             profile,
             definitions,
         );
@@ -997,9 +1045,10 @@ pub(crate) fn render_hir_function_with_provenance(
     }
     rendered.push('\n');
     let prefix_lines = rendered.bytes().filter(|byte| *byte == b'\n').count();
-    let (code, mut mappings) = super::printer::print_hir_function_with_provenance(
+    let (code, mut mappings) = super::printer::print_hir_function_with_address_spelling(
         &printable,
         Some(&options.global_names),
+        Some(&address_spelling),
         profile,
         definitions,
     );
@@ -1257,6 +1306,28 @@ impl CalledExtern<'_> {
     }
 }
 
+/// Declarations follow what the printer prints for an internal sentinel
+/// call target. An opaque indirect call prints as a call through its pointer
+/// in every profile, so nothing is declared for it. In the output profile an
+/// unresolved indirect jump prints the same way, and the unrecovered-argument
+/// marker prints under its surface name, which is the one declared.
+fn declare_internal_sentinels_as_printed(
+    calls: &mut BTreeMap<String, CalledExtern<'_>>,
+    profile: PrintProfile,
+) {
+    use fission_midend_core::labels::{
+        OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, UNRECOVERED_ARGUMENT_SURFACE, is_indirect_jump,
+    };
+    calls.remove(OPAQUE_INDIRECT_CALL);
+    if !matches!(profile, PrintProfile::Hir) {
+        return;
+    }
+    calls.retain(|name, _| !is_indirect_jump(name));
+    if let Some(call) = calls.remove(UNRECOVERED_ARGUMENT) {
+        calls.insert(UNRECOVERED_ARGUMENT_SURFACE.to_string(), call);
+    }
+}
+
 fn collect_called_externs(hir: &HirFunction) -> BTreeMap<String, CalledExtern<'_>> {
     let mut calls = BTreeMap::new();
     collect_called_externs_from_stmts(&hir.body, &mut calls);
@@ -1284,7 +1355,7 @@ fn collect_called_externs_from_stmts<'a>(
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 match lhs {
                     HirLValue::Var(_) => {}
                     HirLValue::Deref { ptr: base, .. } | HirLValue::FieldAccess { base, .. } => {
@@ -1298,10 +1369,10 @@ fn collect_called_externs_from_stmts<'a>(
                 collect_called_externs_from_expr(rhs, calls);
             }
             HirStmt::VaStart { va_list: expr, .. }
-            | HirStmt::Expr(expr)
-            | HirStmt::Return(Some(expr)) => collect_called_externs_from_expr(expr, calls),
+            | HirStmt::Expr(expr, _)
+            | HirStmt::Return(Some(expr), _) => collect_called_externs_from_expr(expr, calls),
             HirStmt::Block(body) => collect_called_externs_from_stmts(body, calls),
-            HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
                 collect_called_externs_from_expr(cond, calls);
                 collect_called_externs_from_stmts(body, calls);
             }
@@ -1309,6 +1380,7 @@ fn collect_called_externs_from_stmts<'a>(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_called_externs_from_expr(cond, calls);
                 collect_called_externs_from_stmts(then_body, calls);
@@ -1319,6 +1391,7 @@ fn collect_called_externs_from_stmts<'a>(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 for stmt in [init, update].into_iter().flatten() {
                     collect_called_externs_from_stmts(std::slice::from_ref(stmt.as_ref()), calls);
@@ -1332,6 +1405,7 @@ fn collect_called_externs_from_stmts<'a>(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_called_externs_from_expr(expr, calls);
                 for case in cases {
@@ -1341,7 +1415,7 @@ fn collect_called_externs_from_stmts<'a>(
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -1571,15 +1645,15 @@ fn adopt_aggregate_layout_in_stmts(stmts: &mut [HirStmt], layouts: &AggregateLay
 
 fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             adopt_aggregate_layout_in_lvalue(lhs, layouts);
             adopt_aggregate_layout_in_expr(rhs, layouts);
         }
-        HirStmt::Expr(expr)
+        HirStmt::Expr(expr, _)
         | HirStmt::VaStart { va_list: expr, .. }
-        | HirStmt::Return(Some(expr)) => adopt_aggregate_layout_in_expr(expr, layouts),
+        | HirStmt::Return(Some(expr), _) => adopt_aggregate_layout_in_expr(expr, layouts),
         HirStmt::Block(body) => adopt_aggregate_layout_in_stmts(body, layouts),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
             adopt_aggregate_layout_in_expr(cond, layouts);
             adopt_aggregate_layout_in_stmts(body, layouts);
         }
@@ -1587,6 +1661,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
             cond,
             then_body,
             else_body,
+            ..
         } => {
             adopt_aggregate_layout_in_expr(cond, layouts);
             adopt_aggregate_layout_in_stmts(then_body, layouts);
@@ -1597,6 +1672,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 adopt_aggregate_layout_in_stmt(init, layouts);
@@ -1613,6 +1689,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
             expr,
             cases,
             default,
+            ..
         } => {
             adopt_aggregate_layout_in_expr(expr, layouts);
             for case in cases {
@@ -1622,7 +1699,7 @@ fn adopt_aggregate_layout_in_stmt(stmt: &mut HirStmt, layouts: &AggregateLayouts
         }
         HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(None)
+        | HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue => {}
     }
@@ -1768,17 +1845,17 @@ fn collect_aggregate_typedefs_from_stmts(stmts: &[HirStmt], aggs: &mut Aggregate
 
 fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayouts) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             collect_aggregate_typedefs_from_lvalue(lhs, aggs);
             collect_aggregate_typedefs_from_expr(rhs, aggs);
         }
         HirStmt::VaStart { va_list, .. }
-        | HirStmt::Expr(va_list)
-        | HirStmt::Return(Some(va_list)) => {
+        | HirStmt::Expr(va_list, _)
+        | HirStmt::Return(Some(va_list), _) => {
             collect_aggregate_typedefs_from_expr(va_list, aggs);
         }
         HirStmt::Block(body) => collect_aggregate_typedefs_from_stmts(body, aggs),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { cond, body } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
             collect_aggregate_typedefs_from_expr(cond, aggs);
             collect_aggregate_typedefs_from_stmts(body, aggs);
         }
@@ -1786,6 +1863,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_aggregate_typedefs_from_expr(cond, aggs);
             collect_aggregate_typedefs_from_stmts(then_body, aggs);
@@ -1796,6 +1874,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_aggregate_typedefs_from_stmt(init, aggs);
@@ -1812,6 +1891,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
             expr,
             cases,
             default,
+            ..
         } => {
             collect_aggregate_typedefs_from_expr(expr, aggs);
             for case in cases {
@@ -1821,7 +1901,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
         }
         HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(None)
+        | HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue => {}
     }
@@ -2760,7 +2840,8 @@ pub(crate) fn printed_globals(
     for (address, name) in &options.global_names {
         addresses.entry(name.as_str()).or_default().push(*address);
     }
-    collect_referenced_global_decls(hir, options)
+    printed_global_decls(hir, options)
+        .0
         .into_iter()
         .map(|(name, ty)| {
             let address = match addresses.get(name.as_str()).map(Vec::as_slice) {
@@ -2804,8 +2885,10 @@ pub(crate) fn printed_string_literals<'s>(
         .into_iter()
         .map(|(name, address)| PrintedGlobal {
             name: name.clone(),
+            // One character of the literal: a byte, or a UTF-16 code unit.
             ty: NirType::Int {
-                bits: 8,
+                bits: fission_midend_core::ir::string_literal_width(name)
+                    .map_or(8, |width| width.unit_bits()),
                 signed: false,
             },
             address: *address,
@@ -2832,8 +2915,10 @@ pub(crate) fn printed_declared_callees(
         .collect()
 }
 
-/// The file-scope objects the C print declares for `hir`, with their types;
-/// the other output languages declare the same set.
+/// The file-scope objects `hir` references, with their types: what the Go and
+/// Rust prints declare. The C print declares these plus a `DAT_<hex>` for
+/// each constant-address access it names ([`printed_global_decls`]); the other
+/// languages print those accesses through the address.
 pub(super) fn referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
@@ -2841,21 +2926,221 @@ pub(super) fn referenced_global_decls(
     collect_referenced_global_decls(hir, options)
 }
 
+fn collect_candidate_global_var_names<'a>(
+    hir: &'a HirFunction,
+    exclude_fn_name: bool,
+) -> FxHashSet<&'a str> {
+    let mut shadowed = FxHashSet::with_capacity_and_hasher(
+        usize::from(exclude_fn_name) + hir.params.len() + hir.locals.len(),
+        Default::default(),
+    );
+    if exclude_fn_name {
+        shadowed.insert(hir.name.as_str());
+    }
+    for binding in &hir.params {
+        shadowed.insert(binding.name.as_str());
+    }
+    for binding in &hir.locals {
+        shadowed.insert(binding.name.as_str());
+    }
+
+    let mut out = FxHashSet::default();
+    fn visit_expr<'a>(
+        expr: &'a HirExpr,
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        match expr {
+            HirExpr::Var(name) | HirExpr::AddressOfGlobal(name) | HirExpr::AddressOfLocal(name) => {
+                if is_c_identifier(name) && !shadowed.contains(name.as_str()) {
+                    out.insert(name.as_str());
+                }
+            }
+            HirExpr::Const(_, _) => {}
+            HirExpr::Cast { expr, .. }
+            | HirExpr::Unary { expr, .. }
+            | HirExpr::Load { ptr: expr, .. }
+            | HirExpr::PtrOffset { base: expr, .. }
+            | HirExpr::AggregateCopy { src: expr, .. }
+            | HirExpr::FieldAccess { base: expr, .. } => visit_expr(expr, shadowed, out),
+            HirExpr::Binary { lhs, rhs, .. }
+            | HirExpr::Index {
+                base: lhs,
+                index: rhs,
+                ..
+            } => {
+                visit_expr(lhs, shadowed, out);
+                visit_expr(rhs, shadowed, out);
+            }
+            HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                visit_expr(cond, shadowed, out);
+                visit_expr(then_expr, shadowed, out);
+                visit_expr(else_expr, shadowed, out);
+            }
+            HirExpr::Call { args, .. } => {
+                for arg in args {
+                    visit_expr(arg, shadowed, out);
+                }
+            }
+        }
+    }
+    fn visit_lvalue<'a>(
+        lvalue: &'a HirLValue,
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        match lvalue {
+            HirLValue::Var(name) => {
+                if is_c_identifier(name) && !shadowed.contains(name.as_str()) {
+                    out.insert(name.as_str());
+                }
+            }
+            HirLValue::Deref { ptr, .. } | HirLValue::FieldAccess { base: ptr, .. } => {
+                visit_expr(ptr, shadowed, out);
+            }
+            HirLValue::Index { base, index, .. } => {
+                visit_expr(base, shadowed, out);
+                visit_expr(index, shadowed, out);
+            }
+        }
+    }
+    fn visit_stmts<'a>(
+        stmts: &'a [HirStmt],
+        shadowed: &FxHashSet<&'a str>,
+        out: &mut FxHashSet<&'a str>,
+    ) {
+        for stmt in stmts {
+            match stmt {
+                HirStmt::Assign { lhs, rhs, .. } => {
+                    visit_lvalue(lhs, shadowed, out);
+                    visit_expr(rhs, shadowed, out);
+                }
+                HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
+                    visit_expr(expr, shadowed, out);
+                }
+                HirStmt::VaStart { va_list, .. } => visit_expr(va_list, shadowed, out),
+                HirStmt::Block(body) => visit_stmts(body, shadowed, out),
+                HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+                    visit_expr(cond, shadowed, out);
+                    visit_stmts(body, shadowed, out);
+                }
+                HirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    visit_expr(expr, shadowed, out);
+                    for case in cases {
+                        visit_stmts(&case.body, shadowed, out);
+                    }
+                    visit_stmts(default, shadowed, out);
+                }
+                HirStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    visit_expr(cond, shadowed, out);
+                    visit_stmts(then_body, shadowed, out);
+                    visit_stmts(else_body, shadowed, out);
+                }
+                HirStmt::For {
+                    init,
+                    cond,
+                    update,
+                    body,
+                    ..
+                } => {
+                    if let Some(init) = init.as_deref() {
+                        visit_stmts(std::slice::from_ref(init), shadowed, out);
+                    }
+                    if let Some(cond) = cond.as_ref() {
+                        visit_expr(cond, shadowed, out);
+                    }
+                    if let Some(update) = update.as_deref() {
+                        visit_stmts(std::slice::from_ref(update), shadowed, out);
+                    }
+                    visit_stmts(body, shadowed, out);
+                }
+                HirStmt::Return(None, _)
+                | HirStmt::Label(_)
+                | HirStmt::Goto(_)
+                | HirStmt::Break
+                | HirStmt::Continue => {}
+            }
+        }
+    }
+
+    visit_stmts(&hir.body, &shadowed, &mut out);
+    for initializer in hir
+        .locals
+        .iter()
+        .filter_map(|binding| binding.initializer.as_ref())
+    {
+        visit_expr(initializer, &shadowed, &mut out);
+    }
+    out
+}
+
+/// The file-scope declarations `hir` prints with, and how it spells its
+/// constant addresses: the globals it references, plus a `DAT_<hex>` for each
+/// constant-address access the printer names
+/// ([`super::globals::address_names`]).
+pub(crate) fn printed_global_decls(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> (BTreeMap<String, NirType>, super::globals::AddressSpelling) {
+    let mut decls = collect_referenced_global_decls(hir, options);
+    let names = super::globals::address_names(hir, options, &decls);
+    for (name, ty) in names.values() {
+        decls.entry(name.clone()).or_insert_with(|| ty.clone());
+    }
+    let spelling = super::globals::AddressSpelling {
+        names,
+        hex: super::globals::address_constants(hir, options),
+    };
+    (decls, spelling)
+}
+
 fn collect_referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
 ) -> BTreeMap<String, NirType> {
-    let mut global_names = options
-        .global_names
-        .values()
-        .filter(|name| is_c_identifier(name))
-        .filter(|name| {
-            name.as_str() != hir.name
-                && !hir.params.iter().any(|binding| binding.name == **name)
-                && !hir.locals.iter().any(|binding| binding.name == **name)
-        })
-        .cloned()
-        .collect::<HashSet<_>>();
+    let candidates = collect_candidate_global_var_names(hir, true);
+    let mut global_names = HashSet::new();
+    let mut global_decl_types = HashMap::new();
+    if !candidates.is_empty() && !options.global_names.is_empty() {
+        // Two file-scope statics in different translation units may share a
+        // name, and the emitted C has one declaration for the name -- so the
+        // highest-addressed entry with a valid type wins deterministically,
+        // matching ascending address-order insertion without sorting every
+        // global in the binary.
+        let mut best_type_addr: FxHashMap<&str, u64> = FxHashMap::default();
+        for (&addr, name) in &options.global_names {
+            if !candidates.contains(name.as_str()) {
+                continue;
+            }
+            if !global_names.contains(name.as_str()) {
+                global_names.insert(name.clone());
+            }
+            if let Some(size) = options.global_sizes.get(&addr)
+                && let Some(ty) = global_decl_type_from_size(*size)
+                && best_type_addr
+                    .get(name.as_str())
+                    .is_none_or(|&prev| addr > prev)
+            {
+                best_type_addr.insert(name.as_str(), addr);
+                global_decl_types.insert(name.clone(), ty);
+            }
+        }
+    }
     // Direct rust-sleigh RAM outputs in stripped binaries have no symbol and
     // therefore use their mapped address as the stable name. They are still
     // file-scope objects and need the same declaration treatment as named
@@ -2865,26 +3150,6 @@ fn collect_referenced_global_decls(
         return BTreeMap::new();
     }
 
-    // Two file-scope statics in different translation units may share a
-    // name, and the emitted C has one declaration for the name -- so one
-    // entry wins. `options.global_names` is a `HashMap<u64, _>`, whose
-    // iteration order changes from process to process, so collecting
-    // straight into a name-keyed map let the winner change run to run:
-    // `gzip` has `bitbuf` at 0xe13c0 sized 2 and at 0xe1670 sized 8, and six
-    // of its functions alternated between `ushort bitbuf` and
-    // `ulonglong bitbuf` across runs of one unchanged binary.
-    //
-    // Visiting in address order makes the choice stable. It is still a
-    // choice between two real globals, but it is the same one every time.
-    let global_decl_types = super::globals::globals_in_address_order(&options.global_names)
-        .filter_map(|(addr, name)| {
-            options
-                .global_sizes
-                .get(&addr)
-                .and_then(|size| global_decl_type_from_size(*size))
-                .map(|ty| (name.clone(), ty))
-        })
-        .collect::<HashMap<_, _>>();
     let binding_types = hir
         .params
         .iter()
@@ -2926,7 +3191,7 @@ fn collect_global_decls_from_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 collect_global_decls_from_lvalue(
                     lhs,
                     Some(infer_global_decl_expr_type(rhs, binding_types)),
@@ -2943,7 +3208,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 collect_global_decls_from_expr(
                     expr,
                     global_names,
@@ -2970,7 +3235,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 collect_global_decls_from_expr(
                     cond,
                     global_names,
@@ -2986,7 +3251,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 collect_global_decls_from_stmts(
                     body,
                     global_names,
@@ -3006,6 +3271,7 @@ fn collect_global_decls_from_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_global_decls_from_expr(
                     expr,
@@ -3035,6 +3301,7 @@ fn collect_global_decls_from_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_global_decls_from_expr(
                     cond,
@@ -3063,6 +3330,7 @@ fn collect_global_decls_from_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_global_decls_from_stmts(
@@ -3099,7 +3367,7 @@ fn collect_global_decls_from_stmts(
                     decls,
                 );
             }
-            HirStmt::Return(None)
+            HirStmt::Return(None, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
             | HirStmt::Break
@@ -3398,6 +3666,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("tmp_2000".to_string()),
                 rhs: HirExpr::Const(1, int32),
             }],
@@ -3439,6 +3708,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("tmp_2000".to_string()),
                 rhs: HirExpr::Const(1, int32),
             }],
@@ -3493,6 +3763,7 @@ mod global_decl_tests {
             }],
             return_type: NirType::Unknown,
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("math_sink".to_string()),
                 rhs: HirExpr::Var("param_1".to_string()),
             }],
@@ -3529,10 +3800,13 @@ mod global_decl_tests {
                     offset: 8,
                 }),
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("slot_8".to_string())),
-                ty: u32_ty,
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("slot_8".to_string())),
+                    ty: u32_ty,
+                }),
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let globals = printed_globals(&hir, &options);
@@ -3596,6 +3870,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("uVar1".to_string()),
                     rhs: HirExpr::Const(
                         0x2000,
@@ -3606,6 +3881,7 @@ mod global_decl_tests {
                     ),
                 },
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Deref {
                         ptr: Box::new(HirExpr::Var("uVar1".to_string())),
                         ty: NirType::Int {
@@ -3624,6 +3900,157 @@ mod global_decl_tests {
         let rendered = render_hir_function_with_global_decls(&hir, &options);
 
         assert!(rendered.starts_with("uint math_sink;\n\n"), "{rendered}");
+        assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
+        assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
+    }
+
+    /// A function whose `uVar1` may point at the global at 0x2000, or at
+    /// `param_2`, depending on the path that reached each statement.
+    fn global_alias_function(body: Vec<HirStmt>) -> HirFunction {
+        let uint = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let binding = |name: &str, ty: NirType, origin| NirBinding {
+            name: name.to_string(),
+            ty,
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+        HirFunction {
+            name: "store_through_label".to_string(),
+            int_param_offsets: Vec::new(),
+            params: vec![
+                binding("param_1", uint.clone(), NirBindingOrigin::ParamIndex(0)),
+                binding(
+                    "param_2",
+                    NirType::Ptr(Box::new(uint.clone())),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            locals: vec![binding(
+                "uVar1",
+                NirType::Ptr(Box::new(uint)),
+                NirBindingOrigin::TempPreserved,
+            )],
+            return_type: NirType::Unknown,
+            body,
+            ..HirFunction::default()
+        }
+    }
+
+    fn assign_var(name: &str, rhs: HirExpr) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    fn point_at_global() -> HirStmt {
+        assign_var(
+            "uVar1",
+            HirExpr::Const(
+                0x2000,
+                NirType::Ptr(Box::new(NirType::Int {
+                    bits: 32,
+                    signed: false,
+                })),
+            ),
+        )
+    }
+
+    fn store_through_alias() -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::Var("uVar1".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+            rhs: HirExpr::Var("param_1".to_string()),
+        }
+    }
+
+    fn goto_if_param_1(label: &str) -> HirStmt {
+        HirStmt::If {
+            cond: HirExpr::Var("param_1".to_string()),
+            then_body: vec![HirStmt::Goto(label.to_string())],
+            else_body: Vec::new(),
+            origin: Default::default(),
+        }
+    }
+
+    fn render_after_global_recovery(mut hir: HirFunction) -> String {
+        let options = preview_options_with_global("math_sink");
+        crate::render::recover_global_symbol_accesses(&mut hir, &options);
+        render_hir_function_with_global_decls(&hir, &options)
+    }
+
+    /// A goto reaches `L` while `uVar1` still holds `param_2`, so the store
+    /// after `L` cannot be renamed to the global that only the fall-through
+    /// path assigned.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_at_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            point_at_global(),
+            HirStmt::Label("L".to_string()),
+            store_through_alias(),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// The goto after the loop enters its body at `L` with `uVar1` holding
+    /// `param_2`, and the back edge carries that value to the store at the top
+    /// of the body, although the body never assigns `uVar1`.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_in_a_loop_entered_by_goto() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            point_at_global(),
+            HirStmt::While {
+                cond: HirExpr::Var("param_1".to_string()),
+                body: vec![
+                    store_through_alias(),
+                    HirStmt::Label("L".to_string()),
+                    assign_var(
+                        "param_1",
+                        HirExpr::Binary {
+                            op: fission_midend_core::HirBinaryOp::Sub,
+                            lhs: Box::new(HirExpr::Var("param_1".to_string())),
+                            rhs: Box::new(HirExpr::Const(1, NirType::Unknown)),
+                            ty: NirType::Unknown,
+                        },
+                    ),
+                ],
+                origin: Default::default(),
+            },
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            HirStmt::Goto("L".to_string()),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// Control: an alias made after the label holds on every path to the
+    /// store, so the store still names the global.
+    #[test]
+    fn recover_global_symbol_accesses_keeps_aliases_assigned_after_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            HirStmt::Label("L".to_string()),
+            point_at_global(),
+            store_through_alias(),
+        ]));
+
         assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
         assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
     }
@@ -3656,6 +4083,7 @@ mod global_decl_tests {
                     }],
                     return_type: NirType::Unknown,
                     body: vec![HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Deref {
                             ptr: Box::new(HirExpr::Const(
                                 0x2800,
@@ -3702,6 +4130,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("ptr".to_string()),
                     rhs: HirExpr::Const(
                         0x2000,
@@ -3712,6 +4141,7 @@ mod global_decl_tests {
                     ),
                 },
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: HirExpr::Binary {
                         op: fission_midend_core::HirBinaryOp::Lt,
                         lhs: Box::new(HirExpr::Var("ptr".to_string())),
@@ -3719,13 +4149,17 @@ mod global_decl_tests {
                         ty: NirType::Bool,
                     },
                     body: vec![
-                        HirStmt::Expr(HirExpr::Call {
-                            origin: None,
-                            target: "process".to_string(),
-                            args: vec![HirExpr::Var("ptr".to_string())],
-                            ty: NirType::Unknown,
-                        }),
+                        HirStmt::Expr(
+                            HirExpr::Call {
+                                origin: None,
+                                target: "process".to_string(),
+                                args: vec![HirExpr::Var("ptr".to_string())],
+                                ty: NirType::Unknown,
+                            },
+                            Default::default(),
+                        ),
                         HirStmt::Assign {
+                            origin: Default::default(),
                             lhs: HirLValue::Var("ptr".to_string()),
                             rhs: HirExpr::Binary {
                                 op: fission_midend_core::HirBinaryOp::Add,
@@ -3754,7 +4188,10 @@ mod global_decl_tests {
             name: "string_user".to_string(),
             int_param_offsets: Vec::new(),
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Expr(HirExpr::Var("\"hello\"".to_string()))],
+            body: vec![HirStmt::Expr(
+                HirExpr::Var("\"hello\"".to_string()),
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let rendered =
@@ -3779,7 +4216,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..HirFunction::default()
         };
         let rendered =
@@ -3845,35 +4282,38 @@ mod global_decl_tests {
                 bits: 32,
                 signed: true,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::FieldAccess {
-                base: Box::new(HirExpr::Index {
-                    base: Box::new(HirExpr::Var("param_1".to_string())),
-                    index: Box::new(HirExpr::Const(
-                        0,
-                        NirType::Int {
-                            bits: 64,
-                            signed: false,
-                        },
-                    )),
-                    elem_ty: NirType::Aggregate {
-                        size: 8,
-                        fields: vec![StructField {
-                            offset: 0,
-                            name: "field_0".to_string(),
-                            ty: NirType::Int {
-                                bits: 32,
+            body: vec![HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Index {
+                        base: Box::new(HirExpr::Var("param_1".to_string())),
+                        index: Box::new(HirExpr::Const(
+                            0,
+                            NirType::Int {
+                                bits: 64,
                                 signed: false,
                             },
-                        }],
+                        )),
+                        elem_ty: NirType::Aggregate {
+                            size: 8,
+                            fields: vec![StructField {
+                                offset: 0,
+                                name: "field_0".to_string(),
+                                ty: NirType::Int {
+                                    bits: 32,
+                                    signed: false,
+                                },
+                            }],
+                        },
+                    }),
+                    field_name: "field_0".to_string(),
+                    offset: 0,
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: false,
                     },
                 }),
-                field_name: "field_0".to_string(),
-                offset: 0,
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: false,
-                },
-            }))],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         let rendered =
@@ -3941,10 +4381,11 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("q".to_string()),
                     rhs: HirExpr::Var("p".to_string()),
                 },
-                HirStmt::Return(None),
+                HirStmt::Return(None, Default::default()),
             ],
             ..HirFunction::default()
         };
@@ -3988,6 +4429,7 @@ mod global_decl_tests {
             return_type: NirType::Unknown,
             body: vec![
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Deref {
                         ptr: Box::new(HirExpr::Var("dst".to_string())),
                         ty: fieldless_aggregate(24),
@@ -3997,7 +4439,7 @@ mod global_decl_tests {
                         size: 24,
                     },
                 },
-                HirStmt::Return(None),
+                HirStmt::Return(None, Default::default()),
             ],
             ..HirFunction::default()
         };
@@ -4034,7 +4476,7 @@ mod global_decl_tests {
                 ),
             ],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..HirFunction::default()
         };
         let rendered =
@@ -4094,7 +4536,7 @@ mod global_decl_tests {
                 NirBindingOrigin::StackOffset(-4),
             )],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..HirFunction::default()
         };
 
@@ -4120,18 +4562,21 @@ mod global_decl_tests {
                 bits: 64,
                 signed: false,
             },
-            body: vec![HirStmt::Return(Some(HirExpr::FieldAccess {
-                base: Box::new(HirExpr::Cast {
-                    ty: NirType::Ptr(Box::new(fielded_aggregate(24))),
-                    expr: Box::new(HirExpr::Var("p".to_string())),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Cast {
+                        ty: NirType::Ptr(Box::new(fielded_aggregate(24))),
+                        expr: Box::new(HirExpr::Var("p".to_string())),
+                    }),
+                    field_name: "field_8".to_string(),
+                    offset: 8,
+                    ty: NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
                 }),
-                field_name: "field_8".to_string(),
-                offset: 8,
-                ty: NirType::Int {
-                    bits: 64,
-                    signed: false,
-                },
-            }))],
+                Default::default(),
+            )],
             ..HirFunction::default()
         };
         // The shipped surface: the HIR profile, which elides identity casts.
@@ -4202,6 +4647,7 @@ mod global_decl_tests {
             }],
             return_type: NirType::Unknown,
             body: vec![HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("xVar30".to_string()),
                 rhs: HirExpr::Call {
                     origin: None,
@@ -4248,10 +4694,12 @@ mod global_decl_tests {
         };
         let ptr_u32 = NirType::Ptr(Box::new(u32_ty.clone()));
         let assign_global = |name: &str| HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var(name.into()),
             rhs: HirExpr::Const(0x2000, u64_ty.clone()),
         };
         let deref_store = |name: &str, val: i64| HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Deref {
                 ptr: Box::new(HirExpr::Var(name.into())),
                 ty: u32_ty.clone(),
@@ -4297,10 +4745,12 @@ mod global_decl_tests {
                 // Pre-loop alias invalidated because loop body reassigns p_loop.
                 assign_global("p_loop"),
                 HirStmt::While {
+                    origin: Default::default(),
                     cond: HirExpr::Var("cond".into()),
                     body: vec![
                         deref_store("p_loop", 2),
                         HirStmt::Assign {
+                            origin: Default::default(),
                             lhs: HirLValue::Var("p_loop".into()),
                             rhs: HirExpr::Const(0x3000, u64_ty.clone()),
                         },
@@ -4310,11 +4760,13 @@ mod global_decl_tests {
                 // Pre-switch alias invalidated when a case reassigns p_sw.
                 assign_global("p_sw"),
                 HirStmt::Switch {
+                    origin: Default::default(),
                     expr: HirExpr::Var("cond".into()),
                     cases: vec![HirSwitchCase {
                         values: vec![0],
                         body: vec![
                             HirStmt::Assign {
+                                origin: Default::default(),
                                 lhs: HirLValue::Var("p_sw".into()),
                                 rhs: HirExpr::Const(0x4000, u64_ty),
                             },
@@ -4551,7 +5003,7 @@ mod global_decl_tests {
                 initializer: None,
             }],
             return_type: NirType::Unknown,
-            body: vec![HirStmt::Return(None)],
+            body: vec![HirStmt::Return(None, Default::default())],
             ..Default::default()
         };
         let rendered = render_hir_function_with_global_decls(&hir, &MlilPreviewOptions::default());
@@ -4592,6 +5044,108 @@ mod global_decl_tests {
         );
         assert!(c_64.contains("union {"), "{c_64}");
         assert_eq!(layout_64.layout, CTypeLayout { size: 8, align: 8 });
+    }
+
+    /// The output names no internal sentinel: a transfer through a pointer
+    /// prints as a call through it and declares nothing, a bare indirect
+    /// jump says it jumps, and the unrecovered-argument marker prints as
+    /// `UNRECOVERED_ARG`. The result is still valid C11.
+    #[test]
+    fn internal_sentinels_print_as_c_and_are_never_declared() {
+        use fission_midend_core::labels::{
+            INDIRECT_JUMP, OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let call = |target: &str, args: Vec<HirExpr>| HirExpr::Call {
+            origin: None,
+            target: target.to_string(),
+            args,
+            ty: NirType::Unknown,
+        };
+        let pointer = |name: &str| HirExpr::Var(name.to_string());
+        let hir = HirFunction {
+            name: "caller".to_string(),
+            params: vec![
+                NirBinding {
+                    name: "fp".to_string(),
+                    ty: u64_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(0)),
+                    initializer: None,
+                },
+                NirBinding {
+                    name: "target".to_string(),
+                    ty: u64_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(1)),
+                    initializer: None,
+                },
+            ],
+            return_type: u64_ty.clone(),
+            body: vec![
+                HirStmt::Expr(
+                    // No arguments: a call through a prototype-less pointer
+                    // with arguments is a separate -Wdeprecated-non-prototype
+                    // question, not this test's.
+                    call(OPAQUE_INDIRECT_CALL, vec![pointer("fp")]),
+                    Default::default(),
+                ),
+                HirStmt::Expr(
+                    call(
+                        "take",
+                        vec![HirExpr::Call {
+                            origin: None,
+                            target: UNRECOVERED_ARGUMENT.to_string(),
+                            args: Vec::new(),
+                            ty: u64_ty.clone(),
+                        }],
+                    ),
+                    Default::default(),
+                ),
+                HirStmt::If {
+                    cond: pointer("fp"),
+                    then_body: vec![HirStmt::Expr(
+                        call(INDIRECT_JUMP, vec![pointer("target")]),
+                        Default::default(),
+                    )],
+                    else_body: Vec::new(),
+                    origin: Default::default(),
+                },
+                HirStmt::Return(
+                    Some(call(INDIRECT_JUMP, vec![pointer("target")])),
+                    Default::default(),
+                ),
+            ],
+            ..HirFunction::default()
+        };
+
+        let rendered = render_hir_function_with_profile(
+            &hir,
+            &MlilPreviewOptions::default(),
+            PrintProfile::Hir,
+        );
+
+        assert!(!rendered.contains("__fission_"), "{rendered}");
+        assert!(
+            rendered.contains("((unsigned long long (*)())(fp))();"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("((unsigned long long (*)())(target))(); /* indirect jump */"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("return ((unsigned long long (*)())(target))();"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("take(UNRECOVERED_ARG())"), "{rendered}");
+        assert!(rendered.contains("UNRECOVERED_ARG(void);"), "{rendered}");
+        if let Some(result) = c11_diagnostics("sentinels", &format!("{C_PRELUDE}{rendered}")) {
+            result.unwrap_or_else(|err| panic!("{err}\n{rendered}"));
+        }
     }
 
     /// Compile `source` as C11 with the compiler the oracle test above uses.
@@ -5053,6 +5607,46 @@ int main(void) {{
             "C11 oracle exited with {:?}: {}",
             run.status.code(),
             String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    #[test]
+    fn on_demand_global_decls_selects_highest_addressed_type_and_ignores_shadowed() {
+        let mut options = MlilPreviewOptions::default();
+        options.global_names.insert(0x1000, "bitbuf".into());
+        options.global_names.insert(0x2000, "bitbuf".into());
+        options.global_names.insert(0x3000, "caller".into());
+        options.global_names.insert(0x4000, "unused_global".into());
+        options.global_sizes.insert(0x1000, 2);
+        options.global_sizes.insert(0x2000, 8);
+        options.global_sizes.insert(0x3000, 4);
+        options.global_sizes.insert(0x4000, 4);
+
+        let hir = HirFunction {
+            name: "caller".into(),
+            locals: vec![NirBinding {
+                name: "slot".into(),
+                ty: NirType::Unknown,
+                surface_type_name: None,
+                origin: Some(NirBindingOrigin::Temp),
+                initializer: Some(HirExpr::AddressOfGlobal("bitbuf".into())),
+            }],
+            body: vec![HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("out".into()),
+                rhs: HirExpr::Var("caller".into()),
+            }],
+            ..HirFunction::default()
+        };
+
+        let decls = collect_referenced_global_decls(&hir, &options);
+        assert_eq!(decls.len(), 1);
+        assert_eq!(
+            decls.get("bitbuf"),
+            Some(&NirType::Int {
+                bits: 64,
+                signed: false
+            })
         );
     }
 }

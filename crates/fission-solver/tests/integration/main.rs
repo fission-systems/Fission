@@ -6,30 +6,36 @@
 //! now `<file>::<test>` in the binary `integration`; nextest still runs each
 //! test in a process of its own.
 //!
-//! Kept as binaries of their own: `differential_z3`.
+//! Kept as binaries of their own: `differential_z3`, `record_queries`.
 //! Each is run by name (`--test`), installs a global allocator, or changes
 //! the process environment in a way other tests must not share.
 //!
 //! A new file here must be declared below; `every_file_is_a_module` fails
 //! when one is not, so a test cannot be silently left out.
 
+mod affine_lowering_equivalence;
 mod array_sort_contract;
 mod assertion_store_consistency;
 mod bit_width_contract;
 mod conflict_budget;
+mod constructor_folds;
 mod dag_lowering_bounds;
 mod dag_lowering_review_fixes;
+mod drat_checker_contract;
 mod folding_agrees_with_lowering;
 mod fp_const_folding_semantics;
 mod issue_regressions;
 mod oracle_scope_identity;
+mod sat_against_brute_force;
 mod sat_core_bruteforce;
 mod sat_refutation_proof;
+mod smtlib_round_trip;
 mod solver_queries;
 mod sort_identity_validation;
 mod soundness_probe;
 mod theory_lemma_regressions;
 mod validation_budget_follows_lowering_budget;
+mod validation_reference_model;
 
 #[test]
 fn every_file_is_a_module() {

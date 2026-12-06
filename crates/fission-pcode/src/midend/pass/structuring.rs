@@ -374,6 +374,22 @@ fn try_alternative_structurings(
         return baseline;
     }
 
+    let baseline_quality = measure(&baseline);
+    // Nothing to win: the existing path already left no jumps.
+    //
+    // Jump count is what the quality function optimises, not what a CFG
+    // comparison measures -- a jump-free body can still carry a topology the
+    // source does not have. Measured on the sample set's GED 3-10 near-misses,
+    // lifting this gate and forcing every driver produced no new perfect score
+    // at all, so it is a fast path rather than a lost opportunity. The oracle
+    // exists to check that this stays true as the drivers change.
+    if baseline_quality.gotos == 0 && !oracle_mode() {
+        if diag {
+            eprintln!("[DIAG] alternatives not asked: baseline already jump-free");
+        }
+        return baseline;
+    }
+
     // Measure through the cleanup that runs after structuring, not the body as
     // it stands here. Both `finalize_structured_body` and normalize's own
     // statement cleanup remove jumps, and not the same number from every
@@ -419,23 +435,6 @@ fn try_alternative_structurings(
         measure(&cleaned)
     };
 
-    let baseline_quality = measure(&baseline);
-    let baseline_normalized = normalized(&baseline);
-    // Nothing to win: the existing path already left no jumps.
-    //
-    // Jump count is what the quality function optimises, not what a CFG
-    // comparison measures -- a jump-free body can still carry a topology the
-    // source does not have. Measured on the sample set's GED 3-10 near-misses,
-    // lifting this gate and forcing every driver produced no new perfect score
-    // at all, so it is a fast path rather than a lost opportunity. The oracle
-    // exists to check that this stays true as the drivers change.
-    if baseline_quality.gotos == 0 && !oracle_mode() {
-        if diag {
-            eprintln!("[DIAG] alternatives not asked: baseline already jump-free");
-        }
-        return baseline;
-    }
-
     #[derive(Debug, Clone, Copy)]
     enum AlternativeDriver {
         MatchFold,
@@ -448,7 +447,9 @@ fn try_alternative_structurings(
     }
 
     let mut best_quality = baseline_quality;
-    let mut best_normalized = baseline_normalized;
+    let mut best_normalized: Option<
+        fission_midend_structuring::structuring_quality::StructuringQuality,
+    > = None;
     let mut best_body = baseline.clone();
     let mut winner = None;
 
@@ -462,7 +463,7 @@ fn try_alternative_structurings(
                     name: &str,
                     candidate: Result<Option<OfferedCandidate>, MlilPreviewError>,
                     best_quality: &mut Q,
-                    best_normalized: &mut Q,
+                    best_normalized: &mut Option<Q>,
                     best_body: &mut Vec<PreHirStmt>,
                     require_post_layout: bool,
                     winner: &mut Option<AlternativeDriver>| {
@@ -494,23 +495,27 @@ fn try_alternative_structurings(
         // reverse downstream: measured, using the cleaned figure alone removed
         // every regression and 88 of the gains with it.
         let quality = measure(&candidate.body);
+        let raw_improves = quality.improves_on_axis(best_quality, axis);
+        let forced = forced_driver().is_some_and(|want| want.eq_ignore_ascii_case(name));
+        let max_guard_required =
+            candidate.hierarchical || matches!(admission, AlternativeAdmission::LinearFallback);
+        if !forced && !raw_improves && !diag {
+            return;
+        }
+        let baseline_norm = *best_normalized.get_or_insert_with(|| normalized(best_body));
         let candidate_normalized = normalized(&candidate.body);
-        let improves = quality.improves_on_axis(best_quality, axis)
-            && candidate_normalized.gotos <= best_normalized.gotos;
+        let improves = raw_improves && candidate_normalized.gotos <= baseline_norm.gotos;
         // Laying both bodies out runs normalize on each, so it is done only
         // when its answer can still decide the admission.
         let post_layout_pair = (require_post_layout && improves)
             .then(|| (post_layout(best_body), post_layout(&candidate.body)));
-        let max_guard_required =
-            candidate.hierarchical || matches!(admission, AlternativeAdmission::LinearFallback);
         let max_guard_admitted = !max_guard_required
             || (quality.has_proportional_max_guard_growth(best_quality)
-                && candidate_normalized.has_proportional_max_guard_growth(best_normalized));
+                && candidate_normalized.has_proportional_max_guard_growth(&baseline_norm));
         // The oracle names one driver and takes its candidate whenever it has
         // one, so what gets measured is "what this driver can express" rather
         // than "what the quality function would have kept". The named winner
         // still goes through the same isolated commit rerun below.
-        let forced = forced_driver().is_some_and(|want| want.eq_ignore_ascii_case(name));
         if forced
             || (improves
                 && post_layout_pair
@@ -533,17 +538,17 @@ fn try_alternative_structurings(
                     quality.guard_formula_size,
                     best_quality.max_guard_formula_size,
                     quality.max_guard_formula_size,
-                    best_normalized.gotos,
+                    baseline_norm.gotos,
                     candidate_normalized.gotos,
-                    best_normalized.guard_formula_size,
+                    baseline_norm.guard_formula_size,
                     candidate_normalized.guard_formula_size,
-                    best_normalized.max_guard_formula_size,
+                    baseline_norm.max_guard_formula_size,
                     candidate_normalized.max_guard_formula_size,
                     post_layout_note,
                 );
             }
             *best_quality = quality;
-            *best_normalized = candidate_normalized;
+            *best_normalized = Some(candidate_normalized);
             *best_body = candidate.body.clone();
             *winner = Some(driver);
         } else if diag {

@@ -12,16 +12,12 @@ use fission_signatures::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The target of an indirect call through an opaque function pointer.
-pub(crate) const OPAQUE_INDIRECT_CALL: &str = "__fission_callind_opaque";
-
 /// A function this one calls, typed from its first call site.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Callee {
     pub params: Vec<Scalar>,
-    /// The parameter types came from the checked-in API signature data
-    /// (`utils/signatures`, through `SIGNATURE_RESOURCES`), not from a call
-    /// site.
+    /// The parameter types came from API signature tables loaded through
+    /// `SIGNATURE_RESOURCES` from a resource bundle or embedded data.
     pub from_signature_data: bool,
     pub ret: Scalar,
     /// Called with a variable argument list: a known variadic runtime
@@ -71,7 +67,7 @@ pub(crate) fn prepare(hir: &HirFunction, options: &MlilPreviewOptions) -> Prepar
     for_each_expr_in_function(&function, &mut |expr| {
         if let HirExpr::Var(name) | HirExpr::AddressOfGlobal(name) | HirExpr::AddressOfLocal(name) =
             expr
-            && !name.starts_with('"')
+            && !fission_midend_core::ir::is_string_literal_name(name)
             && !declared.contains(name.as_str())
         {
             undeclared.insert(name.clone());
@@ -119,7 +115,9 @@ fn collect_callees(function: &HirFunction, env: &TypeEnv) -> BTreeMap<String, Ca
         else {
             return;
         };
-        if target == OPAQUE_INDIRECT_CALL || *target == function.name {
+        if fission_midend_core::labels::is_transfer_through_pointer(target)
+            || *target == function.name
+        {
             return;
         }
         let params: Vec<Scalar> = args.iter().map(|arg| env.of(arg)).collect();
@@ -278,17 +276,18 @@ pub(crate) fn for_each_expr_in_function(function: &HirFunction, visit: &mut impl
 fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 for_each_expr_in_lvalue(lhs, visit);
                 for_each_expr(rhs, visit);
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => for_each_expr(expr, visit),
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => for_each_expr(expr, visit),
             HirStmt::VaStart { va_list, .. } => for_each_expr(va_list, visit),
             HirStmt::Block(body) => for_each_expr_in_stmts(body, visit),
             HirStmt::Switch {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 for_each_expr(expr, visit);
                 for case in cases {
@@ -300,12 +299,13 @@ fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 for_each_expr(cond, visit);
                 for_each_expr_in_stmts(then_body, visit);
                 for_each_expr_in_stmts(else_body, visit);
             }
-            HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
                 for_each_expr(cond, visit);
                 for_each_expr_in_stmts(body, visit);
             }
@@ -314,6 +314,7 @@ fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     for_each_expr_in_stmts(std::slice::from_ref(&**init), visit);
@@ -326,7 +327,7 @@ fn for_each_expr_in_stmts(stmts: &[HirStmt], visit: &mut impl FnMut(&HirExpr)) {
                 }
                 for_each_expr_in_stmts(body, visit);
             }
-            HirStmt::Return(None)
+            HirStmt::Return(None, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
             | HirStmt::Break
@@ -419,10 +420,17 @@ pub(crate) fn for_each_expr(expr: &HirExpr, visit: &mut impl FnMut(&HirExpr)) {
     }
 }
 
-/// The bytes of a string literal as the pipeline names it: a Rust
-/// `escape_default` spelling inside double quotes. `None` if it is not one.
+/// The bytes of a string literal as the pipeline names it -- a Rust
+/// `escape_default` spelling inside double quotes, `L`/`u`-prefixed for
+/// UTF-16 -- with its terminator. Narrow literals use UTF-8 bytes, while
+/// wide literals use little-endian UTF-16 code units. Returns `None` for
+/// names that cannot be decoded as literals.
 pub(crate) fn decode_string_literal(name: &str) -> Option<Vec<u8>> {
-    let inner = name.strip_prefix('"')?.strip_suffix('"')?;
+    use fission_midend_core::ir::{
+        StringLiteralWidth, string_literal_escaped_text, string_literal_width,
+    };
+    let width = string_literal_width(name)?;
+    let inner = string_literal_escaped_text(name)?;
     let mut text = String::new();
     let mut chars = inner.chars();
     while let Some(ch) = chars.next() {
@@ -458,7 +466,14 @@ pub(crate) fn decode_string_literal(name: &str) -> Option<Vec<u8>> {
             _ => return None,
         }
     }
-    Some(text.into_bytes())
+    Some(match width {
+        StringLiteralWidth::Narrow => text.bytes().chain([0]).collect(),
+        StringLiteralWidth::Utf16 => text
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect(),
+    })
 }
 
 /// Whether the C print declares this function `void`.

@@ -43,10 +43,10 @@ lift (the native differential, crates/fission-emulator/tests/native_differential
    conversions (`VCVTSS2SI`/`VCVTTSD2SI`/`VCVTTSS2SI` `Reg32`) also gain
    `check_Reg32_dest` to match `VCVTSD2SI Reg32` and zero-extend into 64 bits.
 
-Usage: apply_x86_af_and_cvt.py LANGDIR   (LANGDIR is utils/sleigh-specs/languages/x86;
-edits ia.sinc, lockable.sinc, and avx.sinc in place). It is idempotent. Recompile
-x86.slaspec and x86-64.slaspec with the Ghidra `support/sleigh` of the same release and
-refresh MANIFEST.sha256.json.
+Usage: apply_x86_af_and_cvt.py LANGDIR   (LANGDIR is crates/fission-sleigh/specs/languages/x86;
+edits ia.sinc, lockable.sinc, and avx.sinc in place). It is idempotent. Then update the
+digests in compiled.sha256 as crates/fission-sleigh/specs/README.md describes and refresh
+MANIFEST.sha256.json.
 """
 import os
 import re

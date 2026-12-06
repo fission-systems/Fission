@@ -101,7 +101,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(crate) fn sese_region_proof_budget_exceeded(&self) -> bool {
-        if fission_core::cancellation::is_current_cancelled_hot() {
+        if fission_core::cancellation::is_current_cancelled_hot()
+            || fission_core::work_budget::is_exhausted()
+        {
             return true;
         }
         let calls = self.sese_region_proof_calls.get() + 1;
@@ -288,6 +290,7 @@ mod tests {
     #[test]
     fn switch_scaffold_detection_accepts_goto_only_arms() {
         let stmt = PreHirStmt::Switch {
+            origin: Default::default(),
             expr: const_expr(0),
             cases: vec![
                 PreHirSwitchCase {
@@ -307,10 +310,11 @@ mod tests {
     #[test]
     fn switch_scaffold_detection_rejects_payload_arms() {
         let stmt = PreHirStmt::Switch {
+            origin: Default::default(),
             expr: const_expr(0),
             cases: vec![PreHirSwitchCase {
                 values: vec![0],
-                body: vec![PreHirStmt::Expr(const_expr(1))].into(),
+                body: vec![PreHirStmt::Expr(const_expr(1), Default::default())].into(),
             }],
             default: vec![].into(),
         };
@@ -406,6 +410,7 @@ mod tests {
             node: StructureNode::region(
                 usize::MAX,
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: const_expr(1),
                     then_body: vec![].into(),
                     else_body: vec![].into(),

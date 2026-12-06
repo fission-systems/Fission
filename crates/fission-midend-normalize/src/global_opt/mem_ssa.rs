@@ -266,7 +266,7 @@ impl Builder {
 
     fn scan_stmt(&mut self, stmt: &PreHirStmt) {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 // Scan rhs first for uses.
                 self.scan_expr_uses(rhs);
                 // Then record the def.
@@ -299,6 +299,7 @@ impl Builder {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let site_id = self.alloc_merge_site();
                 self.scan_expr_uses(cond);
@@ -311,7 +312,7 @@ impl Builder {
                 // Merge: emit MemPhi where defs differ.
                 self.merge_reaching(site_id, then_reaching, else_reaching);
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 let site_id = self.alloc_merge_site();
                 self.scan_expr_uses(cond);
                 let saved = self.reaching.clone();
@@ -324,6 +325,7 @@ impl Builder {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let site_id = self.alloc_merge_site();
                 if let Some(s) = init {
@@ -344,6 +346,7 @@ impl Builder {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let site_id = self.alloc_merge_site();
                 self.scan_expr_uses(expr);
@@ -365,8 +368,8 @@ impl Builder {
                 }
             }
             PreHirStmt::Block(stmts) => self.scan_stmts(stmts),
-            PreHirStmt::Return(Some(e)) => self.scan_expr_uses(e),
-            PreHirStmt::Expr(e) => self.scan_expr_uses(e),
+            PreHirStmt::Return(Some(e), _) => self.scan_expr_uses(e),
+            PreHirStmt::Expr(e, _) => self.scan_expr_uses(e),
             _ => {}
         }
     }
