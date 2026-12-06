@@ -98,8 +98,9 @@ A fixed **negative-control set** guards every re-check. It holds the 18 function
 |---|---|---|---|
 | `main` 7f37ef62 (#1955, block target keys) vs d45bb4e0 | 0 changed | spot check: verify JSON byte-identical on two binaries; `fission-dir` untouched | 20/20 as expected |
 | open PR #1990 (verify families A/E) at 0e0e2146 vs 7f37ef62 | 29 changed. Inspected and wrong → right: `out_param` (gcc -O2, clang -O0; all 8 changed x86-64 builds also moved diverged → inconclusive) and 2 PE x64 functions. The rest I inspected are temp or slot renames; 4 PE x64 changes not inspected | x86-64 sweep: 8 diverged → inconclusive, nothing else moved; PE x64: 2 diverged → equivalent, both checked against the machine code and justified | **19/20**: #1962 `encrypt` becomes a false `equivalent` 256/256 |
+| PR #1990 at d403fa84 (`void` exemption only from DWARF/PDB) vs 0e0e2146 | 0 changed | x86-64 and PE sweeps: the same transitions as 0e0e2146, nothing else moves | **20/20**: `encrypt` is `diverged` again (3/3 native-admissible) |
 
-The PR #1990 finding is reported on the PR. Without debug info, `declared_void` takes `void` from the decompiler's own output and stops comparing the return register, so a function wrongly printed `void` can no longer diverge. While checking the PR I found #1998 (x86-32 `-O2` out-parameter). It is pre-existing, the PR does not change it, and no oracle covers it on either x86-32 cell.
+The PR #1990 finding was reported on the PR and fixed in d403fa84, which I re-checked (row above). At 0e0e2146, without debug info, `declared_void` took `void` from the decompiler's own output and stopped comparing the return register, so a function wrongly printed `void` could no longer diverge. While checking the PR I found #1998 (x86-32 `-O2` out-parameter). It is pre-existing, the PR does not change it, and no oracle covers it on either x86-32 cell.
 
 All runs, including the v0.8.0 ones, loaded the same tracked `fission.toml` from the repository root (unchanged across the three versions; see #1965).
 
