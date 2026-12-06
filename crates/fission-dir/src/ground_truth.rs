@@ -1803,6 +1803,73 @@ fn run_ground_truth_suite(
             (None, _) => {}
         }
 
+        // The return location is every register the ABI returns the value in,
+        // at the width the tree declares. A tree that returns two words reads
+        // the pair; a tree that returns one word cannot be told apart from a
+        // lost high half when the machine changed the high register.
+        let wide_return = matches!(
+            hir.return_type,
+            NirType::Int { bits, .. } if bits > slot_bits
+        );
+        let machine_ret = match (machine_ret, machine.return_pair) {
+            (Some(_), Some(pair)) if wide_return => Some(pair.low | (pair.high << slot_bits)),
+            (primary, _) => primary,
+        };
+        let return_width_unresolved = if ended_in_noreturn || !declares_value {
+            None
+        } else if wide_return && machine.return_pair.is_none() {
+            Some(format!(
+                "the tree returns {return_bits} bits on a {slot_bits}-bit target whose ABI table \
+                 names no register pair for a wide return; the machine's value is not comparable"
+            ))
+        } else if let (false, Some(pair), Some([_, high])) = (
+            wide_return,
+            machine.return_pair,
+            harness.wide_return_registers(),
+        ) && pair.high != pair.high_at_entry
+        {
+            Some(format!(
+                "the tree returns {return_bits} bits but the machine left `{high}`, the high \
+                 half of the return location, at {:#x} (entry {:#x}); a dropped high half and a \
+                 scratch register are indistinguishable from one function, so the return width \
+                 is unresolved",
+                pair.high, pair.high_at_entry
+            ))
+        } else {
+            None
+        };
+        if let Some(msg) = return_width_unresolved {
+            denominators.unknown_runs += 1;
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: machine_ret.map(|raw| norm(raw as i64)),
+                    hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    prehir_return: prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
+
         let hir_run = hir_r.as_ref().expect("handled interpreter errors above");
         let prehir_run = prehir_r.as_ref().ok();
         let emulator_val = machine_ret.map(|raw| norm(raw as i64));
