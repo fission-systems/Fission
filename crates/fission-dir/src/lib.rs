@@ -31,6 +31,8 @@
 //! `crates/fission-dir`'s design note in `PROJECT.md` for the full
 //! rationale and phasing.
 
+#![forbid(unsafe_code)]
+
 pub mod call_sites;
 pub mod decompile;
 pub mod diff;
