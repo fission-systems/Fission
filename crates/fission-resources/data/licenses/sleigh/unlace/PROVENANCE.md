@@ -7,10 +7,19 @@ Every processor is covered by Unlace's licence (`LICENSE`, Apache-2.0) and the n
 `NOTICE`. Licence texts listed under a processor are its own, copied from the snapshot.
 *Statement* quotes the snapshot's own description of where the processor came from
 (up to three README paragraphs that say so, shortened); nothing here is inferred.
-*GPL sources* appears where the snapshot's README names GPL material (GNU binutils opcode
-tables, CGEN descriptions, a simulator). It quotes the README's statement that no GPL text
-was copied, or, where the README has none, the sentences that name the source. Fission has
-not checked such a statement against the GPL sources; it is the snapshot author's.
+*GPL sources* appears where the snapshot's README names GPL-licensed software (GNU
+binutils opcode tables, CGEN descriptions, GCC, a simulator). It quotes the README's
+statement that no GPL text was copied, or, where the README has none, every sentence that
+names the software, including those that only mention it. Fission has not checked such a
+statement against the GPL sources; it is the snapshot author's.
+*LLVM-derived data* appears where the README says data was taken from LLVM (Apache-2.0
+with LLVM Exceptions) and does not say that nothing was copied; `NOTICE` lists those
+processors. *LLVM sources* quotes a README's statement that nothing was copied from LLVM.
+
+*Runtime status* limits which languages Fission selects and executes. It does not limit
+distribution: the `fission-sleigh-specs` build script packs every file under
+`crates/fission-sleigh/specs/languages/`, compile-only processors included, into the
+binaries that embed the spec tree (`fission_cli` among them).
 
 ## 2650
 
@@ -107,6 +116,9 @@ not checked such a statement against the GPL sources; it is the snapshot author'
   - "Written for unlace. The instruction formats, field layouts and opcode numbers were taken from LLVM's AMDGPU back end as an encoder: every mnemonic in the spec was assembled with `llvm-mc -arch=amdgcn -mcpu=gfx900 -show-encoding` (LLVM 22) and its opcode read back out of the encoding; AMD's published "Vega" Instruction Set Architecture reference describes the semantics. No LLVM or AMD text is copied. No prior SLEIGH for GCN or RDNA was found."
   - "Oracle: `clang -target amdgcn-amd-amdhsa -mcpu=gfx900 -O2` (LLVM 22) compiled the fixture kernels (`fixtures/amdgpu/gfx900_kernels.cl`) and four more test kernels (float saxpy, an LDS reduction with barriers, f64/i64 arithmetic, 16-bit arithmetic); every function of both objects decompiles with no bad instruction, and `llvm-objdump` lists no mnemonic the spec lacks. Tests: `crates/unlace-cli/tests/amdgpu_raw.rs`."
   - "`amdgcn_gfx90a.slaspec` (CDNA 2, MI200) and `amdgcn_gfx942.slaspec` (CDNA 3, gfx940-gfx942, MI300) are generated from the GFX9 spec by `tools/gen_amdgpu_cdna.py`. `tools/regen_amdgpu_cdna.sh` reruns the probes and the generator with LLVM 22 on PATH. `tools/amdgpu_cdna_probe.py map` lists, for every opcode of the GFX9 formats, LLVM's gfx900 and CDNA mnemonic. Each GFX9 constructor is kept, moved to the opcode its name has on the target (`v_mul_legacy_f32` becomes the VOP3-only opcode 673, since [...]"
+- LLVM sources: used, not copied, as the snapshot's README.md states:
+  - "No LLVM or AMD text is copied."
+  - "The instruction formats, field layouts and opcode numbers were taken from LLVM's AMDGPU back end as an encoder: every mnemonic in the spec was assembled with `llvm-mc -arch=amdgcn -mcpu=gfx900 -show-encoding` (LLVM 22) and its opcode read back out of the encoding;"
 
 ## ARC
 
@@ -194,7 +206,7 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - NOTICE section: none in the snapshot
 - Statements (README.md):
   - "There is no public opcode table for this core: Cortus never released one and the GNU binutils port is licensee-gated. **The instruction set here was recovered empirically from firmware**, so read the confidence tag on a constructor before leaning on its mnemonic. Instruction *lengths* and *operand formats* are proven for all 256 opcodes, so linear sweep and control flow stay correct even where a mnemonic is a guess."
-- GPL sources: README.md names one but does not say whether text was copied:
+- GPL sources: README.md names GPL-licensed software without saying that no text was copied:
   - "There is no public opcode table for this core: Cortus never released one and the GNU binutils port is licensee-gated."
 
 ## CPython
@@ -265,6 +277,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - Statements (README.md):
   - "Adapteva Epiphany (E16G301 / E64G401 cores of the Parallella board; `epiphany-elf` GCC and binutils). Written for unlace (#98); no prior SLEIGH module existed."
   - "Sources: the Epiphany Architecture Reference (register file, instruction set, flags, ABI) and the binutils Epiphany CGEN description `cpu/epiphany.cpu` with its generated opcode table (field layout and register-transfer semantics; read, not copied); GCC `config/epiphany` for the register conventions."
+- GPL sources: read, not copied, as the snapshot's README.md states:
+  - "Sources: the Epiphany Architecture Reference (register file, instruction set, flags, ABI) and the binutils Epiphany CGEN description `cpu/epiphany.cpu` with its generated opcode table (field layout and register-transfer semantics; read, not copied);"
 
 ## ESRL
 
@@ -349,6 +363,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - Statements (README.md):
   - "FTDI FT32, the core of the FT900/FT930 microcontrollers (`ft32-elf` GCC and binutils). Written for unlace (#98); no prior SLEIGH module existed."
   - "Sources: FTDI's FT32 programmer's documentation and the binutils `include/opcode/ft32.h` / `opcodes/ft32-opc.c` field layout and opcode table (read for encodings; no text copied); the GCC `config/ft32` register usage for the compiler spec."
+- GPL sources: read, not copied, as the snapshot's README.md states:
+  - "Sources: FTDI's FT32 programmer's documentation and the binutils `include/opcode/ft32.h` / `opcodes/ft32-opc.c` field layout and opcode table (read for encodings; no text copied); the GCC `config/ft32` register usage for the compiler spec."
 
 ## H8500
 
@@ -390,6 +406,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - NOTICE section: none in the snapshot
 - Statements (README.md):
   - "Vitesse IQ2000, the 32-bit MIPS-I-like core of Vitesse's network processors (`iq2000-elf` GCC and binutils). Written for unlace (#98); no prior SLEIGH module existed."
+  - "Sources: the IQ2000 CGEN description in binutils (`cpu/iq2000.cpu`, `cpu/iq2000m.cpu`), whose field layout and register-transfer semantics define each instruction (read, not copied), and GCC `config/iq2000` for the register conventions."
+- GPL sources: read, not copied, as the snapshot's README.md states:
   - "Sources: the IQ2000 CGEN description in binutils (`cpu/iq2000.cpu`, `cpu/iq2000m.cpu`), whose field layout and register-transfer semantics define each instruction (read, not copied), and GCC `config/iq2000` for the register conventions."
 
 ## JavaCard
@@ -453,6 +471,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - NOTICE section: none in the snapshot
 - Statements (README.md):
   - "Lanai v11, the 32-bit network-processor core of Myricom and Google (the LLVM `lanai` target). Written for unlace (#98); no prior SLEIGH module existed."
+  - "Sources: the LLVM Lanai backend (Apache-2.0 with LLVM exception; read, not copied): `LanaiInstrFormats.td`, whose comments carry the ISA manual's description of each format (RI, RR, RM, RRM, BR, BRR, SCC, SLS, SLI, SPLS, special), `LanaiInstrInfo.td` (mnemonics, fixed fields), `LanaiCallingConv.td`, `LanaiRegisterInfo.td` and `LanaiAsmPrinter.cpp` (the call sequence)."
+- LLVM sources: used, not copied, as the snapshot's README.md states:
   - "Sources: the LLVM Lanai backend (Apache-2.0 with LLVM exception; read, not copied): `LanaiInstrFormats.td`, whose comments carry the ISA manual's description of each format (RI, RR, RM, RRM, BR, BRR, SCC, SLS, SLI, SPLS, special), `LanaiInstrInfo.td` (mnemonics, fixed fields), `LanaiCallingConv.td`, `LanaiRegisterInfo.td` and `LanaiAsmPrinter.cpp` (the call sequence)."
 
 ## LM32
@@ -586,6 +606,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
   - "Donald Knuth's MMIX, the 64-bit RISC of The Art of Computer Programming (fascicle 1 and MMIXware), as GCC's `mmix` target and binutils emit it. Written for unlace (#98); no prior SLEIGH module existed."
   - "Sources: Knuth's MMIX definition (MMIXware: the instruction semantics, special registers, register stack, PUSHJ/POP) and the binutils `mmix` opcode table (opcode and special register numbers; read, not copied). GCC's `config/mmix` was read for its ABI facts (locals $0..$31, `sp` $254, `fp` $253, arguments from the callee's $0, result through `POP 1,0`)."
   - "Gaps: - `rG` is taken as 32 (GCC's split); a program that moves it sees $32.. as locals. - `POP` with X > 1 returns only its main result; the additional results are not copied. - Addresses are not rounded down to the access size; `DIVU` ignores `rD` and division by zero is not special-cased; arithmetic overflow and the trip/trap machinery are not modelled. - `BDIF`, `WDIF`, `TDIF`, `MOR`, `MXOR`, `FREM`, `FINT`, the epsilon compares, `LDVTS`, `SAVE`, `UNSAVE`, `RESUME`, `SYNC`, `TRAP`, `TRIP` [...]"
+- GPL sources: read, not copied, as the snapshot's README.md states:
+  - "Sources: Knuth's MMIX definition (MMIXware: the instruction semantics, special registers, register stack, PUSHJ/POP) and the binutils `mmix` opcode table (opcode and special register numbers; read, not copied)."
 
 ## MN102
 
@@ -613,6 +635,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - NOTICE section: none in the snapshot
 - Statements (README.md):
   - "Moxie (moxielogic.org), the small 32-bit soft core targeted by `moxie-elf` GCC and binutils. Written for unlace (#98); no prior SLEIGH module existed."
+  - "Sources: the Moxie architecture page on moxielogic.org (register file, instruction forms, call frame) and the binutils `opcodes/moxie-opc.c` opcode table (read for encodings only; no text copied)."
+- GPL sources: read, not copied, as the snapshot's README.md states:
   - "Sources: the Moxie architecture page on moxielogic.org (register file, instruction forms, call frame) and the binutils `opcodes/moxie-opc.c` opcode table (read for encodings only; no text copied)."
 
 ## MULTOS
@@ -672,6 +696,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - NOTICE section: none in the snapshot
 - Statements (README.md):
   - "Altera/Intel Nios II soft processor, R1 instruction set (`nios2-elf`, `nios2-linux-gnu`). Written for unlace (#98). The prior third-party module (jtang613/ghidra_processor_nios_II) carries no license, so it was not opened; this module is written from the manual."
+  - "Sources: the Nios II Processor Reference Guide (programming model, instruction set reference) and the Nios II Application Binary Interface; the binutils 2.43 `nios2` opcode table for the OP/OPX numbering (read for encodings only; no text copied)."
+- GPL sources: read, not copied, as the snapshot's README.md states:
   - "Sources: the Nios II Processor Reference Guide (programming model, instruction set reference) and the Nios II Application Binary Interface; the binutils 2.43 `nios2` opcode table for the OP/OPX numbering (read for encodings only; no text copied)."
 
 ## Nova
@@ -768,6 +794,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - Statements (README.md):
   - "`R32C:LE:32:default` covers the R32C/100 Series CPU core (R32C/111, /116, /117, /118, /142, /145, /151, /152, /153, /156, /157, /160, /161 groups). The module was written for unlace (issue #98) from the public software manual. No earlier SLEIGH module for this core was used."
   - "- There is no public R32C disassembler to compare against (binutils and MAME have none). - Each of the 185 instruction-code rows in chapter 4 was assembled with fixed operand fields: destination `dsp:8[A0]`, source `dsp:16[A0]`, size `.W`, bit 3, and quick value 1. Every row decodes to its own mnemonic. The lengths were checked by hand against the [Bytes/Cycles] tables for the two-operand, immediate, short, quick, string and control-register forms. The prefixed forms and the DMAC register forms [...]"
+- GPL sources: README.md names GPL-licensed software without saying that no text was copied:
+  - "There is no public R32C disassembler to compare against (binutils and MAME have none)."
 
 ## Rabbit
 
@@ -839,6 +867,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - NOTICE section: none in the snapshot
 - Statements (README.md):
   - "Written for unlace (issue #98) from Epson's public core manuals; no third-party SLEIGH module exists for either core."
+- GPL sources: README.md names GPL-licensed software without saying that no text was copied:
+  - "No assembler or disassembler for either core ships in binutils or LLVM, so the test images are hand-assembled from the manual's code tables."
 
 ## S1C6200
 
@@ -871,6 +901,10 @@ not checked such a statement against the GPL sources; it is the snapshot author'
   - "The encodings of the high-word, z14/z15, pair and test-data-class rows were taken from the binutils `s390-opc.txt` table (opcode and format only), and `tools/difffuzz --arch s390x --oracle qemu` checks the p-code against `qemu-s390x -cpu max`. - The s390x ELF ABI in `s390x.cspec`."
   - "`vector_insts.json` lists every non-pseudo `E6`/`E7` instruction of LLVM's SystemZ target (mnemonic, operands, and the 48 encoding bits), extracted from the TableGen records of LLVM release/22.x (Apache-2.0 with LLVM exceptions) with `llvm-tblgen -dump-json -I llvm/include -I llvm/lib/Target/SystemZ SystemZ.td` and `python3 gen_vector.py --extract dump.json`. `gen_vector.py data/languages` writes `s390x_vector.sinc` and `vector_fields.txt` (the token fields it uses), which `gen_sinc.py` adds to [...]"
   - "`hfpdec_insts.json` lists the LLVM SystemZ records (release/22.x) whose mnemonic is in `gen_hfpdec.py`'s `WANT` set, extracted with `python3 gen_hfpdec.py --extract dump.json` from the same TableGen dump as the vector facility; `mxr` and `mxd` (absent from LLVM) are added in the generator. `gen_hfpdec.py data/languages` writes `s390x_hfpdec.sinc` and `hfpdec_fields.txt` (the token fields it uses, read by `gen_sinc.py`), so run it before `gen_sinc.py`. Operands follow the LLVM records: `D(X,B)`, [...]"
+- GPL sources: README.md names GPL-licensed software without saying that no text was copied:
+  - "The encodings of the high-word, z14/z15, pair and test-data-class rows were taken from the binutils `s390-opc.txt` table (opcode and format only), and `tools/difffuzz --arch s390x --oracle qemu` checks the p-code against `qemu-s390x -cpu max`."
+- LLVM-derived data (Apache-2.0 with LLVM Exceptions), as README.md states:
+  - "`vector_insts.json` lists every non-pseudo `E6`/`E7` instruction of LLVM's SystemZ target (mnemonic, operands, and the 48 encoding bits), extracted from the TableGen records of LLVM release/22.x (Apache-2.0 with LLVM exceptions) with `llvm-tblgen -dump-json -I llvm/include -I llvm/lib/Target/SystemZ SystemZ.td` and `python3 gen_vector.py --extract dump.json`."
 
 ## SAM8
 
@@ -930,6 +964,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - Statements (README.md):
   - "Written for unlace (Apache-2.0) from the *SuperH SH-5 CPU Core Architecture* manual (Volume 2, SHmedia). The encoding of every instruction (opcode, mask and operand fields; facts only, no text copied) follows the binutils 2.29.1 SH64 opcode table, and the decode was checked against `sh64-elf-objdump` built from binutils 2.29.1, the last release with SH64. No prior SLEIGH module existed (#98)."
   - "The `sh5` and `sh5-be` families of `unlace-cli/tests/processors.toml` decompile add, signed max (`pta`+`bge`), a `movi`/`shori` absolute load, a `pta`+`blink` call and a float add, all built with `sh64-elf-as --abi=32` (little and big endian). A probe of 6,639 words (twelve random operand fills of every encoding plus 4,000 random words) agrees with objdump on every word except the 277 reserved odd FP register forms; one instance of each of 217 encodings, placed before a return, decompiles with [...]"
+- GPL sources: read, not copied, as the snapshot's README.md states:
+  - "The encoding of every instruction (opcode, mask and operand fields; facts only, no text copied) follows the binutils 2.29.1 SH64 opcode table, and the decode was checked against `sh64-elf-objdump` built from binutils 2.29.1, the last release with SH64."
 
 ## SHARC
 
@@ -1135,6 +1171,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - Statements (README.md):
   - "Native SLEIGH written for unlace (issue #98) from the TI TMS320C3x User's Guide (SPRU031) and the TMS320C4x User's Guide (SPRU063). Every C3x opcode template of the binutils `tic4x` opcode table (`include/opcode/tic4x.h`, read for encoding facts only, no text copied) was decoded with this spec and its mnemonic compared: all 640 C3x-level templates decode to the matching instruction."
   - "No TI or GNU tic4x assembler or emulator was installed, so the test vector is hand-assembled from the manual's instruction formats: `crates/unlace-cli/tests/fixtures/tms320c3x/`."
+- GPL sources: read, not copied, as the snapshot's README.md states:
+  - "Every C3x opcode template of the binutils `tic4x` opcode table (`include/opcode/tic4x.h`, read for encoding facts only, no text copied) was decoded with this spec and its mnemonic compared: all 640 C3x-level templates decode to the matching instruction."
 
 ## TMS320C54x
 
@@ -1164,6 +1202,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
   - "Native SLEIGH written for unlace (issue #98) from the TI TMS9900 Microprocessor Data Manual (1976) and the TMS9900 Family System Development Manual. A prior SLEIGH (aleph-void/Ghidra-TMS9900) carries no license; it was not opened or copied."
   - "- The workspace registers `R0`-`R15` as processor registers (byte operands in register mode are the most significant byte, `R0b`-`R15b`), `WP`, and the status bits `LGT` (L>), `AGT` (A>), `EQ`, `C`, `OV`, `OP`, `XOPF` (X) and the interrupt mask `INTM`. - All five general addressing modes for source and destination (`Rn`, `*Rn`, `@addr`, `@addr(Rn)`, `*Rn+` with +2 for words and +1 for bytes), including a symbolic or indexed destination whose extension word follows the source's. - The 69 TMS9900 [...]"
   - "No assembler or emulator was available, so the test vector is hand-assembled from the data manual's opcode formats: `crates/unlace-cli/tests/fixtures/tms9900/`."
+- GPL sources: README.md names GPL-licensed software without saying that no text was copied:
+  - "R10 is the stack pointer of TI's and GCC's conventions."
 
 ## TopSM
 
@@ -1242,6 +1282,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - Statements (README.md):
   - "Written for unlace from the public NEC V810 family description (the uPD70732 user's manual instruction-set chapter) and, for the Nintendo additions, the Virtual Boy development manual. An unlicensed community module exists (ghidra-v810); it was not opened or consulted. Semantics (flag rules, the r30 high word of `mul`/`div`, `caxi`, the floating-point flags) were checked against MAME's `v810` core, read for reference."
   - "Oracle: MAME (`v810`), by reading; the CLI test `crates/unlace-cli/tests/v810.rs` carries two hand-assembled vectors."
+- GPL sources: README.md names GPL-licensed software without saying that no text was copied:
+  - "Compiler spec: the V810 GCC convention (arguments r6-r9 then the stack, result r10 and r11:r10, link lp = r31, sp = r3, gp = r4, tp = r5, r20-r29 callee-saved)."
 
 ## V8Ignition
 
@@ -1281,6 +1323,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
 - NOTICE section: none in the snapshot
 - Statements (README.md):
   - "Visium, the GR5/GR6 32-bit core of Controls and Data Services (`visium-elf` GCC and binutils). Written for unlace (#98); no prior SLEIGH module existed."
+  - "Sources: the binutils `include/opcode/visium.h` opcode table and `opcodes/visium-dis.c` (instruction classes, field layout, condition codes; read, not copied) and GCC `config/visium` (operation semantics, addressing scale, register conventions)."
+- GPL sources: read, not copied, as the snapshot's README.md states:
   - "Sources: the binutils `include/opcode/visium.h` opcode table and `opcodes/visium-dis.c` (instruction classes, field layout, condition codes; read, not copied) and GCC `config/visium` (operation semantics, addressing scale, register conventions)."
 
 ## VMU
@@ -1356,6 +1400,8 @@ not checked such a statement against the GPL sources; it is the snapshot author'
   - "A clean-room SLEIGH module for the Zilog Z380 (Z80-compatible superset with a 32-bit Extended mode), written in this repository for issue #98. No other SLEIGH module for the Z380 was consulted. The structure (one `.slaspec` plus `.ldefs`/`.pspec`/`.cspec`) follows the in-repo Ghidra Z80 and Rabbit modules (Apache-2.0); the 8-bit flag computations are adapted from `../Z80/data/languages/z80.slaspec` (Apache-2.0, Ghidra contributors), the Z380 encodings and modes are new."
   - "No Z380 assembler or emulator is installed, so the vectors were assembled by hand from Appendix C and checked with `unlace decompile --raw-image --target Z380:LE:32:default`:"
   - "The `crates/unlace-cli/tests/processors.toml` row `z380` decompiles `crates/unlace-cli/tests/fixtures/z380/add_store.bin` (listing in `add_store.s`) to"
+- GPL sources: README.md names GPL-licensed software without saying that no text was copied:
+  - "MAME, binutils and tgtakaoka/libasm were checked; none of them has a Z380 decoder, so every encoding here comes from the manual's Appendix C (numeric opcode order) and Appendix E (DDIR IB/IW forms)."
 
 ## Z8
 

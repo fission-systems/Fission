@@ -262,6 +262,14 @@ specs/Ghidra/Processors/SH vendors the Renesas SuperH SH-2E/SH-3/SH-3E/SH-4A SLE
 aleph-void/ghidra-sh (https://github.com/aleph-void/ghidra-sh), a fork of will07c5/ghidra-sh, released under the
 MIT License (its license file is in that directory).
 
+Material from the LLVM Project. The snapshot's NOTICE has no section for it; the
+processors below state in their README.md that data in them was taken from
+LLVM, which is licensed under the Apache License v2.0 with LLVM Exceptions
+(https://llvm.org/LICENSE.txt). The Apache-2.0 text is LICENSE beside this file;
+PROVENANCE.md quotes each statement.
+
+- s390x
+
 kuna
 Copyright 2026 The kuna Authors
 

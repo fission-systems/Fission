@@ -131,8 +131,30 @@ def upstream_statement(unlace, proc):
     return "no README", []
 
 
-GPL_SOURCE = re.compile(r"\bGPL\b|GNU binutils")
-NOT_COPIED = re.compile(r"no (?:\w+ )?text|not copied|nothing was copied", re.I)
+# GPL-licensed software a README may name as a source: GNU binutils (its opcode
+# tables and CGEN descriptions) and GCC. A README that names it only in passing
+# ("binutils has no decoder for it") is quoted too, so the record shows every
+# mention and the reader judges it; missing one is the error to avoid.
+GPL_SOURCE = re.compile(r"\bGPL\b|binutils|\bCGEN\b|\bGCC\b")
+NOT_COPIED = re.compile(r"no (?:[\w-]+ ){0,3}text|not copied|nothing was copied", re.I)
+# Data a README says was extracted from LLVM, which is Apache-2.0 WITH
+# LLVM-exception, not Unlace's plain Apache-2.0.
+LLVM_SOURCE = re.compile(r"\bLLVM\b")
+DERIVED = re.compile(r"\b(?:extracted|taken|generated|derived) from\b", re.I)
+
+
+def readme_sentences(unlace, proc):
+    """The sentences of the processor's README.md, outside code blocks and tables."""
+    readme = f"{unlace}/specs/Ghidra/Processors/{proc}/README.md"
+    if not os.path.exists(readme):
+        return []
+    sentences = []
+    for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|#]|\d+\.)\s)", open(readme).read()):
+        if block.lstrip().startswith(("```", "|")):
+            continue
+        text = " ".join(block.split()).lstrip("-*# ")
+        sentences += re.split(r"(?<=[.;])\s+(?=[A-Z*`])", text)
+    return sentences
 
 
 def gpl_statements(unlace, proc):
@@ -142,20 +164,23 @@ def gpl_statements(unlace, proc):
     there are any; otherwise every sentence that names one, so the record
     shows what the snapshot says and nothing more.
     """
-    readme = f"{unlace}/specs/Ghidra/Processors/{proc}/README.md"
-    if not os.path.exists(readme):
-        return False, []
-    sentences = []
-    for block in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|#]|\d+\.)\s)", open(readme).read()):
-        if block.lstrip().startswith(("```", "|")):
-            continue
-        text = " ".join(block.split()).lstrip("-*# ")
-        sentences += re.split(r"(?<=[.;])\s+(?=[A-Z*`])", text)
-    mentions = [s for s in sentences if GPL_SOURCE.search(s)]
+    mentions = [s for s in readme_sentences(unlace, proc) if GPL_SOURCE.search(s)]
     not_copied = [s for s in mentions if NOT_COPIED.search(s)]
     if not_copied:
         return True, [quote(s) for s in not_copied]
     return False, [quote(s) for s in mentions[:MAX_PARAGRAPHS]]
+
+
+def llvm_statements(unlace, proc):
+    """(says_not_copied, [quoted sentences]) of the README's LLVM-source statements.
+
+    The sentences that say something was taken from LLVM, and, when the
+    README also says nothing was copied from it, those sentences first.
+    """
+    mentions = [s for s in readme_sentences(unlace, proc) if LLVM_SOURCE.search(s)]
+    not_copied = [s for s in mentions if NOT_COPIED.search(s)]
+    derived = [s for s in mentions if DERIVED.search(s) and s not in not_copied]
+    return bool(not_copied), [quote(s) for s in (not_copied + derived)[:MAX_PARAGRAPHS]]
 
 
 def vax_bsd(unlace):
@@ -199,6 +224,19 @@ def main():
     ]
     for _, para in ordered:
         body += [para, ""]
+    llvm = {proc: llvm_statements(unlace, proc) for proc in procs}
+    llvm = {proc: found for proc, found in llvm.items() if found[1]}
+    derived = [proc for proc, (not_copied, _) in llvm.items() if not not_copied]
+    if derived:
+        body += [
+            "Material from the LLVM Project. The snapshot's NOTICE has no section for it; the",
+            "processors below state in their README.md that data in them was taken from",
+            "LLVM, which is licensed under the Apache License v2.0 with LLVM Exceptions",
+            "(https://llvm.org/LICENSE.txt). The Apache-2.0 text is LICENSE beside this file;",
+            "PROVENANCE.md quotes each statement.",
+            "",
+        ]
+        body += [f"- {proc}" for proc in derived] + [""]
     body.append(kuna_notice(notice))
     open(f"{OUT}/NOTICE", "w").write("\n".join(body) + "\n")
 
@@ -212,10 +250,19 @@ def main():
         "`NOTICE`. Licence texts listed under a processor are its own, copied from the snapshot.",
         "*Statement* quotes the snapshot's own description of where the processor came from",
         "(up to three README paragraphs that say so, shortened); nothing here is inferred.",
-        "*GPL sources* appears where the snapshot's README names GPL material (GNU binutils opcode",
-        "tables, CGEN descriptions, a simulator). It quotes the README's statement that no GPL text",
-        "was copied, or, where the README has none, the sentences that name the source. Fission has",
-        "not checked such a statement against the GPL sources; it is the snapshot author's.",
+        "*GPL sources* appears where the snapshot's README names GPL-licensed software (GNU",
+        "binutils opcode tables, CGEN descriptions, GCC, a simulator). It quotes the README's",
+        "statement that no GPL text was copied, or, where the README has none, every sentence that",
+        "names the software, including those that only mention it. Fission has not checked such a",
+        "statement against the GPL sources; it is the snapshot author's.",
+        "*LLVM-derived data* appears where the README says data was taken from LLVM (Apache-2.0",
+        "with LLVM Exceptions) and does not say that nothing was copied; `NOTICE` lists those",
+        "processors. *LLVM sources* quotes a README's statement that nothing was copied from LLVM.",
+        "",
+        "*Runtime status* limits which languages Fission selects and executes. It does not limit",
+        "distribution: the `fission-sleigh-specs` build script packs every file under",
+        "`crates/fission-sleigh/specs/languages/`, compile-only processors included, into the",
+        "binaries that embed the spec tree (`fission_cli` among them).",
         "",
     ]
     missing = []
@@ -248,8 +295,17 @@ def main():
         if not_copied:
             doc.append("- GPL sources: read, not copied, as the snapshot's README.md states:")
         elif gpl:
-            doc.append("- GPL sources: README.md names one but does not say whether text was copied:")
+            doc.append(
+                "- GPL sources: README.md names GPL-licensed software without saying that no text was copied:"
+            )
         doc += [f"  - \"{q}\"" for q in gpl]
+        if proc in llvm:
+            not_copied, quotes = llvm[proc]
+            if not_copied:
+                doc.append("- LLVM sources: used, not copied, as the snapshot's README.md states:")
+            else:
+                doc.append("- LLVM-derived data (Apache-2.0 with LLVM Exceptions), as README.md states:")
+            doc += [f"  - \"{q}\"" for q in quotes]
         doc.append("")
     if missing:
         sys.exit("snapshot licence files not copied: " + ", ".join(missing))
