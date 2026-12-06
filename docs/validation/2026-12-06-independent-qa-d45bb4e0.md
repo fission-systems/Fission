@@ -16,7 +16,7 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 | Build & CI | **PASS** | All non-skipped checks on `d45bb4e0` are green: Linux core 1/2 and 2/2, extras, macOS, lint, wasm, verify-gate, decomp-corpus, CLI smoke and security. The local quick-release build was clean. |
 | Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. Locally, `cargo test --lib --tests` on `fission-dir`, `fission-midend-{core,prehir,normalize,structuring}` and `fission-pcode` ran 11 test binaries: 3,445 passed, 0 failed, 13 ignored (3 min 24 s wall). Doctests and the other crates were not run locally. |
 | Correctness (x86-64 ELF, promised) | **FAIL** | 10 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below). |
-| Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | No ground truth on any 32-bit ELF (#1978). #1982 reproduces on PE x86, and #1987 on PE x64. |
+| Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | No ground truth on any 32-bit ELF (#1978). #1982 and #1998 reproduce on PE x86; #1998 also on ELF x86-32; #1987 on PE x64. |
 | Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). |
 | Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 (numbers below). The binaries are small, so this says nothing about large inputs. |
 | Compatibility / CLI JSON contract | **CONDITIONAL PASS** | Two schema/contract breaks (#1966, #1967) and one ambient-config hazard (#1965). The x86-64 output is deterministic across runs. |
@@ -64,6 +64,7 @@ Not every one of the 138 was triaged. The triaged shapes are the issues below. P
 | #1982 | P0 | normalize/lift | Signed 32×32→64 multiply by a constant with bit 31 set prints it unsigned (AArch64 `smull`, x86-32 `imul`) |
 | #1985 | P0 | render | `sar` of a zero-extended 16-bit value prints as `(int)(short)x >> n` (PreHIR correct, HIR wrong) |
 | #1986 | P0 | NIR build | clang unroll-by-8 remainder loop loses its counter and a loop-carried assignment |
+| #1998 | P0 | NIR build (x86-32) | `-O2` address-taken local in the outgoing-argument area loses its initialization (`f(&v)` → `f(&local, a)`) |
 | #1964 | P1 | verify | The interpreter truncates `__int128` to 64 bits (false `diverged`) |
 | #1978 | P1 | verify/emulator | Every 32-bit ELF is refused (no ground truth on promised cells) |
 | #1979 | P1 | NIR build (AArch64) | `adrp`+offset global read-modify-write dropped at -O2 |
@@ -87,6 +88,19 @@ I also added comments with new evidence to #1835 (pointer-arithmetic evaluator, 
 - `sign` (one build): PreHIR diverges, but HIR agrees with the machine. The printed output is right.
 - Pointer-indexed loop verdicts: see #1835 above.
 - Divergences whose only counterexamples are synthetic wild-pointer runs (for example PE x86 `count_char`, `brk_loop`) were not filed on the verdict alone. `brk_loop` on AArch64 is filed in #1988 because its printed text is visibly wrong.
+
+## Re-verification of later changes (same machine, same corpus)
+
+A fixed **negative-control set** guards every re-check. It holds the 18 functions whose printed output is known wrong (open issues #1962, #1968–#1970, #1972, #1973, #1976, #1979, #1980, #1982, #1985–#1989), the #1964 false-diverged control, and the #1981 blind-spot control (expected `equivalent` until fixed). A verifier change that moves any of them toward `equivalent` is a false pass.
+
+| change | decomp output (44 binaries, 1,815 functions, hashed per function) | verdicts | negative controls |
+|---|---|---|---|
+| `main` 7f37ef62 (#1955, block target keys) vs d45bb4e0 | 0 changed | spot check: verify JSON byte-identical on two binaries; `fission-dir` untouched | 20/20 as expected |
+| open PR #1990 (verify families A/E) at 0e0e2146 vs 7f37ef62 | 29 changed. Inspected and wrong → right: `out_param` (gcc -O2, clang -O0; all 8 changed x86-64 builds also moved diverged → inconclusive) and 2 PE x64 functions. The rest I inspected are temp or slot renames; 4 PE x64 changes not inspected | x86-64 sweep: 8 diverged → inconclusive, nothing else moved; PE x64: 2 diverged → equivalent, both checked against the machine code and justified | **19/20**: #1962 `encrypt` becomes a false `equivalent` 256/256 |
+
+The PR #1990 finding is reported on the PR. Without debug info, `declared_void` takes `void` from the decompiler's own output and stops comparing the return register, so a function wrongly printed `void` can no longer diverge. While checking the PR I found #1998 (x86-32 `-O2` out-parameter). It is pre-existing, the PR does not change it, and no oracle covers it on either x86-32 cell.
+
+All runs, including the v0.8.0 ones, loaded the same tracked `fission.toml` from the repository root (unchanged across the three versions; see #1965).
 
 ## Performance (`decomp --all`, same machine and profile, 20 x86-64 binaries × 3 runs, version order alternated)
 
