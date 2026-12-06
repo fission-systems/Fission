@@ -65,6 +65,8 @@ x64 qa1_gcc_O1 gcc O1 "$here/qa1.c"
 x64 qa1_gcc_O2 gcc O2 "$here/qa1.c"
 gcc -O0 -fno-inline -fcf-protection=none -o sg_gcc_O0 "$src/sg.c"
 x64 sr_gcc_O2 gcc O2 "$src/sr.c"
+x64 qa1_gcc_O3 gcc O3 "$here/qa1.c"
+x64 qa2_gcc_O3 gcc O3 "$here/qa2.c"
 
 python3 - "$cli" <<'EOF'
 import json, subprocess, sys
@@ -108,6 +110,8 @@ CTL = [
     ('sr_gcc_O2', 'sum_rec', '#2022', 'diverged'),
     ('sg_gcc_O0', 'cnt_desc', '#2023', 'diverged'),
     ('sg_gcc_O0', 'max_el', '#2023', 'diverged'),
+    ('qa2_gcc_O3', 'copy_n', '#2027 (pointer args: synthetic-only evidence)', 'diverged'),
+    ('qa1_gcc_O3', 'sum_arr', '#2027, #2012', 'diverged'),
 ]
 
 def addr_of(binary, fn):
