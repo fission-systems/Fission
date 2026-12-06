@@ -166,7 +166,7 @@ fn rejects_huge_declared_map_length_in_legacy_payload() {
 #[test]
 fn rejects_crafted_oom_bincode_length_and_respects_legacy_policy() {
     // Craft an unversioned bincode-looking buffer starting with huge u64 sequence length
-    // for MachineState.spaces (`im::HashMap` deserializes entry count first).
+    // for MachineState.spaces (the page and space maps decode entry by entry).
     let mut oom_payload = Vec::new();
     oom_payload.extend_from_slice(&u64::MAX.to_le_bytes());
     let limits = SnapshotLimits {
