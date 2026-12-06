@@ -56,6 +56,8 @@ pub enum RecordingStatus {
     Recording,
     /// Recording paused
     Paused,
+    /// Recording stopped because the configured retained-byte limit was hit.
+    MemoryLimitReached,
 }
 
 /// Why an external input event was not appended to its recording.
@@ -65,6 +67,8 @@ pub enum ExternalInputRecordError {
     NotRecording,
     /// Appending this event would make the input history go backwards in time.
     OutOfOrder,
+    /// Recording stopped because the configured retained-byte limit was hit.
+    MemoryLimitReached,
 }
 
 impl std::fmt::Display for ExternalInputRecordError {
@@ -72,6 +76,9 @@ impl std::fmt::Display for ExternalInputRecordError {
         match self {
             Self::NotRecording => f.write_str("TTD recorder is not recording"),
             Self::OutOfOrder => f.write_str("external input event is out of order"),
+            Self::MemoryLimitReached => {
+                f.write_str("TTD recorder reached its configured memory limit")
+            }
         }
     }
 }
@@ -89,6 +96,10 @@ pub struct TTDRecorder {
     current_step: u64,
     start_time: Option<Instant>,
     max_snapshots: usize,
+    max_retained_bytes: usize,
+    retained_snapshot_bytes: usize,
+    retained_auxiliary_bytes: usize,
+    auxiliary_bytes: HashMap<u64, usize>,
     prev_registers: Option<RegisterState>,
     evicted_snapshots: u64,
     external_inputs: Vec<ExternalInputEvent>,
@@ -108,6 +119,10 @@ impl TTDRecorder {
             current_step: 0,
             start_time: None,
             max_snapshots: CONFIG.debug.max_snapshots,
+            max_retained_bytes: CONFIG.debug.max_ttd_memory_bytes,
+            retained_snapshot_bytes: 0,
+            retained_auxiliary_bytes: 0,
+            auxiliary_bytes: HashMap::new(),
             prev_registers: None,
             evicted_snapshots: 0,
             external_inputs: Vec::new(),
@@ -126,6 +141,15 @@ impl TTDRecorder {
         }
     }
 
+    /// Create a recorder with explicit snapshot-count and retained-byte limits.
+    pub fn with_limits(max_snapshots: usize, max_retained_bytes: usize) -> Self {
+        Self {
+            max_snapshots,
+            max_retained_bytes,
+            ..Self::new()
+        }
+    }
+
     /// Start recording
     pub fn start_recording(&mut self) {
         self.status = RecordingStatus::Recording;
@@ -133,6 +157,9 @@ impl TTDRecorder {
         self.current_step = 0;
         self.snapshots.clear();
         self.snapshot_steps.clear();
+        self.retained_snapshot_bytes = 0;
+        self.retained_auxiliary_bytes = 0;
+        self.auxiliary_bytes.clear();
         self.imported_completeness = None;
         self.prev_registers = None;
         self.evicted_snapshots = 0;
@@ -144,7 +171,9 @@ impl TTDRecorder {
 
     /// Stop recording
     pub fn stop_recording(&mut self) {
-        self.status = RecordingStatus::Idle;
+        if self.status != RecordingStatus::MemoryLimitReached {
+            self.status = RecordingStatus::Idle;
+        }
     }
 
     /// Pause recording
@@ -162,12 +191,107 @@ impl TTDRecorder {
     }
 
     fn enforce_max_snapshots(&mut self) {
-        if self.snapshots.len() >= self.max_snapshots
-            && let Some(oldest) = self.snapshots.pop_front()
-        {
-            self.snapshot_steps.remove(&oldest.step_index);
+        if self.snapshots.len() >= self.max_snapshots && self.pop_oldest_snapshot().is_some() {
             self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
         }
+    }
+
+    fn pop_oldest_snapshot(&mut self) -> Option<ExecutionSnapshot> {
+        let oldest = self.snapshots.pop_front()?;
+        self.snapshot_steps.remove(&oldest.step_index);
+        self.retained_snapshot_bytes = self
+            .retained_snapshot_bytes
+            .saturating_sub(oldest.memory_usage());
+        if let Some(bytes) = self.auxiliary_bytes.remove(&oldest.step_index) {
+            self.retained_auxiliary_bytes = self.retained_auxiliary_bytes.saturating_sub(bytes);
+        }
+        Some(oldest)
+    }
+
+    fn evict_oldest_retained_entry(&mut self) -> bool {
+        let snapshot_step = self.snapshots.front().map(|snapshot| snapshot.step_index);
+        let input_step = self.external_inputs.first().map(|event| event.step_index);
+        match (snapshot_step, input_step) {
+            (None, None) => false,
+            (Some(_), None) => {
+                self.pop_oldest_snapshot();
+                self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
+                true
+            }
+            (None, Some(_)) => {
+                let event = self.external_inputs.remove(0);
+                self.external_input_bytes = self
+                    .external_input_bytes
+                    .saturating_sub(external_input_size(&event));
+                self.evicted_external_inputs = self.evicted_external_inputs.saturating_add(1);
+                true
+            }
+            (Some(snapshot_step), Some(input_step)) if input_step < snapshot_step => {
+                let event = self.external_inputs.remove(0);
+                self.external_input_bytes = self
+                    .external_input_bytes
+                    .saturating_sub(external_input_size(&event));
+                self.evicted_external_inputs = self.evicted_external_inputs.saturating_add(1);
+                true
+            }
+            (Some(_), Some(_)) => {
+                self.pop_oldest_snapshot();
+                self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
+                true
+            }
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        self.retained_snapshot_bytes
+            .saturating_add(self.retained_auxiliary_bytes)
+            .saturating_add(self.external_input_bytes)
+    }
+
+    fn make_room_for(&mut self, incoming_bytes: usize) -> bool {
+        if incoming_bytes > self.max_retained_bytes {
+            return false;
+        }
+        while self.retained_bytes().saturating_add(incoming_bytes) > self.max_retained_bytes {
+            if !self.evict_oldest_retained_entry() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn stop_at_memory_limit(&mut self) {
+        self.status = RecordingStatus::MemoryLimitReached;
+    }
+
+    /// Account for the opaque backend state retained beside one snapshot.
+    /// The estimate should include its serialized payload and owned buffers.
+    /// Returns `false` if the limit could not retain this snapshot and stopped
+    /// recording.
+    pub fn set_snapshot_auxiliary_bytes(&mut self, step: u64, bytes: usize) -> bool {
+        let Some(snapshot) = self.get_snapshot(step) else {
+            return false;
+        };
+        if snapshot.memory_usage().saturating_add(bytes) > self.max_retained_bytes {
+            self.stop_at_memory_limit();
+            return false;
+        }
+        let previous = self.auxiliary_bytes.insert(step, bytes).unwrap_or(0);
+        self.retained_auxiliary_bytes = self
+            .retained_auxiliary_bytes
+            .saturating_sub(previous)
+            .saturating_add(bytes);
+        while self.retained_bytes() > self.max_retained_bytes {
+            if !self.evict_oldest_retained_entry() {
+                self.stop_at_memory_limit();
+                return false;
+            }
+        }
+        if !self.snapshot_steps.contains_key(&step) {
+            self.stop_at_memory_limit();
+            return false;
+        }
+        true
     }
 
     /// Make room for a snapshot at `step_index`, or say there is none to make.
@@ -188,7 +312,13 @@ impl TTDRecorder {
                 break;
             }
             let stale = back.step_index;
-            self.snapshots.pop_back();
+            let stale_snapshot = self.snapshots.pop_back().expect("back snapshot exists");
+            self.retained_snapshot_bytes = self
+                .retained_snapshot_bytes
+                .saturating_sub(stale_snapshot.memory_usage());
+            if let Some(bytes) = self.auxiliary_bytes.remove(&stale) {
+                self.retained_auxiliary_bytes = self.retained_auxiliary_bytes.saturating_sub(bytes);
+            }
             self.snapshot_steps.remove(&stale);
             popped += 1;
         }
@@ -219,12 +349,18 @@ impl TTDRecorder {
 
         let step_index = step;
         let snapshot = ExecutionSnapshot::new(step_index, registers.clone(), thread_id);
+        let snapshot_bytes = snapshot.memory_usage();
 
         if !self.prepare_slot(step_index) {
             return None;
         }
+        if !self.make_room_for(snapshot_bytes) {
+            self.stop_at_memory_limit();
+            return None;
+        }
         self.snapshot_steps.insert(step_index, ());
         self.snapshots.push_back(snapshot);
+        self.retained_snapshot_bytes = self.retained_snapshot_bytes.saturating_add(snapshot_bytes);
         self.prev_registers = Some(registers);
         self.current_step += 1;
 
@@ -253,12 +389,18 @@ impl TTDRecorder {
         for delta in shadow_deltas {
             snapshot.add_shadow_delta(delta);
         }
+        let snapshot_bytes = snapshot.memory_usage();
 
         if !self.prepare_slot(step_index) {
             return None;
         }
+        if !self.make_room_for(snapshot_bytes) {
+            self.stop_at_memory_limit();
+            return None;
+        }
         self.snapshot_steps.insert(step_index, ());
         self.snapshots.push_back(snapshot);
+        self.retained_snapshot_bytes = self.retained_snapshot_bytes.saturating_add(snapshot_bytes);
         self.prev_registers = Some(registers);
         self.current_step += 1;
 
@@ -336,7 +478,7 @@ impl TTDRecorder {
         self.snapshots.len()
     }
 
-    /// Number of snapshots evicted from the front of this bounded history.
+    /// Number of snapshots evicted to enforce count or retained-byte limits.
     pub fn evicted_snapshot_count(&self) -> u64 {
         self.evicted_snapshots
     }
@@ -364,9 +506,15 @@ impl TTDRecorder {
             return Err(ExternalInputRecordError::OutOfOrder);
         }
         let size = external_input_size(&event);
-        self.external_inputs.push(event);
-        self.external_input_bytes = self.external_input_bytes.saturating_add(size);
-        while self.external_input_bytes > MAX_EXTERNAL_INPUT_BYTES {
+        if size > self.max_retained_bytes {
+            self.stop_at_memory_limit();
+            return Err(ExternalInputRecordError::MemoryLimitReached);
+        }
+        if size > MAX_EXTERNAL_INPUT_BYTES {
+            self.evicted_external_inputs = self.evicted_external_inputs.saturating_add(1);
+            return Ok(());
+        }
+        while self.external_input_bytes.saturating_add(size) > MAX_EXTERNAL_INPUT_BYTES {
             if self.external_inputs.is_empty() {
                 break;
             }
@@ -376,6 +524,14 @@ impl TTDRecorder {
                 .saturating_sub(external_input_size(&evicted));
             self.evicted_external_inputs = self.evicted_external_inputs.saturating_add(1);
         }
+        while self.retained_bytes().saturating_add(size) > self.max_retained_bytes {
+            if !self.evict_oldest_retained_entry() {
+                self.stop_at_memory_limit();
+                return Err(ExternalInputRecordError::MemoryLimitReached);
+            }
+        }
+        self.external_inputs.push(event);
+        self.external_input_bytes = self.external_input_bytes.saturating_add(size);
         Ok(())
     }
 
@@ -429,6 +585,14 @@ impl TTDRecorder {
             "external input journal exceeds the {} byte retention limit",
             MAX_EXTERNAL_INPUT_BYTES
         );
+        let projected = self
+            .retained_snapshot_bytes
+            .saturating_add(self.retained_auxiliary_bytes)
+            .saturating_add(bytes);
+        ensure!(
+            projected <= self.max_retained_bytes,
+            "external input journal exceeds the TTD retained-byte limit"
+        );
         self.external_inputs = events.to_vec();
         self.external_input_bytes = bytes;
         self.evicted_external_inputs = 0;
@@ -439,22 +603,57 @@ impl TTDRecorder {
     /// Replace retained snapshots and external-input history with a validated
     /// archive, preserving the archive's completeness report for callers.
     pub fn replace_history_from_archive(&mut self, archive: &TraceArchive) -> anyhow::Result<()> {
+        let snapshots = archive.snapshots();
         ensure!(
-            archive.snapshots().len() <= self.max_snapshots,
+            snapshots.len() <= self.max_snapshots,
             "trace archive has {} snapshots, exceeding this recorder's {} snapshot limit",
-            archive.snapshots().len(),
+            snapshots.len(),
             self.max_snapshots
+        );
+        let snapshot_bytes = snapshots
+            .iter()
+            .map(|snapshot| snapshot.memory_usage())
+            .fold(0usize, usize::saturating_add);
+        let mut auxiliary_bytes = HashMap::new();
+        let mut total_auxiliary_bytes = 0usize;
+        for state in archive.backend_states() {
+            total_auxiliary_bytes = total_auxiliary_bytes.saturating_add(state.payload.len());
+            auxiliary_bytes.insert(state.step_index, state.payload.len());
+        }
+        let external_input_bytes = archive
+            .external_inputs()
+            .iter()
+            .map(external_input_size)
+            .fold(0usize, usize::saturating_add);
+        ensure!(
+            snapshot_bytes
+                .saturating_add(total_auxiliary_bytes)
+                .saturating_add(external_input_bytes)
+                <= self.max_retained_bytes,
+            "trace archive exceeds this recorder's {} byte retention limit",
+            self.max_retained_bytes
         );
         let recording_id = archive
             .recording_id()
             .ok_or_else(|| anyhow::anyhow!("trace archive has no recording identity"))?;
+
+        self.snapshots.clear();
+        self.snapshot_steps.clear();
+        self.retained_snapshot_bytes = 0;
+        self.retained_auxiliary_bytes = 0;
+        self.auxiliary_bytes.clear();
+        self.external_inputs.clear();
+        self.external_input_bytes = 0;
         self.replace_external_input_history(archive.external_inputs(), recording_id)?;
-        self.snapshots = archive.snapshots().iter().cloned().collect();
+        self.snapshots = snapshots.into_iter().cloned().collect();
         self.snapshot_steps = self
             .snapshots
             .iter()
             .map(|snapshot| (snapshot.step_index, ()))
             .collect();
+        self.retained_snapshot_bytes = snapshot_bytes;
+        self.retained_auxiliary_bytes = total_auxiliary_bytes;
+        self.auxiliary_bytes = auxiliary_bytes;
         self.current_step = self.snapshots.len() as u64;
         self.start_time = None;
         self.prev_registers = self
@@ -512,7 +711,7 @@ impl TTDRecorder {
     /// Return snapshot statistics aggregated over the recorded snapshots.
     pub fn stats(&self) -> SnapshotStats {
         let count = self.snapshots.len() as u64;
-        let memory_bytes: usize = self.snapshots.iter().map(|s| s.memory_usage()).sum();
+        let memory_bytes = self.retained_bytes();
         let avg_deltas = if count > 0 {
             self.snapshots
                 .iter()
@@ -541,7 +740,13 @@ impl TTDRecorder {
                 break;
             }
             let stale = back.step_index;
-            self.snapshots.pop_back();
+            let stale_snapshot = self.snapshots.pop_back().expect("back snapshot exists");
+            self.retained_snapshot_bytes = self
+                .retained_snapshot_bytes
+                .saturating_sub(stale_snapshot.memory_usage());
+            if let Some(bytes) = self.auxiliary_bytes.remove(&stale) {
+                self.retained_auxiliary_bytes = self.retained_auxiliary_bytes.saturating_sub(bytes);
+            }
             self.snapshot_steps.remove(&stale);
             dropped += 1;
         }
@@ -579,6 +784,8 @@ impl TTDRecorder {
             .back_mut()
             .filter(|snapshot| snapshot.step_index == step)
         {
+            let previous_snapshot = snapshot.clone();
+            let previous_bytes = snapshot.memory_usage();
             snapshot.registers = registers.clone();
             snapshot.thread_id = thread_id;
             for delta in memory_deltas {
@@ -586,6 +793,27 @@ impl TTDRecorder {
             }
             for delta in shadow_deltas {
                 snapshot.add_shadow_delta(delta);
+            }
+            let updated_bytes = snapshot.memory_usage();
+            let auxiliary_bytes = self.auxiliary_bytes.get(&step).copied().unwrap_or(0);
+            if updated_bytes.saturating_add(auxiliary_bytes) > self.max_retained_bytes {
+                *self.snapshots.back_mut().expect("updated snapshot exists") = previous_snapshot;
+                self.stop_at_memory_limit();
+                return None;
+            }
+            self.retained_snapshot_bytes = self
+                .retained_snapshot_bytes
+                .saturating_sub(previous_bytes)
+                .saturating_add(updated_bytes);
+            while self.retained_bytes() > self.max_retained_bytes {
+                if !self.evict_oldest_retained_entry() {
+                    self.stop_at_memory_limit();
+                    return None;
+                }
+                if !self.snapshot_steps.contains_key(&step) {
+                    self.stop_at_memory_limit();
+                    return None;
+                }
             }
             self.prev_registers = Some(registers);
             return Some(step);
@@ -597,6 +825,9 @@ impl TTDRecorder {
     pub fn clear(&mut self) {
         self.snapshots.clear();
         self.snapshot_steps.clear();
+        self.retained_snapshot_bytes = 0;
+        self.retained_auxiliary_bytes = 0;
+        self.auxiliary_bytes.clear();
         self.current_step = 0;
         self.start_time = None;
         self.prev_registers = None;
@@ -613,7 +844,11 @@ impl TtdBackend for TTDRecorder {
     fn ttd_capabilities(&self) -> TtdCapabilities {
         TtdCapabilities {
             position_kind: TimelinePositionKind::BackendDefined,
-            recording: CapabilitySupport::Available,
+            recording: if self.status == RecordingStatus::MemoryLimitReached {
+                CapabilitySupport::Partial
+            } else {
+                CapabilitySupport::Available
+            },
             checkpoint: CapabilitySupport::Unsupported,
             // The recorder can navigate snapshots, but cannot restore a
             // machine state without an execution backend.
@@ -807,6 +1042,107 @@ mod tests {
 
         rec.start_recording();
         assert_eq!(rec.ttd_completeness().evicted_snapshots, Some(0));
+    }
+
+    #[test]
+    fn byte_budget_evicts_oldest_snapshot_and_counts_all_retained_bytes() {
+        let state = RegisterState::at(0x1000);
+        let per_snapshot = ExecutionSnapshot::new(0, state, 0).memory_usage();
+        let mut rec = TTDRecorder::with_limits(10, per_snapshot.saturating_mul(2));
+        rec.start_recording();
+        for step in 0..3 {
+            record(&mut rec, step);
+        }
+
+        assert_eq!(rec.step_range(), Some((1, 2)));
+        assert_eq!(rec.evicted_snapshot_count(), 1);
+        assert!(rec.stats().memory_bytes <= per_snapshot.saturating_mul(2));
+        assert_eq!(rec.ttd_completeness().evicted_snapshots, Some(1));
+    }
+
+    #[test]
+    fn an_entry_larger_than_the_byte_budget_stops_recording_explicitly() {
+        let event = ExternalInputEvent {
+            step_index: 0,
+            source: "stdin".to_string(),
+            request_len: 8,
+            result: ExternalInputResult::Bytes(vec![1, 2, 3, 4]),
+        };
+        let event_size = external_input_size(&event);
+        let mut rec = TTDRecorder::with_limits(10, event_size - 1);
+        rec.start_recording();
+
+        assert_eq!(
+            rec.try_record_external_input(event),
+            Err(ExternalInputRecordError::MemoryLimitReached)
+        );
+        assert_eq!(rec.status(), RecordingStatus::MemoryLimitReached);
+        assert_eq!(rec.ttd_capabilities().recording, CapabilitySupport::Partial);
+        assert_eq!(rec.external_inputs().len(), 0);
+        assert_eq!(rec.stats().memory_bytes, 0);
+    }
+
+    #[test]
+    fn an_unretainable_snapshot_stops_without_erasing_the_existing_history() {
+        let base = RegisterState::at(0x1000);
+        let budget = ExecutionSnapshot::new(0, base, 0).memory_usage() + 16;
+        let mut large = RegisterState::at(0x2000);
+        for index in 0..64 {
+            large.set(&format!("r{index}"), index);
+        }
+        assert!(ExecutionSnapshot::new(1, large.clone(), 0).memory_usage() > budget);
+
+        let mut rec = TTDRecorder::with_limits(10, budget);
+        rec.start_recording();
+        record(&mut rec, 0);
+        assert_eq!(rec.record_step(1, large, 0), None);
+
+        assert_eq!(rec.status(), RecordingStatus::MemoryLimitReached);
+        assert_eq!(rec.step_range(), Some((0, 0)));
+        assert_eq!(rec.evicted_snapshot_count(), 0);
+        assert!(rec.stats().memory_bytes <= budget);
+    }
+
+    #[test]
+    fn backend_sidecar_bytes_participate_in_oldest_first_retention() {
+        let per_snapshot = ExecutionSnapshot::new(0, RegisterState::at(0x1000), 0).memory_usage();
+        let mut rec = TTDRecorder::with_limits(10, per_snapshot.saturating_mul(2) + 8);
+        rec.start_recording();
+        record(&mut rec, 0);
+        record(&mut rec, 1);
+        assert!(rec.set_snapshot_auxiliary_bytes(0, 8));
+        assert!(rec.set_snapshot_auxiliary_bytes(1, 8));
+
+        assert!(rec.get_snapshot(0).is_none());
+        assert!(rec.get_snapshot(1).is_some());
+        assert_eq!(rec.ttd_completeness().evicted_snapshots, Some(1));
+        assert!(rec.stats().memory_bytes <= per_snapshot.saturating_mul(2) + 8);
+    }
+
+    #[test]
+    fn byte_budget_evicts_oldest_external_input_before_newer_snapshot() {
+        let event = |step_index| ExternalInputEvent {
+            step_index,
+            source: "stdin".to_string(),
+            request_len: 8,
+            result: ExternalInputResult::Bytes(vec![1, 2, 3, 4]),
+        };
+        let input_size = external_input_size(&event(0));
+        let snapshot_size = ExecutionSnapshot::new(1, RegisterState::at(0x1001), 0).memory_usage();
+        let mut rec = TTDRecorder::with_limits(10, input_size + snapshot_size);
+        rec.start_recording();
+        rec.record_external_input(event(0));
+        record(&mut rec, 1);
+        rec.record_external_input(event(2));
+
+        assert!(
+            rec.external_inputs()
+                .iter()
+                .all(|input| input.step_index == 2)
+        );
+        assert!(rec.get_snapshot(1).is_some());
+        assert_eq!(rec.ttd_completeness().evicted_external_inputs, Some(1));
+        assert!(rec.stats().memory_bytes <= input_size + snapshot_size);
     }
 
     #[test]

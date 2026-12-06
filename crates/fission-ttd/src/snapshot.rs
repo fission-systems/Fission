@@ -133,7 +133,7 @@ impl ExecutionSnapshot {
 pub struct SnapshotStats {
     /// Total number of snapshots
     pub count: u64,
-    /// Total memory usage in bytes
+    /// Estimated retained bytes across snapshots, backend sidecars, and inputs.
     pub memory_bytes: usize,
     /// Average memory deltas per snapshot
     pub avg_deltas_per_snapshot: f64,

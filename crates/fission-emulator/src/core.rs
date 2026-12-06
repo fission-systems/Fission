@@ -2670,12 +2670,14 @@ impl Emulator {
                     | HostStdinError::RecordingFailed,
                 ) => ExternalInputResult::Error(5),
             };
-            if let Err(error) = self.ttd.try_record_external_input(ExternalInputEvent {
+            let record_result = self.ttd.try_record_external_input(ExternalInputEvent {
                 step_index: self.inst_count,
                 source: "host_stdin".to_string(),
                 request_len: buf.len(),
                 result,
-            }) {
+            });
+            self.prune_ttd_runtime_snapshots_to_history();
+            if let Err(error) = record_result {
                 tracing::error!(%error, "failed to record host stdin input; reporting EIO");
                 return Err(HostStdinError::RecordingFailed);
             }
@@ -2778,12 +2780,14 @@ impl Emulator {
                 Ok(size) => ExternalInputResult::Bytes(size.to_le_bytes().to_vec()),
                 Err(_) => ExternalInputResult::Error(2),
             };
-            self.ttd.try_record_external_input(ExternalInputEvent {
+            let record_result = self.ttd.try_record_external_input(ExternalInputEvent {
                 step_index: self.inst_count,
                 source,
                 request_len: std::mem::size_of::<u64>(),
                 result,
-            })?;
+            });
+            self.prune_ttd_runtime_snapshots_to_history();
+            record_result?;
         }
         Ok(size.ok())
     }
@@ -2884,12 +2888,14 @@ impl Emulator {
                 .is_some_and(|file| file.host_path.is_some())
         {
             let bytes = self.vfs.file_bytes(fd, 0, usize::MAX)?.to_vec();
-            if let Err(error) = self.ttd.try_record_external_input(ExternalInputEvent {
+            let record_result = self.ttd.try_record_external_input(ExternalInputEvent {
                 step_index: self.inst_count,
                 source,
                 request_len: bytes.len(),
                 result: ExternalInputResult::Bytes(bytes),
-            }) {
+            });
+            self.prune_ttd_runtime_snapshots_to_history();
+            if let Err(error) = record_result {
                 let _ = self.vfs.close(fd);
                 anyhow::bail!("failed to record host file input: {error}");
             }
@@ -4170,18 +4176,10 @@ impl Emulator {
             self.ttd_runtime_snapshots.clear();
             return;
         };
+        self.prune_ttd_runtime_snapshots(first_step, last_step);
         if self.ttd.get_snapshot(self.inst_count).is_none() {
             return;
         }
-        while self
-            .ttd_runtime_snapshots
-            .first_key_value()
-            .is_some_and(|(step, _)| *step < first_step)
-        {
-            self.ttd_runtime_snapshots.pop_first();
-        }
-        self.ttd_runtime_snapshots
-            .retain(|step, _| *step <= last_step);
         let os_state = match self.os.capture_ttd_state() {
             Ok(state) => state,
             Err(error) => {
@@ -4194,30 +4192,54 @@ impl Emulator {
                 return;
             }
         };
-        self.ttd_runtime_snapshots.insert(
-            self.inst_count,
-            TtdRuntimeSnapshot {
-                vfs: self.vfs.clone(),
-                stdin_buffer: self.stdin_buffer.clone(),
-                external_input_cursor: self.ttd_effective_external_input_cursor(),
-                tick_count: self.tick_count,
-                tsc_reads: self.tsc_reads,
-                win_last_error: self.win_last_error,
-                halt_requested: self.halt_requested,
-                exit_code: self.exit_code,
-                exit_signal: self.exit_signal,
-                solver_nodes: None,
-                heap_cursor: self.heap_cursor,
-                scratch: self.scratch,
-                fs_base: self.fs_base,
-                gs_base: self.gs_base,
-                clear_child_tid: self.clear_child_tid,
-                current_tid: self.current_tid,
-                signals: self.signals.clone(),
-                cortex_m: self.cortex_m,
-                os_state,
-            },
-        );
+        let runtime = TtdRuntimeSnapshot {
+            vfs: self.vfs.clone(),
+            stdin_buffer: self.stdin_buffer.clone(),
+            external_input_cursor: self.ttd_effective_external_input_cursor(),
+            tick_count: self.tick_count,
+            tsc_reads: self.tsc_reads,
+            win_last_error: self.win_last_error,
+            halt_requested: self.halt_requested,
+            exit_code: self.exit_code,
+            exit_signal: self.exit_signal,
+            solver_nodes: None,
+            heap_cursor: self.heap_cursor,
+            scratch: self.scratch,
+            fs_base: self.fs_base,
+            gs_base: self.gs_base,
+            clear_child_tid: self.clear_child_tid,
+            current_tid: self.current_tid,
+            signals: self.signals.clone(),
+            cortex_m: self.cortex_m,
+            os_state,
+        };
+        let auxiliary_bytes = checkpoint_bincode_options()
+            .serialized_size(&runtime)
+            .ok()
+            .and_then(|bytes| usize::try_from(bytes).ok())
+            .unwrap_or(usize::MAX);
+        if !self
+            .ttd
+            .set_snapshot_auxiliary_bytes(self.inst_count, auxiliary_bytes)
+        {
+            self.prune_ttd_runtime_snapshots_to_history();
+            return;
+        }
+        self.prune_ttd_runtime_snapshots_to_history();
+        self.ttd_runtime_snapshots.insert(self.inst_count, runtime);
+    }
+
+    fn prune_ttd_runtime_snapshots(&mut self, first_step: u64, last_step: u64) {
+        self.ttd_runtime_snapshots
+            .retain(|step, _| *step >= first_step && *step <= last_step);
+    }
+
+    fn prune_ttd_runtime_snapshots_to_history(&mut self) {
+        if let Some((first_step, last_step)) = self.ttd.step_range() {
+            self.prune_ttd_runtime_snapshots(first_step, last_step);
+        } else {
+            self.ttd_runtime_snapshots.clear();
+        }
     }
 
     /// The memory and shadow writes traced since the last snapshot, as the
@@ -5398,7 +5420,11 @@ impl TtdBackend for Emulator {
     fn ttd_capabilities(&self) -> TtdCapabilities {
         TtdCapabilities {
             position_kind: TimelinePositionKind::InstructionCount,
-            recording: CapabilitySupport::Available,
+            recording: if self.ttd.status() == fission_ttd::RecordingStatus::MemoryLimitReached {
+                CapabilitySupport::Partial
+            } else {
+                CapabilitySupport::Available
+            },
             checkpoint: CapabilitySupport::Available,
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Partial,

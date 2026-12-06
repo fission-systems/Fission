@@ -116,6 +116,7 @@ impl Default for TomlAnalysisConfig {
 #[serde(default)]
 pub struct TomlDebugConfig {
     pub max_snapshots: usize,
+    pub max_ttd_memory_bytes: usize,
     pub max_process_ids: usize,
 }
 
@@ -123,6 +124,7 @@ impl Default for TomlDebugConfig {
     fn default() -> Self {
         Self {
             max_snapshots: 10000,
+            max_ttd_memory_bytes: 512 * MB,
             max_process_ids: 4096,
         }
     }
@@ -267,6 +269,7 @@ impl From<TomlConfig> for Config {
             },
             debug: DebugConfig {
                 max_snapshots: toml.debug.max_snapshots,
+                max_ttd_memory_bytes: toml.debug.max_ttd_memory_bytes,
                 max_process_ids: toml.debug.max_process_ids,
             },
             ui: UiConfig {

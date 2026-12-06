@@ -121,6 +121,9 @@ pub struct AnalysisConfig {
 pub struct DebugConfig {
     /// Maximum snapshots to keep in TTD recorder
     pub max_snapshots: usize,
+    /// Maximum estimated bytes retained by TTD snapshots, backend snapshots,
+    /// and external input history.
+    pub max_ttd_memory_bytes: usize,
     /// Maximum process IDs to enumerate
     pub max_process_ids: usize,
 }
@@ -356,6 +359,7 @@ impl Default for DebugConfig {
     fn default() -> Self {
         Self {
             max_snapshots: 10000,
+            max_ttd_memory_bytes: 512 * MB,
             max_process_ids: 4096,
         }
     }
