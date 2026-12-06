@@ -2760,6 +2760,8 @@ impl Emulator {
             return Ok(None);
         }
         let source = format!("host_file_open_error:{name}");
+        let host_candidate = self.vfs.is_host_backed_candidate(name)
+            || (name.starts_with('/') && !self.vfs.path_seeds.contains_key(name));
         loop {
             let Some(event) = self
                 .ttd
@@ -2782,7 +2784,7 @@ impl Emulator {
             if event.step_index > self.inst_count {
                 if self.strict_external_input_replay
                     && event.source.starts_with("host_file_open_error:")
-                    && event.source != source
+                    && (event.source == source || host_candidate)
                 {
                     anyhow::bail!(
                         "host file open replay reached `{name}` at instruction {} before recorded failed open `{}` at {}",
@@ -2801,10 +2803,12 @@ impl Emulator {
                 let ExternalInputResult::Error(errno) = event.result else {
                     anyhow::bail!("recorded failed host open has a malformed result");
                 };
+                anyhow::ensure!(errno > 0, "recorded failed host open has an invalid errno");
                 self.external_input_cursor += 1;
                 return Ok(Some(errno));
             }
             if self.strict_external_input_replay
+                && host_candidate
                 && event.source.starts_with("host_file_open_error:")
             {
                 anyhow::bail!(
