@@ -6,7 +6,8 @@ for binary, fn in jobs:
     addr = [l.split()[0] for l in out.splitlines() if len(l.split()) == 3 and l.split()[2] == fn and l.split()[1] in 'tT'][0]
     addr = hex(int(addr, 16))
     text = subprocess.run([CLI, 'decomp', binary, '--addr', addr], capture_output=True, text=True).stdout
-    text = '\n'.join(l for l in text.splitlines() if not l.startswith('//'))
+    # drop comments, and the printer's own extern prototypes for its intrinsics (they conflict with prelude.h)
+    text = '\n'.join(l for l in text.splitlines() if not l.startswith('//') and not re.match(r'extern \w+ __(sborrow|scarry)\(', l))
     text = re.sub(r'\b%s\b' % fn, 'printed_' + fn, text)
     tag = f"{os.path.basename(binary)}_{fn}"
     open(f'p_{tag}.c', 'w').write('#include "prelude.h"\n' + text + '\n')

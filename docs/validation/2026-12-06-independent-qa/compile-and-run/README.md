@@ -14,9 +14,11 @@ cp <this dir>/{prelude.h,driver.c} .
 printf '%s\n' "/abs/qa2_gcc_O2 list_sum" "/abs/qa1_gcc_O2 popc" | python3 <this dir>/run.py /abs/fission_cli
 ```
 
-Each line of stdin is `binary function`. A driver exists for `bubble`, `fill`, `copy_n`, `memcmp_like`, `rec_init`, `list_sum`, `reverse_inplace`, `call_in_loop`, `call_cond`, `call_chain` and `fact` (sources: `../qa1.c`, `../qa2.c`).
+Each line of stdin is `binary function`. `jobs.txt` is the 290-build sweep of the report: build `qa1.c`/`qa2.c` with `gcc`/`clang` at `-O0 -O1 -O2 -O3 -Os` (`-fno-inline -fcf-protection=none`), name them `qa<N>_<cc>_<opt>`, and replace `CORPUS/` with their directory. Drivers exist for the 29 functions in `jobs.txt` (sources: `../qa1.c`, `../qa2.c`).
 
 Limits:
+
+- `run.py` drops the printer's own `extern … __sborrow(…)`/`__scarry(…)` prototypes, which conflict with `prelude.h`; nothing else in the printed text is changed.
 
 - `__sborrow`/`__scarry` are 32-bit only.
 - Undefined C in the printed text (an unassigned variable, a shift by at least the width) gives whatever gcc -O0 makes of it. A failure is a reason to trace the function to the machine code, not a verdict by itself; the report counts a result as wrong code only after that trace.
