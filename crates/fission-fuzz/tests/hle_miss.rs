@@ -6,7 +6,7 @@
 //! the real library, it would not fault. Every number below is an
 //! execution or instruction budget, not time.
 
-use fission_fuzz::harness::{ExecStatus, Harness, HarnessOptions};
+use fission_fuzz::harness::{ExecStatus, FuzzTarget, Harness, HarnessOptions};
 use fission_fuzz::{Feedback, FuzzConfig, HarnessSpec, ProgramInput, fuzz};
 use std::path::PathBuf;
 

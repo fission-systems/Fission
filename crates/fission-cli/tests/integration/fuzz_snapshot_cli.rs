@@ -6,7 +6,6 @@
 //! cargo feature, so those tests exist only in a build that has it; the
 //! argument checks do not.
 
-use serde_json::Value;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -82,6 +81,7 @@ fn without_the_fuzz_feature_a_snapshot_run_says_so() {
 #[cfg(feature = "fuzz")]
 mod run {
     use super::*;
+    use serde_json::Value;
 
     fn fuzz_json(extra: &[&str]) -> (Output, Option<Value>) {
         let snap = snapshot();
