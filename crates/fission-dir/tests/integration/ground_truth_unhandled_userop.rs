@@ -47,9 +47,13 @@ const READS_A_PORT_THEN_TRAPS: u64 = BASE + 0xc0;
 const TRAPS: u64 = BASE + 0xe0;
 /// `syscall ; ret`: a supervisor call on an image with no kernel under it.
 const SUPERVISOR_CALL: u64 = BASE + 0xf0;
+/// `call callee ; mov dx, 0x60 ; in al, dx ; ud2`: calls, reads the port, traps.
+const CALLS_READS_A_PORT_THEN_TRAPS: u64 = BASE + 0xf3;
+/// `mov dx, 0x60 ; L: in al, dx ; jmp L`: reads the port again and again, never finishing.
+const READS_A_PORT_THEN_SPINS: u64 = BASE + 0x100;
 
 fn image() -> LoadedBinary {
-    let mut bytes = vec![0x90u8; 0x100];
+    let mut bytes = vec![0x90u8; 0x110];
     bytes[0..9].copy_from_slice(&[0x66, 0xba, 0x60, 0x00, 0xec, 0x0f, 0xb6, 0xc0, 0xc3]);
     bytes[0x10..0x13].copy_from_slice(&[0x31, 0xc0, 0xc3]);
     bytes[0x30..0x36].copy_from_slice(&[0x89, 0xf8, 0x83, 0xe0, 0x01, 0xc3]);
@@ -72,6 +76,13 @@ fn image() -> LoadedBinary {
     bytes[0xc0..0xc7].copy_from_slice(&[0x66, 0xba, 0x60, 0x00, 0xec, 0x0f, 0x0b]);
     bytes[0xe0..0xe2].copy_from_slice(&[0x0f, 0x0b]);
     bytes[0xf0..0xf3].copy_from_slice(&[0x0f, 0x05, 0xc3]);
+    // call -0x78 (to the callee at +0x80) from +0xf3.
+    bytes[0xf3..0xff].copy_from_slice(&[
+        0xe8, 0x88, 0xff, 0xff, 0xff, // call callee
+        0x66, 0xba, 0x60, 0x00, 0xec, // mov dx, 0x60 ; in al, dx
+        0x0f, 0x0b, // ud2
+    ]);
+    bytes[0x100..0x107].copy_from_slice(&[0x66, 0xba, 0x60, 0x00, 0xec, 0xeb, 0xfd]);
     // call -0x2d (to CALLEE) from +0xa8.
     bytes[0xa0..0xae].copy_from_slice(&[
         0x66, 0xba, 0x60, 0x00, 0xec, // mov dx, 0x60 ; in al, dx
@@ -330,4 +341,64 @@ fn a_supervisor_call_on_a_flat_image_is_not_evidence() {
         }
         other => panic!("a run on a supervisor call nothing answers was called {other:?}"),
     }
+}
+
+/// A machine that fails after a made-up value keeps the calls it made before
+/// it: the call the tree does not make is a divergence, not an Unknown for the
+/// trap that followed. (The fault itself, past the value, is still not one.)
+#[test]
+fn a_call_before_the_unanswered_userop_survives_a_trap_after_it() {
+    let binary = image();
+    let mut harness = harness(&binary);
+    match verdict(
+        &binary,
+        RETURNS_ZERO,
+        CALLS_READS_A_PORT_THEN_TRAPS,
+        &mut harness,
+    ) {
+        VerifyOutcome::Diverged(found) => {
+            let detail = found[0].detail.as_deref().unwrap_or_default();
+            assert!(detail.contains("missing from the tree"), "{detail}");
+        }
+        other => panic!("a call made before the userop, then a trap, was called {other:?}"),
+    }
+}
+
+/// A suite of 256 runs on `machine_at`, against the tree of `RETURNS_ZERO`.
+fn budget_report(machine_at: u64) -> GroundTruthReport {
+    let binary = image();
+    let mut harness = harness(&binary);
+    let facts = FactStore::from_binary(&binary);
+    let func = FunctionInfo {
+        name: "f".into(),
+        address: RETURNS_ZERO,
+        ..Default::default()
+    };
+    let pair = decompile_one(&binary, &facts, &func).expect("decompile");
+    let grounding = Grounding::for_function(&binary, machine_at, &pair);
+    check_ground_truth_report(
+        &mut harness,
+        machine_at,
+        &pair.prehir,
+        &pair.hir,
+        &RunPlan {
+            runs: 256,
+            ..RunPlan::default()
+        },
+        &grounding,
+    )
+}
+
+/// The instruction budget runs out (the run ends, it does not fail) after the
+/// made-up value. A guard on the order of the checks: the budget Unknown must
+/// stay ahead of the one for the made-up value, or the early stop never fires.
+#[test]
+fn an_instruction_budget_after_the_unanswered_userop_stops_the_suite_early() {
+    let report = budget_report(READS_A_PORT_THEN_SPINS);
+    let d = &report.denominators;
+    assert!(d.unknown_runs > 0 && d.checked_runs == 0, "{d:?}");
+    assert!(
+        d.budget_stopped_runs > 0,
+        "the suite spent every run: {d:?}"
+    );
 }

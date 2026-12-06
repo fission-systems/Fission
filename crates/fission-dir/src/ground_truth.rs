@@ -609,6 +609,32 @@ fn unanswered_reason(unanswered: &BTreeMap<String, u64>) -> String {
     )
 }
 
+/// The first difference between the calls the machine made *before* it reached
+/// anything nothing answers (`machine`, already cut to that prefix) and the
+/// same calls of either tree. Only those calls are the function's own
+/// computation: the count of calls after the made-up value, and every value
+/// computed from it, are not compared.
+fn prefix_call_difference(
+    hir: &Result<InterpRun, anyhow::Error>,
+    prehir: &Result<InterpRun, anyhow::Error>,
+    machine: &[ObservedCall],
+    declared: &BTreeSet<String>,
+    suspect: &mut Option<String>,
+) -> Option<String> {
+    [("hir", hir), ("prehir", prehir)]
+        .into_iter()
+        .find_map(|(side, run)| {
+            let run = run.as_ref().ok()?;
+            compare_calls(
+                side,
+                &run.calls[..machine.len().min(run.calls.len())],
+                machine,
+                declared,
+                suspect,
+            )
+        })
+}
+
 /// Audited version of [`check_ground_truth_with`]: preserves initial-state
 /// policy, exact observation scope, full run denominators, and native-vs-
 /// synthetic witness separation.
@@ -1346,14 +1372,91 @@ fn run_ground_truth_suite(
                 let (m_term, treat_as_fault) = classify_machine_err(&err, strict_native);
                 if treat_as_fault {
                     // A fault after a value the environment made up may be
-                    // that value's doing: not an asymmetric fault.
+                    // that value's doing: not an asymmetric fault. What the
+                    // machine did ahead of that value is still its own, and the
+                    // failed run kept those calls.
                     let unanswered = harness.last_run_unanswered().clone();
                     if !unanswered.is_empty() {
+                        let (failed_calls, trusted) = harness.last_failed_run_calls();
+                        let failed_calls = failed_calls.to_vec();
+                        let trusted = trusted.min(failed_calls.len());
+                        let prehir_r = eval_tree_side(harness, true);
+                        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
+                        let mut prefix_suspect = None;
+                        let prefix_diff = prefix_call_difference(
+                            &hir_r,
+                            &prehir_r,
+                            &failed_calls[..trusted],
+                            &grounding.declared_callees,
+                            &mut prefix_suspect,
+                        );
+                        let hir_ret = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+                        let prehir_ret = prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+                        let prehir_term = Some(match &prehir_r {
+                            Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
+                                run.calls.last().and_then(|c| c.site).unwrap_or_default(),
+                            ),
+                            Ok(_) => TerminationKind::Returned,
+                            Err(err) => classify_interp_err(err),
+                        });
+                        let stub_summary = StubSummary {
+                            calls_intercepted: failed_calls.len(),
+                            call_sites: failed_calls.iter().map(|c| c.site).collect(),
+                            clobbers_enabled: state_opt.is_some(),
+                        };
+                        if let Some(detail) = prefix_diff {
+                            let detail = format!(
+                                "{detail} (before the machine reached anything nothing answers; \
+                                 it then stopped with {m_term:?})"
+                            );
+                            denominators.checked_runs += 1;
+                            denominators.diverged_runs += 1;
+                            divergences.push(Divergence {
+                                run: run_opt,
+                                args: args.clone(),
+                                prehir_result: prehir_ret,
+                                hir_result: hir_ret,
+                                emulator_result: None,
+                                detail: Some(detail.clone()),
+                            });
+                            witnesses.push(ConcreteWitness {
+                                kind: WitnessKind::Divergence,
+                                initial_state: InitialStateIdentity {
+                                    seed: seed_opt,
+                                    run: run_opt,
+                                    pointer_bits: slot_bits,
+                                    raw_slots,
+                                    admissibility: if strict_native && !interp_used_synthetic {
+                                        StateAdmissibility::NativeAdmissible
+                                    } else {
+                                        StateAdmissibility::SyntheticModel
+                                    },
+                                    admissibility_reasons: vec![detail.clone()],
+                                },
+                                args,
+                                stub_summary,
+                                frame_audit: None,
+                                memory_audit: None,
+                                machine_termination: m_term,
+                                hir_termination: hir_term,
+                                prehir_termination: prehir_term,
+                                machine_return: None,
+                                hir_return: hir_ret,
+                                prehir_return: prehir_ret,
+                                detail: Some(detail),
+                            });
+                            continue;
+                        }
                         let msg = format!(
                             "{}; the machine then stopped with {m_term:?}",
                             unanswered_reason(&unanswered)
                         );
                         denominators.unknown_runs += 1;
+                        if m_term == TerminationKind::HitBudget
+                            || hir_term == TerminationKind::HitBudget
+                        {
+                            budget_unknown_runs += 1;
+                        }
                         first_unknown.get_or_insert_with(|| msg.clone());
                         push_witness_bounded(
                             &mut witnesses,
@@ -1369,19 +1472,15 @@ fn run_ground_truth_suite(
                                     admissibility_reasons: vec![msg.clone()],
                                 },
                                 args,
-                                stub_summary: StubSummary {
-                                    calls_intercepted: 0,
-                                    call_sites: Vec::new(),
-                                    clobbers_enabled: state_opt.is_some(),
-                                },
+                                stub_summary,
                                 frame_audit: None,
                                 memory_audit: None,
                                 machine_termination: m_term,
                                 hir_termination: hir_term,
-                                prehir_termination: None,
+                                prehir_termination: prehir_term,
                                 machine_return: None,
-                                hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                                prehir_return: None,
+                                hir_return: hir_ret,
+                                prehir_return: prehir_ret,
                                 detail: Some(msg),
                             },
                         );
@@ -1680,18 +1779,13 @@ fn run_ground_truth_suite(
         if !machine.unanswered.is_empty() {
             let trusted = machine.calls_before_unanswered.min(machine.calls.len());
             let mut prefix_suspect = None;
-            let sides = std::iter::once(("hir", hir_r.as_ref().ok()))
-                .chain([("prehir", prehir_r.as_ref().ok())]);
-            let prefix_diff = sides.into_iter().find_map(|(side, run)| {
-                let run = run?;
-                compare_calls(
-                    side,
-                    &run.calls[..trusted.min(run.calls.len())],
-                    &machine.calls[..trusted],
-                    &grounding.declared_callees,
-                    &mut prefix_suspect,
-                )
-            });
+            let prefix_diff = prefix_call_difference(
+                &hir_r,
+                &prehir_r,
+                &machine.calls[..trusted],
+                &grounding.declared_callees,
+                &mut prefix_suspect,
+            );
             let emulator_val = machine_ret.map(|raw| norm(raw as i64));
             let hir_val = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
             let prehir_val = prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm);

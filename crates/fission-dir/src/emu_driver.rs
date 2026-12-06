@@ -583,6 +583,9 @@ pub struct EmulatorHarness {
     last_call_args: Vec<u64>,
     /// See [`EmulatorHarness::last_run_unanswered`].
     last_unanswered: BTreeMap<String, u64>,
+    /// See [`EmulatorHarness::last_failed_run_calls`].
+    last_calls: Vec<ObservedCall>,
+    last_calls_before_unanswered: usize,
 }
 
 fn collect_memory_access_audit(
@@ -933,6 +936,8 @@ impl EmulatorHarness {
             lazy_memory_active: false,
             last_call_args: Vec::new(),
             last_unanswered: BTreeMap::new(),
+            last_calls: Vec::new(),
+            last_calls_before_unanswered: 0,
         })
     }
 
@@ -1343,8 +1348,20 @@ impl EmulatorHarness {
         // fault the machine reached after a made-up value is not evidence
         // either.
         let before = unanswered_counts(&self.emu.metrics);
-        let result = self.run_prepared_counting(flow, stub, &before);
+        let mut calls = Vec::new();
+        let mut calls_before_unanswered: Option<usize> = None;
+        let result = self.run_prepared_counting(
+            flow,
+            stub,
+            &before,
+            &mut calls,
+            &mut calls_before_unanswered,
+        );
         self.last_unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        // A run that fails still made the calls it made, and the ones ahead of
+        // the first made-up value are evidence the failure does not erase.
+        self.last_calls_before_unanswered = calls_before_unanswered.unwrap_or(calls.len());
+        self.last_calls = if result.is_err() { calls } else { Vec::new() };
         result.map(|mut run| {
             run.unanswered = self.last_unanswered.clone();
             run
@@ -1357,11 +1374,20 @@ impl EmulatorHarness {
         &self.last_unanswered
     }
 
+    /// The calls the last [`Self::run_prepared`] made before it failed, and how
+    /// many of them came before the first value nothing answered. Empty after
+    /// a run that finished: [`StubbedRun`] carries them then.
+    pub fn last_failed_run_calls(&self) -> (&[ObservedCall], usize) {
+        (&self.last_calls, self.last_calls_before_unanswered)
+    }
+
     fn run_prepared_counting(
         &mut self,
         flow: &crate::call_sites::MachineFlow,
         stub: &CallStub<'_>,
         unanswered_before: &BTreeMap<String, u64>,
+        calls: &mut Vec<ObservedCall>,
+        calls_before_unanswered: &mut Option<usize>,
     ) -> Result<StubbedRun> {
         let unanswered_total_before: u64 = unanswered_before.values().sum();
         let sp_reg = self.emu.arch.sp_reg;
@@ -1434,8 +1460,6 @@ impl EmulatorHarness {
             }
         }
 
-        let mut calls = Vec::new();
-        let mut calls_before_unanswered: Option<usize> = None;
         let end = loop {
             // The emulator does not stop at a breakpoint on the PC it starts
             // from -- a debugger has to be able to continue past one -- so a
@@ -1465,7 +1489,7 @@ impl EmulatorHarness {
                     && unanswered_counts(&self.emu.metrics).values().sum::<u64>()
                         > unanswered_total_before
                 {
-                    calls_before_unanswered = Some(n);
+                    *calls_before_unanswered = Some(n);
                 }
                 let writes = (stub.writes)(n, &args);
                 calls.push(ObservedCall { site: pc, args });
@@ -1686,6 +1710,7 @@ impl EmulatorHarness {
             _ => None,
         };
 
+        let calls = std::mem::take(calls);
         let calls_before_unanswered = calls_before_unanswered.unwrap_or(calls.len());
         Ok(StubbedRun {
             end,
