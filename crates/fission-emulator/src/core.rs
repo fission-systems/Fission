@@ -4416,6 +4416,12 @@ impl Emulator {
             })?
             .clone();
 
+        anyhow::ensure!(
+            runtime_snapshot.external_input_cursor <= self.ttd.external_inputs().len(),
+            "emulator runtime input cursor exceeds the retained input journal at step {}",
+            snap.step_index
+        );
+
         // Restore OS-owned scheduler state before mutating the emulator core.
         // Unsupported or missing state is an error instead of a partial seek.
         self.os
@@ -4428,11 +4434,6 @@ impl Emulator {
 
         self.vfs.restore_from(&runtime_snapshot.vfs);
         self.stdin_buffer.clone_from(&runtime_snapshot.stdin_buffer);
-        anyhow::ensure!(
-            runtime_snapshot.external_input_cursor <= self.ttd.external_inputs().len(),
-            "emulator runtime input cursor exceeds the retained input journal at step {}",
-            snap.step_index
-        );
         self.external_input_cursor = runtime_snapshot.external_input_cursor;
         self.replaying_external_inputs =
             self.external_input_cursor < self.ttd.external_inputs().len();
@@ -6624,6 +6625,32 @@ mod tests {
                 .to_string()
                 .contains("external input history was evicted")
         );
+    }
+
+    #[test]
+    fn seek_rejects_an_invalid_input_cursor_before_mutating_machine_state() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator
+            .ttd_runtime_snapshots
+            .get_mut(&0)
+            .expect("step-zero runtime state")
+            .external_input_cursor = 1;
+
+        emulator.inst_count = 1;
+        emulator.tick_count = 99;
+        let expected_pc = emulator.pc.wrapping_add(4);
+        emulator.pc = expected_pc;
+
+        let error = emulator
+            .ttd_seek(0)
+            .expect_err("invalid input cursor must reject the snapshot");
+
+        assert!(error.to_string().contains("runtime input cursor"));
+        assert_eq!(emulator.inst_count, 1);
+        assert_eq!(emulator.tick_count, 99);
+        assert_eq!(emulator.pc, expected_pc);
     }
 
     #[test]
