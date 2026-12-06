@@ -5,7 +5,9 @@ description: Use the Fission CLI (fission_cli) to inspect a binary, recover C-li
 
 # Fission for reversing binaries
 
-Fission is a headless CLI (`fission_cli`) on PATH, not an MCP server. It holds no
+Fission is a headless CLI (`fission_cli`) on PATH. `fission_cli mcp` also serves
+five of its commands (info, list, decomp, xrefs, verify) as MCP tools, each returning
+the same `--contract v1` envelope; this guide covers the whole CLI. It holds no
 resident session: every call loads and analyses the binary again. On ELF that cost
 about 0.01 s for a 28 KB binary and 0.07-0.14 s for 3-6 MB binaries with up to
 4,200 functions (PE and Mach-O were not measured), so many small calls are cheap;
@@ -237,6 +239,7 @@ fission_cli patch ./target.bin --addr 0x401760 --nop 5 --output patched.bin
 | Archive (`.zip`, `.tgz`) | Extract it and analyse the executable inside. |
 | Packed binary | Fission has no unpacker. Unpack with another tool first, then analyse the output. |
 | Missing signatures/detectors | `--resource-root DIR` or `FISSION_RESOURCE_ROOT`. |
+| PE imports shown as `DLL:Ordinal_N` | Put the exporting DLL (named as the import names it, any case) beside the PE or in a `--library-path DIR` (repeatable); the name then comes from that DLL's export table, and `info --imports --json` `origin` says which file. Without the DLL the ordinal stays an explicit unknown. |
 | Your own FID databases | `--signature-path DIR` (repeatable) or `FISSION_SIGNATURE_PATH`; searched after the bundle. A directory that does not exist is an error. `resources status` shows what was found. |
 
 ## Report honestly

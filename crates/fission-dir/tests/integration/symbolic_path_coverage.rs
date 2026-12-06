@@ -441,10 +441,12 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
     let consistent_overlap = LoweredFunctionPaths {
         leaves: vec![
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: lt_8.clone(),
                 exit: SymbolicExitKind::ReturnValue(x.clone()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: ge_4.clone(),
                 exit: SymbolicExitKind::ReturnValue(x.clone()),
             },
@@ -455,6 +457,7 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
     };
     let single_leaf = LoweredFunctionPaths {
         leaves: vec![SymbolicPathLeaf {
+            calls: Vec::new(),
             path_cond: SymExpr::Const { val: 1, size: 1 },
             exit: SymbolicExitKind::ReturnValue(x.clone()),
         }],
@@ -524,10 +527,12 @@ fn overlapping_leaves_enforce_exclusivity_and_consistency_policies() {
     let conflicting_overlap = LoweredFunctionPaths {
         leaves: vec![
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: lt_8,
                 exit: SymbolicExitKind::ReturnValue(x.clone()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: ge_4,
                 exit: SymbolicExitKind::ReturnValue(SymExpr::new_xor(
                     x.clone(),
@@ -893,14 +898,17 @@ fn cyclic_gotos_and_incomplete_or_nonreturn_exits_are_refused() {
     let with_fault = LoweredFunctionPaths {
         leaves: vec![
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: is_zero,
                 exit: SymbolicExitKind::Fault("div_by_zero".to_string()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: is_one,
                 exit: SymbolicExitKind::NonReturning("abort".to_string()),
             },
             SymbolicPathLeaf {
+                calls: Vec::new(),
                 path_cond: else_cond,
                 exit: SymbolicExitKind::ReturnValue(SymExpr::new_const(0, 4)),
             },
@@ -911,6 +919,7 @@ fn cyclic_gotos_and_incomplete_or_nonreturn_exits_are_refused() {
     };
     let ok_hir = LoweredFunctionPaths {
         leaves: vec![SymbolicPathLeaf {
+            calls: Vec::new(),
             path_cond: SymExpr::Const { val: 1, size: 1 },
             exit: SymbolicExitKind::ReturnValue(SymExpr::new_const(0, 4)),
         }],
@@ -1164,6 +1173,7 @@ fn caller_supplied_paths_that_do_not_match_the_bodies_are_never_equivalent() {
     let x = SymExpr::new_var("x", 4);
     let claim_identity = LoweredFunctionPaths {
         leaves: vec![SymbolicPathLeaf {
+            calls: Vec::new(),
             path_cond: SymExpr::Const { val: 1, size: 1 },
             exit: SymbolicExitKind::ReturnValue(x.clone()),
         }],
