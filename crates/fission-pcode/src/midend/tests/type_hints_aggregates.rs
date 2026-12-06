@@ -39,19 +39,23 @@ fn preview_type_hints_surface_known_local_aggregate_alias() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![
-            HirStmt::Expr(HirExpr::Call {
-                origin: None,
-                target: "GetClientRect".to_string(),
-                args: vec![
-                    HirExpr::Var("param_1".to_string()),
-                    HirExpr::Var("param_2".to_string()),
-                ],
-                ty: NirType::Int {
-                    bits: 32,
-                    signed: true,
+            HirStmt::Expr(
+                HirExpr::Call {
+                    origin: None,
+                    target: "GetClientRect".to_string(),
+                    args: vec![
+                        HirExpr::Var("param_1".to_string()),
+                        HirExpr::Var("param_2".to_string()),
+                    ],
+                    ty: NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
                 },
-            }),
+                Default::default(),
+            ),
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::Var("param_2".to_string())),
                     ty: NirType::Aggregate {
@@ -141,6 +145,7 @@ fn preview_type_hints_surface_local_alias_through_aggregate_copy_wrapper() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Deref {
                 ptr: Box::new(HirExpr::Cast {
                     ty: NirType::Ptr(Box::new(NirType::Aggregate {
@@ -214,13 +219,16 @@ fn normalize_removes_dead_aggregate_temp_after_direct_store_recovery() {
         return_type: NirType::Unknown,
         surface_return_type_name: None,
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             then_body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("xVar32".to_string()),
                     rhs: PreHirExpr::Var("local_3c".to_string()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Var("param_2".to_string())),
                         ty: NirType::Aggregate {
@@ -270,30 +278,33 @@ fn normalize_recovers_field_access_after_aggregate_pointer_inference() {
             signed: false,
         },
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::Cast {
-                ty: NirType::Ptr(Box::new(NirType::Int {
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Cast {
+                    ty: NirType::Ptr(Box::new(NirType::Int {
+                        bits: 16,
+                        signed: false,
+                    })),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(
+                            8,
+                            NirType::Int {
+                                bits: 64,
+                                signed: false,
+                            },
+                        )),
+                        ty: NirType::Ptr(Box::new(NirType::Unknown)),
+                    }),
+                }),
+                ty: NirType::Int {
                     bits: 16,
                     signed: false,
-                })),
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(
-                        8,
-                        NirType::Int {
-                            bits: 64,
-                            signed: false,
-                        },
-                    )),
-                    ty: NirType::Ptr(Box::new(NirType::Unknown)),
-                }),
+                },
             }),
-            ty: NirType::Int {
-                bits: 16,
-                signed: false,
-            },
-        }))],
+            Default::default(),
+        )],
         is_64bit: true,
         ..Default::default()
     };
@@ -345,20 +356,23 @@ fn normalize_rewrites_constant_index_alias_back_to_aggregate_field() {
             signed: false,
         },
         surface_return_type_name: None,
-        body: vec![PreHirStmt::Return(Some(PreHirExpr::Index {
-            base: Box::new(PreHirExpr::Var("slot_4".to_string())),
-            index: Box::new(PreHirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 64,
+        body: vec![PreHirStmt::Return(
+            Some(PreHirExpr::Index {
+                base: Box::new(PreHirExpr::Var("slot_4".to_string())),
+                index: Box::new(PreHirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                elem_ty: NirType::Int {
+                    bits: 32,
                     signed: false,
                 },
-            )),
-            elem_ty: NirType::Int {
-                bits: 32,
-                signed: false,
-            },
-        }))],
+            }),
+            Default::default(),
+        )],
         is_64bit: true,
         ..Default::default()
     };
@@ -851,18 +865,21 @@ fn union_resolve_scores_and_selects_dominant_float_access_type() {
         body: vec![
             // A statement doing a float load and binary float addition:
             // res = (float_load_at_offset_0) + 1.0f
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Load {
-                    ptr: Box::new(PreHirExpr::PtrOffset {
-                        base: Box::new(PreHirExpr::Var("param_1".to_string())),
-                        offset: 0,
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Load {
+                        ptr: Box::new(PreHirExpr::PtrOffset {
+                            base: Box::new(PreHirExpr::Var("param_1".to_string())),
+                            offset: 0,
+                        }),
+                        ty: float32.clone(),
                     }),
+                    rhs: Box::new(PreHirExpr::Const(1, float32.clone())),
                     ty: float32.clone(),
                 }),
-                rhs: Box::new(PreHirExpr::Const(1, float32.clone())),
-                ty: float32.clone(),
-            })),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };

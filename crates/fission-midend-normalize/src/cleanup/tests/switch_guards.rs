@@ -22,7 +22,7 @@ fn switch_norm_func(body: Vec<PreHirStmt>) -> PreHirFunction {
 }
 
 fn switch_norm_ret(value: i64) -> PreHirStmt {
-    PreHirStmt::Return(Some(PreHirExpr::Const(value, int(32))))
+    PreHirStmt::Return(Some(PreHirExpr::Const(value, int(32))), Default::default())
 }
 
 fn switch_norm_guard(op: PreHirBinaryOp, limit: i64) -> PreHirExpr {
@@ -37,6 +37,7 @@ fn switch_norm_guard(op: PreHirBinaryOp, limit: i64) -> PreHirExpr {
 /// `switch (x)` with one `return 10 + label` case per label.
 fn switch_norm_switch(labels: &[i64], default: Vec<PreHirStmt>) -> PreHirStmt {
     PreHirStmt::Switch {
+        origin: Default::default(),
         expr: PreHirExpr::Var("x".to_string()),
         cases: labels
             .iter()
@@ -56,6 +57,7 @@ fn switch_norm_then_guard(
     other: Vec<PreHirStmt>,
 ) -> PreHirFunction {
     switch_norm_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond,
         then_body: vec![switch].into(),
         else_body: other.into(),
@@ -78,6 +80,7 @@ fn switch_norm_folds_range_check_guard_when_cases_cover_it() {
         expr,
         cases,
         default,
+        ..
     } = &func.body[0]
     else {
         panic!("expected switch statement");
@@ -204,6 +207,7 @@ fn switch_norm_folds_inverted_guard_with_the_switch_on_the_else_arm() {
     // `if (x > 3) return 20; else switch (x) {0..=3}`: the else arm is the
     // guarded one, so its predicate is the negation, `x <= 3`.
     let mut func = switch_norm_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: switch_norm_guard(PreHirBinaryOp::Gt, 3),
         then_body: vec![switch_norm_ret(20)].into(),
         else_body: vec![switch_norm_switch(&[0, 1, 2, 3], Vec::new())].into(),
@@ -222,6 +226,7 @@ fn switch_norm_does_not_fold_the_wrong_arm_of_an_inverted_guard() {
     // `if (x <= 3) return 20; else switch (x) {0..=3}`: the switch arm runs
     // only for x > 3, so none of its labels satisfy the guard.
     let mut func = switch_norm_func(vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: switch_norm_guard(PreHirBinaryOp::Le, 3),
         then_body: vec![switch_norm_ret(20)].into(),
         else_body: vec![switch_norm_switch(&[0, 1, 2, 3], Vec::new())].into(),

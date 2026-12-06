@@ -26,33 +26,8 @@ rustflags = [
   # "-C", "link-arg=-fuse-ld=zld",
 ]
 
-# Test profile: balance compile speed vs runtime speed
-[profile.test]
-opt-level = 1
-debug = 1 # Reduced from true (2) to 1 for much faster compilation and linking
-debug-assertions = true
-overflow-checks = true
-lto = false
-codegen-units = 16
-
-# Linker settings for better performance
-[profile.dev]
-opt-level = 0
-debug = 1 # Reduced from default 2 to 1 for much faster compilation and linking
-codegen-units = 16
-# Faster linking with lld (if available)
-# linker = "clang"
-
-[profile.release]
-lto = "thin"
-codegen-units = 1
-strip = "symbols"
-
-# Profiling build (with debug symbols)
-[profile.profiling]
-inherits = "release"
-debug = true
-strip = "none"
+# Build profiles live in Cargo.toml only: a [profile] here would silently
+# override it key by key.
 
 [env]
 # Enable colored output in CI

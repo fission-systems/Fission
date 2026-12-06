@@ -51,7 +51,7 @@ fn uncached_matches(
     results
 }
 
-fn uncached_force_candidate(db: &LazyFidDatabase, full_hash: u64, specific_hash: u64) -> bool {
+fn uncached_eligible_candidate(db: &LazyFidDatabase, full_hash: u64, specific_hash: u64) -> bool {
     let Ok(records) = db.functions.records_by_key(full_hash) else {
         return false;
     };
@@ -59,9 +59,7 @@ fn uncached_force_candidate(db: &LazyFidDatabase, full_hash: u64, specific_hash:
         .iter()
         .filter_map(|line| decode_function_for_match(line))
         .any(|func| {
-            func.force_relation
-                && !func.auto_fail
-                && (!func.force_specific || func.specific_hash == specific_hash)
+            !func.auto_fail && (!func.force_specific || func.specific_hash == specific_hash)
         })
 }
 
@@ -293,8 +291,8 @@ fn fid_candidate_cache_preserves_every_flag_specific_hash_and_relation_context()
         for full_hash in [0xabcdef, 0, 0xdead_dead] {
             for specific in [0x123, 0x456, 0] {
                 assert_eq!(
-                    lazy.has_force_relation_candidate(full_hash, specific),
-                    uncached_force_candidate(&lazy, full_hash, specific)
+                    lazy.has_eligible_candidate(full_hash, specific),
+                    uncached_eligible_candidate(&lazy, full_hash, specific)
                 );
                 for context in contexts {
                     let expected = uncached_matches(&lazy, full_hash, specific, context);

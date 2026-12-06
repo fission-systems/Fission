@@ -7,9 +7,13 @@
 //! its `subtables` removed, followed by the `subtables` entries cut into a few
 //! contiguous, similarly sized runs. Each section is plain bincode and decodes
 //! on its own, and the result is the same value the single stream produced.
+//!
+//! A file also records the fingerprint of the sources it was built from (see
+//! `compiler::frontend_source_key`), so a reader can tell whether it still
+//! describes the `.sla` and spec files it would otherwise compile.
 
+use fission_core::resource_fs as rfs;
 use std::collections::BTreeMap;
-use std::fs;
 use std::ops::Range;
 use std::path::Path;
 use std::thread::{Builder, ScopedJoinHandle};
@@ -18,7 +22,7 @@ use anyhow::{Context, Result};
 
 use super::ir::{CompiledFrontend, CompiledSubtableDefinition};
 
-const MAGIC: &[u8; 4] = b"FSC3";
+const MAGIC: &[u8; 4] = b"FSC4";
 /// Runs the `subtables` map is cut into. The head section (everything else)
 /// is ~10 MB and `subtables` ~17 MB for x86-64, so four runs keep the largest
 /// piece close to the head instead of making one run the long pole.
@@ -30,11 +34,12 @@ const WORKER_STACK_BYTES: usize = 64 * 1024 * 1024;
 
 type SubtableRun = Vec<(String, CompiledSubtableDefinition)>;
 
-/// Read a frontend written by [`write`]; `None` if the file is missing,
-/// damaged or from another layout, in which case the caller recompiles.
-pub(super) fn read(path: &Path) -> Option<CompiledFrontend> {
-    let bytes = fs::read(path).ok()?;
-    let sections = split_sections(&bytes)?;
+/// Read a frontend written by [`write`] with the source key it was written
+/// with; `None` if the file is missing, damaged or from another layout, in
+/// which case the caller recompiles.
+pub(super) fn read(path: &Path) -> Option<(u64, CompiledFrontend)> {
+    let bytes = rfs::read_shared(path).ok()?;
+    let (key, sections) = split_sections(&bytes)?;
     let (head, runs) = sections.split_first()?;
 
     std::thread::scope(|scope| {
@@ -63,7 +68,7 @@ pub(super) fn read(path: &Path) -> Option<CompiledFrontend> {
             subtables.extend(run?);
         }
         frontend.subtables = subtables;
-        Some(frontend)
+        Some((key, frontend))
     })
 }
 
@@ -81,8 +86,9 @@ impl<T> Pending<'_, T> {
     }
 }
 
-/// Write `compiled` in the sectioned layout. `compiled` is left as it was.
-pub(super) fn write(path: &Path, compiled: &mut CompiledFrontend) -> Result<()> {
+/// Write `compiled` in the sectioned layout, recording `key` as the
+/// fingerprint of the sources it was built from. `compiled` is left as it was.
+pub(super) fn write(path: &Path, key: u64, compiled: &mut CompiledFrontend) -> Result<()> {
     let subtables = std::mem::take(&mut compiled.subtables);
     let head = bincode::serialize(&*compiled);
     compiled.subtables = subtables;
@@ -101,6 +107,7 @@ pub(super) fn write(path: &Path, compiled: &mut CompiledFrontend) -> Result<()> 
 
     let mut out = Vec::with_capacity(sections.iter().map(|s| s.len() + 8).sum::<usize>() + 8);
     out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&key.to_le_bytes());
     out.extend_from_slice(&u32::try_from(sections.len())?.to_le_bytes());
     for section in &sections {
         out.extend_from_slice(&(section.len() as u64).to_le_bytes());
@@ -116,16 +123,18 @@ pub(super) fn write(path: &Path, compiled: &mut CompiledFrontend) -> Result<()> 
     // first rename pull the file out from under the rest.
     static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp{}-{seq}", std::process::id()));
-    fs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
+    let tmp = path.with_extension(format!("tmp{}-{seq}", rfs::process_tag()));
+    rfs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
+    rfs::rename(&tmp, path).inspect_err(|_| {
+        let _ = rfs::remove_file(&tmp);
     })?;
     Ok(())
 }
 
-fn split_sections(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+fn split_sections(bytes: &[u8]) -> Option<(u64, Vec<&[u8]>)> {
     let rest = bytes.strip_prefix(MAGIC.as_slice())?;
+    let (key, rest) = rest.split_first_chunk::<8>()?;
+    let key = u64::from_le_bytes(*key);
     let (count, rest) = rest.split_first_chunk::<4>()?;
     let count = u32::from_le_bytes(*count) as usize;
     let header_len = count.checked_mul(8)?;
@@ -137,7 +146,7 @@ fn split_sections(bytes: &[u8]) -> Option<Vec<&[u8]>> {
         sections.push(section);
         body = tail;
     }
-    body.is_empty().then_some(sections)
+    body.is_empty().then_some((key, sections))
 }
 
 /// Cut `sizes` into at most `runs` contiguous ranges of similar total size.
@@ -165,6 +174,7 @@ fn run_ranges(sizes: &[u64], runs: usize) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn covers_exactly(ranges: &[Range<usize>], len: usize) -> bool {
         let mut next = 0;
@@ -210,13 +220,17 @@ mod tests {
     fn sections_reject_truncation_and_trailing_bytes() {
         let mut file = Vec::new();
         file.extend_from_slice(MAGIC);
+        file.extend_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
         file.extend_from_slice(&2u32.to_le_bytes());
         file.extend_from_slice(&3u64.to_le_bytes());
         file.extend_from_slice(&2u64.to_le_bytes());
         file.extend_from_slice(b"abcde");
         assert_eq!(
             split_sections(&file),
-            Some(vec![b"abc".as_slice(), b"de".as_slice()])
+            Some((
+                0x1122_3344_5566_7788,
+                vec![b"abc".as_slice(), b"de".as_slice()]
+            ))
         );
         assert!(split_sections(&file[..file.len() - 1]).is_none());
         let mut longer = file.clone();
@@ -235,8 +249,9 @@ mod tests {
             std::env::temp_dir().join(format!("fission-frontend-cache-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("x86.bin");
-        write(&path, &mut compiled).unwrap();
-        let reread = read(&path).expect("sectioned frontend must read back");
+        write(&path, 0xfeed, &mut compiled).unwrap();
+        let (key, reread) = read(&path).expect("sectioned frontend must read back");
+        assert_eq!(key, 0xfeed, "the source key must read back");
         assert!(
             reread == compiled,
             "reread frontend differs from the original"
@@ -280,6 +295,7 @@ mod tests {
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: 0,
+            sla_alignment: 1,
             userops: std::sync::Arc::new(BTreeMap::new()),
         }
     }
@@ -301,7 +317,7 @@ mod tests {
                     scope.spawn(|| {
                         let mut compiled = minimal_frontend();
                         barrier.wait();
-                        write(&path, &mut compiled)
+                        write(&path, 7, &mut compiled)
                     })
                 })
                 .collect();
@@ -313,7 +329,7 @@ mod tests {
                 "a concurrent cache write failed: {result:?}"
             );
         }
-        assert!(read(&path) == Some(minimal_frontend()));
+        assert!(read(&path) == Some((7, minimal_frontend())));
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())

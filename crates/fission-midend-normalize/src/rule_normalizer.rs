@@ -78,6 +78,103 @@ impl Rule for RuleSimplifyDoubleNegation {
     }
 }
 
+fn int_bit_width(ty: &NirType) -> Option<u32> {
+    match ty {
+        NirType::Bool => Some(1),
+        NirType::Int { bits, .. } if (1..=64).contains(bits) => Some(*bits),
+        _ => None,
+    }
+}
+
+fn zero_extend_bits(value: i64, bits: u32) -> u64 {
+    if bits >= 64 {
+        value as u64
+    } else {
+        (value as u64) & ((1_u64 << bits) - 1)
+    }
+}
+
+fn sign_extend_bits(value: i64, bits: u32) -> i64 {
+    if bits >= 64 {
+        value
+    } else {
+        let shift = 64 - bits;
+        (value << shift) >> shift
+    }
+}
+
+fn mask_to_bits(value: i64, bits: u32) -> i64 {
+    if bits >= 64 {
+        value
+    } else {
+        value & ((1_i64 << bits).wrapping_sub(1))
+    }
+}
+
+/// Read a constant shift amount as unsigned at its declared bit width,
+/// saturating counts >= `u32::MAX` to `u32::MAX`.
+fn constant_u32_saturating(value: i64, ty: &NirType) -> Option<u32> {
+    let bits = int_bit_width(ty)?;
+    let raw = zero_extend_bits(value, bits);
+    Some(u32::try_from(raw).unwrap_or(u32::MAX))
+}
+
+fn fold_constant_shift(
+    op: PreHirBinaryOp,
+    lhs_val: i64,
+    lhs_ty: &NirType,
+    rhs_val: i64,
+    rhs_ty: &NirType,
+    out_ty: &NirType,
+) -> Option<i64> {
+    let bits = int_bit_width(out_ty)?;
+    let lhs_bits = int_bit_width(lhs_ty)?;
+    // A left operand narrower than the result is only ever produced by an
+    // extension (e.g. ARM `movt`: `zext(const:2) << 16`). Widen it first:
+    // unsigned operands come from INT_ZEXT, signed ones from INT_SEXT.
+    // A wider operand would be a truncation, which this rule does not model.
+    if lhs_bits > bits {
+        return None;
+    }
+    let lhs_val = if lhs_bits == bits {
+        lhs_val
+    } else if matches!(lhs_ty, NirType::Int { signed: true, .. }) {
+        sign_extend_bits(lhs_val, lhs_bits)
+    } else {
+        zero_extend_bits(lhs_val, lhs_bits) as i64
+    };
+    let shift = constant_u32_saturating(rhs_val, rhs_ty)?;
+    match op {
+        PreHirBinaryOp::Shl => {
+            if shift >= bits {
+                Some(0)
+            } else {
+                Some(mask_to_bits(lhs_val.wrapping_shl(shift), bits))
+            }
+        }
+        PreHirBinaryOp::Shr => {
+            if shift >= bits {
+                Some(0)
+            } else {
+                Some((zero_extend_bits(lhs_val, bits) >> shift) as i64)
+            }
+        }
+        PreHirBinaryOp::Sar => {
+            let signed = sign_extend_bits(lhs_val, bits);
+            if shift >= bits {
+                Some(if signed < 0 {
+                    mask_to_bits(-1, bits)
+                } else {
+                    0
+                })
+            } else {
+                Some(mask_to_bits(signed >> shift, bits))
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Folds constant expressions and simplifies algebraic identities:
 /// - `C1 + C2` -> `C`
 /// - `x + 0` -> `x`
@@ -96,7 +193,7 @@ impl Rule for RuleFoldConstants {
             PreHirExpr::Binary { op, lhs, rhs, ty } => {
                 match (lhs.as_ref(), rhs.as_ref()) {
                     // Fold double constants
-                    (PreHirExpr::Const(c1, _), PreHirExpr::Const(c2, _)) => {
+                    (PreHirExpr::Const(c1, lhs_ty), PreHirExpr::Const(c2, rhs_ty)) => {
                         let val = match op {
                             PreHirBinaryOp::Add => Some(c1.wrapping_add(*c2)),
                             PreHirBinaryOp::Sub => Some(c1.wrapping_sub(*c2)),
@@ -106,11 +203,9 @@ impl Rule for RuleFoldConstants {
                             PreHirBinaryOp::And => Some(c1 & c2),
                             PreHirBinaryOp::Or => Some(c1 | c2),
                             PreHirBinaryOp::Xor => Some(c1 ^ c2),
-                            PreHirBinaryOp::Shl => Some(c1.wrapping_shl(*c2 as u32)),
-                            PreHirBinaryOp::Shr => {
-                                Some((*c1 as u64).wrapping_shr(*c2 as u32) as i64)
+                            PreHirBinaryOp::Shl | PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => {
+                                fold_constant_shift(*op, *c1, lhs_ty, *c2, rhs_ty, ty)
                             }
-                            PreHirBinaryOp::Sar => Some(c1.wrapping_shr(*c2 as u32)),
                             _ => None,
                         };
                         if let Some(v) = val {
@@ -462,12 +557,12 @@ fn apply_rules_to_stmt(
 
     // Recurse and apply to inner expressions/statements
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= apply_rules_to_lvalue(lhs, rules, type_map);
             changed |= apply_rules_to_expr(rhs, rules, type_map);
         }
-        PreHirStmt::Expr(expr)
-        | PreHirStmt::Return(Some(expr))
+        PreHirStmt::Expr(expr, _)
+        | PreHirStmt::Return(Some(expr), _)
         | PreHirStmt::VaStart { va_list: expr, .. } => {
             changed |= apply_rules_to_expr(expr, rules, type_map);
         }
@@ -478,7 +573,7 @@ fn apply_rules_to_stmt(
                 type_map,
             );
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             changed |= apply_rules_to_expr(cond, rules, type_map);
             changed |= apply_rules_to_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -491,6 +586,7 @@ fn apply_rules_to_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 changed |= apply_rules_to_stmt(init, rules, type_map);
@@ -511,6 +607,7 @@ fn apply_rules_to_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= apply_rules_to_expr(cond, rules, type_map);
             changed |= apply_rules_to_stmts(
@@ -528,6 +625,7 @@ fn apply_rules_to_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= apply_rules_to_expr(expr, rules, type_map);
             for case in cases {
@@ -658,36 +756,51 @@ mod tests {
         let mut func = PreHirFunction {
             name: "side_effects".to_string(),
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Mul,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
-                    ty: u32_ty.clone(),
-                }),
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
-                    ty: u32_ty.clone(),
-                }),
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalAnd,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
-                    ty: NirType::Bool,
-                }),
-                PreHirStmt::Expr(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalOr,
-                    lhs: Box::new(side_effect.clone()),
-                    rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
-                    ty: NirType::Bool,
-                }),
-                PreHirStmt::Expr(PreHirExpr::Select {
-                    cond: Box::new(side_effect),
-                    then_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
-                    else_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
-                    ty: u32_ty,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Mul,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                        ty: u32_ty.clone(),
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(0, u32_ty.clone())),
+                        ty: u32_ty.clone(),
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalAnd,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
+                        ty: NirType::Bool,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalOr,
+                        lhs: Box::new(side_effect.clone()),
+                        rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
+                        ty: NirType::Bool,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Select {
+                        cond: Box::new(side_effect),
+                        then_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                        else_expr: Box::new(PreHirExpr::Const(5, u32_ty.clone())),
+                        ty: u32_ty,
+                    },
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -696,7 +809,7 @@ mod tests {
         assert!(
             func.body
                 .iter()
-                .all(|s| !matches!(s, PreHirStmt::Expr(PreHirExpr::Const(_, _))))
+                .all(|s| !matches!(s, PreHirStmt::Expr(PreHirExpr::Const(_, _), _)))
         );
     }
 
@@ -717,24 +830,33 @@ mod tests {
             name: "logical_bool_only".to_string(),
             locals: vec![binding("x", u32_ty.clone()), binding("b", NirType::Bool)],
             body: vec![
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalAnd,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
-                    ty: NirType::Bool,
-                })),
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalOr,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
-                    ty: NirType::Bool,
-                })),
-                PreHirStmt::Return(Some(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::LogicalAnd,
-                    lhs: Box::new(PreHirExpr::Var("b".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
-                    ty: NirType::Bool,
-                })),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalAnd,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
+                        ty: NirType::Bool,
+                    }),
+                    Default::default(),
+                ),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalOr,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(0, NirType::Bool)),
+                        ty: NirType::Bool,
+                    }),
+                    Default::default(),
+                ),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::LogicalAnd,
+                        lhs: Box::new(PreHirExpr::Var("b".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(1, NirType::Bool)),
+                        ty: NirType::Bool,
+                    }),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -742,21 +864,27 @@ mod tests {
         assert!(apply_rule_normalization(&mut func));
         assert!(matches!(
             &func.body[0],
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::LogicalAnd,
-                ..
-            }))
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalAnd,
+                    ..
+                }),
+                _
+            )
         ));
         assert!(matches!(
             &func.body[1],
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::LogicalOr,
-                ..
-            }))
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::LogicalOr,
+                    ..
+                }),
+                _
+            )
         ));
         assert_eq!(
             func.body[2],
-            PreHirStmt::Return(Some(PreHirExpr::Var("b".to_string())))
+            PreHirStmt::Return(Some(PreHirExpr::Var("b".to_string())), Default::default())
         );
     }
 
@@ -776,20 +904,25 @@ mod tests {
             name: "traversal".to_string(),
             body: vec![
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: add_zero("w"),
                     body: vec![].into(),
                 },
                 PreHirStmt::DoWhile {
+                    origin: Default::default(),
                     body: vec![].into(),
                     cond: add_zero("dw"),
                 },
                 PreHirStmt::For {
+                    origin: Default::default(),
                     init: Some(Box::new(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: add_zero("init_v"),
                     })),
                     cond: Some(add_zero("fc")),
                     update: Some(Box::new(PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: add_zero("upd_v"),
                     })),
@@ -803,6 +936,7 @@ mod tests {
                     last_named_param: "n".to_string(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::FieldAccess {
                         base: Box::new(PreHirExpr::PtrOffset {
                             base: Box::new(PreHirExpr::Var("obj".to_string())),
@@ -863,9 +997,244 @@ mod tests {
             &func.body[4],
             PreHirStmt::Assign {
                 lhs: PreHirLValue::FieldAccess { base: lhs_base, .. },
-                rhs: PreHirExpr::FieldAccess { base: rhs_base, .. },
-            } if matches!(lhs_base.as_ref(), PreHirExpr::Var(l) if l == "obj")
+                rhs: PreHirExpr::FieldAccess { base: rhs_base, .. }, .. } if matches!(lhs_base.as_ref(), PreHirExpr::Var(l) if l == "obj")
                 && matches!(rhs_base.as_ref(), PreHirExpr::Var(r) if r == "src")
         ));
+    }
+
+    #[test]
+    fn fold_constant_shifts_respects_pcode_overshift_semantics_across_widths() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let rule = RuleFoldConstants;
+
+        for bits in [8u32, 16, 32, 64] {
+            let val_ty = NirType::Int {
+                bits,
+                signed: false,
+            };
+            let s_ty = NirType::Int { bits, signed: true };
+            let width_mask = if bits == 64 {
+                -1i64
+            } else {
+                (1i64 << bits) - 1
+            };
+            let sign_bit = if bits == 64 {
+                i64::MIN
+            } else {
+                1i64 << (bits - 1)
+            };
+
+            let counts = [
+                0i64,
+                i64::from(bits - 1),
+                i64::from(bits),
+                i64::from(bits + 1),
+                1i64 << 32,
+            ];
+            for &count in &counts {
+                let effective_shift = (count as u64).min(u64::from(u32::MAX)) as u32;
+
+                // Shl
+                let mut expr_shl = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Shl,
+                    lhs: Box::new(PreHirExpr::Const(-1, val_ty.clone())),
+                    rhs: Box::new(PreHirExpr::Const(count, u64_ty.clone())),
+                    ty: val_ty.clone(),
+                };
+                assert!(rule.apply_expr(&mut expr_shl));
+                let expected_shl = if effective_shift >= bits {
+                    0
+                } else {
+                    ((-1i64).wrapping_shl(effective_shift)) & width_mask
+                };
+                assert_eq!(
+                    expr_shl,
+                    PreHirExpr::Const(expected_shl, val_ty.clone()),
+                    "Shl mismatch for bits={bits} count={count}"
+                );
+
+                // Shr (unsigned)
+                let mut expr_shr = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Shr,
+                    lhs: Box::new(PreHirExpr::Const(-1, val_ty.clone())),
+                    rhs: Box::new(PreHirExpr::Const(count, u64_ty.clone())),
+                    ty: val_ty.clone(),
+                };
+                assert!(rule.apply_expr(&mut expr_shr));
+                let expected_shr = if effective_shift >= bits {
+                    0
+                } else {
+                    (((width_mask as u64) >> effective_shift) & (width_mask as u64)) as i64
+                };
+                assert_eq!(
+                    expr_shr,
+                    PreHirExpr::Const(expected_shr, val_ty.clone()),
+                    "Shr mismatch for bits={bits} count={count}"
+                );
+
+                // Sar (negative value with sign bit set in declared width)
+                let mut expr_sar_neg = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sar,
+                    lhs: Box::new(PreHirExpr::Const(sign_bit, s_ty.clone())),
+                    rhs: Box::new(PreHirExpr::Const(count, u64_ty.clone())),
+                    ty: s_ty.clone(),
+                };
+                assert!(rule.apply_expr(&mut expr_sar_neg));
+                let expected_sar_neg = if effective_shift >= bits {
+                    width_mask
+                } else {
+                    ((sign_extend_bits(sign_bit, bits)) >> effective_shift) & width_mask
+                };
+                assert_eq!(
+                    expr_sar_neg,
+                    PreHirExpr::Const(expected_sar_neg, s_ty.clone()),
+                    "Sar(neg) mismatch for bits={bits} count={count}"
+                );
+
+                // Sar (positive value without sign bit)
+                let mut expr_sar_pos = PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sar,
+                    lhs: Box::new(PreHirExpr::Const(0x24, s_ty.clone())),
+                    rhs: Box::new(PreHirExpr::Const(count, u64_ty.clone())),
+                    ty: s_ty.clone(),
+                };
+                assert!(rule.apply_expr(&mut expr_sar_pos));
+                let expected_sar_pos = if effective_shift >= bits {
+                    0
+                } else {
+                    (0x24i64 >> effective_shift) & width_mask
+                };
+                assert_eq!(
+                    expr_sar_pos,
+                    PreHirExpr::Const(expected_sar_pos, s_ty.clone()),
+                    "Sar(pos) mismatch for bits={bits} count={count}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fold_constant_shifts_reads_count_at_declared_width_and_rejects_mismatched_or_unknown_widths()
+    {
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let rule = RuleFoldConstants;
+
+        // 1. u8 count 0x100 truncates to 0 at 8-bit width -> keeps lhs masked to u32.
+        let mut expr_u8_wrap = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs: Box::new(PreHirExpr::Const(0x1234, u32_ty.clone())),
+            rhs: Box::new(PreHirExpr::Const(0x100, u8_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        assert!(rule.apply_expr(&mut expr_u8_wrap));
+        assert_eq!(expr_u8_wrap, PreHirExpr::Const(0x1234, u32_ty.clone()));
+
+        // 2. u32 count (1 << 32) truncates to 0 at 32-bit width, whereas u64 count saturates to overshift.
+        let mut expr_u32_count = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Const(0x8000_0000_u32 as i64, u32_ty.clone())),
+            rhs: Box::new(PreHirExpr::Const(1i64 << 32, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        assert!(rule.apply_expr(&mut expr_u32_count));
+        assert_eq!(
+            expr_u32_count,
+            PreHirExpr::Const(0x8000_0000_u32 as i64, u32_ty.clone())
+        );
+
+        let mut expr_u64_count = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shr,
+            lhs: Box::new(PreHirExpr::Const(-1, u64_ty.clone())),
+            rhs: Box::new(PreHirExpr::Const(1i64 << 32, u64_ty.clone())),
+            ty: u64_ty.clone(),
+        };
+        assert!(rule.apply_expr(&mut expr_u64_count));
+        assert_eq!(expr_u64_count, PreHirExpr::Const(0, u64_ty.clone()));
+
+        // 3. Signed/negative constant -1 with 8-bit width is unsigned 255 -> overshift.
+        let mut expr_u8_ff = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sar,
+            lhs: Box::new(PreHirExpr::Const(0x80, u8_ty.clone())),
+            rhs: Box::new(PreHirExpr::Const(-1, u8_ty.clone())),
+            ty: u8_ty.clone(),
+        };
+        assert!(rule.apply_expr(&mut expr_u8_ff));
+        assert_eq!(expr_u8_ff, PreHirExpr::Const(0xFF, u8_ty.clone()));
+
+        // 4. A wider left operand (truncation) or Unknown types are left unfolded.
+        for (lhs_ty, rhs_ty, out_ty) in [
+            (u64_ty.clone(), u32_ty.clone(), u32_ty.clone()),
+            (NirType::Unknown, u64_ty.clone(), u64_ty.clone()),
+            (u64_ty.clone(), NirType::Unknown, u64_ty.clone()),
+            (u64_ty, u32_ty, NirType::Unknown),
+        ] {
+            let mut skipped = PreHirExpr::Binary {
+                op: PreHirBinaryOp::Shl,
+                lhs: Box::new(PreHirExpr::Const(1, lhs_ty)),
+                rhs: Box::new(PreHirExpr::Const(64, rhs_ty)),
+                ty: out_ty,
+            };
+            assert!(!rule.apply_expr(&mut skipped), "{skipped:?} must not fold");
+        }
+    }
+
+    #[test]
+    fn fold_constant_shift_widens_narrower_lhs_for_arm_movt_shape() {
+        let u16_ty = NirType::Int {
+            bits: 16,
+            signed: false,
+        };
+        let i16_ty = NirType::Int {
+            bits: 16,
+            signed: true,
+        };
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let rule = RuleFoldConstants;
+        let shl = |lhs: PreHirExpr| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs: Box::new(lhs),
+            rhs: Box::new(PreHirExpr::Const(16, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+
+        // movw r0,#0x250; movt r0,#0x3 => (3 << 16) | 0x250 == 0x30250.
+        let mut hi = shl(PreHirExpr::Const(3, u16_ty.clone()));
+        assert!(rule.apply_expr(&mut hi));
+        assert_eq!(hi, PreHirExpr::Const(0x30000, u32_ty.clone()));
+        let mut movt = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Or,
+            lhs: Box::new(hi),
+            rhs: Box::new(PreHirExpr::Const(0x250, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        assert!(rule.apply_expr(&mut movt));
+        assert_eq!(movt, PreHirExpr::Const(0x30250, u32_ty.clone()));
+
+        // Unsigned operand is zero-extended: the high bit of u16 must not leak.
+        let mut zext = shl(PreHirExpr::Const(0x8000, u16_ty));
+        assert!(rule.apply_expr(&mut zext));
+        assert_eq!(zext, PreHirExpr::Const(0x8000_0000, u32_ty.clone()));
+
+        // Signed narrower operand comes from a sign extension.
+        let mut sext = shl(PreHirExpr::Const(-1, i16_ty));
+        assert!(rule.apply_expr(&mut sext));
+        assert_eq!(sext, PreHirExpr::Const(0xFFFF_0000, u32_ty));
     }
 }

@@ -3,50 +3,54 @@
 use super::*;
 
 /// Normalize condition/comparison presentation forms in place.
-pub(super) fn canonicalize_presentation_conditions(func: &mut HirFunction) -> bool {
+pub(super) fn canonicalize_presentation_conditions(
+    func: &mut HirFunction,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     for stmt in &mut func.body {
-        changed |= canonicalize_conditions_in_stmt(stmt);
+        changed |= canonicalize_conditions_in_stmt(stmt, globals);
     }
     changed
 }
 
-fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt) -> bool {
+fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt, globals: &HashSet<String>) -> bool {
     let mut changed = false;
     match stmt {
         HirStmt::Assign { rhs, .. } => {
-            changed |= canonicalize_conditions_in_expr(rhs);
+            changed |= canonicalize_conditions_in_expr(rhs, globals);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
-            changed |= canonicalize_conditions_in_expr(e);
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
+            changed |= canonicalize_conditions_in_expr(e, globals);
         }
-        HirStmt::Return(None)
+        HirStmt::Return(None, _)
         | HirStmt::Label(_)
         | HirStmt::Goto(_)
         | HirStmt::Break
         | HirStmt::Continue => {}
         HirStmt::Block(body) => {
             for s in body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
-            changed |= canonicalize_conditions_in_expr(cond);
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
+            changed |= canonicalize_conditions_in_expr(cond, globals);
             for s in body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
         HirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
-            changed |= canonicalize_conditions_in_expr(cond);
+            changed |= canonicalize_conditions_in_expr(cond, globals);
             for s in then_body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
             for s in else_body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
         HirStmt::For {
@@ -54,40 +58,45 @@ fn canonicalize_conditions_in_stmt(stmt: &mut HirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(c) = cond {
-                changed |= canonicalize_conditions_in_expr(c);
+                changed |= canonicalize_conditions_in_expr(c, globals);
             }
             if let Some(i) = init {
-                changed |= canonicalize_conditions_in_stmt(i);
+                changed |= canonicalize_conditions_in_stmt(i, globals);
             }
             if let Some(u) = update {
-                changed |= canonicalize_conditions_in_stmt(u);
+                changed |= canonicalize_conditions_in_stmt(u, globals);
             }
             for s in body.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
         HirStmt::Switch {
             expr,
             cases,
             default,
+            ..
         } => {
-            changed |= canonicalize_conditions_in_expr(expr);
+            changed |= canonicalize_conditions_in_expr(expr, globals);
             for case in cases {
                 for s in case.body.iter_mut() {
-                    changed |= canonicalize_conditions_in_stmt(s);
+                    changed |= canonicalize_conditions_in_stmt(s, globals);
                 }
             }
             for s in default.iter_mut() {
-                changed |= canonicalize_conditions_in_stmt(s);
+                changed |= canonicalize_conditions_in_stmt(s, globals);
             }
         }
     }
     changed
 }
 
-pub(super) fn canonicalize_conditions_in_expr(expr: &mut HirExpr) -> bool {
+pub(super) fn canonicalize_conditions_in_expr(
+    expr: &mut HirExpr,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     match expr {
         HirExpr::Var(_)
@@ -95,11 +104,11 @@ pub(super) fn canonicalize_conditions_in_expr(expr: &mut HirExpr) -> bool {
         | HirExpr::AddressOfLocal(_)
         | HirExpr::Const(_, _) => {}
         HirExpr::Cast { expr, .. } | HirExpr::Unary { expr, .. } => {
-            changed |= canonicalize_conditions_in_expr(expr);
+            changed |= canonicalize_conditions_in_expr(expr, globals);
         }
         HirExpr::Binary { lhs, rhs, .. } => {
-            changed |= canonicalize_conditions_in_expr(lhs);
-            changed |= canonicalize_conditions_in_expr(rhs);
+            changed |= canonicalize_conditions_in_expr(lhs, globals);
+            changed |= canonicalize_conditions_in_expr(rhs, globals);
         }
         HirExpr::Select {
             cond,
@@ -107,32 +116,32 @@ pub(super) fn canonicalize_conditions_in_expr(expr: &mut HirExpr) -> bool {
             else_expr,
             ..
         } => {
-            changed |= canonicalize_conditions_in_expr(cond);
-            changed |= canonicalize_conditions_in_expr(then_expr);
-            changed |= canonicalize_conditions_in_expr(else_expr);
+            changed |= canonicalize_conditions_in_expr(cond, globals);
+            changed |= canonicalize_conditions_in_expr(then_expr, globals);
+            changed |= canonicalize_conditions_in_expr(else_expr, globals);
         }
         HirExpr::Call { args, .. } => {
             for a in args {
-                changed |= canonicalize_conditions_in_expr(a);
+                changed |= canonicalize_conditions_in_expr(a, globals);
             }
         }
         HirExpr::Load { ptr, .. }
         | HirExpr::PtrOffset { base: ptr, .. }
         | HirExpr::FieldAccess { base: ptr, .. }
         | HirExpr::AggregateCopy { src: ptr, .. } => {
-            changed |= canonicalize_conditions_in_expr(ptr);
+            changed |= canonicalize_conditions_in_expr(ptr, globals);
         }
         HirExpr::Index { base, index, .. } => {
-            changed |= canonicalize_conditions_in_expr(base);
-            changed |= canonicalize_conditions_in_expr(index);
+            changed |= canonicalize_conditions_in_expr(base, globals);
+            changed |= canonicalize_conditions_in_expr(index, globals);
         }
     }
     // Post-order local rewrites so nested forms normalize first.
-    changed |= rewrite_presentation_condition_form(expr);
+    changed |= rewrite_presentation_condition_form(expr, globals);
     changed
 }
 
-fn rewrite_presentation_condition_form(expr: &mut HirExpr) -> bool {
+fn rewrite_presentation_condition_form(expr: &mut HirExpr, globals: &HashSet<String>) -> bool {
     // `!(x == 0)` → `x != 0`, `!(x != 0)` → `x == 0`.
     // `!!e` only when the outer result is Bool (value `!!x` ≠ `x` for int x∉{0,1}).
     if let HirExpr::Unary {
@@ -260,7 +269,12 @@ fn rewrite_presentation_condition_form(expr: &mut HirExpr) -> bool {
             HirExpr::Const(0, _),
         ) = (lhs.as_ref(), rhs.as_ref())
         {
-            if expr_is_presentation_pure(a) && expr_is_presentation_pure(b) {
+            // `&&`/`||` evaluates `b` only on one outcome of `a`: a read of a
+            // global there would become conditional.
+            if expr_is_presentation_pure(a)
+                && expr_is_presentation_pure(b)
+                && !expr_reads_global(b, globals)
+            {
                 let new_left = HirExpr::Binary {
                     op: *cmp_op,
                     lhs: a.clone(),
@@ -313,7 +327,13 @@ fn rewrite_presentation_condition_form(expr: &mut HirExpr) -> bool {
         {
             let then_matches = matches!(then_expr.as_ref(), HirExpr::Const(v, _) if v == rhs_val);
             let else_matches = matches!(else_expr.as_ref(), HirExpr::Const(v, _) if v == rhs_val);
-            if then_matches && else_matches && expr_is_presentation_pure(cond) {
+            // Folding to a constant drops `cond`; a read of a global in it is
+            // a memory read the program performs.
+            if then_matches
+                && else_matches
+                && expr_is_presentation_pure(cond)
+                && !expr_reads_global(cond, globals)
+            {
                 let const_bool = if *cmp_op == HirBinaryOp::Eq { 1 } else { 0 };
                 *expr = HirExpr::Const(const_bool, NirType::Bool);
                 return true;
@@ -389,6 +409,7 @@ pub(super) fn single_var_assign(stmts: &[HirStmt]) -> Option<(&str, &HirExpr)> {
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
                 rhs,
+                ..
             },
         ] => Some((name.as_str(), rhs)),
         [HirStmt::Block(inner)] => single_var_assign(inner),
@@ -402,7 +423,7 @@ pub(super) fn single_return_expr(stmts: &[HirStmt]) -> Option<&HirExpr> {
         .filter(|s| !is_presentation_noise_stmt(s))
         .collect();
     match meaningful.as_slice() {
-        [HirStmt::Return(Some(expr))] => Some(expr),
+        [HirStmt::Return(Some(expr), _)] => Some(expr),
         [HirStmt::Block(inner)] => single_return_expr(inner),
         _ => None,
     }
@@ -475,13 +496,17 @@ pub(super) fn fold_redundant_select_return_join(
                             else_expr: e1,
                             ..
                         },
-                },
-                HirStmt::Return(Some(HirExpr::Select {
-                    cond: c2,
-                    then_expr: t2,
-                    else_expr: e2,
                     ..
-                })),
+                },
+                HirStmt::Return(
+                    Some(HirExpr::Select {
+                        cond: c2,
+                        then_expr: t2,
+                        else_expr: e2,
+                        ..
+                    }),
+                    _,
+                ),
             ) => {
                 let x_var = |e: &HirExpr| matches!(e, HirExpr::Var(n) if n == x);
                 if globals.contains(x) {
@@ -505,7 +530,7 @@ pub(super) fn fold_redundant_select_return_join(
             } = &stmts[i]
             {
                 let x = x.clone();
-                stmts[i + 1] = HirStmt::Return(Some(HirExpr::Var(x)));
+                stmts[i + 1] = HirStmt::Return(Some(HirExpr::Var(x)), stmts[i + 1].origin());
                 changed = true;
             }
         }
@@ -514,12 +539,13 @@ pub(super) fn fold_redundant_select_return_join(
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
                 rhs,
+                ..
             },
-            HirStmt::Return(Some(HirExpr::Var(ret_name))),
+            HirStmt::Return(Some(HirExpr::Var(ret_name)), _),
         ) = (&stmts[i], &stmts[i + 1])
         {
             if name == ret_name && !globals.contains(name) {
-                stmts[i] = HirStmt::Return(Some(rhs.clone()));
+                stmts[i] = HirStmt::Return(Some(rhs.clone()), stmts[i].origin());
                 stmts.remove(i + 1);
                 changed = true;
                 continue;
@@ -659,6 +685,7 @@ mod tests {
         };
         let mut stmts = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".into()),
                 rhs: HirExpr::Select {
                     cond: Box::new(cond),
@@ -667,12 +694,15 @@ mod tests {
                     ty: i32_ty.clone(),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Select {
-                cond: Box::new(not_cond),
-                then_expr: Box::new(HirExpr::Const(1, i32_ty.clone())),
-                else_expr: Box::new(HirExpr::Var("x".into())),
-                ty: i32_ty,
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Select {
+                    cond: Box::new(not_cond),
+                    then_expr: Box::new(HirExpr::Const(1, i32_ty.clone())),
+                    else_expr: Box::new(HirExpr::Var("x".into())),
+                    ty: i32_ty,
+                }),
+                Default::default(),
+            ),
         ];
         assert!(!fold_redundant_select_return_join(
             &mut stmts,

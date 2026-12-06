@@ -68,6 +68,7 @@ fn process_statement_list(stmts: &mut Vec<PreHirStmt>) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } = &stmts[i]
         {
             if let Some((var_name, op, limit)) = match_var_const_comparison(cond) {
@@ -124,6 +125,7 @@ fn get_single_switch(
             expr,
             cases,
             default,
+            ..
         } = &block[0]
         {
             return Some((expr, cases, default));
@@ -262,6 +264,7 @@ fn fold_guarded_switch(
         return None;
     };
     Some(PreHirStmt::Switch {
+        origin: Default::default(),
         expr: sw_expr.clone(),
         cases: sw_cases.to_vec(),
         default: default.into(),

@@ -25,7 +25,9 @@ pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBu
 pub(crate) type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHasher>;
 
 pub mod admission;
+pub mod bdd;
 pub mod boolean;
+pub mod candidate_frontier;
 pub mod cfg_analysis;
 pub mod cleanup;
 pub mod collapse_driver;

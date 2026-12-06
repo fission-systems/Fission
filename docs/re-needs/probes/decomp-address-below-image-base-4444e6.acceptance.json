@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x15b0"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "stdout_bytes": "le",
+      "value": 0
+    },
+    {
+      "stdout": "not_contains",
+      "value": "unable to read bytes"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "struct_union.O0.x86_64",
+  "timeout_s": 120
+}

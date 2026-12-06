@@ -19,6 +19,7 @@ fn recovers_aggregate_field_access() {
     let p_ty = NirType::Ptr(Box::new(agg_ty));
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::PtrOffset {
@@ -32,6 +33,7 @@ fn recovers_aggregate_field_access() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::PtrOffset {
                     base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -110,30 +112,33 @@ fn aggregate_field_access_scales_surviving_typed_pointer_element_offset() {
         bits: 32,
         signed: true,
     }));
-    let body = vec![PreHirStmt::Expr(PreHirExpr::Load {
-        ptr: Box::new(PreHirExpr::Cast {
-            expr: Box::new(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Var("p".to_owned())),
-                rhs: Box::new(PreHirExpr::Const(
-                    2,
-                    NirType::Int {
-                        bits: 64,
-                        signed: true,
-                    },
-                )),
-                ty: original_int_ptr,
+    let body = vec![PreHirStmt::Expr(
+        PreHirExpr::Load {
+            ptr: Box::new(PreHirExpr::Cast {
+                expr: Box::new(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("p".to_owned())),
+                    rhs: Box::new(PreHirExpr::Const(
+                        2,
+                        NirType::Int {
+                            bits: 64,
+                            signed: true,
+                        },
+                    )),
+                    ty: original_int_ptr,
+                }),
+                ty: NirType::Ptr(Box::new(NirType::Int {
+                    bits: 64,
+                    signed: false,
+                })),
             }),
-            ty: NirType::Ptr(Box::new(NirType::Int {
+            ty: NirType::Int {
                 bits: 64,
                 signed: false,
-            })),
-        }),
-        ty: NirType::Int {
-            bits: 64,
-            signed: false,
+            },
         },
-    })];
+        Default::default(),
+    )];
     let mut func = make_func(
         vec![make_binding_with_ty("p", NirType::Ptr(Box::new(agg_ty)))],
         body,
@@ -142,7 +147,7 @@ fn aggregate_field_access_scales_surviving_typed_pointer_element_offset() {
     assert!(apply_ptr_arith_recovery_pass(&mut func));
     assert!(matches!(
         &func.body[0],
-        PreHirStmt::Expr(PreHirExpr::FieldAccess { field_name, offset, .. })
+        PreHirStmt::Expr(PreHirExpr::FieldAccess { field_name, offset, .. }, _)
             if field_name == "field_8" && *offset == 8
     ));
 }
@@ -184,6 +189,7 @@ fn scalar_constant_index_on_aggregate_pointer_recovers_exact_member() {
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Index {
                 base: Box::new(PreHirExpr::Var("node".to_owned())),
                 index: Box::new(constant_one()),
@@ -192,10 +198,12 @@ fn scalar_constant_index_on_aggregate_pointer_recovers_exact_member() {
             rhs: PreHirExpr::Const(7, u32_ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("result".to_owned()),
             rhs: aggregate_index(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Index {
                 base: Box::new(PreHirExpr::Var("node".to_owned())),
                 index: Box::new(PreHirExpr::Var("i".to_owned())),
@@ -204,6 +212,7 @@ fn scalar_constant_index_on_aggregate_pointer_recovers_exact_member() {
             rhs: PreHirExpr::Const(9, u32_ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Index {
                 base: Box::new(PreHirExpr::Var("items".to_owned())),
                 index: Box::new(constant_one()),
@@ -212,6 +221,7 @@ fn scalar_constant_index_on_aggregate_pointer_recovers_exact_member() {
             rhs: PreHirExpr::Const(11, u32_ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("aggregate_result".to_owned()),
             rhs: PreHirExpr::Index {
                 base: Box::new(PreHirExpr::Var("node".to_owned())),
@@ -313,6 +323,7 @@ fn direct_scalar_access_on_aggregate_pointer_preserves_member_width() {
     };
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("loaded".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(byte_cast_base()),
@@ -320,6 +331,7 @@ fn direct_scalar_access_on_aggregate_pointer_preserves_member_width() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(byte_cast_base()),
                 ty: u8_ty.clone(),
@@ -327,6 +339,7 @@ fn direct_scalar_access_on_aggregate_pointer_preserves_member_width() {
             rhs: PreHirExpr::Const(0x5a, u8_ty.clone()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("narrow_load".to_owned()),
             rhs: PreHirExpr::Load {
                 ptr: Box::new(PreHirExpr::Var("words".to_owned())),
@@ -334,6 +347,7 @@ fn direct_scalar_access_on_aggregate_pointer_preserves_member_width() {
             },
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("words".to_owned())),
                 ty: u8_ty.clone(),
@@ -404,6 +418,7 @@ fn wide_stride_load_recovers_field0_of_indexed_aggregate() {
     };
     // Load(*(p + i * 8)) — stride 8, access 4 → pairs[i].field_0 shape
     let body = vec![PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("v".to_owned()),
         rhs: PreHirExpr::Load {
             ptr: Box::new(PreHirExpr::Binary {
@@ -472,6 +487,7 @@ fn field_access_rejects_mismatched_width_and_oob_offset() {
     // 1-byte store to offset 0 (where field is 8 bytes)
     let body = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::PtrOffset {
                     base: Box::new(PreHirExpr::Var("p".to_owned())),
@@ -483,6 +499,7 @@ fn field_access_rejects_mismatched_width_and_oob_offset() {
         },
         // 4-byte store to offset 16 (beyond struct size 8)
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::PtrOffset {
                     base: Box::new(PreHirExpr::Var("p".to_owned())),

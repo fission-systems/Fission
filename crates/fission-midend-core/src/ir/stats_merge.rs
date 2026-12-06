@@ -84,6 +84,9 @@ fn merge_resource_usage_stats(target: &mut NirBuildStats, other: &NirBuildStats)
         resource_condition_recovery_subcalls_peak,
         resource_sese_region_proof_calls_peak,
         resource_varnode_lowering_work_peak,
+        resource_nir_build_work_peak,
+        resource_normalize_work_peak,
+        resource_render_work_peak,
     );
     merge_additive_fields!(
         target,
@@ -318,6 +321,10 @@ fn merge_type_and_normalize_stats(target: &mut NirBuildStats, other: &NirBuildSt
         other,
         [
             entry_param_promotion_spill_rename_count,
+            variable_split_candidate_count,
+            variable_split_name_count,
+            variable_split_new_variable_count,
+            variable_split_declined_count,
             variadic_stack_region_fold_count,
             abi_slot_recovered_count,
             home_slot_promoted_count,

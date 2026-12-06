@@ -12,11 +12,11 @@ struct Value {
     input: Option<String>,
 }
 
-struct EntryUses {
+struct EntryUses<'a> {
     seeds: HashMap<String, Value>,
     evidence: HashMap<String, NirType>,
     rejected: HashSet<String>,
-    escaped: HashSet<String>,
+    escaped: &'a HashSet<String>,
     pointer_bits: u32,
 }
 
@@ -25,8 +25,21 @@ pub(super) fn pointer_input_uses(
     definitions: &HashMap<String, usize>,
     metatypes: &HashSet<String>,
 ) -> HashMap<String, NirType> {
-    let pointer_bits = if func.is_64bit { 64 } else { 32 };
     let escaped = super::super::super::analysis::defuse::collect_address_taken_locals(&func.body);
+    pointer_input_uses_with_escaped(func, definitions, metatypes, &escaped)
+}
+
+pub(super) fn pointer_input_uses_with_escaped(
+    func: &PreHirFunction,
+    definitions: &HashMap<String, usize>,
+    metatypes: &HashSet<String>,
+    escaped: &HashSet<String>,
+) -> HashMap<String, NirType> {
+    if func.params.is_empty() {
+        return HashMap::default();
+    }
+    let pointer_bits = if func.is_64bit { 64 } else { 32 };
+    let mut any_eligible = false;
     let seeds = func
         .params
         .iter()
@@ -40,6 +53,7 @@ pub(super) fn pointer_input_uses(
                 && !metatypes.contains(&binding.name)
                 && matches!(binding.ty, NirType::Unknown | NirType::Int { .. })
                 && type_bits(&binding.ty, pointer_bits).is_none_or(|bits| bits == pointer_bits);
+            any_eligible |= eligible;
             (
                 binding.name.clone(),
                 Value {
@@ -49,6 +63,10 @@ pub(super) fn pointer_input_uses(
             )
         })
         .collect::<HashMap<_, _>>();
+    if !any_eligible {
+        return HashMap::default();
+    }
+    let mut initial_values = seeds.clone();
     let mut uses = EntryUses {
         seeds,
         evidence: HashMap::default(),
@@ -56,13 +74,13 @@ pub(super) fn pointer_input_uses(
         escaped,
         pointer_bits,
     };
-    uses.statements(&func.body, &mut uses.seeds.clone());
+    uses.statements(&func.body, &mut initial_values);
     uses.evidence
         .retain(|input, _| !uses.rejected.contains(input));
     uses.evidence
 }
 
-impl EntryUses {
+impl<'a> EntryUses<'a> {
     fn evidence(&mut self, value: &Value, ty: NirType) {
         let Some(input) = &value.input else {
             return;
@@ -192,7 +210,7 @@ impl EntryUses {
     fn statements(&mut self, body: &[PreHirStmt], values: &mut HashMap<String, Value>) {
         for stmt in body {
             match stmt {
-                PreHirStmt::Assign { lhs, rhs } => {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
                     let value = self.expression(rhs, values);
                     match lhs {
                         PreHirLValue::Var(name) => {
@@ -223,9 +241,9 @@ impl EntryUses {
                         }
                     }
                 }
-                PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+                PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                     self.expression(expr, values);
-                    if matches!(stmt, PreHirStmt::Return(_)) {
+                    if matches!(stmt, PreHirStmt::Return(_, _)) {
                         *values = self.seeds.clone();
                     }
                 }
@@ -233,6 +251,7 @@ impl EntryUses {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     self.expression(cond, values);
                     self.statements(then_body, &mut values.clone());
@@ -243,7 +262,7 @@ impl EntryUses {
                     self.statements(body, &mut values.clone());
                     *values = self.seeds.clone();
                 }
-                PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+                PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
                     // A loop may begin with a value from a preceding iteration.
                     let mut loop_values = self.seeds.clone();
                     self.expression(cond, &loop_values);
@@ -255,6 +274,7 @@ impl EntryUses {
                     cond,
                     update,
                     body,
+                    ..
                 } => {
                     if let Some(init) = init {
                         self.statements(std::slice::from_ref(init.as_ref()), &mut values.clone());
@@ -275,6 +295,7 @@ impl EntryUses {
                     expr,
                     cases,
                     default,
+                    ..
                 } => {
                     self.expression(expr, values);
                     for case in cases {
@@ -290,7 +311,7 @@ impl EntryUses {
                 | PreHirStmt::Goto(_)
                 | PreHirStmt::Break
                 | PreHirStmt::Continue
-                | PreHirStmt::Return(None) => *values = self.seeds.clone(),
+                | PreHirStmt::Return(None, _) => *values = self.seeds.clone(),
             }
         }
     }

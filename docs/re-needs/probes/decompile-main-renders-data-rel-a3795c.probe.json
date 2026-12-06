@@ -1,0 +1,24 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x10105ac"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit_in": [
+        0
+      ]
+    },
+    {
+      "stdout": "contains",
+      "value": "16910368"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "dispatch_table.O2.aarch64",
+  "timeout_s": 120
+}

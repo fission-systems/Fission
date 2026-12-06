@@ -22,32 +22,34 @@ Canonical subcommands (the source of truth is `CANONICAL_SUBCOMMANDS` in
 | Batch | `inventory {program-metadata, function-facts, preview-candidates}` | `fission-static`, `fission-analysis-db` |
 | Dynamic | `sandbox`, `call`, `debug` (+ `debug session`), `verify` | `fission-emulator`, `fission-dynamic`, `fission-dir` |
 | Runtime evidence | `evidence {import, explain}` | `fission-analysis-kernel`, `fission-evidence` |
-| Experimental | `quotient` | `fission-quotient` (RFC #1093) |
+| Experimental | `quotient`, `fuzz` (feature `fuzz`) | `fission-quotient` (RFC #1093), `fission-fuzz` (`docs/proposals/2026-12-04-fission-fuzz.md`) |
 | Scripting | `script {check, run}` | `fission-script` |
 | Environment and contract | `resources status`, `languages`, `schema`, `skill` | `fission-core`, `fission-sleigh` |
 
-Global flags: `--resource-root`, `--signature-path`, `--language`, `--base`,
+Global flags: `--resource-root`, `--signature-path`, `--library-path`, `--language`, `--base`,
 `--entry`, `--arch`, `--db`, `--no-db`, `--contract`, `--fail-on-partial`.
-A global flag a command cannot honor must warn (`ignored_option_warnings`,
-`raw_load_warnings`), never be dropped silently; so must a per-command flag the
-command parses and does not read (`--compiler-id`, `--profile`, `--format`,
-`--engine`).
+A global flag a command cannot honor must warn (`args/ignored_flags.rs`, also
+published by `schema --capabilities`), never be dropped silently. A command
+does not parse a flag of its own that it then ignores: remove it instead
+(the `decomp`/`inventory` ones went before 1.0). Deprecating a flag or JSON
+field follows the policy in [VERSIONING.md](../../docs/VERSIONING.md#deprecation-policy):
+a stderr warning, never stdout, and removal only in a major release.
 
 The [CLI reference](../../docs/CLI.md) documents each command and its JSON.
-A new subcommand must be added to its summary table: `tests/docs_command_drift_cli.rs`
+A new subcommand must be added to its summary table: `tests/integration/docs_command_drift_cli.rs`
 compares the table with `fission_cli --help`, and `src/cli/skill.rs` checks
 every documented `fission_cli` line against the parser. What the CLI does not
 expose, and why, is in [CLI_SURFACE_AUDIT.md](../../docs/CLI_SURFACE_AUDIT.md).
 
-Legacy flat invocations are still supported as deprecated compatibility shims. They must normalize into the same internal execution path instead of creating a second behavior path.
+There is one parser, `CliArgs`: every invocation names its subcommand first. The flat form (`fission_cli app.exe --info`) was removed before 1.0 and must not come back as a fallback parser.
 
-**Resource bundle:** the global **`--resource-root`** flag is intentional. It must only prime `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parse (see `args/mod.rs`), not duplicate path logic in CLI. Prefer `docs/CLI.md` § *Runtime resource bundle* for operator-facing documentation.
+**Resource bundle:** the global **`--resource-root`** flag is intentional. It must only prime `fission_core::resource_roots::set_cli_resource_bundle_root` during canonical parse (see `args/mod.rs`), not duplicate path logic in CLI. Prefer `docs/CLI.md` § *Runtime resources* for operator-facing documentation.
 
 ## Ownership boundaries
 
 | Area | Location | Notes |
 |---|---|---|
-| Canonical parser + legacy shim | `src/cli/args/mod.rs` | Normalize to internal `OneShotArgs`; apply `set_cli_resource_bundle_root` after `CliArgs` parse |
+| Canonical parser | `src/cli/args/mod.rs` | Normalize to internal `OneShotArgs`; apply `set_cli_resource_bundle_root` after `CliArgs` parse |
 | One-shot dispatch | `src/cli/oneshot/mod.rs` | Subcommand-driven dispatch only; `resources status` has no binary |
 | Resources diagnostics | `src/cli/resources.rs` | `resources status` output only; semantics stay in `fission-core` `PATHS` |
 | Decomp execution | `src/cli/oneshot/rust_decomp/` | Output semantics should remain stable across parser refactors |
@@ -57,7 +59,7 @@ Legacy flat invocations are still supported as deprecated compatibility shims. T
 ## Rules
 
 1. Keep canonical subcommands as the source of truth for human-facing CLI shape.
-2. Keep legacy flat syntax as a translation layer only; never maintain a second execution implementation.
+2. One parser and one execution path; no flat-syntax or alias fallback.
 3. Move new flags to the subcommand that owns the behavior instead of growing one global option surface — **except** `--resource-root`, which is a deliberate process-wide bundle override wired to `fission-core`.
 4. Keep inventory/batch/operator controls under `inventory`, not mixed into `decomp`.
 5. Preserve JSON, benchmark, and inventory payload compatibility unless the change explicitly targets those schemas.
@@ -66,7 +68,7 @@ Legacy flat invocations are still supported as deprecated compatibility shims. T
 
 - Do not add semantic repair logic in CLI parsing or output code.
 - Do not add new inventory-only flags to `decomp`.
-- Do not let legacy shims drift from canonical subcommand behavior.
+- Do not keep a flag that is accepted and ignored; remove it or wire it.
 - Do not rewrite output payloads as part of a surface-only refactor.
 
 ## Validation
@@ -85,4 +87,3 @@ Manual validation should cover at least:
 - one `decomp --addr` command
 - one `inventory` command
 - `resources status` (text and `--json`)
-- one legacy flat command that emits a deprecation warning

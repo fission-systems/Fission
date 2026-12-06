@@ -1,0 +1,27 @@
+{
+  "cmd": [
+    "list",
+    "{{BIN}}",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "op": "contains",
+      "path": "[*].address",
+      "value": "0x1010544"
+    },
+    {
+      "op": "not_contains",
+      "path": "[*].name",
+      "value": "main"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "serial_check.O2.aarch64",
+  "timeout_s": 120
+}

@@ -17,9 +17,9 @@ env:
   CARGO_TERM_COLOR: always
   RELEASE_TAG: ${{ inputs.version }}
   SOURCE_SHA: ${{ inputs.source_sha }}
-  # Embedded in fission_cli (`--version`, `resources status`) and written into
-  # each bundle's fission-resources.json; the smokes below and release-tag.yml
-  # refuse a binary or bundle that names another release (#1208).
+  # Embedded in fission_cli (`--version`, `resources status`); the smokes
+  # below and release-tag.yml refuse a binary that names another release
+  # (#1208).
   FISSION_BUILD_TAG: ${{ inputs.version }}
   FISSION_BUILD_SHA: ${{ inputs.source_sha }}
 
@@ -121,10 +121,61 @@ jobs:
             "${CLI}" --version
           fi
 
+      # The Win32 debugger is a default feature, so the Windows archive must
+      # carry it: its capability report names the native Windows backend as
+      # available, with launch and attach not refused. The live behaviour
+      # (x64 and WOW64 x86) is tested by ci.yml's platform-debugger job.
+      - name: Windows native debugger is in the release build
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          "${CLI}" debug capabilities --json | python -c '
+          import json, sys
+          text = sys.stdin.read()
+          report = json.loads(text[text.index("{"):])
+          ops = {op["operation"]: op["support"]["status"] for op in report["operations"]}
+          backend, availability = report["backend"], report["availability"]
+          problems = []
+          if backend != "windows_native":
+              problems.append(f"backend is {backend}")
+          if availability["status"] != "available":
+              problems.append(f"availability is {availability}")
+          for name in ("launch", "attach", "software_breakpoints", "register_read", "memory_read", "module_list"):
+              if ops.get(name) in (None, "unsupported"):
+                  problems.append(f"{name} is {ops.get(name)}")
+          if problems:
+              sys.exit("the release build lacks the Win32 debugger: " + "; ".join(problems))
+          print("Win32 debugger present:", backend)
+          '
+
+      # ADR 0022: the binary alone, in an empty directory with a fresh HOME
+      # and no checkout, decompiles the fixtures exactly as it does from the
+      # checkout; the negative control removes one embedded resource from a
+      # copy and requires the gate to catch it. Windows has no `env -i`
+      # equivalent the script can rely on; its archive smoke runs the binary
+      # from an unrelated directory instead.
+      - name: Single-binary gate
+        if: runner.os != 'Windows' && matrix.target != 'aarch64-linux-android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          bash scripts/release/smoke_single_binary.sh "${CLI}"
+          bash scripts/release/smoke_single_binary.sh "${CLI}" --negative-control
+
+      - name: Record the binary size
+        if: matrix.target != 'aarch64-linux-android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          CLI="target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          bytes=$(wc -c < "${CLI}" | tr -d ' ')
+          echo "fission_cli (${{ matrix.target }}): ${bytes} bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Benchmark consumer smoke (Linux x64)
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        env:
-          FISSION_SLEIGH_SPEC_DIR: ${{ github.workspace }}/utils/sleigh-specs
         shell: bash
         run: |
           set -euo pipefail
@@ -139,7 +190,7 @@ jobs:
           "${CLI}" info "${BIN}"
           "${CLI}" list "${BIN}" --json
           ADDR="$("${CLI}" list "${BIN}" --json | python3 .github/scripts/pick_pe_smoke_decomp_addr.py)"
-          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --profile speed --timeout-ms 180000 --json)
+          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --timeout-ms 180000 --json)
           echo "${OUT}" | python3 .github/scripts/check_decomp_output.py
           SESSION=$("${CLI}" debug --emulator session "${BIN}" -c step -c step -c regs --json)
           echo "${SESSION}" | python3 .github/scripts/check_debug_session.py
@@ -175,12 +226,14 @@ jobs:
           (cd "$(mktemp -d)" && FISSION_PREFIX="${prefix}" \
             FISSION_ARCHIVE="${GITHUB_WORKSPACE}/dist/fission-${{ matrix.target }}.tar.gz" \
             sh "${GITHUB_WORKSPACE}/install.sh" --require-checksum)
+          test ! -e "${prefix}/share/fission"
           (cd "$(mktemp -d)" && env -u FISSION_ROOT -u FISSION_RESOURCE_ROOT "${prefix}/bin/fission_cli" \
             resources status --json | python3 -c '
           import json, sys
           data = json.load(sys.stdin)
-          assert data["resource_manifest"]["state"] == "match", data
-          assert data["resources"]["signatures_base"], data
+          assert data["resource_manifest"]["state"] == "embedded", data
+          assert all(r["present"] for r in data["required_resources"]), data
+          assert data["resources"]["patterns_dir"] == "embedded:signatures/patterns", data
           ')
           (cd "$(mktemp -d)" && env -u FISSION_ROOT "${prefix}/bin/fission_cli" \
             decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/testdata/a64_csel_select.so" --all \
@@ -204,10 +257,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # .deb and .rpm repackage the Linux archives (same bytes) under /usr, where
-  # the binary finds /usr/share/fission as `exe_parent/../share/fission`.
-  # Each is installed and smoked on its own architecture in a distribution
-  # container: Debian 12 (the glibc 2.35 floor's oldest Debian) and Fedora.
+  # .deb and .rpm repackage the Linux archives (same bytes): /usr/bin/fission_cli
+  # and its licences, nothing under /usr/share/fission (ADR 0022). Each is
+  # installed and smoked on its own architecture in a distribution container:
+  # Debian 12 (the glibc 2.35 floor's oldest Debian) and Fedora. The smoke is
+  # given /usr/share/fission to prove it does not exist.
   linux-packages:
     name: Linux packages (${{ matrix.target }})
     needs: [build-packages]
@@ -522,9 +576,86 @@ jobs:
             /src/scripts/release/smoke_installed.sh /usr/local/bin/fission_cli \
             /src/crates/fission-sleigh/testdata/a64_csel_select.so /usr/local/share/fission
 
-  resources-and-formula:
-    name: Resource bundle & Homebrew formula
-    needs: [build-packages, linux-packages, aur, windows-manifests, container]
+  # fission-mcp.mcpb: `fission_cli mcp` as an MCP bundle, which Claude Desktop
+  # and other MCPB clients install in one step and through which the official
+  # MCP Registry lists the server (release-tag.yml publishes the entry). One
+  # binary per OS key MCPB knows: a universal darwin binary joined here with
+  # lipo, linux x86_64, windows x86_64. build_mcpb.py lists the tools by
+  # running the universal binary's MCP server, which is also the smoke.
+  mcp-bundle:
+    name: MCP bundle (.mcpb)
+    needs: [build-packages]
+    runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      MCPB_CLI: "@anthropic-ai/mcpb@2.1.2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            image/icon.png
+            LICENSE
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: dist-*-{apple-darwin,unknown-linux-gnu,pc-windows-msvc}
+          path: archive
+          merge-multiple: true
+
+      - name: Build the bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-v0.0.0-dryrun}"
+          bins="$(mktemp -d)"
+          for t in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu; do
+            tar -C "$bins" -xzf "archive/fission-$t.tar.gz"
+          done
+          unzip -q archive/fission-x86_64-pc-windows-msvc.zip -d "$bins"
+          lipo -create -output "$bins/fission_cli-universal" \
+            "$bins/fission-aarch64-apple-darwin/bin/fission_cli" \
+            "$bins/fission-x86_64-apple-darwin/bin/fission_cli"
+          lipo "$bins/fission_cli-universal" -verify_arch arm64 x86_64
+          sips -Z 512 image/icon.png --out "$bins/icon.png" >/dev/null
+          mkdir -p dist
+          python3 scripts/release/build_mcpb.py bundle "$tag" \
+            --darwin "$bins/fission_cli-universal" \
+            --linux "$bins/fission-x86_64-unknown-linux-gnu/bin/fission_cli" \
+            --win32 "$bins/fission-x86_64-pc-windows-msvc/bin/fission_cli.exe" \
+            --icon "$bins/icon.png" --license LICENSE --out dist/fission-mcp.mcpb
+          (cd dist && shasum -a 256 fission-mcp.mcpb > fission-mcp.mcpb.sha256)
+          ls -l dist
+
+      # The MCPB project's own validator, pinned, against the manifest as
+      # shipped; then the bundled darwin binary runs from the unpacked bundle.
+      - name: Validate and smoke the unpacked bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          check="$(mktemp -d)"
+          unzip -q dist/fission-mcp.mcpb -d "$check"
+          npx --yes "$MCPB_CLI" validate "$check/manifest.json"
+          test -x "$check/server/darwin/fission_cli"
+          test -x "$check/server/linux/fission_cli"
+          test -s "$check/server/win32/fission_cli.exe"
+          python3 -c 'import sys; sys.path.insert(0, "scripts/release"); import build_mcpb; \
+            print([t["name"] for t in build_mcpb.list_tools(sys.argv[1])])' \
+            "$check/server/darwin/fission_cli"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist-mcp-bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  formula-and-digests:
+    name: Homebrew formula & candidate digests
+    needs: [build-packages, linux-packages, aur, windows-manifests, container, mcp-bundle]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -533,9 +664,6 @@ jobs:
           ref: ${{ inputs.source_sha }}
           persist-credentials: false
 
-      - name: Setup Utils
-        uses: ./.github/actions/setup-utils
-
       - name: Collect archives
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -543,25 +671,19 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Resource bundle
-        run: bash scripts/release/package.sh resources dist
-
-      # A cargo-install user's layout: the binary in <root>/bin, resources
-      # unpacked into <root>/share/fission.
-      - name: Resource bundle smoke
+      # The bare asset benchmark consumers download, as they run it: alone.
+      - name: Bare Linux asset smoke
         shell: bash
         run: |
           set -euo pipefail
           root="$(mktemp -d)"
-          mkdir -p "${root}/bin" "${root}/share/fission"
-          tar -C "${root}/share/fission" -xzf dist/fission-resources.tar.gz
-          cp dist/fission_cli-x86_64-unknown-linux-gnu "${root}/bin/fission_cli"
+          cp dist/fission_cli-x86_64-unknown-linux-gnu "${root}/fission_cli"
           # upload/download-artifact does not keep the executable bit.
-          chmod +x "${root}/bin/fission_cli"
-          (cd "$(mktemp -d)" && env -u FISSION_ROOT "${root}/bin/fission_cli" \
+          chmod +x "${root}/fission_cli"
+          (cd "$(mktemp -d)" && env -u FISSION_ROOT HOME="$(mktemp -d)" "${root}/fission_cli" \
             decomp "${GITHUB_WORKSPACE}/crates/fission-sleigh/testdata/a64_csel_select.so" --all \
             | grep -q "Function:")
-          (cd "$(mktemp -d)" && env -u FISSION_ROOT "${root}/bin/fission_cli" resources status --json) \
+          (cd "$(mktemp -d)" && env -u FISSION_ROOT HOME="$(mktemp -d)" "${root}/fission_cli" resources status --json) \
             | python3 scripts/release/check_identity.py status --tag "$RELEASE_TAG" --sha "$SOURCE_SHA"
 
       - name: Homebrew formula
@@ -585,7 +707,6 @@ jobs:
             fission-aarch64-apple-darwin.tar.gz
             fission-x86_64-apple-darwin.tar.gz
             fission-x86_64-pc-windows-msvc.zip
-            fission-resources.tar.gz
             fission-cli.rb
             fission_cli-x86_64-unknown-linux-gnu
             fission-cli_amd64.deb
@@ -598,6 +719,7 @@ jobs:
             FissionSystems.FissionCli.yaml
             FissionSystems.FissionCli.installer.yaml
             FissionSystems.FissionCli.locale.en-US.yaml
+            fission-mcp.mcpb
           )
           cd dist
           for asset in "${targets[@]}"; do

@@ -153,9 +153,9 @@ fn rewrite_loop_control_gotos_with_stack(
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Label(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -225,9 +225,9 @@ fn collect_defined_labels(stmts: &[PreHirStmt], labels: &mut HashSet<String>) {
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -269,9 +269,9 @@ fn stmt_has_goto_to_undefined_label(stmt: &PreHirStmt, labels: &HashSet<String>)
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }
@@ -286,6 +286,7 @@ pub fn try_lower_infloop_with_break(
         cond,
         true_target,
         false_target,
+        ..
     } = host.lower_block_terminator(idx)?
     else {
         return Ok(None);
@@ -311,6 +312,7 @@ pub fn try_lower_infloop_with_break(
 
     let mut body = host.lower_block_stmts(idx)?;
     body.push(PreHirStmt::If {
+        origin: Default::default(),
         cond: break_cond,
         then_body: std::rc::Rc::new(vec![PreHirStmt::Break]),
         else_body: std::rc::Rc::new(Vec::new()),
@@ -319,6 +321,7 @@ pub fn try_lower_infloop_with_break(
 
     Ok(Some((
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: std::rc::Rc::new(body),
         },
@@ -358,6 +361,7 @@ pub fn try_lower_infloop(
     );
     Ok(Some((
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: std::rc::Rc::new(body),
         },
@@ -372,6 +376,8 @@ pub fn try_lower_dowhile(
     let Some((mut body, cond, cond_idx, skip_to)) = lower_do_while_region(host, idx)? else {
         return Ok(None);
     };
+    // The latch's conditional branch is the `while` test.
+    let origin = host.lower_block_terminator(cond_idx)?.origin();
     let continue_label = block_label(host.block_target_key(cond_idx));
     let break_label = block_label(host.block_target_key(skip_to));
     let mut stats = LoopControlRewriteStats::default();
@@ -388,6 +394,7 @@ pub fn try_lower_dowhile(
     );
     Ok(Some((
         PreHirStmt::DoWhile {
+            origin,
             body: std::rc::Rc::new(body),
             cond,
         },
@@ -551,16 +558,17 @@ fn lvalue_references_var(lv: &PreHirLValue, name: &str) -> bool {
 
 fn stmt_references_var(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_references_var(lhs, name) || count_var_refs(rhs, name) > 0
         }
-        PreHirStmt::Expr(expr) => count_var_refs(expr, name) > 0,
+        PreHirStmt::Expr(expr, _) => count_var_refs(expr, name) > 0,
         PreHirStmt::VaStart { va_list, .. } => count_var_refs(va_list, name) > 0,
         PreHirStmt::Block(body) => stmts_reference_var(body, name),
         PreHirStmt::Switch {
             expr,
             cases,
             default,
+            ..
         } => {
             count_var_refs(expr, name) > 0
                 || cases.iter().any(|c| stmts_reference_var(&c.body, name))
@@ -570,12 +578,13 @@ fn stmt_references_var(stmt: &PreHirStmt, name: &str) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_var_refs(cond, name) > 0
                 || stmts_reference_var(then_body, name)
                 || stmts_reference_var(else_body, name)
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             count_var_refs(cond, name) > 0 || stmts_reference_var(body, name)
         }
         PreHirStmt::For {
@@ -583,6 +592,7 @@ fn stmt_references_var(stmt: &PreHirStmt, name: &str) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref()
                 .is_some_and(|s| stmt_references_var(s, name))
@@ -595,7 +605,7 @@ fn stmt_references_var(stmt: &PreHirStmt, name: &str) -> bool {
         PreHirStmt::Label(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
             false
         }
-        PreHirStmt::Return(expr) => expr.as_ref().is_some_and(|e| count_var_refs(e, name) > 0),
+        PreHirStmt::Return(expr, _) => expr.as_ref().is_some_and(|e| count_var_refs(e, name) > 0),
     }
 }
 
@@ -619,6 +629,7 @@ fn body_overwrites_before_any_read(body: &[PreHirStmt], name: &str) -> bool {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(n),
                 rhs,
+                ..
             } if n == name => count_var_refs(rhs, name) == 0,
             _ => false,
         };
@@ -781,6 +792,7 @@ fn try_fold_cond_prefix(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = stmt
         else {
             if diag {
@@ -879,6 +891,7 @@ fn try_lower_while_impl(
             cond,
             true_target,
             false_target,
+            origin,
         } = host.lower_block_terminator(idx)?
         else {
             if diag {
@@ -1001,13 +1014,18 @@ fn try_lower_while_impl(
         if cond_prefix.is_empty() {
             if let Some(return_expr) = loop_exit_return {
                 let mut guarded_body = vec![PreHirStmt::If {
+                    origin,
                     cond: negate_expr(cond),
-                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(Some(return_expr))]),
+                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                        Some(return_expr),
+                        host.block_terminator_origin(exit_idx),
+                    )]),
                     else_body: std::rc::Rc::new(Vec::new()),
                 }];
                 guarded_body.extend(body);
                 return Ok(Some((
                     PreHirStmt::While {
+                        origin,
                         cond: PreHirExpr::Const(1, NirType::Bool),
                         body: std::rc::Rc::new(guarded_body),
                     },
@@ -1016,6 +1034,7 @@ fn try_lower_while_impl(
             }
             return Ok(Some((
                 PreHirStmt::While {
+                    origin,
                     cond,
                     body: std::rc::Rc::new(body),
                 },
@@ -1046,6 +1065,7 @@ fn try_lower_while_impl(
             }
             return Ok(Some((
                 PreHirStmt::While {
+                    origin,
                     cond: folded_cond,
                     body: std::rc::Rc::new(body),
                 },
@@ -1055,9 +1075,10 @@ fn try_lower_while_impl(
 
         let mut guarded_body = cond_prefix;
         let exit_stmt = loop_exit_return
-            .map(|expr| PreHirStmt::Return(Some(expr)))
+            .map(|expr| PreHirStmt::Return(Some(expr), Default::default()))
             .unwrap_or(PreHirStmt::Break);
         guarded_body.push(PreHirStmt::If {
+            origin,
             cond: negate_expr(cond),
             then_body: std::rc::Rc::new(vec![exit_stmt]),
             else_body: std::rc::Rc::new(Vec::new()),
@@ -1065,6 +1086,7 @@ fn try_lower_while_impl(
         guarded_body.extend(body);
         Ok(Some((
             PreHirStmt::While {
+                origin,
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: std::rc::Rc::new(guarded_body),
             },
@@ -1105,6 +1127,7 @@ fn try_lower_while_impl(
             cond,
             true_target,
             false_target,
+            origin,
         } = host.lower_block_terminator(idx)?
         else {
             return Ok(None);
@@ -1156,13 +1179,18 @@ fn try_lower_while_impl(
         let body = if cond_prefix.is_empty() {
             if let Some(return_expr) = loop_exit_return {
                 let mut guarded_body = vec![PreHirStmt::If {
+                    origin,
                     cond: negate_expr(cond),
-                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(Some(return_expr))]),
+                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                        Some(return_expr),
+                        host.block_terminator_origin(exit_idx),
+                    )]),
                     else_body: std::rc::Rc::new(Vec::new()),
                 }];
                 guarded_body.extend(lowered_body);
                 return Ok(Some((
                     PreHirStmt::While {
+                        origin,
                         cond: PreHirExpr::Const(1, NirType::Bool),
                         body: std::rc::Rc::new(guarded_body),
                     },
@@ -1173,9 +1201,10 @@ fn try_lower_while_impl(
         } else {
             let mut guarded = cond_prefix;
             let exit_stmt = loop_exit_return
-                .map(|expr| PreHirStmt::Return(Some(expr)))
+                .map(|expr| PreHirStmt::Return(Some(expr), Default::default()))
                 .unwrap_or(PreHirStmt::Break);
             guarded.push(PreHirStmt::If {
+                origin,
                 cond: negate_expr(cond.clone()),
                 then_body: std::rc::Rc::new(vec![exit_stmt]),
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -1183,6 +1212,7 @@ fn try_lower_while_impl(
             guarded.extend(lowered_body);
             return Ok(Some((
                 PreHirStmt::While {
+                    origin,
                     cond: PreHirExpr::Const(1, NirType::Bool),
                     body: std::rc::Rc::new(guarded),
                 },
@@ -1192,6 +1222,7 @@ fn try_lower_while_impl(
 
         Ok(Some((
             PreHirStmt::While {
+                origin,
                 cond,
                 body: std::rc::Rc::new(body),
             },
@@ -1226,7 +1257,7 @@ fn trivial_return_expr(
         return Ok(None);
     }
     match host.lower_block_terminator(block_idx)? {
-        LoweredTerminator::Return(expr) => Ok(Some(expr)),
+        LoweredTerminator::Return(expr, _) => Ok(Some(expr)),
         _ => Ok(None),
     }
 }
@@ -1325,6 +1356,7 @@ pub fn lower_do_while_region(
                     cond,
                     true_target,
                     false_target,
+                    origin,
                 } = terminator
                 else {
                     return Ok(None);
@@ -1348,8 +1380,12 @@ pub fn lower_do_while_region(
                     return Ok(None);
                 };
                 body.push(PreHirStmt::If {
+                    origin,
                     cond: guard_cond,
-                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(return_expr)]),
+                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                        return_expr,
+                        Default::default(),
+                    )]),
                     else_body: std::rc::Rc::new(Vec::new()),
                 });
                 continue;
@@ -1370,6 +1406,7 @@ pub fn lower_do_while_region(
             cond,
             true_target,
             false_target,
+            ..
         } = terminator
         else {
             return Ok(None);
@@ -1445,6 +1482,7 @@ pub fn try_lower_multiblock_dowhile(
         cond,
         true_target,
         false_target,
+        ..
     } = host.lower_block_terminator(latch_idx)?
     else {
         return Ok(None);
@@ -1485,9 +1523,11 @@ pub fn try_lower_multiblock_dowhile(
     // control may describe only one of several exits.
     if !multi_tail && let Some(cond) = terminal_do_while_condition(&lowered) {
         let mut body = lowered;
-        body.pop();
+        // The latch `if` whose test becomes the `while`.
+        let origin = body.pop().map(|latch| latch.origin()).unwrap_or_default();
         return Ok(Some((
             PreHirStmt::DoWhile {
+                origin,
                 body: std::rc::Rc::new(body),
                 cond,
             },
@@ -1497,6 +1537,7 @@ pub fn try_lower_multiblock_dowhile(
 
     Ok(Some((
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: std::rc::Rc::new(lowered),
         },
@@ -1513,6 +1554,7 @@ fn terminal_do_while_condition(body: &[PreHirStmt]) -> Option<PreHirExpr> {
         cond,
         then_body,
         else_body,
+        ..
     } = body.last()?
     else {
         return None;
@@ -1583,6 +1625,7 @@ pub fn try_lower_for(
         cond,
         true_target,
         false_target,
+        ..
     } = host.lower_block_terminator(idx)?
     else {
         return Ok(None);
@@ -1833,6 +1876,7 @@ pub fn try_lower_for(
 
     Ok(Some((
         PreHirStmt::For {
+            origin: Default::default(),
             init: Some(init_box),
             cond: Some(while_cond),
             update: Some(update_box),
@@ -1859,10 +1903,13 @@ fn lower_loop_exit_stmt(
     if let Some(target_idx) = host.find_block_index_by_address(target) {
         let join_expr = host.lower_return_join_expr_for_predecessor(pred_idx, target_idx)?;
         if let Some(expr) = join_expr {
-            return Ok(PreHirStmt::Return(Some(expr)));
+            return Ok(PreHirStmt::Return(
+                Some(expr),
+                host.block_terminator_origin(target_idx),
+            ));
         }
         if let Some(term_ret_expr) = trivial_return_expr(host, target_idx)? {
-            return Ok(PreHirStmt::Return(term_ret_expr));
+            return Ok(PreHirStmt::Return(term_ret_expr, Default::default()));
         }
     }
     Ok(PreHirStmt::Goto(block_label(target)))
@@ -2265,8 +2312,8 @@ fn lower_loop_body_subgraph_unguarded(
         result_stmts.extend(host.lower_block_stmts(idx)?);
 
         match host.lower_block_terminator(idx)? {
-            LoweredTerminator::Return(expr) => {
-                result_stmts.push(PreHirStmt::Return(expr));
+            LoweredTerminator::Return(expr, origin) => {
+                result_stmts.push(PreHirStmt::Return(expr, origin));
             }
             LoweredTerminator::Goto(target) | LoweredTerminator::Fallthrough(Some(target)) => {
                 if exit_addrs.contains(&target) {
@@ -2292,6 +2339,8 @@ fn lower_loop_body_subgraph_unguarded(
                 cond,
                 true_target,
                 false_target,
+                origin,
+                ..
             } => {
                 let next_addr = host.next_block_address(idx);
                 // Check if either arm is the exit or continue target
@@ -2304,6 +2353,7 @@ fn lower_loop_body_subgraph_unguarded(
                     let exit_stmt = lower_loop_exit_stmt(host, idx, true_target, break_addr)?;
                     let is_break = matches!(exit_stmt, PreHirStmt::Break);
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond,
                         then_body: std::rc::Rc::new(vec![exit_stmt]),
                         else_body: std::rc::Rc::new(vec![PreHirStmt::Continue]),
@@ -2316,6 +2366,7 @@ fn lower_loop_body_subgraph_unguarded(
                     let exit_stmt = lower_loop_exit_stmt(host, idx, false_target, break_addr)?;
                     let is_break = matches!(exit_stmt, PreHirStmt::Break);
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond: negate_expr(cond),
                         then_body: std::rc::Rc::new(vec![exit_stmt]),
                         else_body: std::rc::Rc::new(vec![PreHirStmt::Continue]),
@@ -2333,6 +2384,7 @@ fn lower_loop_body_subgraph_unguarded(
                         host.bump_loop_multi_exit_break();
                     }
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond,
                         then_body: std::rc::Rc::new(vec![true_stmt]),
                         else_body: std::rc::Rc::new(vec![false_stmt]),
@@ -2353,6 +2405,7 @@ fn lower_loop_body_subgraph_unguarded(
                         _ => Vec::new(),
                     };
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond,
                         then_body: std::rc::Rc::new(vec![exit_stmt]),
                         else_body: std::rc::Rc::new(else_body),
@@ -2376,6 +2429,7 @@ fn lower_loop_body_subgraph_unguarded(
                         Vec::new()
                     };
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond: negate_expr(cond),
                         then_body: std::rc::Rc::new(vec![exit_stmt]),
                         else_body: std::rc::Rc::new(else_body),
@@ -2396,6 +2450,7 @@ fn lower_loop_body_subgraph_unguarded(
                         _ => Vec::new(),
                     };
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond,
                         then_body: std::rc::Rc::new(vec![PreHirStmt::Continue]),
                         else_body: std::rc::Rc::new(else_body),
@@ -2412,6 +2467,7 @@ fn lower_loop_body_subgraph_unguarded(
                         Vec::new()
                     };
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond: negate_expr(cond),
                         then_body: std::rc::Rc::new(vec![PreHirStmt::Continue]),
                         else_body: std::rc::Rc::new(else_body),
@@ -2442,6 +2498,7 @@ fn lower_loop_body_subgraph_unguarded(
                         _ => Vec::new(),
                     };
                     result_stmts.push(PreHirStmt::If {
+                        origin,
                         cond,
                         then_body: std::rc::Rc::new(then_body),
                         else_body: std::rc::Rc::new(else_body),
@@ -2458,6 +2515,8 @@ fn lower_loop_body_subgraph_unguarded(
                 default_target,
                 min_val,
                 proof,
+                origin,
+                ..
             } => {
                 // Switch inside loop body: emit as switch with gotos, rewrite pass will clean
                 let (case_values, _used_proof_payload) =
@@ -2470,6 +2529,7 @@ fn lower_loop_body_subgraph_unguarded(
                     })
                     .collect();
                 result_stmts.push(PreHirStmt::Switch {
+                    origin,
                     expr,
                     cases,
                     default: std::rc::Rc::new(
@@ -2537,6 +2597,7 @@ pub fn try_lower_multiblock_infloop(
     let max_body_idx = body_blocks.iter().copied().max().unwrap_or(idx);
     Ok(Some((
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: std::rc::Rc::new(lowered),
         },
@@ -2618,6 +2679,7 @@ pub fn try_lower_single_exit_loop(
     host.bump_loop_while_subgraph_lowered();
     Ok(Some((
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: std::rc::Rc::new(lowered),
         },
@@ -2642,10 +2704,10 @@ fn stmts_contain_break(stmts: &[PreHirStmt]) -> bool {
         | PreHirStmt::Switch { .. }
         | PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Continue => false,
     })
 }
@@ -2662,6 +2724,7 @@ pub(crate) mod tests {
             PreHirStmt::Goto("block_header".to_string()),
             PreHirStmt::Goto("block_exit".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 then_body: vec![PreHirStmt::Goto("block_header".to_string())].into(),
                 else_body: vec![PreHirStmt::Goto("block_exit".to_string())].into(),
@@ -2697,10 +2760,12 @@ pub(crate) mod tests {
     fn rewrite_loop_control_gotos_does_not_rewrite_inside_nested_loop_or_switch() {
         let mut body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![PreHirStmt::Goto("block_header".to_string())].into(),
             },
             PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Const(
                     0,
                     NirType::Int {
@@ -2752,6 +2817,7 @@ pub(crate) mod tests {
     #[test]
     fn rewrite_loop_control_gotos_with_nested_switch_converts_continue_but_preserves_break() {
         let mut body = vec![PreHirStmt::Switch {
+            origin: Default::default(),
             expr: PreHirExpr::Const(1, NirType::Bool),
             cases: vec![PreHirSwitchCase {
                 values: vec![1],
@@ -2783,6 +2849,7 @@ pub(crate) mod tests {
     #[test]
     fn rewrite_loop_control_gotos_with_nested_loop_preserves_both() {
         let mut body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: vec![
                 PreHirStmt::Goto("outer_continue".to_string()),
@@ -2813,6 +2880,7 @@ pub(crate) mod tests {
     #[test]
     fn undefined_goto_guard_rejects_missing_label_in_structured_loop_body() {
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             then_body: vec![PreHirStmt::Goto("block_missing".to_string())].into(),
             else_body: Vec::new().into(),
@@ -2825,6 +2893,7 @@ pub(crate) mod tests {
     fn undefined_goto_guard_allows_labels_defined_in_loop_body() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 then_body: vec![PreHirStmt::Goto("block_join".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -2854,6 +2923,7 @@ pub(crate) mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs,
         }
@@ -2907,7 +2977,7 @@ pub(crate) mod tests {
         // dropping the prefix def would leave that read stale.
         let cond_prefix = vec![assign("t", u32_const(5))];
         let cond = PreHirExpr::Const(1, NirType::Bool);
-        let body = vec![PreHirStmt::Expr(var("t"))];
+        let body = vec![PreHirStmt::Expr(var("t"), Default::default())];
 
         assert!(try_fold_cond_prefix(&cond_prefix, &cond, &body).is_none());
     }
@@ -2918,7 +2988,10 @@ pub(crate) mod tests {
         // overwrite before any read -- safe to drop the prefix def.
         let cond_prefix = vec![assign("t", u32_const(5))];
         let cond = PreHirExpr::Const(1, NirType::Bool);
-        let body = vec![assign("t", u32_const(9)), PreHirStmt::Expr(var("t"))];
+        let body = vec![
+            assign("t", u32_const(9)),
+            PreHirStmt::Expr(var("t"), Default::default()),
+        ];
 
         let folded = try_fold_cond_prefix(&cond_prefix, &cond, &body)
             .expect("fold should succeed: body clobbers t before any read");
@@ -2936,8 +3009,9 @@ pub(crate) mod tests {
     fn terminal_total_latch_is_recovered_as_do_while_condition() {
         let cond = PreHirExpr::Var("done".to_string());
         let body = vec![
-            PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: cond.clone(),
                 then_body: vec![PreHirStmt::Break].into(),
                 else_body: vec![PreHirStmt::Continue].into(),
@@ -2956,6 +3030,7 @@ pub(crate) mod tests {
     fn terminal_latch_recovery_preserves_continue_polarity_and_rejects_partial_control() {
         let cond = PreHirExpr::Var("keep_going".to_string());
         let inverse = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: cond.clone(),
             then_body: vec![PreHirStmt::Continue].into(),
             else_body: vec![PreHirStmt::Break].into(),
@@ -2963,6 +3038,7 @@ pub(crate) mod tests {
         assert_eq!(terminal_do_while_condition(&inverse), Some(cond));
 
         let partial = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("done".to_string()),
             then_body: vec![PreHirStmt::Break].into(),
             else_body: Vec::new().into(),
@@ -3677,6 +3753,7 @@ pub(crate) mod tests {
         let terms = vec![
             LoweredTerminator::Goto(addrs[5]),
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: var("cond1"),
                 true_target: addrs[2],
                 false_target: Some(addrs[5]),
@@ -3724,6 +3801,7 @@ pub(crate) mod tests {
         let terms = vec![
             LoweredTerminator::Goto(addrs[5]),
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: var("c1"),
                 true_target: addrs[2],
                 false_target: Some(addrs[5]),
@@ -3733,6 +3811,7 @@ pub(crate) mod tests {
             LoweredTerminator::Fallthrough(None),
             LoweredTerminator::Goto(addrs[6]),
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: var("c6"),
                 true_target: addrs[1],
                 false_target: Some(addrs[3]),

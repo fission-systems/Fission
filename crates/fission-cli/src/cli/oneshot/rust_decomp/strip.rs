@@ -1,21 +1,22 @@
-pub(crate) fn strip_warnings(code: &str) -> String {
-    code.lines()
-        .filter(|line| {
-            let trimmed = line.trim();
+/// Indices of the lines that are not compiler-style warnings or notices.
+pub(crate) fn kept_warning_free_lines(lines: &[&str]) -> Vec<usize> {
+    (0..lines.len())
+        .filter(|&index| {
+            let trimmed = lines[index].trim();
             !trimmed.starts_with("WARNING:")
                 && !trimmed.starts_with("NOTICE:")
                 && !trimmed.starts_with("/* WARNING")
                 && !trimmed.starts_with("// WARNING")
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
 }
 
-pub(crate) fn strip_inferred_structs(code: &str) -> String {
-    let mut result = String::new();
+/// Indices of the lines outside inferred-structure `typedef` blocks.
+pub(crate) fn kept_non_struct_lines(lines: &[&str]) -> Vec<usize> {
+    let mut kept = Vec::new();
     let mut brace_depth = 0usize;
     let mut in_struct_block = false;
-    for line in code.lines() {
+    for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if !in_struct_block
             && (trimmed.starts_with("typedef struct")
@@ -43,15 +44,22 @@ pub(crate) fn strip_inferred_structs(code: &str) -> String {
             }
             continue;
         }
-        result.push_str(line);
-        result.push('\n');
+        kept.push(index);
     }
-    result
+    kept
 }
 
 #[cfg(test)]
 mod tests {
-    use super::strip_inferred_structs;
+    use super::kept_non_struct_lines;
+
+    fn strip_inferred_structs(code: &str) -> String {
+        let lines: Vec<&str> = code.lines().collect();
+        kept_non_struct_lines(&lines)
+            .into_iter()
+            .map(|index| format!("{}\n", lines[index]))
+            .collect()
+    }
 
     #[test]
     fn strips_nested_union_aggregate_typedef_completely() {

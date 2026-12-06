@@ -19,11 +19,11 @@ fn collect_cooccurring_var_pairs_in_stmts(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 collect_cooccurring_var_pairs_in_lvalue(lhs, pairs);
                 collect_cooccurring_var_pairs_in_expr(rhs, pairs);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_cooccurring_var_pairs_in_expr(expr, pairs);
             }
             PreHirStmt::Block(body)
@@ -35,6 +35,7 @@ fn collect_cooccurring_var_pairs_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_cooccurring_var_pairs_in_expr(cond, pairs);
                 collect_cooccurring_var_pairs_in_stmts(then_body, pairs);
@@ -45,6 +46,7 @@ fn collect_cooccurring_var_pairs_in_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_cooccurring_var_pairs_in_stmts(std::slice::from_ref(init), pairs);
@@ -61,6 +63,7 @@ fn collect_cooccurring_var_pairs_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_cooccurring_var_pairs_in_expr(expr, pairs);
                 for case in cases {
@@ -73,7 +76,7 @@ fn collect_cooccurring_var_pairs_in_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -150,11 +153,11 @@ fn collect_cooccurring_var_pairs_in_expr(expr: &PreHirExpr, pairs: &mut HashSet<
 fn collect_read_vars_in_stmts(stmts: &[PreHirStmt], vars: &mut HashSet<String>) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 collect_read_vars_in_lvalue(lhs, vars);
                 collect_vars_in_expr(rhs, vars);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_vars_in_expr(expr, vars)
             }
             PreHirStmt::Block(body)
@@ -166,6 +169,7 @@ fn collect_read_vars_in_stmts(stmts: &[PreHirStmt], vars: &mut HashSet<String>) 
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_vars_in_expr(cond, vars);
                 collect_read_vars_in_stmts(then_body, vars);
@@ -176,6 +180,7 @@ fn collect_read_vars_in_stmts(stmts: &[PreHirStmt], vars: &mut HashSet<String>) 
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_read_vars_in_stmts(std::slice::from_ref(init), vars);
@@ -192,6 +197,7 @@ fn collect_read_vars_in_stmts(stmts: &[PreHirStmt], vars: &mut HashSet<String>) 
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_vars_in_expr(expr, vars);
                 for case in cases {
@@ -202,7 +208,7 @@ fn collect_read_vars_in_stmts(stmts: &[PreHirStmt], vars: &mut HashSet<String>) 
             PreHirStmt::VaStart { va_list, .. } => collect_vars_in_expr(va_list, vars),
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }

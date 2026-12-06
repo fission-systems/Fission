@@ -1,0 +1,22 @@
+{
+  "cmd": [
+    "list",
+    "{{BIN}}",
+    "--json"
+  ],
+  "contract": true,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "op": "contains",
+      "path": "data[*].address",
+      "value": "0x10104c4"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "multi_fn.O2.aarch64",
+  "timeout_s": 120
+}

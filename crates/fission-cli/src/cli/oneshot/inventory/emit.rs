@@ -903,13 +903,13 @@ pub(crate) fn emit_function_facts_inventory(
     let output_jsonl = cli.output_jsonl.as_ref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "--output-jsonl is required for --emit-function-facts-inventory",
+            "--output-jsonl is required for `inventory function-facts`",
         )
     })?;
     let summary_json = cli.summary_json.as_ref().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "--summary-json is required for --emit-function-facts-inventory",
+            "--summary-json is required for `inventory function-facts`",
         )
     })?;
     let chunk_size = cli.chunk_size.unwrap_or(100).max(1);

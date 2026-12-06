@@ -407,7 +407,7 @@ fn hir_fn(params: &[NirBinding], expr: HirExpr) -> HirFunction {
     HirFunction {
         return_type: type_of(&expr, params),
         params: params.to_vec(),
-        body: vec![HirStmt::Return(Some(expr))],
+        body: vec![HirStmt::Return(Some(expr), Default::default())],
         ..Default::default()
     }
 }
@@ -416,7 +416,10 @@ fn prehir_fn(params: &[NirBinding], expr: &HirExpr) -> PreHirFunction {
     PreHirFunction {
         return_type: type_of(expr, params),
         params: pre_params(params),
-        body: vec![PreHirStmt::Return(Some(to_prehir(expr)))],
+        body: vec![PreHirStmt::Return(
+            Some(to_prehir(expr)),
+            Default::default(),
+        )],
         ..Default::default()
     }
 }
@@ -431,7 +434,7 @@ fn concrete_hir(expr: &HirExpr, params: &[NirBinding], args: &[u64]) -> u64 {
     let bits = bits_of(&type_of(expr, params));
     let eval_args: Vec<i64> = args.iter().map(|&a| a as i64).collect();
     let v = interpret_hir(
-        &[HirStmt::Return(Some(expr.clone()))],
+        &[HirStmt::Return(Some(expr.clone()), Default::default())],
         params,
         &[],
         &eval_args,
@@ -444,7 +447,7 @@ fn concrete_hir(expr: &HirExpr, params: &[NirBinding], args: &[u64]) -> u64 {
 fn concrete_prehir(expr: &PreHirExpr, params: &[PreHirBinding], args: &[u64], bits: u32) -> u64 {
     let eval_args: Vec<i64> = args.iter().map(|&a| a as i64).collect();
     let v = interpret_prehir(
-        &[PreHirStmt::Return(Some(expr.clone()))],
+        &[PreHirStmt::Return(Some(expr.clone()), Default::default())],
         params,
         &[],
         &eval_args,
@@ -479,10 +482,17 @@ fn lower_both(expr: &HirExpr, params: &[NirBinding]) -> Result<Lowered, LowerSym
             _ => unreachable!(),
         })
         .collect();
-    let hir =
-        lower_sym::hir::lower_checked(&[HirStmt::Return(Some(expr.clone()))], params, &[], &vars)?;
+    let hir = lower_sym::hir::lower_checked(
+        &[HirStmt::Return(Some(expr.clone()), Default::default())],
+        params,
+        &[],
+        &vars,
+    )?;
     let prehir = lower_sym::prehir::lower_checked(
-        &[PreHirStmt::Return(Some(to_prehir(expr)))],
+        &[PreHirStmt::Return(
+            Some(to_prehir(expr)),
+            Default::default(),
+        )],
         &pre_params(params),
         &[],
         &vars,

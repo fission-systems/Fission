@@ -32,7 +32,7 @@ impl<'a> CopyMergeConflictCollector<'a> {
 
     fn visit_stmt(&mut self, stmt: &PreHirStmt, under_control: bool) {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 self.visit_lvalue_reads(lhs);
                 self.visit_expr(rhs);
                 if let PreHirLValue::Var(destination) = lhs {
@@ -57,23 +57,24 @@ impl<'a> CopyMergeConflictCollector<'a> {
                 }
             }
             PreHirStmt::VaStart { va_list, .. }
-            | PreHirStmt::Expr(va_list)
-            | PreHirStmt::Return(Some(va_list)) => self.visit_expr(va_list),
+            | PreHirStmt::Expr(va_list, _)
+            | PreHirStmt::Return(Some(va_list), _) => self.visit_expr(va_list),
             PreHirStmt::Block(body) => self.visit_stmts(body, under_control),
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 self.visit_expr(cond);
                 self.visit_stmts(then_body, true);
                 self.visit_stmts(else_body, true);
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 self.visit_expr(cond);
                 self.visit_stmts(body, true);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 self.visit_stmts(body, true);
                 self.visit_expr(cond);
             }
@@ -82,6 +83,7 @@ impl<'a> CopyMergeConflictCollector<'a> {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     self.visit_stmt(init, under_control);
@@ -98,6 +100,7 @@ impl<'a> CopyMergeConflictCollector<'a> {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 self.visit_expr(expr);
                 for case in cases {
@@ -107,7 +110,7 @@ impl<'a> CopyMergeConflictCollector<'a> {
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }

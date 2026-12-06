@@ -23,6 +23,7 @@ pub(super) fn parse_self_add_assign(stmt: &PreHirStmt) -> Option<(String, PreHir
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(name),
         rhs,
+        ..
     } = stmt
     else {
         return None;
@@ -50,6 +51,7 @@ pub(super) fn parse_break_eq_var(stmt: &PreHirStmt) -> Option<(PreHirExpr, Strin
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return None;

@@ -3,17 +3,18 @@ use crate::prelude::*;
 pub(super) fn normalize_zero_index_stmt(stmt: &mut PreHirStmt) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= normalize_zero_index_lvalue(lhs);
             changed |= normalize_zero_index_expr(rhs);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= normalize_zero_index_expr(expr);
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= normalize_zero_index_expr(cond);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -23,13 +24,13 @@ pub(super) fn normalize_zero_index_stmt(stmt: &mut PreHirStmt) -> bool {
                 changed |= normalize_zero_index_stmt(stmt);
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             changed |= normalize_zero_index_expr(cond);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 changed |= normalize_zero_index_stmt(stmt);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 changed |= normalize_zero_index_stmt(stmt);
             }
@@ -40,6 +41,7 @@ pub(super) fn normalize_zero_index_stmt(stmt: &mut PreHirStmt) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 changed |= normalize_zero_index_stmt(init);
@@ -58,6 +60,7 @@ pub(super) fn normalize_zero_index_stmt(stmt: &mut PreHirStmt) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= normalize_zero_index_expr(expr);
             for case in cases {
@@ -77,7 +80,7 @@ pub(super) fn normalize_zero_index_stmt(stmt: &mut PreHirStmt) -> bool {
         PreHirStmt::VaStart { va_list, .. } => {
             changed |= normalize_zero_index_expr(va_list);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
