@@ -1921,6 +1921,14 @@ where
     }
     drop(task_tx);
 
+    // Whether the batch was cancelled from outside before the result consumer
+    // failed. `batch_token.cancel()` below is this coordinator's own abort,
+    // not a cancellation request: counting it as one would file every task the
+    // consumer failure left unstarted as `Cancelled`, and which of
+    // `Cancelled`/`WorkerInternalError` a task got would then depend on
+    // whether its worker claimed it before seeing `stop_dispatch`.
+    let mut cancelled_before_consumer_abort = None;
+
     // Drain until all worker `Sender`s close rather than counting messages:
     // counting would let duplicate or stale completions end the loop early
     // and drop legitimate late task results.
@@ -1935,6 +1943,8 @@ where
             )
             .is_err()
         {
+            sync_cancel(&cancel, &batch_token);
+            cancelled_before_consumer_abort = Some(batch_token.is_cancelled());
             stop_dispatch.store(true, Ordering::Release);
             batch_token.cancel();
             break;
@@ -1949,12 +1959,10 @@ where
     }
 
     sync_cancel(&cancel, &batch_token);
-    ledger.reconcile_missing(
-        &progress,
-        batch_token.is_cancelled(),
-        binary.as_ref(),
-        config,
-    );
+    // The first cause wins: a consumer failure that came first is the reason
+    // the rest of the batch did not run, whatever cancel arrives afterwards.
+    let cancelled = cancelled_before_consumer_abort.unwrap_or_else(|| batch_token.is_cancelled());
+    ledger.reconcile_missing(&progress, cancelled, binary.as_ref(), config);
     ledger.lifecycle = slot_tracker.shutdown_drain(policy.shutdown_grace);
     ledger.into_report(&progress)
 }
@@ -3015,6 +3023,120 @@ mod tests {
                 report.accounting.infrastructure_failed + report.accounting.not_started,
                 2
             );
+            assert_eq!(report.accounting.cancelled, 0);
+            assert_eq!(report.accounting.synthesized_rows, 2);
+            assert!(report.accounting.reconciles());
+        }
+
+        /// Drive a one-worker batch of three tasks whose consumer rejects the
+        /// second result, with the worker's position at that moment pinned
+        /// instead of left to the scheduler: `claim_third` makes it claim the
+        /// third task before the coordinator can stop dispatch, otherwise it
+        /// stops without claiming it. Both are real interleavings of the
+        /// unpinned test above.
+        fn consumer_failure_with_pinned_worker(
+            claim_third: bool,
+        ) -> super::super::BatchFanoutReport {
+            use std::time::{Duration, Instant};
+
+            let functions = vec![
+                make_func("fn_0", 0x1000, 30),
+                make_func("fn_1", 0x1020, 20),
+                make_func("fn_2", 0x1040, 10),
+            ];
+            let (binary, facts) = make_test_binary(functions.clone());
+            let seen = Arc::new(AtomicUsize::new(0));
+
+            run_worker_fanout_fanin_with_hooks(
+                binary,
+                facts,
+                &functions,
+                test_config(),
+                1,
+                8 * 1024 * 1024,
+                move |ctx: WorkerSupervisorContext| {
+                    thread::Builder::new().spawn(move || {
+                        let mut sent = 0usize;
+                        loop {
+                            let Ok(task) = ctx.task_rx.lock().unwrap().recv() else {
+                                break;
+                            };
+                            if sent == 2 && !claim_third {
+                                // Leave the third task queued and wait for
+                                // the coordinator to give up on the batch.
+                                wait_until(&ctx.stop_dispatch);
+                                break;
+                            }
+                            ctx.progress.try_claim(task.task_id, ctx.worker);
+                            if sent == 2 {
+                                // Claimed, never answered: in flight when the
+                                // consumer failure stops the batch.
+                                wait_until(&ctx.stop_dispatch);
+                                break;
+                            }
+                            let rendered = task.stamp(fake_success(&task.func, "rendered"));
+                            if ctx
+                                .result_tx
+                                .send(WorkerCompletion {
+                                    worker: ctx.worker,
+                                    task_id: task.task_id,
+                                    result: rendered,
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                            sent += 1;
+                        }
+                    })
+                },
+                Arc::new(AtomicBool::new(false)),
+                move |_, _| {
+                    if seen.fetch_add(1, Ordering::SeqCst) == 1 {
+                        Err("simulated sink write failure".to_string())
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+        }
+
+        /// Spin until the coordinator stops dispatch. Bounded so a regression
+        /// in the coordinator fails the test instead of hanging it.
+        fn wait_until(flag: &AtomicBool) {
+            use std::time::{Duration, Instant};
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !flag.load(Ordering::Acquire) && Instant::now() < deadline {
+                thread::yield_now();
+            }
+        }
+
+        #[test]
+        fn consumer_failure_files_a_task_it_never_started_as_not_started() {
+            let report = consumer_failure_with_pinned_worker(false);
+
+            assert_eq!(report.results.len(), 3);
+            assert_eq!(report.accounting.analysis_completed, 1);
+            assert_eq!(report.accounting.consumer_errors, 1);
+            // The failed row and the row never handed to a worker; neither
+            // was cancelled by anyone, the consumer failure ended the batch.
+            assert_eq!(report.accounting.infrastructure_failed, 1);
+            assert_eq!(report.accounting.not_started, 1);
+            assert_eq!(report.accounting.cancelled, 0);
+            assert_eq!(report.accounting.synthesized_rows, 2);
+            assert!(report.accounting.reconciles());
+        }
+
+        #[test]
+        fn consumer_failure_files_an_in_flight_task_as_infrastructure_failed() {
+            let report = consumer_failure_with_pinned_worker(true);
+
+            assert_eq!(report.results.len(), 3);
+            assert_eq!(report.accounting.analysis_completed, 1);
+            assert_eq!(report.accounting.consumer_errors, 1);
+            assert_eq!(report.accounting.infrastructure_failed, 2);
+            assert_eq!(report.accounting.not_started, 0);
+            assert_eq!(report.accounting.cancelled, 0);
             assert_eq!(report.accounting.synthesized_rows, 2);
             assert!(report.accounting.reconciles());
         }
