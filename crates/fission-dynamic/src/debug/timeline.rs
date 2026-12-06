@@ -437,6 +437,48 @@ impl TtdBackend for Timeline {
             Backend::RR(rr) => rr.ttd_completeness(),
         }
     }
+
+    fn ttd_external_inputs(&self) -> Option<&[fission_ttd::ExternalInputEvent]> {
+        match &self.backend {
+            Backend::Internal(recorder) => recorder.ttd_external_inputs(),
+            #[cfg(target_os = "linux")]
+            Backend::RR(rr) => rr.ttd_external_inputs(),
+        }
+    }
+
+    fn create_checkpoint(&self) -> anyhow::Result<fission_ttd::BackendCheckpoint> {
+        match &self.backend {
+            Backend::Internal(recorder) => recorder.create_checkpoint(),
+            #[cfg(target_os = "linux")]
+            Backend::RR(rr) => rr.create_checkpoint(),
+        }
+    }
+
+    fn restore_checkpoint(
+        &mut self,
+        checkpoint: &fission_ttd::BackendCheckpoint,
+    ) -> anyhow::Result<()> {
+        match &mut self.backend {
+            Backend::Internal(recorder) => recorder.restore_checkpoint(checkpoint),
+            #[cfg(target_os = "linux")]
+            Backend::RR(rr) => rr.restore_checkpoint(checkpoint),
+        }
+    }
+
+    fn replay_from_checkpoint(
+        &mut self,
+        checkpoint: &fission_ttd::BackendCheckpoint,
+        archive: Option<&fission_ttd::TraceArchive>,
+        target_position: u64,
+    ) -> anyhow::Result<()> {
+        match &mut self.backend {
+            Backend::Internal(recorder) => {
+                recorder.replay_from_checkpoint(checkpoint, archive, target_position)
+            }
+            #[cfg(target_os = "linux")]
+            Backend::RR(rr) => rr.replay_from_checkpoint(checkpoint, archive, target_position),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -566,6 +608,34 @@ mod tests {
         assert_eq!(completeness.retained_range, Some((1, 2)));
         assert_eq!(completeness.retained_snapshots, Some(2));
         assert_eq!(completeness.evicted_snapshots, Some(1));
+    }
+
+    #[test]
+    fn timeline_forwards_common_ttd_operations_to_its_backend() {
+        let mut timeline = Timeline::new();
+        assert_eq!(timeline.ttd_external_inputs(), Some([].as_slice()));
+
+        let checkpoint = fission_ttd::BackendCheckpoint::new("test", 1, Vec::new()).unwrap();
+        assert!(timeline.create_checkpoint().is_err());
+        assert!(timeline.restore_checkpoint(&checkpoint).is_err());
+        assert!(
+            timeline
+                .replay_from_checkpoint(&checkpoint, None, 0)
+                .is_err()
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            let mut rr_timeline = Timeline::new_rr(RRDebugger::new());
+            assert!(rr_timeline.ttd_external_inputs().is_none());
+            assert!(rr_timeline.create_checkpoint().is_err());
+            assert!(rr_timeline.restore_checkpoint(&checkpoint).is_err());
+            assert!(
+                rr_timeline
+                    .replay_from_checkpoint(&checkpoint, None, 0)
+                    .is_err()
+            );
+        }
     }
 
     #[test]
