@@ -460,10 +460,25 @@ fn byte_slicing_extension_and_boolean_operations_on_constants() {
 
 #[test]
 fn a_phi_in_the_entry_block_also_receives_the_callers_value() {
-    // Two back edges into block 0 make the SSA place a phi there, with
-    // operands for the two predecessors only. On the first entry t1 holds
-    // whatever the caller left, not 5.
-    let a = analyse(func(vec![
+    // One or two back edges into block 0 make the SSA place a phi there that
+    // also receives the caller's input along SSA_ENTRY_PREDECESSOR. On the
+    // first entry t1 holds whatever the caller left, not 5.
+    let one_edge = analyse(func(vec![
+        vec![
+            copy(uni(T2, 4), uni(T1, 4)),
+            copy(uni(T1, 4), c(5, 4)),
+            cbranch(0, reg(8, 1)),
+        ],
+        vec![ret()],
+    ]));
+    assert!(
+        one_edge.ssa.phis.contains_key(&0),
+        "single back-edge must put a phi in block 0"
+    );
+    assert!(one_edge.out(0, 0).is_top());
+    check(&one_edge, 64).unwrap();
+
+    let two_edges = analyse(func(vec![
         vec![
             copy(uni(T2, 4), uni(T1, 4)),
             copy(uni(T1, 4), c(5, 4)),
@@ -473,11 +488,11 @@ fn a_phi_in_the_entry_block_also_receives_the_callers_value() {
         vec![ret()],
     ]));
     assert!(
-        a.ssa.phis.contains_key(&0),
+        two_edges.ssa.phis.contains_key(&0),
         "fixture must put a phi in block 0"
     );
-    assert!(a.out(0, 0).is_top());
-    check(&a, 64).unwrap();
+    assert!(two_edges.out(0, 0).is_top());
+    check(&two_edges, 64).unwrap();
 }
 
 #[test]

@@ -79,8 +79,8 @@ pub enum VerifyOutcome {
     /// both `Equivalent` and `Diverged` so callers can't mistake "we didn't
     /// look" for "we looked and it passed."
     Unsupported(UnsupportedReason),
-    /// Symbolic tier only: solver returned `Unknown` (should be rare/never
-    /// in v1 since no memory theory is engaged yet) -- reported inconclusive,
+    /// Symbolic tier only: the solver could not decide (`Unknown`), or a
+    /// `Sat` model is not a confirmed divergence -- reported inconclusive,
     /// never coerced into a pass.
     Inconclusive { reason: String },
 }

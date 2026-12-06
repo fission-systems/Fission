@@ -1,0 +1,433 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-whatis-data.v1.schema.json",
+  "title": "fission_cli whatis data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli whatis --json` and `fission_cli --contract v1 whatis`. What the program snapshot holds at one address.",
+  "type": "object",
+  "required": [
+    "address",
+    "source"
+  ],
+  "properties": {
+    "address": {
+      "description": "The queried address.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]+$"
+    },
+    "error": {
+      "description": "Present instead of `function`, `memory_block`, `symbols` and `relocations` when the program metadata failed its integrity check.",
+      "type": "string"
+    },
+    "function": {
+      "description": "The snapshot's function that contains the address, plus `offset`; null when none does.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "entry",
+            "id",
+            "is_export",
+            "is_import",
+            "is_thunk",
+            "kind",
+            "name",
+            "offset",
+            "provenance",
+            "size"
+          ],
+          "properties": {
+            "entry": {
+              "type": "integer"
+            },
+            "external_library": {
+              "type": "string"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "is_export": {
+              "type": "boolean"
+            },
+            "is_import": {
+              "type": "boolean"
+            },
+            "is_thunk": {
+              "type": "boolean"
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "code",
+                "import",
+                "import_thunk",
+                "export",
+                "debug_symbol",
+                "thunk",
+                "discovered",
+                "unknown"
+              ]
+            },
+            "memory_block": {
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "offset": {
+              "description": "The address's distance from `entry`.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "provenance": {
+              "type": "object",
+              "required": [
+                "confidence",
+                "source"
+              ],
+              "properties": {
+                "confidence": {
+                  "type": "string",
+                  "enum": [
+                    "proven",
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "loader",
+                    "section_table",
+                    "import_table",
+                    "export_table",
+                    "symbol_table",
+                    "debug_info",
+                    "relocation_table",
+                    "static_discovery",
+                    "unknown"
+                  ]
+                }
+              },
+              "additionalProperties": true
+            },
+            "size": {
+              "type": "integer"
+            },
+            "thunk_target": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "memory_block": {
+      "description": "The memory block that contains the address, or null.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "file_offset",
+            "file_size",
+            "id",
+            "name",
+            "permissions",
+            "provenance",
+            "size",
+            "start",
+            "virtual_size"
+          ],
+          "properties": {
+            "file_offset": {
+              "type": "integer"
+            },
+            "file_size": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "permissions": {
+              "type": "object",
+              "required": [
+                "execute",
+                "read",
+                "write"
+              ],
+              "properties": {
+                "execute": {
+                  "type": "boolean"
+                },
+                "read": {
+                  "type": "boolean"
+                },
+                "write": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": true
+            },
+            "provenance": {
+              "type": "object",
+              "required": [
+                "confidence",
+                "source"
+              ],
+              "properties": {
+                "confidence": {
+                  "type": "string",
+                  "enum": [
+                    "proven",
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string",
+                  "enum": [
+                    "loader",
+                    "section_table",
+                    "import_table",
+                    "export_table",
+                    "symbol_table",
+                    "debug_info",
+                    "relocation_table",
+                    "static_discovery",
+                    "unknown"
+                  ]
+                }
+              },
+              "additionalProperties": true
+            },
+            "size": {
+              "type": "integer"
+            },
+            "start": {
+              "type": "integer"
+            },
+            "virtual_size": {
+              "type": "integer"
+            }
+          },
+          "additionalProperties": true
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rejected_rows": {
+      "description": "Malformed loader rows left out of the snapshot (never repaired), each with its table, staged id, address and reasons. Absent when there are none.",
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "relocations": {
+      "description": "Relocations at the address.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "addend",
+          "address",
+          "id",
+          "provenance",
+          "relocation_type",
+          "size"
+        ],
+        "properties": {
+          "addend": {
+            "type": "integer"
+          },
+          "address": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "provenance": {
+            "type": "object",
+            "required": [
+              "confidence",
+              "source"
+            ],
+            "properties": {
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "proven",
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "loader",
+                  "section_table",
+                  "import_table",
+                  "export_table",
+                  "symbol_table",
+                  "debug_info",
+                  "relocation_table",
+                  "static_discovery",
+                  "unknown"
+                ]
+              }
+            },
+            "additionalProperties": true
+          },
+          "relocation_type": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "symbol": {
+            "description": "`id` of the symbol the relocation refers to.",
+            "type": "integer"
+          },
+          "symbol_name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "source": {
+      "description": "The source line the debug info gives for the address, or null.",
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "file",
+        "line"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "symbols": {
+      "description": "Symbols at the address.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "address",
+          "id",
+          "kind",
+          "name",
+          "provenance"
+        ],
+        "properties": {
+          "address": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "import",
+              "export",
+              "function",
+              "label",
+              "data",
+              "relocation_target"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "provenance": {
+            "type": "object",
+            "required": [
+              "confidence",
+              "source"
+            ],
+            "properties": {
+              "confidence": {
+                "type": "string",
+                "enum": [
+                  "proven",
+                  "high",
+                  "medium",
+                  "low"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "loader",
+                  "section_table",
+                  "import_table",
+                  "export_table",
+                  "symbol_table",
+                  "debug_info",
+                  "relocation_table",
+                  "static_discovery",
+                  "unknown"
+                ]
+              }
+            },
+            "additionalProperties": true
+          },
+          "size": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true,
+  "anyOf": [
+    {
+      "required": [
+        "function",
+        "memory_block",
+        "symbols",
+        "relocations"
+      ]
+    },
+    {
+      "required": [
+        "error"
+      ]
+    }
+  ]
+}

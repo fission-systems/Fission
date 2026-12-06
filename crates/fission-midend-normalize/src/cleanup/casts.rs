@@ -55,7 +55,7 @@ fn strip_redundant_casts_in_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             let preserves_widening_cast = matches!(
                 (lvalue_int_bits(lhs, type_map), expr_int_bits(rhs, type_map)),
                 (Some(dst_bits), Some(src_bits)) if dst_bits > src_bits
@@ -63,10 +63,10 @@ fn strip_redundant_casts_in_stmt(
             changed |=
                 strip_redundant_casts_in_expr_with_context(rhs, type_map, preserves_widening_cast);
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             changed |= strip_redundant_casts_in_expr(expr, type_map);
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             let preserves_widening_cast = matches!(
                 (nir_int_bits(return_type), expr_int_bits(expr, type_map)),
                 (Some(ret_bits), Some(src_bits)) if ret_bits > src_bits
@@ -88,6 +88,7 @@ fn strip_redundant_casts_in_stmt(
             update,
             body,
             cond,
+            ..
         } => {
             if let Some(i) = init {
                 changed |= strip_redundant_casts_in_stmt(i, type_map, return_type);
@@ -108,6 +109,7 @@ fn strip_redundant_casts_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= strip_redundant_casts_in_expr(cond, type_map);
             changed |= strip_redundant_casts_in_stmts(
@@ -125,6 +127,7 @@ fn strip_redundant_casts_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= strip_redundant_casts_in_expr(expr, type_map);
             for case in cases {
@@ -340,11 +343,11 @@ fn stmt_list_uses_var_as_index_base(stmts: &[PreHirStmt], name: &str) -> bool {
 
 fn stmt_uses_var_as_index_base(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_uses_var_as_index_base(lhs, name) || expr_uses_var_as_index_base(rhs, name)
         }
-        PreHirStmt::Expr(expr)
-        | PreHirStmt::Return(Some(expr))
+        PreHirStmt::Expr(expr, _)
+        | PreHirStmt::Return(Some(expr), _)
         | PreHirStmt::VaStart { va_list: expr, .. } => expr_uses_var_as_index_base(expr, name),
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
@@ -354,6 +357,7 @@ fn stmt_uses_var_as_index_base(stmt: &PreHirStmt, name: &str) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_uses_var_as_index_base(cond, name)
                 || stmt_list_uses_var_as_index_base(then_body, name)
@@ -363,6 +367,7 @@ fn stmt_uses_var_as_index_base(stmt: &PreHirStmt, name: &str) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_uses_var_as_index_base(expr, name)
                 || cases
@@ -372,7 +377,7 @@ fn stmt_uses_var_as_index_base(stmt: &PreHirStmt, name: &str) -> bool {
         }
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }
@@ -508,6 +513,7 @@ fn is_redundant_self_assign(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(name),
         rhs,
+        ..
     } = stmt
     else {
         return false;
@@ -550,6 +556,7 @@ fn elide_casts_in_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => {
             if let Some(binding_ty) = binding_types.get(name.as_str()) {
                 if let Some(stripped) = try_strip_outer_cast(rhs, binding_ty, binding_types) {
@@ -558,7 +565,7 @@ fn elide_casts_in_stmt(
                 }
             }
         }
-        PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Return(Some(expr), _) => {
             if let Some(return_type) = return_type
                 && let Some(stripped) =
                     try_strip_return_outer_cast(expr, return_type, binding_types)
@@ -805,7 +812,7 @@ fn rewrite_exprs_in_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(_) => {}
                 PreHirLValue::Deref { ptr, .. } | PreHirLValue::FieldAccess { base: ptr, .. } => {
@@ -818,14 +825,14 @@ fn rewrite_exprs_in_stmt(
             }
             changed |= rewrite(rhs);
         }
-        PreHirStmt::Expr(expr)
+        PreHirStmt::Expr(expr, _)
         | PreHirStmt::VaStart { va_list: expr, .. }
-        | PreHirStmt::Return(Some(expr)) => changed |= rewrite(expr),
+        | PreHirStmt::Return(Some(expr), _) => changed |= rewrite(expr),
         PreHirStmt::Block(body) => {
             changed |=
                 rewrite_exprs_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), rewrite);
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             changed |= rewrite(cond);
             changed |=
                 rewrite_exprs_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), rewrite);
@@ -834,6 +841,7 @@ fn rewrite_exprs_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= rewrite(cond);
             changed |= rewrite_exprs_in_stmts(
@@ -850,6 +858,7 @@ fn rewrite_exprs_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 changed |= rewrite_exprs_in_stmt(init, rewrite);
@@ -867,6 +876,7 @@ fn rewrite_exprs_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= rewrite(expr);
             for case in cases {
@@ -878,7 +888,7 @@ fn rewrite_exprs_in_stmt(
             changed |=
                 rewrite_exprs_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default), rewrite);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -943,15 +953,15 @@ fn canonicalize_unsigned_compare_binding_casts_in_stmt(
     binding_types: &HashMap<String, NirType>,
 ) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             let mut changed =
                 canonicalize_unsigned_compare_binding_casts_in_lvalue(lhs, binding_types);
             changed |= canonicalize_unsigned_compare_binding_casts_in_expr(rhs, binding_types);
             changed
         }
-        PreHirStmt::Expr(expr)
+        PreHirStmt::Expr(expr, _)
         | PreHirStmt::VaStart { va_list: expr, .. }
-        | PreHirStmt::Return(Some(expr)) => {
+        | PreHirStmt::Return(Some(expr), _) => {
             canonicalize_unsigned_compare_binding_casts_in_expr(expr, binding_types)
         }
         PreHirStmt::Block(body) => canonicalize_unsigned_compare_binding_casts_in_stmts(
@@ -962,7 +972,7 @@ fn canonicalize_unsigned_compare_binding_casts_in_stmt(
         // condition. Loop-condition inlining moves a compare out of the body
         // and into `cond` after every other cast pass has run, so skipping it
         // here printed an unsigned `IntLess` as a signed C `<`.
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             let mut changed =
                 canonicalize_unsigned_compare_binding_casts_in_expr(cond, binding_types);
             changed |= canonicalize_unsigned_compare_binding_casts_in_stmts(
@@ -975,6 +985,7 @@ fn canonicalize_unsigned_compare_binding_casts_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             let mut changed =
                 canonicalize_unsigned_compare_binding_casts_in_expr(cond, binding_types);
@@ -993,6 +1004,7 @@ fn canonicalize_unsigned_compare_binding_casts_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             let mut changed = false;
             if let Some(init) = init {
@@ -1015,6 +1027,7 @@ fn canonicalize_unsigned_compare_binding_casts_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             let mut changed =
                 canonicalize_unsigned_compare_binding_casts_in_expr(expr, binding_types);
@@ -1030,7 +1043,7 @@ fn canonicalize_unsigned_compare_binding_casts_in_stmt(
             );
             changed
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -1355,6 +1368,7 @@ mod tests {
                 initializer: None,
             }],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("cf".to_string()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
@@ -1410,6 +1424,7 @@ mod tests {
             name: "unsigned_compare_while".to_string(),
             locals: vec![signed_local("i")],
             body: vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: unsigned_lt_const("i", 10),
                 body: std::rc::Rc::new(vec![PreHirStmt::Break]),
             }],
@@ -1429,6 +1444,7 @@ mod tests {
             name: "unsigned_compare_do_while".to_string(),
             locals: vec![signed_local("i")],
             body: vec![PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: std::rc::Rc::new(vec![PreHirStmt::Continue]),
                 cond: unsigned_lt_const("i", 10),
             }],
@@ -1445,6 +1461,7 @@ mod tests {
     #[test]
     fn restores_unsigned_cast_in_every_statement_not_only_the_first() {
         let guard = |name: &str| PreHirStmt::If {
+            origin: Default::default(),
             cond: unsigned_lt_const(name, 10),
             then_body: std::rc::Rc::new(vec![PreHirStmt::Break]),
             else_body: std::rc::Rc::new(vec![]),
@@ -1470,17 +1487,20 @@ mod tests {
         let mut func = PreHirFunction {
             name: "unsigned_compare_in_arguments".to_string(),
             locals: vec![signed_local("i"), signed_local("j")],
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "observe".to_string(),
-                args: vec![unsigned_lt_const("i", 10), unsigned_lt_const("j", 10)],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "observe".to_string(),
+                    args: vec![unsigned_lt_const("i", 10), unsigned_lt_const("j", 10)],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..Default::default()
         };
 
         assert!(canonicalize_unsigned_compare_binding_casts(&mut func));
-        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }) = &func.body[0] else {
+        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &func.body[0] else {
             panic!("call kept");
         };
         for (arg, name) in args.iter().zip(["i", "j"]) {
@@ -1747,6 +1767,7 @@ mod comparison_view_tests {
                 },
             ],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("b1_32".to_string()),
                 rhs: PreHirExpr::Cast {
                     ty: u8_ty.clone(),

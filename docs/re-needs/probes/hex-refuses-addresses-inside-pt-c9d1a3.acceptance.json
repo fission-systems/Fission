@@ -1,0 +1,20 @@
+{
+  "cmd": [
+    "hex",
+    "{{BIN}}",
+    "--addr",
+    "0x1003AE0",
+    "--count",
+    "16"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "crc_gate.O0.x86_64",
+  "timeout_s": 120
+}

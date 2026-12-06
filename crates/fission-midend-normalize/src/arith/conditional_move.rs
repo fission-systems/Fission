@@ -98,6 +98,7 @@ fn rewrite_stmts(
             cond,
             then_body,
             else_body,
+            ..
         } = stmt
         {
             if let Some((lhs_name, then_expr, else_expr)) = match_if_then_else(then_body, else_body)
@@ -111,6 +112,7 @@ fn rewrite_stmts(
                     }
                 });
                 *stmt = PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(lhs_name),
                     rhs: PreHirExpr::Select {
                         cond: Box::new(cond.clone()),
@@ -162,6 +164,7 @@ fn rewrite_stmts(
                 continue;
             };
             stmts[i] = PreHirStmt::Assign {
+                origin: stmts[i].origin(),
                 lhs: PreHirLValue::Var(var_name),
                 rhs,
             };
@@ -299,6 +302,7 @@ fn try_match_default_override(
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(var_l),
         rhs: default_val,
+        ..
     } = &stmts[i]
     else {
         return None;
@@ -311,6 +315,7 @@ fn try_match_default_override(
     if let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(pred_name),
         rhs: pred_expr,
+        ..
     } = stmts.get(i + 1)?
     {
         if pred_name != var_l
@@ -351,6 +356,7 @@ fn match_default_override_if(
         cond,
         then_body,
         else_body,
+        ..
     } = stmt?
     else {
         return None;
@@ -419,6 +425,7 @@ fn rewrite_stmt_nested(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             // Check if this If itself is matchable
             if let Some((lhs_name, then_expr, else_expr)) = match_if_then_else(then_body, else_body)
@@ -432,6 +439,7 @@ fn rewrite_stmt_nested(
                     }
                 });
                 *stmt = PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var(lhs_name),
                     rhs: PreHirExpr::Select {
                         cond: Box::new(cond.clone()),
@@ -482,6 +490,7 @@ fn match_single_assign(body: &[PreHirStmt]) -> Option<(String, PreHirExpr)> {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => Some((name.clone(), rhs.clone())),
         _ => None,
     }
@@ -519,6 +528,7 @@ mod tests {
 
     fn assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_owned()),
             rhs,
         }
@@ -526,6 +536,7 @@ mod tests {
 
     fn guarded(cond: PreHirExpr, then: PreHirStmt) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond,
             then_body: Rc::new(vec![then]),
             else_body: Rc::new(vec![]),

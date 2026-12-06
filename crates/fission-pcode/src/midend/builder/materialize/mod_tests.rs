@@ -3707,6 +3707,100 @@ fn cross_block_return_register_binding_stops_at_redefinition() {
     );
 }
 
+/// A loop whose latch and preheader both end in a call bound to one name,
+/// with `ret_eax` written in `write_block` and read at `use_site`. The write
+/// dominates the latch, so until the walk stopped at the write, the
+/// dominance check let the latch call's result reach the read around the
+/// back edge.
+fn call_result_loop_with_redefinition(
+    write_block: usize,
+    use_site: LoweringSite,
+) -> Option<String> {
+    let ret_eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let ebx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0c, 4);
+    let out = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x100, 4);
+    let write = op(
+        2,
+        PcodeOpcode::IntAdd,
+        Some(ret_eax.clone()),
+        vec![ebx.clone(), constant(1)],
+    );
+    let read = op(
+        3,
+        PcodeOpcode::IntAdd,
+        Some(out),
+        vec![ebx, ret_eax.clone()],
+    );
+    let latch_call = op(4, PcodeOpcode::Call, None, vec![constant(0x2000)]);
+    let back_edge = op(5, PcodeOpcode::Branch, None, vec![constant(0x1010)]);
+    let (head_ops, latch_ops) = if write_block == 1 {
+        (vec![write, read], vec![latch_call, back_edge])
+    } else {
+        (vec![write], vec![read, latch_call, back_edge])
+    };
+    let mut preheader = block_at(
+        0x1000,
+        0,
+        vec![op(1, PcodeOpcode::Call, None, vec![constant(0x2000)])],
+    );
+    preheader.successors = vec![1];
+    let mut head = block_at(0x1010, 1, head_ops);
+    head.successors = vec![2];
+    let mut latch = block_at(0x1020, 2, latch_ops);
+    latch.successors = vec![1];
+    let latch_call_idx = latch.ops.len() - 2;
+    let pcode = pcode_function(vec![preheader, head, latch]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    for site in [
+        LoweringSite {
+            block_idx: 0,
+            op_idx: 0,
+        },
+        LoweringSite {
+            block_idx: 2,
+            op_idx: latch_call_idx,
+        },
+    ] {
+        builder
+            .call_result_bindings
+            .insert(site, "xVarCall".to_string());
+    }
+    builder.current_lowering_site = Some(use_site);
+    builder.live_call_result_binding_for_return_register(&ret_eax)
+}
+
+#[test]
+fn return_register_written_earlier_in_the_block_hides_back_edge_call_result() {
+    // head: eax = ebx + 1; out = ebx + eax   (the read sees the write)
+    assert_eq!(
+        call_result_loop_with_redefinition(
+            1,
+            LoweringSite {
+                block_idx: 1,
+                op_idx: 1,
+            },
+        ),
+        None
+    );
+}
+
+#[test]
+fn return_register_written_in_a_predecessor_hides_older_call_result() {
+    // head: eax = ebx + 1
+    // latch: out = ebx + eax; call       (the read sees the head's write)
+    assert_eq!(
+        call_result_loop_with_redefinition(
+            2,
+            LoweringSite {
+                block_idx: 2,
+                op_idx: 0,
+            },
+        ),
+        None
+    );
+}
+
 #[test]
 fn same_instruction_callother_does_not_steal_arm_call_args_or_result() {
     fn op_at(
@@ -3773,6 +3867,7 @@ fn same_instruction_callother_does_not_steal_arm_call_args_or_result() {
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(result),
             rhs: PreHirExpr::Call { args, .. },
+            ..
         } if matches!(args.as_slice(), [PreHirExpr::Const(7, _)]) => Some(result.as_str()),
         _ => None,
     });
@@ -3832,12 +3927,10 @@ fn lower_block_stmts_uses_block_index_for_duplicate_start_addresses() {
             [
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(def),
-                    rhs: PreHirExpr::Const(7, _),
-                },
+                    rhs: PreHirExpr::Const(7, _), .. },
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Deref { .. },
-                    rhs: PreHirExpr::Cast { expr, .. },
-                },
+                    rhs: PreHirExpr::Cast { expr, .. }, .. },
             ] if matches!(expr.as_ref(), PreHirExpr::Var(used) if used == def)
         ),
         "duplicate-address block did not retain its own definition: {stmts:?}"
@@ -5167,13 +5260,11 @@ fn sat_o2_cmov_tail_renders_int_min_through_epilogue() {
             inner,
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
-                rhs: PreHirExpr::Const(v, _),
-            } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64)
+                rhs: PreHirExpr::Const(v, _), .. } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64)
         )),
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
-            rhs: PreHirExpr::Const(v, _),
-        } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64) => true,
+            rhs: PreHirExpr::Const(v, _), .. } if name == "eax" && (*v == i64::from(i32::MIN) as i64 || *v == 2147483648i64 || *v == -2147483648i64) => true,
         _ => false,
     });
     assert!(
@@ -5670,14 +5761,14 @@ fn ssa_phi_emission_initializes_entry_and_backedge_with_proven_coalescing() {
     assert!(entry_body.iter().any(|stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), .. } if *lhs == name)));
     if name != entry_name {
         assert!(
-            matches!(entry_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs) }) if *lhs == name && *rhs == entry_name)
+            matches!(entry_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs), .. }) if *lhs == name && *rhs == entry_name)
         );
     }
     let latch_body = builder.lower_block_stmts(&pcode.blocks[2]).unwrap();
     assert!(latch_body.iter().any(|stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), .. } if *lhs == name)));
     if name != latch_name {
         assert!(
-            matches!(latch_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs) }) if *lhs == name && *rhs == latch_name)
+            matches!(latch_body.last(), Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(lhs), rhs: PreHirExpr::Var(rhs), .. }) if *lhs == name && *rhs == latch_name)
         );
     }
     let read = builder
@@ -5730,6 +5821,7 @@ fn ssa_fixture_execute(body: &[PreHirStmt], values: &mut std::collections::BTree
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(lhs),
                 rhs,
+                ..
             } => {
                 let value = ssa_fixture_eval(rhs, values);
                 values.insert(lhs.clone(), value);
@@ -5739,6 +5831,7 @@ fn ssa_fixture_execute(body: &[PreHirStmt], values: &mut std::collections::BTree
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let taken = ssa_fixture_eval(cond, values) != 0;
                 ssa_fixture_execute(if taken { then_body } else { else_body }, values);
@@ -6605,7 +6698,9 @@ fn a_register_name_that_touches_emitted_storage_stays_checked() {
 #[test]
 fn a_definition_named_in_pieces_joins_its_block_as_statements() {
     let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
-    let pcode = ssa_widened_register_triangle(None);
+    // The merge reads the whole register, so both halves are read there; a
+    // half nothing reads is not emitted at all.
+    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();

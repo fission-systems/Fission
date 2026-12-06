@@ -166,24 +166,24 @@ pub fn replace_var_in_lvalue(lhs: &mut PreHirLValue, name: &str, replacement: &P
 
 pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreHirExpr) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             replace_var_in_lvalue(lhs, name, replacement);
             replace_var_in_expr(rhs, name, replacement);
         }
         PreHirStmt::VaStart { va_list, .. } => replace_var_in_expr(va_list, name, replacement),
-        PreHirStmt::Expr(expr) => replace_var_in_expr(expr, name, replacement),
+        PreHirStmt::Expr(expr, _) => replace_var_in_expr(expr, name, replacement),
         PreHirStmt::Block(stmts) => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             replace_var_in_expr(cond, name, replacement);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body) {
                 replace_var_in_stmt(stmt, name, replacement);
             }
@@ -193,6 +193,7 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
             expr,
             cases,
             default,
+            ..
         } => {
             replace_var_in_expr(expr, name, replacement);
             for case in cases {
@@ -208,6 +209,7 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
             cond,
             then_body,
             else_body,
+            ..
         } => {
             replace_var_in_expr(cond, name, replacement);
             for stmt in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body) {
@@ -222,6 +224,7 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init_stmt) = init {
                 replace_var_in_stmt(init_stmt, name, replacement);
@@ -236,10 +239,10 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
                 replace_var_in_stmt(stmt, name, replacement);
             }
         }
-        PreHirStmt::Return(Some(expr)) => replace_var_in_expr(expr, name, replacement),
+        PreHirStmt::Return(Some(expr), _) => replace_var_in_expr(expr, name, replacement),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -251,33 +254,23 @@ pub fn replace_var_in_stmt(stmt: &mut PreHirStmt, name: &str, replacement: &PreH
 /// Mirrors that function arm for arm; only `Assign` to a plain `Var` counts,
 /// and nested bodies sum.
 pub fn collect_stmt_var_defs<'a>(stmt: &'a PreHirStmt, out: &mut crate::HashMap<&'a str, usize>) {
-    // DAG, not a tree -- see [`crate::stmt_dag`]. Definition counts
-    // accumulate, so adding a cached sub-count matches the inline walk.
+    // DAG, not a tree -- see [`crate::stmt_dag`]. Shared `Rc` bodies cache
+    // their aggregate counts in `memo`; unshared bodies write straight to `out`.
     let mut memo: crate::stmt_dag::StmtMemo<crate::HashMap<&'a str, usize>> = Default::default();
-    collect_stmt_var_defs_memo(stmt, out, &mut memo);
+    collect_stmt_var_defs_inner(stmt, out, &mut memo);
 }
 
-fn collect_stmt_var_defs_memo<'a>(
-    stmt: &'a PreHirStmt,
+fn collect_slice_var_defs<'a>(
+    stmts: &'a [PreHirStmt],
     out: &mut crate::HashMap<&'a str, usize>,
     memo: &mut crate::stmt_dag::StmtMemo<crate::HashMap<&'a str, usize>>,
 ) {
-    let key = crate::stmt_dag::stmt_key(stmt);
-    if let Some(cached) = memo.get(&key) {
-        for (name, n) in cached {
-            *out.entry(name).or_insert(0) += n;
-        }
-        return;
+    for stmt in stmts {
+        collect_stmt_var_defs_inner(stmt, out, memo);
     }
-    let mut local: crate::HashMap<&'a str, usize> = Default::default();
-    collect_stmt_var_defs_uncached(stmt, &mut local, memo);
-    for (name, n) in &local {
-        *out.entry(name).or_insert(0) += n;
-    }
-    memo.insert(key, local);
 }
 
-fn collect_stmt_var_defs_uncached<'a>(
+fn collect_stmt_var_defs_inner<'a>(
     stmt: &'a PreHirStmt,
     out: &mut crate::HashMap<&'a str, usize>,
     memo: &mut crate::stmt_dag::StmtMemo<crate::HashMap<&'a str, usize>>,
@@ -291,40 +284,37 @@ fn collect_stmt_var_defs_uncached<'a>(
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
         | PreHirStmt::DoWhile { body: stmts, .. } => {
-            for stmt in stmts.iter() {
-                collect_stmt_var_defs_memo(stmt, out, memo);
-            }
+            crate::stmt_dag::memo_shared_body_counts(stmts, out, memo, collect_slice_var_defs);
         }
         PreHirStmt::Switch { cases, default, .. } => {
-            for stmt in cases
-                .iter()
-                .flat_map(|case| case.body.iter())
-                .chain(default.iter())
-            {
-                collect_stmt_var_defs_memo(stmt, out, memo);
+            for case in cases {
+                crate::stmt_dag::memo_shared_body_counts(
+                    &case.body,
+                    out,
+                    memo,
+                    collect_slice_var_defs,
+                );
             }
+            crate::stmt_dag::memo_shared_body_counts(default, out, memo, collect_slice_var_defs);
         }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            for stmt in then_body.iter().chain(else_body.iter()) {
-                collect_stmt_var_defs_memo(stmt, out, memo);
-            }
+            crate::stmt_dag::memo_shared_body_counts(then_body, out, memo, collect_slice_var_defs);
+            crate::stmt_dag::memo_shared_body_counts(else_body, out, memo, collect_slice_var_defs);
         }
         PreHirStmt::For {
             init, update, body, ..
         } => {
             for stmt in init.iter() {
-                collect_stmt_var_defs_memo(stmt, out, memo);
+                collect_stmt_var_defs_inner(stmt, out, memo);
             }
             for stmt in update.iter() {
-                collect_stmt_var_defs_memo(stmt, out, memo);
+                collect_stmt_var_defs_inner(stmt, out, memo);
             }
-            for stmt in body.iter() {
-                collect_stmt_var_defs_memo(stmt, out, memo);
-            }
+            crate::stmt_dag::memo_shared_body_counts(body, out, memo, collect_slice_var_defs);
         }
         _ => {}
     }
@@ -333,30 +323,25 @@ fn collect_stmt_var_defs_uncached<'a>(
 /// How many times `target` is assigned inside `stmt`.
 ///
 /// The bodies are `Rc`-shared, so this is a DAG walk -- see
-/// [`crate::stmt_dag`]. A shared subtree is emitted once per parent that names
-/// it, so its definitions count once per parent: the memo caches the subtree's
-/// total and adds that total on each visit, which is the sum the naive walk
-/// produced, reached in DAG time instead of path time.
+/// [`crate::stmt_dag`]. Shared `Rc` bodies (`strong_count > 1`) memoise
+/// their total, while unshared bodies walk directly without map overhead.
 pub fn count_var_defs_stmt(stmt: &PreHirStmt, target: &str) -> usize {
     let mut memo: crate::stmt_dag::StmtMemo<usize> = Default::default();
-    count_var_defs_stmt_memo(stmt, target, &mut memo)
+    count_var_defs_stmt_inner(stmt, target, &mut memo)
 }
 
-fn count_var_defs_stmt_memo(
-    stmt: &PreHirStmt,
+fn count_var_defs_slice(
+    stmts: &[PreHirStmt],
     target: &str,
     memo: &mut crate::stmt_dag::StmtMemo<usize>,
 ) -> usize {
-    let key = crate::stmt_dag::stmt_key(stmt);
-    if let Some(cached) = memo.get(&key) {
-        return *cached;
-    }
-    let answer = count_var_defs_stmt_uncached(stmt, target, memo);
-    memo.insert(key, answer);
-    answer
+    stmts
+        .iter()
+        .map(|stmt| count_var_defs_stmt_inner(stmt, target, memo))
+        .sum()
 }
 
-fn count_var_defs_stmt_uncached(
+fn count_var_defs_stmt_inner(
     stmt: &PreHirStmt,
     target: &str,
     memo: &mut crate::stmt_dag::StmtMemo<usize>,
@@ -367,59 +352,54 @@ fn count_var_defs_stmt_uncached(
         }
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
-        | PreHirStmt::DoWhile { body: stmts, .. } => stmts
-            .iter()
-            .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
-            .sum(),
+        | PreHirStmt::DoWhile { body: stmts, .. } => {
+            crate::stmt_dag::memo_shared_body_usize(stmts, memo, |slice, memo| {
+                count_var_defs_slice(slice, target, memo)
+            })
+        }
         PreHirStmt::Switch { cases, default, .. } => {
             cases
                 .iter()
                 .map(|case| {
-                    case.body
-                        .iter()
-                        .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
-                        .sum::<usize>()
+                    crate::stmt_dag::memo_shared_body_usize(&case.body, memo, |slice, memo| {
+                        count_var_defs_slice(slice, target, memo)
+                    })
                 })
                 .sum::<usize>()
-                + default
-                    .iter()
-                    .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
-                    .sum::<usize>()
+                + crate::stmt_dag::memo_shared_body_usize(default, memo, |slice, memo| {
+                    count_var_defs_slice(slice, target, memo)
+                })
         }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            then_body
-                .iter()
-                .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
-                .sum::<usize>()
-                + else_body
-                    .iter()
-                    .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
-                    .sum::<usize>()
+            crate::stmt_dag::memo_shared_body_usize(then_body, memo, |slice, memo| {
+                count_var_defs_slice(slice, target, memo)
+            }) + crate::stmt_dag::memo_shared_body_usize(else_body, memo, |slice, memo| {
+                count_var_defs_slice(slice, target, memo)
+            })
         }
         PreHirStmt::For {
             init, update, body, ..
         } => {
             init.iter()
-                .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
+                .map(|stmt| count_var_defs_stmt_inner(stmt, target, memo))
                 .sum::<usize>()
                 + update
                     .iter()
-                    .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
+                    .map(|stmt| count_var_defs_stmt_inner(stmt, target, memo))
                     .sum::<usize>()
-                + body
-                    .iter()
-                    .map(|stmt| count_var_defs_stmt_memo(stmt, target, memo))
-                    .sum::<usize>()
+                + crate::stmt_dag::memo_shared_body_usize(body, memo, |slice, memo| {
+                    count_var_defs_slice(slice, target, memo)
+                })
         }
         PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => 0,
     }
@@ -477,87 +457,83 @@ pub fn count_var_reads_lvalue(lhs: &PreHirLValue, name: &str) -> usize {
 /// statement's address identifies its answer.
 pub fn count_var_reads_stmt(stmt: &PreHirStmt, name: &str) -> usize {
     let mut memo: crate::stmt_dag::StmtMemo<usize> = Default::default();
-    count_var_reads_stmt_memo(stmt, name, &mut memo)
+    count_var_reads_stmt_inner(stmt, name, &mut memo)
 }
 
-fn count_var_reads_stmt_memo(
-    stmt: &PreHirStmt,
+fn count_var_reads_slice(
+    stmts: &[PreHirStmt],
     name: &str,
     memo: &mut crate::stmt_dag::StmtMemo<usize>,
 ) -> usize {
-    let key = crate::stmt_dag::stmt_key(stmt);
-    if let Some(cached) = memo.get(&key) {
-        return *cached;
-    }
-    let answer = count_var_reads_stmt_uncached(stmt, name, memo);
-    memo.insert(key, answer);
-    answer
+    stmts
+        .iter()
+        .map(|stmt| count_var_reads_stmt_inner(stmt, name, memo))
+        .sum()
 }
 
-fn count_var_reads_stmt_uncached(
+fn count_var_reads_stmt_inner(
     stmt: &PreHirStmt,
     name: &str,
     memo: &mut crate::stmt_dag::StmtMemo<usize>,
 ) -> usize {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             count_var_reads_lvalue(lhs, name) + count_var_reads_expr(rhs, name)
         }
         PreHirStmt::VaStart { va_list, .. } => count_var_reads_expr(va_list, name),
-        PreHirStmt::Expr(expr) => count_var_reads_expr(expr, name),
-        PreHirStmt::Block(stmts) | PreHirStmt::While { body: stmts, .. } => stmts
-            .iter()
-            .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
-            .sum(),
-        PreHirStmt::DoWhile { body, cond } => {
-            body.iter()
-                .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
-                .sum::<usize>()
-                + count_var_reads_expr(cond, name)
+        PreHirStmt::Expr(expr, _) => count_var_reads_expr(expr, name),
+        PreHirStmt::Block(stmts) | PreHirStmt::While { body: stmts, .. } => {
+            crate::stmt_dag::memo_shared_body_usize(stmts, memo, |slice, memo| {
+                count_var_reads_slice(slice, name, memo)
+            })
+        }
+        PreHirStmt::DoWhile { body, cond, .. } => {
+            crate::stmt_dag::memo_shared_body_usize(body, memo, |slice, memo| {
+                count_var_reads_slice(slice, name, memo)
+            }) + count_var_reads_expr(cond, name)
         }
         PreHirStmt::Switch {
             expr,
             cases,
             default,
+            ..
         } => {
             count_var_reads_expr(expr, name)
                 + cases
                     .iter()
                     .map(|case| {
-                        case.body
-                            .iter()
-                            .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
-                            .sum::<usize>()
+                        crate::stmt_dag::memo_shared_body_usize(&case.body, memo, |slice, memo| {
+                            count_var_reads_slice(slice, name, memo)
+                        })
                     })
                     .sum::<usize>()
-                + default
-                    .iter()
-                    .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
-                    .sum::<usize>()
+                + crate::stmt_dag::memo_shared_body_usize(default, memo, |slice, memo| {
+                    count_var_reads_slice(slice, name, memo)
+                })
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             count_var_reads_expr(cond, name)
-                + then_body
-                    .iter()
-                    .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
-                    .sum::<usize>()
-                + else_body
-                    .iter()
-                    .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
-                    .sum::<usize>()
+                + crate::stmt_dag::memo_shared_body_usize(then_body, memo, |slice, memo| {
+                    count_var_reads_slice(slice, name, memo)
+                })
+                + crate::stmt_dag::memo_shared_body_usize(else_body, memo, |slice, memo| {
+                    count_var_reads_slice(slice, name, memo)
+                })
         }
         PreHirStmt::For {
             init,
             cond,
             update,
             body,
+            ..
         } => {
             init.iter()
-                .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
+                .map(|stmt| count_var_reads_stmt_inner(stmt, name, memo))
                 .sum::<usize>()
                 + cond
                     .as_ref()
@@ -565,17 +541,16 @@ fn count_var_reads_stmt_uncached(
                     .unwrap_or(0)
                 + update
                     .iter()
-                    .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
+                    .map(|stmt| count_var_reads_stmt_inner(stmt, name, memo))
                     .sum::<usize>()
-                + body
-                    .iter()
-                    .map(|stmt| count_var_reads_stmt_memo(stmt, name, memo))
-                    .sum::<usize>()
+                + crate::stmt_dag::memo_shared_body_usize(body, memo, |slice, memo| {
+                    count_var_reads_slice(slice, name, memo)
+                })
         }
-        PreHirStmt::Return(Some(expr)) => count_var_reads_expr(expr, name),
+        PreHirStmt::Return(Some(expr), _) => count_var_reads_expr(expr, name),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => 0,
     }
@@ -600,6 +575,7 @@ mod dag_walk_tests {
         for _ in 0..levels {
             let shared = Rc::new(body);
             body = vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: Rc::clone(&shared),
                 else_body: shared,
@@ -610,6 +586,7 @@ mod dag_walk_tests {
 
     fn assign(lhs: &str, rhs: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.to_string()),
             rhs: PreHirExpr::Var(rhs.to_string()),
         }
@@ -637,5 +614,26 @@ mod dag_walk_tests {
         let mut defs = crate::HashMap::default();
         collect_stmt_var_defs(&body[0], &mut defs);
         assert_eq!(defs.get("x").copied(), Some(1 << 20));
+    }
+
+    #[test]
+    fn mixed_unshared_and_shared_bodies_match_counts() {
+        let shared = Rc::new(both_arms_share_one_body(3, assign("x", "y")));
+        let root = PreHirStmt::If {
+            origin: Default::default(),
+            cond: PreHirExpr::Var("g".to_string()),
+            then_body: Rc::new(vec![
+                assign("x", "z"),
+                PreHirStmt::Block(Rc::clone(&shared)),
+            ]),
+            else_body: shared,
+        };
+        assert_eq!(count_var_defs_stmt(&root, "x"), 1 + (1 << 3) + (1 << 3));
+        assert_eq!(count_var_reads_stmt(&root, "y"), (1 << 3) + (1 << 3));
+        assert_eq!(count_var_reads_stmt(&root, "z"), 1);
+        assert_eq!(count_var_reads_stmt(&root, "g"), 1);
+        let mut defs = crate::HashMap::default();
+        collect_stmt_var_defs(&root, &mut defs);
+        assert_eq!(defs.get("x").copied(), Some(1 + (1 << 3) + (1 << 3)));
     }
 }

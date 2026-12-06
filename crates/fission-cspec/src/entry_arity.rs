@@ -338,6 +338,51 @@ fn is_dead_epilogue_restore(
     true
 }
 
+/// Where an argument register still holding its entry value leaves the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ArgumentTransfer {
+    /// A `CALL`, or a branch out of the decoded body (a tail jump), to this
+    /// address.
+    Direct(u64),
+    /// An indirect call, or an indirect branch with no resolved jump table:
+    /// the receiver is a pointer the body cannot name.
+    Indirect,
+    /// A receiver that exists but that the body cannot count: a userop the
+    /// caller says reads the argument registers implicitly (a supervisor
+    /// call -- the kernel consumes some of them, how many depends on the
+    /// call), or code past the end of the decoded body that control runs on
+    /// into.
+    Opaque,
+}
+
+/// Argument slots that reach one [`ArgumentTransfer`] untouched since entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardedArgumentSlots {
+    pub transfer: ArgumentTransfer,
+    /// Ascending integer-argument slot indices.
+    pub slots: Vec<usize>,
+}
+
+/// What a body shows about its integer register parameters.
+///
+/// `read_arity` counts the argument registers the body itself reads (the
+/// count [`infer_entry_register_param_arity`] returns). It is a lower bound:
+/// a register the body hands on untouched -- to a call, a tail jump or the
+/// kernel -- is read by whatever receives it, and `forwarded` lists where
+/// each such register goes. Whether a forwarded slot is a parameter is a
+/// question about the receiver, so it is left to a caller that can ask it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryRegisterParamUse {
+    pub read_arity: Option<usize>,
+    /// One entry per transfer, in transfer order (`Direct` by address, then
+    /// `Indirect`, then `Opaque`); only transfers that receive at least one
+    /// slot are listed.
+    pub forwarded: Vec<ForwardedArgumentSlots>,
+    /// The body loads from the caller's outgoing argument area: it takes
+    /// arguments on the stack too, which no register count covers.
+    pub reads_stack_arguments: bool,
+}
+
 /// Infer the number of register arguments read by `pcode` from ABI slots in `namer`.
 ///
 /// Returns `None` when the function has no entry block or `namer.int_param_offsets` is empty.
@@ -345,11 +390,76 @@ pub fn infer_entry_register_param_arity(
     pcode: &PcodeFunction,
     namer: &RegisterNamer,
 ) -> Option<usize> {
-    let entry = pcode.blocks.first()?;
+    infer_entry_register_param_use(pcode, namer, &|_| false, None).read_arity
+}
+
+/// The decoded body's code addresses: where its instructions and blocks
+/// start, and the span they cover.
+struct BodyExtent {
+    starts: HashSet<u64>,
+    span: Option<(u64, u64)>,
+}
+
+impl BodyExtent {
+    fn of(pcode: &PcodeFunction) -> Self {
+        let starts: HashSet<u64> = pcode
+            .blocks
+            .iter()
+            .flat_map(|block| {
+                std::iter::once(block.start_address).chain(block.ops.iter().map(|op| op.address))
+            })
+            .collect();
+        let span = starts
+            .iter()
+            .copied()
+            .min()
+            .zip(starts.iter().copied().max());
+        Self { starts, span }
+    }
+
+    /// Whether a branch op leaves the decoded body, and to where. A p-code
+    /// relative branch (a constant-space target) stays inside its
+    /// instruction. A target inside the body's span stays in the body even
+    /// where no p-code op starts: a `nop` lifts to none, and `je` to the
+    /// `nop` before a function's last `ret` is an ordinary forward branch.
+    fn branch_leaves(&self, op: &PcodeOp) -> Option<u64> {
+        let target = op.inputs.first()?;
+        if target.is_constant || self.starts.contains(&target.offset) {
+            return None;
+        }
+        let inside = self
+            .span
+            .is_some_and(|(low, high)| (low..=high).contains(&target.offset));
+        (!inside).then_some(target.offset)
+    }
+}
+
+/// [`infer_entry_register_param_arity`], plus the argument registers that
+/// leave the body still holding their entry values (see
+/// [`EntryRegisterParamUse`]). `reads_argument_registers_implicitly` says
+/// which `CALLOTHER`s hand the registers to a consumer the p-code does not
+/// show -- a supervisor call reads its arguments from them.
+/// `incoming_stack_argument_base` is where the convention's stack arguments
+/// start, relative to the stack pointer at entry (the cspec's stack
+/// `<pentry>` offset); `None` leaves stack arguments unexamined.
+pub fn infer_entry_register_param_use(
+    pcode: &PcodeFunction,
+    namer: &RegisterNamer,
+    reads_argument_registers_implicitly: &dyn Fn(&PcodeOp) -> bool,
+    incoming_stack_argument_base: Option<i64>,
+) -> EntryRegisterParamUse {
+    let Some(entry) = pcode.blocks.first() else {
+        return EntryRegisterParamUse::default();
+    };
     let num_params = namer.int_param_offsets.len();
     if num_params == 0 {
-        return None;
+        return EntryRegisterParamUse::default();
     }
+    let extent = BodyExtent::of(pcode);
+    let mut forwarded: std::collections::BTreeMap<
+        ArgumentTransfer,
+        std::collections::BTreeSet<usize>,
+    > = std::collections::BTreeMap::new();
 
     let block_map: HashMap<u32, &fission_pcode_ir::pcode::PcodeBasicBlock> =
         pcode.blocks.iter().map(|b| (b.index, b)).collect();
@@ -474,6 +584,30 @@ pub fn infer_entry_register_param_arity(
         }
     }
 
+    // Locals live below the entry stack pointer; at or above the convention's
+    // stack-argument base lie the caller's outgoing arguments.
+    let mut reads_stack_arguments = false;
+    if let Some(base) = incoming_stack_argument_base {
+        'blocks: for (block_idx, in_env) in &block_in_envs {
+            let Some(block) = block_map.get(block_idx) else {
+                continue;
+            };
+            let mut env = in_env.clone();
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                if op.opcode == PcodeOpcode::Load
+                    && let Some(ptr) = op.inputs.get(1)
+                    && let StackVal::Exact(StackOrigin::EntrySp, offset) =
+                        eval_varnode(&env, ptr, &sp_keys, &fp_keys)
+                    && offset >= base
+                {
+                    reads_stack_arguments = true;
+                    break 'blocks;
+                }
+                step_stack_env(&mut env, *block_idx, op_idx, op, &sp_keys, &fp_keys);
+            }
+        }
+    }
+
     // 2. Track live entry parameter registers from entry, distinguishing non-stack stores
     //    (e.g. setter `*p = param_2`, confirmed immediately) from stack spills (recorded for
     //    read-back / escape verification).
@@ -536,6 +670,38 @@ pub fn infer_entry_register_param_arity(
                 }
             }
 
+            // Slots still holding their entry value where control leaves the
+            // body reach whatever runs next. Recorded before a call clears
+            // them: the call is exactly where they are handed on.
+            let transfer = match op.opcode {
+                PcodeOpcode::Call => op
+                    .inputs
+                    .first()
+                    .map(|target| ArgumentTransfer::Direct(target.offset)),
+                PcodeOpcode::Branch | PcodeOpcode::CBranch => {
+                    extent.branch_leaves(op).map(ArgumentTransfer::Direct)
+                }
+                PcodeOpcode::CallInd => Some(ArgumentTransfer::Indirect),
+                // A resolved jump table has successors; one without them
+                // goes somewhere the body cannot name.
+                PcodeOpcode::BranchInd => block_successors
+                    .get(&block_idx)
+                    .is_none_or(Vec::is_empty)
+                    .then_some(ArgumentTransfer::Indirect),
+                PcodeOpcode::CallOther => {
+                    reads_argument_registers_implicitly(op).then_some(ArgumentTransfer::Opaque)
+                }
+                _ => None,
+            };
+            if let Some(transfer) = transfer
+                && !current_active.is_empty()
+            {
+                forwarded
+                    .entry(transfer)
+                    .or_default()
+                    .extend(current_active.iter().copied());
+            }
+
             if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
                 current_active.clear();
             }
@@ -548,6 +714,22 @@ pub fn infer_entry_register_param_arity(
             }
 
             step_stack_env(&mut env, block_idx, op_idx, op, &sp_keys, &fp_keys);
+        }
+
+        // A block with no successor that does not end in a control transfer
+        // runs off the end of what was decoded -- past a window that ended
+        // before the code did. Whatever runs next receives the live slots.
+        if !current_active.is_empty()
+            && block_successors.get(&block_idx).is_none_or(Vec::is_empty)
+            && block
+                .ops
+                .last()
+                .is_some_and(|op| !op.opcode.is_control_flow())
+        {
+            forwarded
+                .entry(ArgumentTransfer::Opaque)
+                .or_default()
+                .extend(current_active.iter().copied());
         }
 
         if let Some(succs) = block_successors.get(&block_idx) {
@@ -648,7 +830,17 @@ pub fn infer_entry_register_param_arity(
         }
     }
 
-    confirmed_params.into_iter().max().map(|index| index + 1)
+    EntryRegisterParamUse {
+        read_arity: confirmed_params.into_iter().max().map(|index| index + 1),
+        forwarded: forwarded
+            .into_iter()
+            .map(|(transfer, slots)| ForwardedArgumentSlots {
+                transfer,
+                slots: slots.into_iter().collect(),
+            })
+            .collect(),
+        reads_stack_arguments,
+    }
 }
 
 #[cfg(test)]
@@ -707,6 +899,256 @@ mod tests {
             output,
             inputs,
             asm_mnemonic: None,
+        }
+    }
+
+    fn ram(offset: u64) -> Varnode {
+        Varnode {
+            space_id: 3,
+            offset,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        }
+    }
+
+    #[test]
+    fn argument_registers_handed_on_untouched_are_reported_with_their_receiver() {
+        // `mov eax, edi; jne 0x3000; mov esi, 0; call 0x2000; ret` (SysV).
+        // The conditional tail jump receives every argument register; the
+        // call receives all but `rsi`, which was overwritten first. Only
+        // `rdi` is read, so the read count stays 1.
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let (edi, esi, eax) = (reg(0x38, 4), reg(0x30, 4), reg(0x00, 4));
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi]),
+                    op(1, PcodeOpcode::CBranch, None, vec![ram(0x3000), cst(1, 1)]),
+                    op(2, PcodeOpcode::Copy, Some(esi), vec![cst(0, 4)]),
+                    op(3, PcodeOpcode::Call, None, vec![ram(0x2000)]),
+                    op(4, PcodeOpcode::Return, None, vec![eax]),
+                ],
+            }],
+        };
+        let found = infer_entry_register_param_use(&func, &namer, &|_| false, None);
+        assert_eq!(found.read_arity, Some(1));
+        assert_eq!(
+            found.forwarded,
+            vec![
+                ForwardedArgumentSlots {
+                    transfer: ArgumentTransfer::Direct(0x2000),
+                    slots: vec![0, 2, 3, 4, 5],
+                },
+                ForwardedArgumentSlots {
+                    transfer: ArgumentTransfer::Direct(0x3000),
+                    slots: vec![0, 1, 2, 3, 4, 5],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn running_off_the_end_of_the_decoded_body_hands_the_live_slots_on() {
+        // `mov eax, edi` and then nothing: the decode window ended before
+        // the code did, and the next instruction receives every live slot.
+        // A block ending in `ret` hands nothing on.
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let (edi, eax) = (reg(0x38, 4), reg(0x00, 4));
+        let body = |last: PcodeOp| PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(eax.clone()), vec![edi.clone()]),
+                    last,
+                ],
+            }],
+        };
+        let runs_off = body(op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(eax.clone()),
+            vec![eax.clone(), cst(1, 4)],
+        ));
+        let found = infer_entry_register_param_use(&runs_off, &namer, &|_| false, None);
+        assert_eq!(
+            found.forwarded,
+            vec![ForwardedArgumentSlots {
+                transfer: ArgumentTransfer::Opaque,
+                slots: vec![0, 1, 2, 3, 4, 5],
+            }]
+        );
+        let returns = body(op(1, PcodeOpcode::Return, None, vec![eax.clone()]));
+        let found = infer_entry_register_param_use(&returns, &namer, &|_| false, None);
+        assert!(found.forwarded.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn a_load_from_the_callers_argument_area_is_a_stack_argument_read() {
+        // `mov rax, [rsp + off]; ret` at entry (SysV x86-64, stack arguments
+        // from entry `rsp + 8`). `[rsp]` is the return address and below
+        // `rsp` are this function's own locals.
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let (rsp, rax, addr) = (reg(0x20, 8), reg(0x00, 8), uniq(0x100, 8));
+        let reads_at = |offset: i64, base: Option<i64>| {
+            let func = PcodeFunction {
+                blocks: vec![PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![],
+                    ops: vec![
+                        op(
+                            0,
+                            PcodeOpcode::IntAdd,
+                            Some(addr.clone()),
+                            vec![rsp.clone(), cst(offset, 8)],
+                        ),
+                        op(
+                            1,
+                            PcodeOpcode::Load,
+                            Some(rax.clone()),
+                            vec![cst(3, 8), addr.clone()],
+                        ),
+                        op(2, PcodeOpcode::Return, None, vec![rax.clone()]),
+                    ],
+                }],
+            };
+            infer_entry_register_param_use(&func, &namer, &|_| false, base).reads_stack_arguments
+        };
+        assert!(reads_at(8, Some(8)), "first stack argument");
+        assert!(reads_at(0x18, Some(8)), "third stack argument");
+        assert!(!reads_at(0, Some(8)), "return address");
+        assert!(!reads_at(-8, Some(8)), "own local");
+        assert!(!reads_at(8, None), "convention unknown");
+    }
+
+    #[test]
+    fn a_branch_inside_the_body_hands_nothing_on() {
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let func = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1],
+                    ops: vec![op(0, PcodeOpcode::Branch, None, vec![ram(0x1004)])],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1004,
+                    successors: vec![],
+                    ops: vec![op(1, PcodeOpcode::Return, None, vec![])],
+                },
+            ],
+        };
+        let found = infer_entry_register_param_use(&func, &namer, &|_| false, None);
+        assert_eq!(found, EntryRegisterParamUse::default());
+
+        // `je .Lend; ...; .Lend: nop; ret`: the `nop` lifts to no p-code op,
+        // so no op starts at the branch target, yet it is this body's code.
+        let to_nop = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: 0x1000,
+                    successors: vec![1],
+                    ops: vec![op(
+                        0,
+                        PcodeOpcode::CBranch,
+                        None,
+                        vec![ram(0x100c), cst(1, 1)],
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: 0x1004,
+                    successors: vec![],
+                    ops: vec![
+                        op(1, PcodeOpcode::Copy, Some(reg(0x00, 8)), vec![cst(0, 8)]),
+                        op(4, PcodeOpcode::Return, None, vec![]),
+                    ],
+                },
+            ],
+        };
+        let found = infer_entry_register_param_use(&to_nop, &namer, &|_| false, None);
+        assert!(found.forwarded.is_empty(), "{found:?}");
+    }
+
+    #[test]
+    fn receivers_the_body_cannot_name_are_reported_by_kind() {
+        // An indirect call and an indirect jump with no resolved table hand
+        // the live argument registers to a pointer; a userop the caller says
+        // reads the registers (a supervisor call) hands them to the kernel.
+        // A userop it says does not, and a jump table with successors,
+        // receive nothing.
+        let namer = namer_for(CallingConvention::SystemVAmd64, "ELF64", true);
+        let rax = reg(0x00, 8);
+        let single = |opcode: PcodeOpcode, inputs: Vec<Varnode>, successors: Vec<u32>| {
+            let mut blocks = vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: successors.clone(),
+                ops: vec![op(0, opcode, None, inputs)],
+            }];
+            for index in successors {
+                blocks.push(PcodeBasicBlock {
+                    index,
+                    start_address: 0x1000 + u64::from(index) * 0x10,
+                    successors: vec![],
+                    ops: vec![op(index, PcodeOpcode::Return, None, vec![])],
+                });
+            }
+            PcodeFunction { blocks }
+        };
+        let unnamed = |found: EntryRegisterParamUse| {
+            found
+                .forwarded
+                .into_iter()
+                .filter(|site| !matches!(site.transfer, ArgumentTransfer::Direct(_)))
+                .map(|site| (site.transfer, site.slots))
+                .collect::<Vec<_>>()
+        };
+        let all = |transfer| vec![(transfer, vec![0, 1, 2, 3, 4, 5])];
+        let syscall = |op: &PcodeOp| op.inputs.first().is_some_and(|i| i.constant_val == 5);
+        for (label, func, expected) in [
+            (
+                "call through a pointer",
+                single(PcodeOpcode::CallInd, vec![rax.clone()], vec![]),
+                all(ArgumentTransfer::Indirect),
+            ),
+            (
+                "unresolved indirect jump",
+                single(PcodeOpcode::BranchInd, vec![rax.clone()], vec![]),
+                all(ArgumentTransfer::Indirect),
+            ),
+            (
+                "resolved jump table",
+                single(PcodeOpcode::BranchInd, vec![rax.clone()], vec![1, 2]),
+                vec![],
+            ),
+            (
+                "supervisor call",
+                single(PcodeOpcode::CallOther, vec![cst(5, 4)], vec![]),
+                all(ArgumentTransfer::Opaque),
+            ),
+            (
+                "other userop",
+                single(PcodeOpcode::CallOther, vec![cst(6, 4)], vec![]),
+                vec![],
+            ),
+        ] {
+            assert_eq!(
+                unnamed(infer_entry_register_param_use(
+                    &func, &namer, &syscall, None
+                )),
+                expected,
+                "{label}"
+            );
         }
     }
 

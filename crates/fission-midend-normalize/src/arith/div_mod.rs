@@ -231,7 +231,7 @@ fn collapse_cdq_signed_mod_in_stmts_with_addr(
             live.remove(&written);
         }
 
-        let PreHirStmt::Assign { lhs, rhs } = &mut stmts[i] else {
+        let PreHirStmt::Assign { lhs, rhs, .. } = &mut stmts[i] else {
             continue;
         };
 
@@ -1079,11 +1079,13 @@ mod cdq_tests {
         // `t`, so `t` cannot be replaced by `a`'s low half after the label.
         let mut stmts = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("t".into()),
                 rhs: cdq_wide("a"),
             },
             PreHirStmt::Label("L".into()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".into()),
                 rhs: mod_vars(PreHirExpr::Var("t".into()), "d"),
             },
@@ -1101,10 +1103,12 @@ mod cdq_tests {
         // t = wide(a); x = t % d  →  x = (int)a % (int)d
         let mut stmts = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("t".into()),
                 rhs: cdq_wide("a"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".into()),
                 rhs: mod_vars(PreHirExpr::Var("t".into()), "d"),
             },
@@ -1137,18 +1141,22 @@ mod cdq_tests {
         // x must use a; y must use b (not last-wins for x).
         let mut stmts = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("t".into()),
                 rhs: cdq_wide("a"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".into()),
                 rhs: mod_vars(PreHirExpr::Var("t".into()), "d1"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("t".into()),
                 rhs: cdq_wide("b"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".into()),
                 rhs: mod_vars(PreHirExpr::Var("t".into()), "d2"),
             },
@@ -1180,14 +1188,17 @@ mod cdq_tests {
         // t = wide(a); a = 0; x = t % d  → must NOT rewrite x to use new a.
         let mut stmts = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("t".into()),
                 rhs: cdq_wide("a"),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("a".into()),
                 rhs: PreHirExpr::Const(0, i32_ty()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".into()),
                 rhs: mod_vars(PreHirExpr::Var("t".into()), "d"),
             },
@@ -1575,10 +1586,12 @@ mod remainder_tests {
         );
         let mut stmts = vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("t".to_string()),
                 rhs: cdq_mem_dividend,
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(var("p")),
                     ty: i32_ty.clone(),
@@ -1586,6 +1599,7 @@ mod remainder_tests {
                 rhs: konst(1, i32_ty),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("out".to_string()),
                 rhs: bin(
                     PreHirBinaryOp::Mod,

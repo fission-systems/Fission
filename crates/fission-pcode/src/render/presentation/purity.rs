@@ -85,19 +85,38 @@ pub(super) fn expr_is_movable_read(expr: &HirExpr) -> bool {
 }
 
 /// Whether anything in `stmts[from..to]` could write memory a load might read.
-pub(super) fn memory_clobbered_between(stmts: &[HirStmt], from: usize, to: usize) -> bool {
+///
+/// `globals` names file-scope storage. An assignment to one is a store, not a
+/// local copy: `DAT_401000 = 5` writes the same memory `*p` may read, exactly
+/// as `*(uint *)0x401000 = 5` did before the access was named.
+pub(super) fn memory_clobbered_between(
+    stmts: &[HirStmt],
+    from: usize,
+    to: usize,
+    globals: &HashSet<String>,
+) -> bool {
     stmts[from..to.min(stmts.len())]
         .iter()
-        .any(stmt_clobbers_memory)
+        .any(|stmt| stmt_clobbers_memory(stmt, globals))
 }
 
-pub(super) fn stmt_clobbers_memory(stmt: &HirStmt) -> bool {
+/// Whether `expr` reads file-scope storage through one of `globals`.
+///
+/// Such a read is a memory read for every movement decision even though
+/// [`expr_is_presentation_pure`] admits it: evaluating it has no effect, but
+/// a store or call between its definition and its use changes its value.
+pub(super) fn expr_reads_global(expr: &HirExpr, globals: &HashSet<String>) -> bool {
+    globals.iter().any(|global| expr_mentions_var(expr, global))
+}
+
+pub(super) fn stmt_clobbers_memory(stmt: &HirStmt, globals: &HashSet<String>) -> bool {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
-            !matches!(lhs, HirLValue::Var(_)) || !expr_is_movable_read(rhs)
+        HirStmt::Assign { lhs, rhs, .. } => {
+            !matches!(lhs, HirLValue::Var(name) if !globals.contains(name.as_str()))
+                || !expr_is_movable_read(rhs)
         }
-        HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => !expr_is_movable_read(expr),
-        HirStmt::Return(None)
+        HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => !expr_is_movable_read(expr),
+        HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue
         | HirStmt::Label(_)

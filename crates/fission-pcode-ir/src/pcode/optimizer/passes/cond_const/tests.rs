@@ -1215,3 +1215,86 @@ fn agrees_with_the_existing_optimizer_where_both_decide() {
         "vs existing optimizer: {branches} executable conditional branches; decided by both {both}, by this analysis only {mine_only}, by the optimizer only {existing_only}"
     );
 }
+
+// ------------------------------------------------ value_after_ops (#jump tables)
+
+/// The x86 `cmp r32, 15; ja` shape: `CF = r < 15`, `ZF = r == 15`, taken
+/// when `!CF && !ZF`. Seeding the compared register answers the condition
+/// for one input at a time, whatever flag arithmetic the ISA used.
+#[test]
+fn value_after_ops_answers_a_flag_condition_for_a_seeded_register() {
+    let r64 = reg(0x80, 8);
+    let r32 = reg(0x80, 4);
+    let (cf, zf, ncf, nzf, taken) = (
+        uni(0x10, 1),
+        uni(0x11, 1),
+        uni(0x12, 1),
+        uni(0x13, 1),
+        uni(0x14, 1),
+    );
+    let ops = vec![
+        set(
+            cf.clone(),
+            PcodeOpcode::IntLess,
+            vec![r32.clone(), c(15, 4)],
+        ),
+        set(
+            zf.clone(),
+            PcodeOpcode::IntEqual,
+            vec![r32.clone(), c(15, 4)],
+        ),
+        set(ncf.clone(), PcodeOpcode::BoolNegate, vec![cf]),
+        set(nzf.clone(), PcodeOpcode::BoolNegate, vec![zf]),
+        set(taken.clone(), PcodeOpcode::BoolAnd, vec![ncf, nzf]),
+    ];
+    let f = func(vec![ops.clone(), vec![ret()]]);
+    let analysis = ConditionalConstantAnalysis::default();
+    let taken_for =
+        |value: u64| analysis.value_after_ops(&f, &ops, &[(r64.clone(), value)], &taken);
+    for value in [0u64, 14, 15] {
+        assert_eq!(taken_for(value), Some(0), "r = {value}");
+    }
+    for value in [16u64, 0xffff_ffff, u64::MAX] {
+        assert_eq!(taken_for(value), Some(1), "r = {value}");
+    }
+    // The 32-bit compare reads the low half of the seeded 64-bit register.
+    assert_eq!(taken_for(0x1_0000_0003), Some(0));
+}
+
+/// Anything the seed does not fix stays unknown: no live-in is read as zero.
+#[test]
+fn value_after_ops_leaves_unseeded_inputs_unknown() {
+    let (a, b, out) = (reg(0x80, 4), reg(0x90, 4), uni(0x10, 1));
+    let ops = vec![set(out.clone(), PcodeOpcode::IntLess, vec![a.clone(), b])];
+    let f = func(vec![ops.clone(), vec![ret()]]);
+    let analysis = ConditionalConstantAnalysis::default();
+    assert_eq!(analysis.value_after_ops(&f, &ops, &[(a, 3)], &out), None);
+}
+
+/// `it hi; movhi r, #1`: a branch inside the run skips a write on some paths.
+/// Applying the write anyway would answer for a path that may not run.
+#[test]
+fn value_after_ops_refuses_a_run_with_a_branch_inside() {
+    let (r, skip, out) = (reg(0x80, 4), uni(0x10, 1), uni(0x20, 4));
+    let ops = vec![
+        set(
+            skip.clone(),
+            PcodeOpcode::IntLess,
+            vec![c(15, 4), r.clone()],
+        ),
+        cbranch(1, skip),
+        copy(out.clone(), c(1, 4)),
+    ];
+    let f = func(vec![ops.clone(), vec![ret()]]);
+    let analysis = ConditionalConstantAnalysis::default();
+    assert_eq!(
+        analysis.value_after_ops(&f, &ops, &[(r.clone(), 3)], &out),
+        None
+    );
+    let straight = vec![ops[0].clone(), ops[2].clone()];
+    assert_eq!(
+        analysis.value_after_ops(&f, &straight, &[(r, 3)], &out),
+        Some(1),
+        "the control: without the branch the write is unconditional"
+    );
+}

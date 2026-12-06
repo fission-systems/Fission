@@ -854,33 +854,43 @@ mod tests {
             surface_return_type_name: None,
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("cursor".to_string()),
                     rhs: PreHirExpr::Var("head".to_string()),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cursor".to_string()),
                     body: vec![
-                        PreHirStmt::Expr(PreHirExpr::Load {
-                            ptr: Box::new(PreHirExpr::Var("cursor".to_string())),
-                            ty: int(32),
-                        }),
+                        PreHirStmt::Expr(
+                            PreHirExpr::Load {
+                                ptr: Box::new(PreHirExpr::Var("cursor".to_string())),
+                                ty: int(32),
+                            },
+                            Default::default(),
+                        ),
                         PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("next".to_string()),
                             rhs: PreHirExpr::Var("cursor".to_string()),
                         },
-                        PreHirStmt::Expr(PreHirExpr::Load {
-                            ptr: Box::new(PreHirExpr::Cast {
-                                expr: Box::new(PreHirExpr::Binary {
-                                    op: PreHirBinaryOp::Add,
-                                    lhs: Box::new(PreHirExpr::Var("next".to_string())),
-                                    rhs: Box::new(PreHirExpr::Const(2, int(64))),
-                                    ty: NirType::Ptr(Box::new(int(32))),
+                        PreHirStmt::Expr(
+                            PreHirExpr::Load {
+                                ptr: Box::new(PreHirExpr::Cast {
+                                    expr: Box::new(PreHirExpr::Binary {
+                                        op: PreHirBinaryOp::Add,
+                                        lhs: Box::new(PreHirExpr::Var("next".to_string())),
+                                        rhs: Box::new(PreHirExpr::Const(2, int(64))),
+                                        ty: NirType::Ptr(Box::new(int(32))),
+                                    }),
+                                    ty: NirType::Ptr(Box::new(int(64))),
                                 }),
-                                ty: NirType::Ptr(Box::new(int(64))),
-                            }),
-                            ty: int(64),
-                        }),
+                                ty: int(64),
+                            },
+                            Default::default(),
+                        ),
                         PreHirStmt::Assign {
+                            origin: Default::default(),
                             lhs: PreHirLValue::Var("cursor".to_string()),
                             rhs: PreHirExpr::Var("next".to_string()),
                         },
@@ -946,6 +956,7 @@ pub fn report_binding_type_mismatches(func: &PreHirFunction) {
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(name),
                     rhs,
+                    ..
                 } => {
                     if let Some(sh) = expr_shape(rhs) {
                         out.push((name.clone(), sh));

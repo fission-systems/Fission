@@ -18,6 +18,7 @@
 //! AArch64 variants, ARM, MIPS, PowerPC, RISC-V, Sparc, LoongArch, etc.
 
 use crate::HashMap;
+use fission_core::resource_fs as rfs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -85,10 +86,10 @@ pub type LanguageSlaspecIndex = HashMap<String, PathBuf>;
 /// Keyed by canonical `languages_root` path; non-existent directories and empty scans
 /// are not cached so transient path mistakes never poison later calls.
 pub fn global_language_slaspec_index(languages_root: &Path) -> Arc<LanguageSlaspecIndex> {
-    let Ok(canonical) = std::fs::canonicalize(languages_root) else {
+    let Ok(canonical) = rfs::canonicalize(languages_root) else {
         return Arc::new(HashMap::default());
     };
-    if !canonical.is_dir() {
+    if !rfs::is_dir(&canonical) {
         return Arc::new(HashMap::default());
     }
     let cache = LANGUAGE_SLASPEC_CACHE.get_or_init(|| RwLock::new(HashMap::default()));
@@ -116,10 +117,10 @@ pub fn global_language_slaspec_index(languages_root: &Path) -> Arc<LanguageSlasp
 /// Keyed by canonical `languages_root` path; non-existent directories and empty scans
 /// are not cached so subsequent calls with a valid `languages_root` succeed cleanly.
 pub fn global_ldefs_index(languages_root: &Path) -> Arc<LdefsIndex> {
-    let Ok(canonical) = std::fs::canonicalize(languages_root) else {
+    let Ok(canonical) = rfs::canonicalize(languages_root) else {
         return Arc::new(HashMap::default());
     };
-    if !canonical.is_dir() {
+    if !rfs::is_dir(&canonical) {
         return Arc::new(HashMap::default());
     }
     let cache = LDEFS_INDEX_CACHE.get_or_init(|| RwLock::new(HashMap::default()));
@@ -147,10 +148,9 @@ pub fn global_ldefs_index(languages_root: &Path) -> Arc<LdefsIndex> {
 /// Scan `languages_root` for all `.ldefs` files and return the full index.
 pub fn build_ldefs_index(languages_root: &Path) -> LdefsIndex {
     let mut index = HashMap::default();
-    if let Ok(entries) = std::fs::read_dir(languages_root) {
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if dir.is_dir() {
+    if let Ok(entries) = rfs::read_dir(languages_root) {
+        for dir in entries {
+            if rfs::is_dir(&dir) {
                 scan_processor_dir(&dir, &mut index);
             }
         }
@@ -162,10 +162,9 @@ pub fn build_ldefs_index(languages_root: &Path) -> LdefsIndex {
 /// to its `.slaspec` file path.
 pub fn build_language_slaspec_index(languages_root: &Path) -> LanguageSlaspecIndex {
     let mut index = HashMap::default();
-    if let Ok(entries) = std::fs::read_dir(languages_root) {
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            if dir.is_dir() {
+    if let Ok(entries) = rfs::read_dir(languages_root) {
+        for dir in entries {
+            if rfs::is_dir(&dir) {
                 scan_processor_dir_for_slaspec(&dir, &mut index);
             }
         }
@@ -174,15 +173,14 @@ pub fn build_language_slaspec_index(languages_root: &Path) -> LanguageSlaspecInd
 }
 
 fn scan_processor_dir_for_slaspec(dir: &Path, index: &mut LanguageSlaspecIndex) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = rfs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
+    for path in entries {
+        if rfs::is_dir(&path) {
             scan_processor_dir_for_slaspec(&path, index);
         } else if path.extension().and_then(|e| e.to_str()) == Some("ldefs") {
-            if let Ok(contents) = std::fs::read_to_string(&path) {
+            if let Ok(contents) = rfs::read_to_string(&path) {
                 parse_ldefs_slaspec_into_index(&contents, dir, index);
             }
         }
@@ -238,16 +236,15 @@ fn slafile_to_slaspec_path(dir: &Path, slafile: &str) -> PathBuf {
 }
 
 fn scan_processor_dir(dir: &Path, index: &mut LdefsIndex) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+    let Ok(entries) = rfs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
+    for path in entries {
+        if rfs::is_dir(&path) {
             // Recurse into subdirectories (e.g. Toy/old/v01stuff/)
             scan_processor_dir(&path, index);
         } else if path.extension().and_then(|e| e.to_str()) == Some("ldefs") {
-            if let Ok(contents) = std::fs::read_to_string(&path) {
+            if let Ok(contents) = rfs::read_to_string(&path) {
                 parse_ldefs_into_index(&contents, dir, index);
             }
         }
@@ -565,7 +562,7 @@ mod tests {
             Some("x86gcc.cspec")
         );
     }
-    /// Integration test: build the real index from `utils/sleigh-specs/languages`.
+    /// Integration test: build the real index from `crates/fission-sleigh/specs/languages`.
     ///
     /// Validates canonical Ghidra pairs that every Fission target depends on.
     #[test]
@@ -576,11 +573,11 @@ mod tests {
             .nth(2) // crates/fission-pcode → repo root
             .unwrap()
             .to_path_buf();
-        let languages_root = repo_root.join("utils/sleigh-specs/languages");
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
 
         assert!(
             languages_root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             languages_root.display()
         );
 
@@ -637,10 +634,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let languages_root = repo_root.join("utils/sleigh-specs/languages");
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
         assert!(
             languages_root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             languages_root.display()
         );
         let index = build_ldefs_index(&languages_root);
@@ -757,7 +754,7 @@ mod tests {
             .ancestors()
             .nth(2)
             .unwrap();
-        let valid = repo_root.join("utils/sleigh-specs/languages");
+        let valid = repo_root.join("crates/fission-sleigh/specs/languages");
         if valid.is_dir() {
             assert!(
                 !global_ldefs_index(&valid).is_empty(),
