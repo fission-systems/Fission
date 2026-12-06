@@ -614,6 +614,645 @@ fn instruction_local_select_through_a_temp_keeps_both_arms() {
 }
 
 #[test]
+fn aarch64_fmax_intra_instruction_nan_select_does_not_collapse_to_nan_branch() {
+    let rs_reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rs_uniq = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mk = |seq_num: u32, address: u64, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+
+    let fa = rs_uniq(0x3d0a00, 8);
+    let fb = rs_uniq(0x3d0b00, 8);
+    let fq = rs_uniq(0x3d0c00, 8);
+    let fr = rs_uniq(0x3d0d00, 8);
+    let d0 = rs_reg(0x5000, 8);
+    let d1 = rs_reg(0x5020, 8);
+    let lr = rs_reg(0x40f0, 8);
+    let x0 = rs_reg(0x0, 8);
+
+    // Exact 40-op P-code pattern lifted by AArch64 `fmax d0, d0, d1; ret`.
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: vec![],
+            ops: vec![
+                mk(
+                    0,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fa.clone()),
+                    vec![d0.clone()],
+                ),
+                mk(1, 0x1000, PcodeOpcode::Copy, Some(fb.clone()), vec![d1]),
+                mk(
+                    2,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fq.clone()),
+                    vec![cst(0x8000000000000, 8)],
+                ),
+                mk(
+                    3,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    4,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d0e00, 1)),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    5,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d0f00, 1)),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    6,
+                    0x1000,
+                    PcodeOpcode::BoolOr,
+                    Some(rs_uniq(0x3d1000, 1)),
+                    vec![rs_uniq(0x3d0e00, 1), rs_uniq(0x3d0f00, 1)],
+                ),
+                mk(
+                    7,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0xa, 4), rs_uniq(0x3d1000, 1)],
+                ),
+                mk(
+                    8,
+                    0x1000,
+                    PcodeOpcode::FloatLess,
+                    Some(rs_uniq(0x3d1100, 1)),
+                    vec![fb.clone(), fa.clone()],
+                ),
+                mk(
+                    9,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x6, 4), rs_uniq(0x3d1100, 1)],
+                ),
+                mk(
+                    10,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    11,
+                    0x1000,
+                    PcodeOpcode::FloatNotEqual,
+                    Some(rs_uniq(0x3d1200, 1)),
+                    vec![fa.clone(), fb.clone()],
+                ),
+                mk(
+                    12,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x16, 4), rs_uniq(0x3d1200, 1)],
+                ),
+                mk(
+                    13,
+                    0x1000,
+                    PcodeOpcode::IntAnd,
+                    Some(fr.clone()),
+                    vec![fa.clone(), fb.clone()],
+                ),
+                mk(14, 0x1000, PcodeOpcode::Branch, None, vec![cst(0x14, 4)]),
+                mk(
+                    15,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fa.clone()],
+                ),
+                mk(16, 0x1000, PcodeOpcode::Branch, None, vec![cst(0x12, 4)]),
+                // <fp_nan> at seq 17:
+                mk(
+                    17,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    18,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d1400, 1)),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    19,
+                    0x1000,
+                    PcodeOpcode::IntAnd,
+                    Some(rs_uniq(0x3d1500, 8)),
+                    vec![fa.clone(), fq.clone()],
+                ),
+                mk(
+                    20,
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(rs_uniq(0x3d1600, 1)),
+                    vec![rs_uniq(0x3d1500, 8), cst(0, 8)],
+                ),
+                mk(
+                    21,
+                    0x1000,
+                    PcodeOpcode::BoolAnd,
+                    Some(rs_uniq(0x3d1700, 1)),
+                    vec![rs_uniq(0x3d1400, 1), rs_uniq(0x3d1600, 1)],
+                ),
+                mk(
+                    22,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0xb, 4), rs_uniq(0x3d1700, 1)],
+                ),
+                mk(
+                    23,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    24,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d1800, 1)),
+                    vec![fb.clone()],
+                ),
+                mk(
+                    25,
+                    0x1000,
+                    PcodeOpcode::IntAnd,
+                    Some(rs_uniq(0x3d1900, 8)),
+                    vec![fb.clone(), fq.clone()],
+                ),
+                mk(
+                    26,
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(rs_uniq(0x3d1a00, 1)),
+                    vec![rs_uniq(0x3d1900, 8), cst(0, 8)],
+                ),
+                mk(
+                    27,
+                    0x1000,
+                    PcodeOpcode::BoolAnd,
+                    Some(rs_uniq(0x3d1b00, 1)),
+                    vec![rs_uniq(0x3d1800, 1), rs_uniq(0x3d1a00, 1)],
+                ),
+                mk(
+                    28,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x5, 4), rs_uniq(0x3d1b00, 1)],
+                ),
+                mk(
+                    29,
+                    0x1000,
+                    PcodeOpcode::Copy,
+                    Some(fr.clone()),
+                    vec![fa.clone()],
+                ),
+                mk(
+                    30,
+                    0x1000,
+                    PcodeOpcode::FloatNan,
+                    Some(rs_uniq(0x3d1c00, 1)),
+                    vec![fa],
+                ),
+                mk(
+                    31,
+                    0x1000,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x2, 4), rs_uniq(0x3d1c00, 1)],
+                ),
+                mk(32, 0x1000, PcodeOpcode::Copy, Some(fr.clone()), vec![fb]),
+                mk(
+                    33,
+                    0x1000,
+                    PcodeOpcode::IntOr,
+                    Some(fr.clone()),
+                    vec![fr.clone(), fq],
+                ),
+                // <fp_done> at seq 34:
+                mk(34, 0x1000, PcodeOpcode::Copy, Some(d0), vec![fr]),
+                mk(35, 0x1004, PcodeOpcode::Copy, Some(x0.clone()), vec![lr]),
+                mk(36, 0x1004, PcodeOpcode::Return, None, vec![x0]),
+            ],
+        }],
+    };
+
+    let code = render_mlil_preview(
+        &func,
+        "fmax_test",
+        0x1000,
+        &preview_options_for(CallingConvention::AArch64),
+    )
+    .expect("fmax should render");
+    eprintln!("fmax_test:\n{code}");
+    assert!(
+        code.contains("if") && (code.contains('<') || code.contains('>') || code.contains("!=")),
+        "expected conditional comparison arms preserved in fmax:\n{code}"
+    );
+    assert!(
+        !code
+            .trim_end()
+            .ends_with("return xVar15 | 2251799813685248;\n}"),
+        "fmax collapsed solely to NaN quiet arm:\n{code}"
+    );
+}
+
+#[test]
+fn aarch64_fmadd_and_fmsub_fpprocessnans3_do_not_collapse_to_default_nan() {
+    let rs_reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let rs_uniq = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let mk = |seq_num: u32, address: u64, opcode, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+
+    for (name, negate_mul, default_nan_bits) in [
+        ("fmadd_test", false, 0x7ff8_0000_0000_0000_i64),
+        ("fmsub_test", true, 0x7ff8_0000_0000_0000_i64),
+    ] {
+        let fa = rs_uniq(0x3d0a00, 8);
+        let fb = rs_uniq(0x3d0b00, 8);
+        let fc = rs_uniq(0x3d0c00, 8);
+        let fr = rs_uniq(0x3d0d00, 8);
+        let prod = rs_uniq(0x3d0e00, 8);
+        let neg_prod = rs_uniq(0x3d0e80, 8);
+        let d0 = rs_reg(0x5000, 8);
+        let d1 = rs_reg(0x5020, 8);
+        let d2 = rs_reg(0x5040, 8);
+        let lr = rs_reg(0x40f0, 8);
+        let x0 = rs_reg(0x0, 8);
+
+        // FPProcessNaNs3 shape: if (nan(a) || nan(b)) goto <fp_nan>;
+        // fr = a * b + c (or c - a * b); goto <fp_done>;
+        // <fp_nan>: ... select default NaN; <fp_done>: d0 = fr; ret.
+        let mut ops = vec![
+            mk(
+                0,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(fa.clone()),
+                vec![d0.clone()],
+            ),
+            mk(1, 0x1000, PcodeOpcode::Copy, Some(fb.clone()), vec![d1]),
+            mk(2, 0x1000, PcodeOpcode::Copy, Some(fc.clone()), vec![d2]),
+            mk(
+                3,
+                0x1000,
+                PcodeOpcode::FloatNan,
+                Some(rs_uniq(0x3d1000, 1)),
+                vec![fa.clone()],
+            ),
+            mk(
+                4,
+                0x1000,
+                PcodeOpcode::FloatNan,
+                Some(rs_uniq(0x3d1100, 1)),
+                vec![fb.clone()],
+            ),
+            mk(
+                5,
+                0x1000,
+                PcodeOpcode::BoolOr,
+                Some(rs_uniq(0x3d1200, 1)),
+                vec![rs_uniq(0x3d1000, 1), rs_uniq(0x3d1100, 1)],
+            ),
+            mk(
+                6,
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(0x4, 4), rs_uniq(0x3d1200, 1)],
+            ),
+            mk(
+                7,
+                0x1000,
+                PcodeOpcode::FloatMult,
+                Some(prod.clone()),
+                vec![fa.clone(), fb],
+            ),
+        ];
+        if negate_mul {
+            ops.push(mk(
+                8,
+                0x1000,
+                PcodeOpcode::FloatNeg,
+                Some(neg_prod.clone()),
+                vec![prod],
+            ));
+            ops.push(mk(
+                9,
+                0x1000,
+                PcodeOpcode::FloatAdd,
+                Some(fr.clone()),
+                vec![fc, neg_prod],
+            ));
+        } else {
+            ops.push(mk(
+                8,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(neg_prod.clone()),
+                vec![prod],
+            ));
+            ops.push(mk(
+                9,
+                0x1000,
+                PcodeOpcode::FloatAdd,
+                Some(fr.clone()),
+                vec![neg_prod, fc],
+            ));
+        }
+        ops.extend([
+            mk(10, 0x1000, PcodeOpcode::Branch, None, vec![cst(0x5, 4)]),
+            // <fp_nan> at seq 11 (reachable only via seq 6 -> seq 11):
+            // 6 + 4 = 10 -> wait: fix relative offset: 6 + 5 = 11!
+            mk(
+                11,
+                0x1000,
+                PcodeOpcode::FloatNan,
+                Some(rs_uniq(0x3d1300, 1)),
+                vec![fa.clone()],
+            ),
+            mk(12, 0x1000, PcodeOpcode::Copy, Some(fr.clone()), vec![fa]),
+            mk(
+                13,
+                0x1000,
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(0x2, 4), rs_uniq(0x3d1300, 1)],
+            ),
+            mk(
+                14,
+                0x1000,
+                PcodeOpcode::Copy,
+                Some(fr.clone()),
+                vec![cst(default_nan_bits, 8)],
+            ),
+            // <fp_done> at seq 15:
+            mk(15, 0x1000, PcodeOpcode::Copy, Some(d0), vec![fr]),
+            mk(16, 0x1004, PcodeOpcode::Copy, Some(x0.clone()), vec![lr]),
+            mk(17, 0x1004, PcodeOpcode::Return, None, vec![x0]),
+        ]);
+        // Set seq 6 relative jump target to <fp_nan> at seq 11: 11 - 6 = 5.
+        ops[6].inputs[0] = cst(0x5, 4);
+
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops,
+            }],
+        };
+        let code = render_mlil_preview(
+            &func,
+            name,
+            0x1000,
+            &preview_options_for(CallingConvention::AArch64),
+        )
+        .unwrap_or_else(|e| panic!("{name} should render: {e}"));
+        eprintln!("{name}:\n{code}");
+        assert!(
+            code.contains('*') && code.contains('+'),
+            "expected {name} arithmetic expression preserved, got:\n{code}"
+        );
+        assert!(
+            code.contains("__isnan"),
+            "expected {name} NaN guard preserved, got:\n{code}"
+        );
+        assert!(
+            !code.contains(&format!("return {default_nan_bits};")),
+            "{name} collapsed solely to default NaN {default_nan_bits}:\n{code}"
+        );
+    }
+}
+
+/// Resolve every `Branch`/`CBranch` of `function` to the seq of the first op of the
+/// block its taken edge lands on, keyed by the branch's own seq.
+fn split_branch_targets(function: &PcodeFunction) -> Vec<(u32, Option<u32>)> {
+    use fission_pcode_ir::block_cfg::{build_address_to_index_map, resolve_branch_target_index};
+
+    let addresses = build_address_to_index_map(function);
+    let mut targets = Vec::new();
+    for (block_idx, block) in function.blocks.iter().enumerate() {
+        for op in &block.ops {
+            if !matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch) {
+                continue;
+            }
+            let target =
+                resolve_branch_target_index(function, &addresses, block_idx, op, &op.inputs[0])
+                    .and_then(|idx| function.blocks[idx].ops.first())
+                    .map(|first| first.seq_num);
+            targets.push((op.seq_num, target));
+        }
+    }
+    targets
+}
+
+fn split_test_op(seq_num: u32, address: u64, opcode: PcodeOpcode, inputs: Vec<Varnode>) -> PcodeOp {
+    PcodeOp {
+        seq_num,
+        opcode,
+        address,
+        output: None,
+        inputs,
+        asm_mnemonic: None,
+    }
+}
+
+/// A relative branch whose label is the end of its instruction lands on the first op
+/// of the next instruction. When that instruction sits later in the *same* block, the
+/// split must give it its own block and send the taken edge there -- not to the last
+/// piece of the branching instruction -- whether or not the branching instruction
+/// starts its block.
+#[test]
+fn split_relative_branch_leaving_instruction_lands_on_next_instruction_in_same_block() {
+    const A: u64 = 0x1000;
+    const B: u64 = 0x1004;
+    for prefixed in [false, true] {
+        // Seqs are global and increase with address; an optional prefix instruction
+        // shifts every seq by one.
+        let base = u32::from(prefixed);
+        let mut ops = Vec::new();
+        if prefixed {
+            ops.push(split_test_op(
+                0,
+                0x0ffc,
+                PcodeOpcode::Copy,
+                vec![reg(0x10, 8)],
+            ));
+        }
+        ops.extend([
+            // a0: CBranch to the instruction's end label = b0 (seq base+4).
+            split_test_op(
+                base,
+                A,
+                PcodeOpcode::CBranch,
+                vec![cst(4, 4), reg(0x206, 1)],
+            ),
+            // a1: CBranch to a3 (seq base+3), crossing a0's span.
+            split_test_op(
+                base + 1,
+                A,
+                PcodeOpcode::CBranch,
+                vec![cst(2, 4), reg(0x207, 1)],
+            ),
+            split_test_op(base + 2, A, PcodeOpcode::Copy, vec![cst(1, 8)]),
+            split_test_op(base + 3, A, PcodeOpcode::Copy, vec![cst(2, 8)]),
+            split_test_op(base + 4, B, PcodeOpcode::Copy, vec![cst(3, 8)]),
+            split_test_op(base + 5, B, PcodeOpcode::Return, vec![cst(0, 8)]),
+        ]);
+        let start_address = ops[0].address;
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address,
+                successors: vec![],
+                ops,
+            }],
+        };
+
+        let split = crate::midend::cfg::split_complex_instruction_local_cfg(&func)
+            .expect("crossing forward branches must split");
+        assert_eq!(
+            split_branch_targets(&split),
+            vec![(base, Some(base + 4)), (base + 1, Some(base + 3))],
+            "prefixed={prefixed}: {:#?}",
+            split.blocks
+        );
+    }
+}
+
+/// When the label lies past the end of the block, the target is the op with that seq,
+/// wherever its block sits in the vector -- not the next block in vector order.
+#[test]
+fn split_relative_branch_past_block_end_resolves_target_op_exactly() {
+    const A: u64 = 0x1000;
+    const C: u64 = 0x1002;
+    const D: u64 = 0x1010;
+    let func = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: A,
+                successors: vec![],
+                ops: vec![
+                    // Both label the end of instruction A = first op of C (seq 2).
+                    split_test_op(0, A, PcodeOpcode::CBranch, vec![cst(2, 4), reg(0x206, 1)]),
+                    split_test_op(1, A, PcodeOpcode::CBranch, vec![cst(1, 4), reg(0x207, 1)]),
+                ],
+            },
+            // The next block in vector order is D, not the target C.
+            PcodeBasicBlock {
+                index: 1,
+                start_address: D,
+                successors: vec![],
+                ops: vec![split_test_op(3, D, PcodeOpcode::Return, vec![cst(1, 8)])],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: C,
+                successors: vec![],
+                ops: vec![split_test_op(2, C, PcodeOpcode::Return, vec![cst(0, 8)])],
+            },
+        ],
+    };
+
+    let split = crate::midend::cfg::split_complex_instruction_local_cfg(&func)
+        .expect("crossing forward branches must split");
+    assert_eq!(
+        split_branch_targets(&split),
+        vec![(0, Some(2)), (1, Some(2))],
+        "{:#?}",
+        split.blocks
+    );
+}
+
+/// A relative label in the middle of another instruction has no block that starts
+/// there, so no edge can express it; the instruction is left as lifted rather than
+/// split with an edge to the wrong op.
+#[test]
+fn split_leaves_branch_into_middle_of_other_instruction_unsplit() {
+    const A: u64 = 0x1000;
+    const B: u64 = 0x1004;
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: A,
+            successors: vec![],
+            ops: vec![
+                // a0 targets b1, the second op of instruction B.
+                split_test_op(0, A, PcodeOpcode::CBranch, vec![cst(3, 4), reg(0x206, 1)]),
+                split_test_op(1, A, PcodeOpcode::CBranch, vec![cst(1, 4), reg(0x207, 1)]),
+                split_test_op(2, B, PcodeOpcode::Copy, vec![cst(3, 8)]),
+                split_test_op(3, B, PcodeOpcode::Return, vec![cst(0, 8)]),
+            ],
+        }],
+    };
+    assert!(crate::midend::cfg::split_complex_instruction_local_cfg(&func).is_none());
+}
+
+#[test]
 fn int_sext_folds_negative_const_and_casts_wide_source_signed() {
     let options = preview_options();
 

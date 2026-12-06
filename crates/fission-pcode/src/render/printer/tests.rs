@@ -1051,6 +1051,82 @@ fn pointer_operand_in_unary_integer_op_renders_explicit_scalar_cast() {
 }
 
 #[test]
+fn c_string_literal_escapes_match_the_decoded_bytes() {
+    use fission_midend_core::ir::{
+        Utf16LiteralPrefix, narrow_string_literal, utf16_string_literal,
+    };
+
+    let function = HirFunction::default();
+    let ctx = PrintCtx::build_with_profile(&function, PrintProfile::Hir);
+    for (name, expected) in [
+        (narrow_string_literal("\u{1b}[97m"), r#""\033[97m""#),
+        (narrow_string_literal("\0"), r#""\000""#),
+        (narrow_string_literal("é"), r#""\303\251""#),
+        (narrow_string_literal("\"\\\n\t\r'"), r#""\"\\\n\t\r'""#),
+        (narrow_string_literal("\u{1b}7f"), r#""\0337f""#),
+        (narrow_string_literal(""), r#""""#),
+        (
+            utf16_string_literal("\u{1b}éĀ", Utf16LiteralPrefix::WideChar),
+            r#"L"\033\351\u0100""#,
+        ),
+        (
+            utf16_string_literal("\0😀", Utf16LiteralPrefix::Char16),
+            r#"u"\000\U0001f600""#,
+        ),
+    ] {
+        for expr in [HirExpr::AddressOfGlobal(name.clone()), HirExpr::Var(name)] {
+            assert_eq!(print_expr(&expr), expected, "{expr:?}");
+            assert_eq!(print_expr_with_ctx(&expr, &ctx), expected, "{expr:?}");
+        }
+    }
+}
+
+#[test]
+fn c_string_literal_escapes_cover_subscripts_and_constant_names() {
+    let name = fission_midend_core::ir::narrow_string_literal("\u{1b}7");
+    let names = HashMap::from([(0x2000, name.clone())]);
+    let function = HirFunction::default();
+    let mut ctx = PrintCtx::build_with_profile(&function, PrintProfile::Hir);
+    ctx.global_names = Some(&names);
+
+    for base in [HirExpr::AddressOfGlobal(name.clone()), HirExpr::Var(name)] {
+        let base = Box::new(base);
+        let index = Box::new(HirExpr::Const(0, u64_ty()));
+        let elem_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let expr = HirExpr::Index {
+            base: base.clone(),
+            index: index.clone(),
+            elem_ty: elem_ty.clone(),
+        };
+        let lvalue = HirLValue::Index {
+            base,
+            index,
+            elem_ty,
+        };
+        assert_eq!(print_expr(&expr), r#""\0337"[0]"#);
+        assert_eq!(print_expr_with_ctx(&expr, &ctx), r#""\0337"[0]"#);
+        assert_eq!(print_lvalue(&lvalue, 0), r#""\0337"[0]"#);
+        assert_eq!(print_lvalue_ctx(&lvalue, 0, &ctx), r#""\0337"[0]"#);
+    }
+
+    let address = HirExpr::Const(0x2000, u64_ty());
+    assert_eq!(print_expr_with_ctx(&address, &ctx), r#""\0337""#);
+
+    let cast = HirExpr::Cast {
+        ty: u8_ptr(),
+        expr: Box::new(HirExpr::Const(0x2000, u8_ptr())),
+    };
+    let ctx = PrintCtx {
+        profile: PrintProfile::Nir,
+        ..ctx
+    };
+    assert_eq!(print_expr_with_ctx(&cast, &ctx), r#"(uchar *)"\0337""#);
+}
+
+#[test]
 fn width_minus_shift_count_zero_guard_parenthesizes_low_precedence_count() {
     let count = HirExpr::Binary {
         op: HirBinaryOp::And,
@@ -1283,5 +1359,47 @@ fn every_statement_and_test_line_maps_to_its_own_instruction() {
         addresses.dedup();
         assert_eq!(addresses, mapping.addresses);
         assert!(mapping.call_site.is_none() && mapping.defined_variables.is_empty());
+    }
+}
+
+/// A label the last statement of a block -- the target of a `goto` that skips
+/// the rest of it -- needs a statement after it in C11: `done: }` does not
+/// parse, and a parser that recovers by dropping the function drops it all.
+#[test]
+fn a_label_last_in_a_block_is_followed_by_an_empty_statement() {
+    use super::*;
+    let int = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let mut function = HirFunction::default();
+    let skip = HirStmt::If {
+        cond: HirExpr::Var("x".into()),
+        then_body: vec![
+            HirStmt::Goto("inner".into()),
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Var("y".into()),
+                rhs: HirExpr::Const(1, int.clone()),
+            },
+            HirStmt::Label("inner".into()),
+        ],
+        else_body: Vec::new(),
+        origin: Default::default(),
+    };
+    function.body = vec![
+        skip,
+        HirStmt::Label("kept".into()),
+        HirStmt::Return(None, Default::default()),
+        HirStmt::Label("outer".into()),
+    ];
+    for profile in [PrintProfile::Hir, PrintProfile::Nir] {
+        let code = print_hir_function_with_profile(&function, None, profile);
+        assert!(code.contains("inner: ;\n"), "{code}");
+        assert!(code.contains("outer: ;\n"), "{code}");
+        assert!(
+            code.contains("kept:\n"),
+            "a label with a statement after it is unchanged:\n{code}"
+        );
     }
 }

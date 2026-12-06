@@ -23,7 +23,7 @@
 //! supplies them. The text needs `import "unsafe"`.
 
 use super::super::{HirExpr, HirFunction, HirLValue, HirUnaryOp, MlilPreviewOptions, NirType};
-use super::common::{self, OPAQUE_INDIRECT_CALL, Prepared, decode_string_literal};
+use super::common::{self, Prepared, decode_string_literal};
 use super::flatten::{Exit, GotoShape, Machine, flatten};
 use super::types::{Arith, Scalar, TypeEnv, arith, bits_view, promote, wrap_constant};
 use super::walk::{LoopKind, ScopeId, Stmt, for_each_stmt, lower};
@@ -739,7 +739,7 @@ impl<'a> GoEmitter<'a> {
         match expr {
             // A string literal the global recovery spelled as a name reads
             // as its address, as in the C print.
-            HirExpr::Var(name) if name.starts_with('"') => {
+            HirExpr::Var(name) if fission_midend_core::ir::is_string_literal_name(name) => {
                 self.expr(&HirExpr::AddressOfGlobal(name.clone()))
             }
             HirExpr::Var(name) => G::new(ident(name), self.env.of(expr), true),
@@ -998,7 +998,7 @@ impl<'a> GoEmitter<'a> {
             NirType::Unknown => Scalar::U64,
             other => self.env.scalar(other),
         };
-        if target == OPAQUE_INDIRECT_CALL && !args.is_empty() {
+        if fission_midend_core::labels::is_transfer_through_pointer(target) && !args.is_empty() {
             let helper = format!(
                 "fission_call_{}",
                 go_type(call_ty).replace(['.', '[', ']'], "_")
@@ -1306,23 +1306,29 @@ pub(crate) fn ident(name: &str) -> String {
     }
 }
 
-/// A Go string literal for `bytes`, with the C terminator.
+/// A Go string literal for `bytes`, which carry their own terminator. A Go
+/// string is bytes: text that is not UTF-8 (a UTF-16 literal's high bytes)
+/// is spelled byte by byte.
 fn go_string(bytes: &[u8]) -> String {
     let mut out = String::from("\"");
-    let text = String::from_utf8_lossy(bytes);
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            ' '..='~' => out.push(ch),
-            ch if (ch as u32) < 0x80 => out.push_str(&format!("\\x{:02x}", ch as u32)),
-            ch if (ch as u32) <= 0xffff => out.push_str(&format!("\\u{:04x}", ch as u32)),
-            ch => out.push_str(&format!("\\U{:08x}", ch as u32)),
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\t' => out.push_str("\\t"),
+                '\r' => out.push_str("\\r"),
+                ' '..='~' => out.push(ch),
+                ch if (ch as u32) < 0x80 => out.push_str(&format!("\\x{:02x}", ch as u32)),
+                ch if (ch as u32) <= 0xffff => out.push_str(&format!("\\u{:04x}", ch as u32)),
+                ch => out.push_str(&format!("\\U{:08x}", ch as u32)),
+            }
+        }
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
         }
     }
-    out.push_str("\\x00\"");
+    out.push('"');
     out
 }

@@ -100,6 +100,18 @@ zig cc -target x86_64-linux-musl -nostdlib -Wl,-e,_start -Wl,--build-id=none \
 
 All three run only inside Fission's emulator.
 
+`x64_data_import.S` is a PIE that stores to glibc's `optind` through its GOT
+slot (one `R_X86_64_GLOB_DAT`) and exits 0; `tests/unmodelled_data_import.rs`
+runs it on the HLE-GOT path. It is linked against a glibc `libc.so.6` for
+the symbol only (any x86-64 glibc; the checked-in one used Debian's), and
+nothing of libc runs:
+
+```sh
+gcc -nostdlib -nostartfiles -pie -fPIE -Wl,-e,_start -Wl,--build-id=none \
+  -Wl,-z,now -Wl,--no-as-needed -o ../x64_data_import.elf \
+  x64_data_import.S /lib/x86_64-linux-gnu/libc.so.6
+```
+
 ## Golden-path fixtures
 
 `aarch64_control_flow.elf` and `x86_control_flow.exe` are run in

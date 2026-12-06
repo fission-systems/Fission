@@ -1,4 +1,4 @@
-"""Tests for the per-channel renderers (AUR, Scoop, winget).
+"""Tests for the per-channel renderers (Homebrew, AUR, Scoop, winget).
 
 The channels' install smokes live in cd.yml; these pin what the rendered
 files download and how versions map, which the smokes cannot see (a dry run
@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import render_aur_pkgbuild
+import render_homebrew_formula
 import render_windows_manifests
 
 HERE = Path(__file__).resolve().parent
@@ -62,6 +63,23 @@ class AurTests(unittest.TestCase):
         self.assertIn("::file:///dist/fission-x86_64-unknown-linux-gnu.tar.gz", local)
         strip = lambda t: re.sub(r"::[^\"]+/", "::", t)  # noqa: E731
         self.assertEqual(strip(published), strip(local))
+
+    def test_installs_only_the_binary_and_its_paperwork(self):
+        # ADR 0022: the binary carries its resources; no share/fission tree.
+        text = self.render()
+        self.assertNotIn("share/fission", text)
+        self.assertIn('"${pkgdir}/usr/bin/fission_cli"', text)
+        self.assertIn('"${dir}/NOTICE" "${dir}/THIRD_PARTY.md"', text)
+
+
+class HomebrewTests(unittest.TestCase):
+    def test_installs_only_the_binary_and_tests_the_embedded_resources(self):
+        shas = {key: f"{i:064x}" for i, key in enumerate(render_homebrew_formula.TARGETS)}
+        text = render_homebrew_formula.render("v1.2.3", "o/r", shas)
+        self.assertNotIn("share/fission", text)
+        self.assertIn('bin.install "bin/fission_cli"', text)
+        self.assertIn('doc.install "THIRD_PARTY.md"', text)
+        self.assertIn('assert_match "embedded:ghidra-data", status', text)
 
 
 

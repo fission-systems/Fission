@@ -47,12 +47,6 @@ pub struct DecompArgs {
     #[arg(long)]
     pub include_nonuser_functions: bool,
 
-    /// Accepted for compatibility and ignored, with a warning: every decompile
-    /// runs the CLI's one configuration. The value is only echoed into the
-    /// output's metadata.
-    #[arg(long, value_name = "PROFILE")]
-    pub profile: Option<String>,
-
     /// Language to print the code in: c (default), go or rust. Every
     /// language prints the same structured tree, so statements and their
     /// order are the same; only the syntax differs. JSON rows in a language
@@ -60,24 +54,9 @@ pub struct DecompArgs {
     #[arg(long = "lang", value_name = "LANG", value_parser = ["c", "go", "rust"], default_value = "c")]
     pub lang: String,
 
-    /// Deprecated and ignored: there is a single output surface (HIR).
-    #[arg(long = "layer", value_name = "LAYER", value_parser = ["nir", "hir", "both"], hide = true)]
-    pub layer: Option<String>,
-
     /// Also emit the mutable PreHIR body captured before structuring.
-    ///
-    /// `--dir` remains a compatibility alias for the former, ambiguous name;
-    /// product DIR is the independent P-code-rooted validation path.
-    #[arg(long = "prehir", visible_alias = "dir")]
+    #[arg(long = "prehir")]
     pub prehir: bool,
-
-    /// Decompilation engine (auto|nir|rust-sleigh; mlil-preview is a deprecated alias, legacy is a hidden compat mode)
-    #[arg(long, value_name = "ENGINE")]
-    pub engine: Option<String>,
-
-    /// Override decompiler compiler ID (auto|windows|gcc|clang|default)
-    #[arg(long, value_name = "ID")]
-    pub compiler_id: Option<String>,
 
     /// Per-function watchdog in milliseconds (0 = none). It only stops a
     /// stuck render, reported as an infrastructure timeout (`timed_out: true`,
@@ -136,8 +115,4 @@ pub struct DecompArgs {
     /// Write debug bundle JSON to FILE (same payload as `debug_decomp`; does not require `--json`)
     #[arg(long, value_name = "FILE")]
     pub debug_decomp_bundle: Option<PathBuf>,
-
-    /// Override binary format detection (auto|pe|elf|macho)
-    #[arg(long, value_name = "FORMAT", hide = true)]
-    pub format: Option<String>,
 }

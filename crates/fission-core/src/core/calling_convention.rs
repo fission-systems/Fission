@@ -65,6 +65,18 @@ impl CallingConvention {
         }
     }
 
+    /// Whether a call instruction pushes the return address, so a callee finds
+    /// it at its entry stack pointer and its `ret` pops it from there (x86).
+    /// Under the other conventions the return address travels in a register.
+    pub fn call_pushes_return_address(self) -> bool {
+        matches!(
+            self,
+            CallingConvention::X86_32
+                | CallingConvention::WindowsX64
+                | CallingConvention::SystemVAmd64
+        )
+    }
+
     /// Registers a callee must preserve under this convention, as lower-case
     /// SLEIGH register names with every sub-register spelling listed, so a
     /// narrow read of a preserved register (`ebx`, `bl`) is recognised too.

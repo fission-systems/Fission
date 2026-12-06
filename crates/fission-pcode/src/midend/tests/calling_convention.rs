@@ -332,6 +332,227 @@ fn sysv_exact_arity_does_not_spend_an_integer_slot_on_a_double() {
     assert_eq!(call.matches(',').count(), 1, "{call}\n{with_long}");
 }
 
+/// Naming a callee must not change how its call sites are typed.
+///
+/// A direct `CALL`'s input is the callee's address in RAM. The render
+/// options name every function entry the loader knows, and an unnamed one
+/// (a stripped binary) as `sub_<address>`; a name learned later -- FID, PDB,
+/// a recovered `main` -- lives only in the address-resolved
+/// `call_target_refs`, and the callee's prototype summary is filed under
+/// that name. The call used to be named from the options, so once the
+/// callee had a learned name its call printed `sub_401200(5, 7, 9)` and
+/// missed the prototype that proves one argument: the same callee took one
+/// argument while unnamed and three once named.
+#[test]
+fn direct_call_takes_the_callee_identity_its_prototype_is_filed_under() {
+    const CALLEE: u64 = 0x401200;
+    fn render(learned_name: Option<&str>) -> String {
+        let base = 0x401000;
+        let callee_address = Varnode {
+            // The RAM space of Rust-Sleigh p-code, as `call 0x401200` lifts.
+            space_id: 3,
+            offset: CALLEE,
+            size: 8,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let op = |seq: u32, opcode, output, inputs| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address: base + u64::from(seq),
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+        let func = PcodeFunction {
+            blocks: vec![PcodeBasicBlock {
+                index: 0,
+                start_address: base,
+                successors: vec![],
+                ops: vec![
+                    op(0, PcodeOpcode::Copy, Some(reg(0x38, 8)), vec![cst(5, 8)]),
+                    op(1, PcodeOpcode::Copy, Some(reg(0x30, 8)), vec![cst(7, 8)]),
+                    op(2, PcodeOpcode::Copy, Some(reg(0x10, 8)), vec![cst(9, 8)]),
+                    op(3, PcodeOpcode::Call, None, vec![callee_address]),
+                    op(4, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+                ],
+            }],
+        };
+        let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+        // What the options builder gives an entry the loader has no name for.
+        options
+            .global_names
+            .insert(CALLEE, format!("sub_{CALLEE:x}"));
+        let mut context = PreviewTypeContext::default();
+        // The callee's body proves one parameter; the summary is keyed by the
+        // symbol the facts layer resolves for the address.
+        let summary_key = learned_name.map_or_else(|| format!("sub_{CALLEE:x}"), str::to_string);
+        if let Some(name) = learned_name {
+            context.call_target_refs.insert(
+                CALLEE,
+                CallTargetRef {
+                    address: Some(CALLEE),
+                    symbol: name.to_string(),
+                    provenance: CallTargetProvenance::Fact,
+                    edge_kind: CallEdgeKind::Reference,
+                    confidence: 255,
+                },
+            );
+        }
+        context.call_prototype_summaries.insert(
+            summary_key,
+            NirCallPrototypeSummary {
+                min_arity: 1,
+                max_arity: 1,
+                locked_exact_arity: Some(1),
+                ..Default::default()
+            },
+        );
+        crate::midend::render_mechanical_preview_with_context(
+            &func,
+            "caller",
+            base,
+            &options,
+            Some(&context),
+        )
+        .expect("preview render")
+    }
+    fn call_line<'a>(code: &'a str, callee: &str) -> &'a str {
+        code.lines()
+            .find(|line| {
+                line.contains(&format!("{callee}(")) && !line.trim_start().starts_with("extern")
+            })
+            .unwrap_or_else(|| panic!("no call to {callee}:\n{code}"))
+    }
+
+    let unnamed = render(None);
+    let unnamed_call = call_line(&unnamed, "sub_401200");
+    assert_eq!(unnamed_call.matches(',').count(), 0, "{unnamed}");
+
+    let named = render(Some("learned_name"));
+    assert!(
+        !named.contains("sub_401200"),
+        "the call names the callee as its definition and summary do:\n{named}"
+    );
+    let named_call = call_line(&named, "learned_name");
+    assert_eq!(
+        named_call.matches(',').count(),
+        unnamed_call.matches(',').count(),
+        "a learned name keeps the arity the body proved:\n{named}"
+    );
+}
+
+#[test]
+fn proven_minimum_arity_reads_its_slots_and_keeps_observed_further_arguments() {
+    // `mov edi, 7` in a predecessor, `mov esi, 9; call target_fn` in the call
+    // block. The callee is proven to read `rdi` (its body does) but hands
+    // `rsi` on to a receiver nobody could count, so its arity is only known
+    // to be at least 1. The call must read `rdi` from the predecessor, as a
+    // lock of 1 would, and must keep the observed `rsi`, which a lock of 1
+    // would delete.
+    fn render(summary: NirCallPrototypeSummary) -> String {
+        let base = 0x401000;
+        let op = |seq: u32, opcode, output, inputs, text: &str| PcodeOp {
+            seq_num: seq,
+            opcode,
+            address: base + u64::from(seq),
+            output,
+            inputs,
+            asm_mnemonic: Some(text.to_string()),
+        };
+        let func = PcodeFunction {
+            blocks: vec![
+                PcodeBasicBlock {
+                    index: 0,
+                    start_address: base,
+                    successors: vec![1],
+                    ops: vec![op(
+                        0,
+                        PcodeOpcode::Copy,
+                        Some(reg(0x38, 8)),
+                        vec![cst(7, 8)],
+                        "mov rdi, 7",
+                    )],
+                },
+                PcodeBasicBlock {
+                    index: 1,
+                    start_address: base + 1,
+                    successors: vec![],
+                    ops: vec![
+                        op(
+                            1,
+                            PcodeOpcode::Copy,
+                            Some(reg(0x30, 8)),
+                            vec![cst(9, 8)],
+                            "mov rsi, 9",
+                        ),
+                        op(
+                            2,
+                            PcodeOpcode::Call,
+                            None,
+                            vec![cst(0x401200, 8)],
+                            "call target_fn",
+                        ),
+                        op(3, PcodeOpcode::Return, None, vec![cst(0, 8)], "ret"),
+                    ],
+                },
+            ],
+        };
+        let mut context = PreviewTypeContext::default();
+        context.call_target_refs.insert(
+            0x401200,
+            CallTargetRef {
+                address: Some(0x401200),
+                symbol: "target_fn".to_string(),
+                provenance: CallTargetProvenance::Direct,
+                edge_kind: CallEdgeKind::Direct,
+                confidence: 100,
+            },
+        );
+        context
+            .call_prototype_summaries
+            .insert("target_fn".to_string(), summary);
+        crate::midend::render_mechanical_preview_with_context(
+            &func,
+            "caller",
+            base,
+            &preview_options_for(CallingConvention::SystemVAmd64),
+            Some(&context),
+        )
+        .expect("preview render")
+    }
+    let call_args = |output: &str| {
+        let line = output
+            .lines()
+            .find(|line| line.contains("target_fn(") && !line.trim_start().starts_with("extern"))
+            .unwrap_or_else(|| panic!("no call to target_fn:\n{output}"))
+            .to_string();
+        let open = line.find("target_fn(").expect("call") + "target_fn(".len();
+        let close = line[open..].find(')').expect("closing paren") + open;
+        line[open..close].replace(' ', "")
+    };
+
+    let lower_bound = render(NirCallPrototypeSummary {
+        min_arity: 1,
+        max_arity: 1,
+        proven_min_arity: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(call_args(&lower_bound), "7,9", "{lower_bound}");
+
+    // Positive controls: a lock of 1 keeps `rdi` and deletes `rsi`; with no
+    // proof at all the predecessor's `rdi` is not an argument.
+    let locked = render(NirCallPrototypeSummary {
+        min_arity: 1,
+        max_arity: 1,
+        locked_exact_arity: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(call_args(&locked), "7", "{locked}");
+    let unproven = render(NirCallPrototypeSummary::default());
+    assert_ne!(call_args(&unproven), "7,9", "{unproven}");
+}
+
 #[test]
 fn register_namer_maps_only_register_varnodes_to_integer_parameter_slots() {
     let mut namer = register_namer_for_abi(CallingConvention::WindowsX64);
@@ -1558,7 +1779,19 @@ fn powerpc64_descriptor_callind_recovers_logical_function_pointer_param() {
             || rendered.contains("(*param_1)(param_2, param_3)"),
         "{rendered}"
     );
-    assert!(!rendered.contains("xVar"), "{rendered}");
+    // The target is read straight from the parameter, not through a copy of
+    // CTR; the only temporary is the call's result.
+    assert!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("xVar"))
+            .all(|line| {
+                let line = line.trim();
+                line.starts_with("unsigned long long xVar")
+                    || line.ends_with(" = param_1(param_2, param_3);")
+            }),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -1612,7 +1845,19 @@ fn powerpc64_direct_callind_recovers_function_pointer_param() {
             || rendered.contains("(*param_1)(param_2, param_3)"),
         "{rendered}"
     );
-    assert!(!rendered.contains("xVar"), "{rendered}");
+    // The target is read straight from the parameter, not through a copy of
+    // CTR; the only temporary is the call's result.
+    assert!(
+        rendered
+            .lines()
+            .filter(|line| line.contains("xVar"))
+            .all(|line| {
+                let line = line.trim();
+                line.starts_with("unsigned long long xVar")
+                    || line.ends_with(" = param_1(param_2, param_3);")
+            }),
+        "{rendered}"
+    );
 }
 
 #[test]
@@ -2175,7 +2420,8 @@ fn arm32_branchind_tail_call_recovers_function_pointer_call() {
         }],
     };
 
-    let code = render_mlil_preview(&func, "apply_op", 0x10005c, &options).expect("preview render");
+    let code =
+        render_mechanical_preview(&func, "apply_op", 0x10005c, &options).expect("preview render");
     assert!(
         code.contains("return ((uint (*)(uint, uint))param_1)(param_2, param_3);")
             || (code.contains("return")
@@ -2965,7 +3211,8 @@ fn aarch64_branchind_tail_call_recovers_function_pointer_call() {
         }],
     };
 
-    let code = render_mlil_preview(&func, "apply_op", 0x100068, &options).expect("preview render");
+    let code =
+        render_mechanical_preview(&func, "apply_op", 0x100068, &options).expect("preview render");
     assert!(
         code.contains("return ((unsigned long long (*)(uint, uint))param_1)(param_2, param_3);")
             || (code.contains("return")
@@ -4115,8 +4362,8 @@ fn mips32_guarded_trap_callother_does_not_surface_as_pcodeop() {
         ],
     };
 
-    let code =
-        render_mlil_preview(&func, "guarded_trap", 0x100054, &options).expect("preview render");
+    let code = render_mechanical_preview(&func, "guarded_trap", 0x100054, &options)
+        .expect("preview render");
     assert!(!code.contains("__fission_branchind"), "{code}");
     assert!(!code.contains("__pcodeop_1"), "{code}");
     assert!(code.contains("return param_1;"), "{code}");
@@ -4588,4 +4835,1352 @@ fn systemv_argument_survives_a_call_to_an_unnamed_callee_that_preserves_it() {
 
     let unknown = render(None);
     assert_eq!(call(&unknown), "target_fn(5);", "{unknown}");
+}
+
+/// `mov rbx, rdi; mov rdi, [rdi]; test rdi, rdi; je out; mov rax, [rbx+0x40];
+/// test rax, rax; je join; [arm] join: call release; mov qword [rbx], 0;
+/// out: ret` -- the shape of `__gconv_release_step`. `arm` is the block
+/// between the second test and the join: `mov rdi, rbx; call rax; mov rdi,
+/// [rbx]` when `reload_arm`, else no block (the test jumps straight to the
+/// join). `rdi_writes` replaces both writes of rdi by constants when set.
+/// `release` is declared with one parameter when `locked`. Registers are in
+/// the lifter's register space (`RUST_SLEIGH_REGISTER_SPACE_ID`), as real
+/// p-code has them, while the ABI names its slots in the canonical one.
+fn render_release_step(reload_arm: bool, locked: bool, rdi_writes: Option<(i64, i64)>) -> String {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let rbx = reg(0x18, 8);
+    let rax = reg(0x0, 8);
+    let write_rdi = |address: u64, from: &Varnode, constant: Option<i64>| match constant {
+        Some(value) => vec![op(
+            address,
+            PcodeOpcode::Copy,
+            Some(rdi.clone()),
+            vec![cst(value, 8)],
+        )],
+        None => vec![
+            op(
+                address,
+                PcodeOpcode::Load,
+                Some(uniq(0x200, 8)),
+                vec![cst(3, 8), from.clone()],
+            ),
+            op(
+                address,
+                PcodeOpcode::Copy,
+                Some(rdi.clone()),
+                vec![uniq(0x200, 8)],
+            ),
+        ],
+    };
+    let mut entry = vec![op(
+        base,
+        PcodeOpcode::Copy,
+        Some(rbx.clone()),
+        vec![rdi.clone()],
+    )];
+    entry.extend(write_rdi(
+        base + 3,
+        &rdi,
+        rdi_writes.map(|(first, _)| first),
+    ));
+    entry.extend([
+        op(
+            base + 6,
+            PcodeOpcode::IntEqual,
+            Some(uniq(0x400, 1)),
+            vec![rbx.clone(), cst(0, 8)],
+        ),
+        op(
+            base + 9,
+            PcodeOpcode::CBranch,
+            None,
+            vec![cst(0x401040, 8), uniq(0x400, 1)],
+        ),
+    ]);
+    let mut arm = vec![
+        op(
+            0x401020,
+            PcodeOpcode::Copy,
+            Some(rdi.clone()),
+            vec![rbx.clone()],
+        ),
+        op(0x401023, PcodeOpcode::CallInd, None, vec![rax.clone()]),
+    ];
+    arm.extend(write_rdi(
+        0x401025,
+        &rbx,
+        rdi_writes.map(|(_, second)| second),
+    ));
+    let mut blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1, 4],
+            ops: entry,
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: if reload_arm { vec![2, 3] } else { vec![3] },
+            ops: vec![
+                op(
+                    0x401010,
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x500, 8)),
+                    vec![rbx.clone(), cst(0x40, 8)],
+                ),
+                op(
+                    0x401010,
+                    PcodeOpcode::Load,
+                    Some(rax.clone()),
+                    vec![cst(3, 8), uniq(0x500, 8)],
+                ),
+                op(
+                    0x401014,
+                    PcodeOpcode::IntEqual,
+                    Some(uniq(0x600, 1)),
+                    vec![rax.clone(), cst(0, 8)],
+                ),
+                op(
+                    0x401017,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401030, 8), uniq(0x600, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![3],
+            ops: arm,
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401030,
+            successors: vec![4],
+            ops: vec![
+                op(0x401030, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(
+                    0x401035,
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 8), rbx.clone(), cst(0, 8)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 4,
+            start_address: 0x401040,
+            successors: vec![],
+            ops: vec![op(0x401040, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+        },
+    ];
+    if !reload_arm {
+        // The second test falls into the join whichever way it goes.
+        blocks[1].ops.truncate(2);
+        blocks.remove(2);
+        blocks[2].index = 2;
+        blocks[3].index = 3;
+        blocks[0].successors = vec![1, 3];
+        blocks[1].successors = vec![2];
+        blocks[2].successors = vec![3];
+    }
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    if locked {
+        context.call_prototype_summaries.insert(
+            "release".to_string(),
+            NirCallPrototypeSummary {
+                min_arity: 1,
+                max_arity: 1,
+                locked_exact_arity: Some(1),
+                ..Default::default()
+            },
+        );
+    }
+    crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+/// The argument list printed for the call to `release`.
+fn release_call_args(code: &str) -> String {
+    let line = code
+        .lines()
+        .find(|line| line.contains("release(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call to release:\n{code}"));
+    let start = line.find("release(").expect("call") + "release(".len();
+    let end = line.rfind(')').expect("closing parenthesis");
+    line[start..end].to_string()
+}
+
+#[test]
+fn exact_call_reads_its_argument_register_where_two_loads_of_it_meet() {
+    // rdi is `*param_1` loaded on entry, and loaded again after an indirect
+    // call on one path; both reach `release`, whose body reads rdi. The call
+    // reads rdi whichever load ran last. Dropping the argument printed
+    // `release()`.
+    let code = render_release_step(true, true, None);
+    let args = release_call_args(&code);
+    assert!(
+        !args.is_empty() && !args.contains(','),
+        "release takes exactly its one declared argument: release({args})\n{code}"
+    );
+    assert!(
+        !args.contains("param_1") && !args.contains("__fission_unrecovered_arg"),
+        "the argument is the merged load, not the entry value or a hole: release({args})\n{code}"
+    );
+    let assignments = code
+        .lines()
+        .filter(|line| line.trim() == format!("{args} = *param_1;"))
+        .count();
+    assert_eq!(
+        assignments, 2,
+        "each load that reaches the call assigns the argument's variable:\n{code}"
+    );
+}
+
+#[test]
+fn exact_call_argument_from_one_load_is_that_load() {
+    // Control: without the reloading arm a single load reaches the call, and
+    // its value is the argument as before -- no merge variable is needed.
+    // The load may be printed in place or through the variable it is stored
+    // in (SSA emission names it after the register, `rdi`); either way that
+    // variable is assigned the load and nothing else.
+    let code = render_release_step(false, true, None);
+    let args = release_call_args(&code);
+    let is_the_load = |text: &str| {
+        let bare = text.trim_start_matches("(unsigned long long)");
+        bare == "*param_1" || bare == "*(unsigned long long *)(param_1)"
+    };
+    let assignments: Vec<&str> = code
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix(&format!("{args} = ")))
+        .collect();
+    assert!(
+        is_the_load(&args)
+            || matches!(assignments.as_slice(), [rhs] if is_the_load(rhs.trim_end_matches(';'))),
+        "the one load is the argument: release({args}), assigned {assignments:?}\n{code}"
+    );
+    assert!(
+        !args.contains("__fission_unrecovered_arg") && !args.contains(','),
+        "one declared argument, recovered: release({args})\n{code}"
+    );
+}
+
+#[test]
+fn exact_call_argument_written_alike_on_both_paths_is_the_constant() {
+    // Control: both writes are the same constant, one value on every path,
+    // printed as itself rather than through a variable.
+    let code = render_release_step(true, true, Some((5, 5)));
+    assert_eq!(release_call_args(&code), "5", "{code}");
+}
+
+#[test]
+fn exact_call_argument_merge_of_constants_is_a_variable() {
+    // Two different constants reach the call: the argument is a variable
+    // each path assigns, never one path's constant.
+    let code = render_release_step(true, true, Some((5, 7)));
+    let args = release_call_args(&code);
+    assert!(
+        args != "5" && args != "7" && !args.contains("__fission_unrecovered_arg"),
+        "release({args})\n{code}"
+    );
+    for value in [5, 7] {
+        assert!(
+            code.lines()
+                .any(|line| line.trim() == format!("{args} = {value};")),
+            "the path writing {value} assigns the argument's variable:\n{code}"
+        );
+    }
+}
+
+#[test]
+fn call_without_a_proven_arity_gets_no_merged_argument() {
+    // Negative control: with no proof that `release` reads rdi, the merge is
+    // not an argument, and nothing is invented for it.
+    let code = render_release_step(true, false, None);
+    assert_eq!(release_call_args(&code), "", "{code}");
+}
+
+/// `mov rdi, 5; call other; mov esi, 7; call release; ret`, with `release`
+/// declared with `params` parameters and nothing known about `other`, which
+/// therefore clobbers rdi.
+fn clobbered_first_argument_fixture(params: usize) -> (PcodeFunction, PreviewTypeContext) {
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let mut ops = vec![
+        op(base, PcodeOpcode::Copy, Some(reg(0x38, 8)), vec![cst(5, 8)]),
+        op(base + 5, PcodeOpcode::Call, None, vec![cst(0x401100, 8)]),
+    ];
+    if params > 1 {
+        ops.push(op(
+            base + 7,
+            PcodeOpcode::Copy,
+            Some(reg(0x30, 8)),
+            vec![cst(7, 8)],
+        ));
+    }
+    ops.push(op(
+        base + 10,
+        PcodeOpcode::Call,
+        None,
+        vec![cst(0x401200, 8)],
+    ));
+    ops.push(op(base + 15, PcodeOpcode::Return, None, vec![cst(0, 8)]));
+    let blocks = vec![PcodeBasicBlock {
+        index: 0,
+        start_address: base,
+        successors: vec![],
+        ops,
+    }];
+    let mut context = PreviewTypeContext::default();
+    for (address, symbol) in [(0x401100, "other"), (0x401200, "release")] {
+        context.call_target_refs.insert(
+            address,
+            CallTargetRef {
+                address: Some(address),
+                symbol: symbol.to_string(),
+                provenance: CallTargetProvenance::Direct,
+                edge_kind: CallEdgeKind::Direct,
+                confidence: 100,
+            },
+        );
+    }
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: params,
+            max_arity: params,
+            locked_exact_arity: Some(params),
+            ..Default::default()
+        },
+    );
+    (PcodeFunction { blocks }, context)
+}
+
+#[test]
+fn a_trailing_declared_slot_no_write_reaches_stays_out() {
+    // Control: past the last recovered slot the arity is the only evidence,
+    // and a body-derived arity counts every register the callee reads (a
+    // variadic prologue saves them all). `other` clobbered rdi and nothing
+    // of this function reaches the call in it, so no argument is printed --
+    // not an invented unknown one.
+    let (func, context) = clobbered_first_argument_fixture(1);
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        0x401000,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    assert_eq!(release_call_args(&code), "", "{code}");
+}
+
+/// `mov rdi, 1; head: call release; test rbx, rbx; je out; <latch>; jmp
+/// head; out: ret` -- a loop whose head calls `release` (declared with one
+/// parameter) with rdi written before the loop and again in its latch, by
+/// `mov rdi, 2` or, when `carried`, by `add rdi, 1`.
+fn render_loop_head_call(carried: bool) -> String {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let latch_write = if carried {
+        op(
+            0x401020,
+            PcodeOpcode::IntAdd,
+            Some(reg(0x38, 8)),
+            vec![reg(0x38, 8), cst(1, 8)],
+        )
+    } else {
+        op(
+            0x401020,
+            PcodeOpcode::Copy,
+            Some(reg(0x38, 8)),
+            vec![cst(2, 8)],
+        )
+    };
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1],
+            ops: vec![op(
+                base,
+                PcodeOpcode::Copy,
+                Some(reg(0x38, 8)),
+                vec![cst(1, 8)],
+            )],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![2, 3],
+            ops: vec![
+                op(0x401010, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(
+                    0x401015,
+                    PcodeOpcode::IntEqual,
+                    Some(uniq(0x100, 1)),
+                    vec![reg(0x18, 8), cst(0, 8)],
+                ),
+                op(
+                    0x401018,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401030, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![1],
+            ops: vec![
+                latch_write,
+                op(0x401025, PcodeOpcode::Branch, None, vec![cst(0x401010, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401030,
+            successors: vec![],
+            ops: vec![op(0x401030, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render")
+}
+
+#[test]
+fn a_loop_head_call_reads_the_variable_both_writes_assign() {
+    // The head's call is lowered before the latch, so when it reads its
+    // argument only the write before the loop has been emitted. Both writes
+    // are planned under one variable, which the call reads; dropping the
+    // argument printed `release()`.
+    let code = render_loop_head_call(false);
+    let args = release_call_args(&code);
+    assert!(
+        !args.is_empty() && !args.contains(',') && args != "1" && args != "2",
+        "release reads the merged rdi: release({args})\n{code}"
+    );
+    for value in [1, 2] {
+        assert!(
+            code.lines()
+                .any(|line| line.trim() == format!("{args} = {value};")),
+            "the write of {value} assigns the argument's variable:\n{code}"
+        );
+    }
+}
+
+#[test]
+fn a_loop_carried_argument_keeps_its_loop_variable() {
+    // `add rdi, 1` in the latch reads the variable it writes: the merge
+    // variable is the loop's counter, assigned before the loop and
+    // incremented in the latch, and the head's call reads it. A variable the
+    // latch did not update would pass the first iteration's value forever.
+    let code = render_loop_head_call(true);
+    let args = release_call_args(&code);
+    assert!(
+        !args.is_empty() && !args.contains(',') && args != "1",
+        "release reads rdi as the loop carries it: release({args})\n{code}"
+    );
+    if args != "__fission_unrecovered_arg()" {
+        assert!(
+            code.lines().any(|line| {
+                let line = line.trim();
+                line.starts_with(&format!("{args} = {args} + 1"))
+                    || line.starts_with(&format!("{args} += 1"))
+                    || line.starts_with(&format!("{args}++"))
+            }),
+            "the variable the call reads is the one the latch increments:\n{code}"
+        );
+    }
+}
+
+#[test]
+fn a_call_with_an_unrecovered_argument_still_maps_to_its_instruction() {
+    // `release(UNRECOVERED_ARG(), 7)`: the marker is a value, not a
+    // call, so the line is still produced by the one CALL instruction and
+    // maps to it. Counted as a second call, the marker left the line without
+    // a call site.
+    let (func, context) = clobbered_first_argument_fixture(2);
+    let output = render_nir_with_context_output(
+        &func,
+        "caller",
+        0x401000,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+        None,
+    )
+    .expect("render");
+    let lines: Vec<&str> = output.code.lines().collect();
+    let release_line = lines
+        .iter()
+        .position(|line| {
+            line.contains(&format!(
+                "release({}(), 7)",
+                fission_midend_core::labels::UNRECOVERED_ARGUMENT_SURFACE
+            ))
+        })
+        .unwrap_or_else(|| panic!("no call to release with the marker:\n{}", output.code))
+        + 1;
+    assert!(
+        output.line_mappings.iter().any(|mapping| {
+            mapping.line_number == release_line
+                && mapping
+                    .call_site
+                    .is_some_and(|site| site.instruction_address == 0x40100a)
+        }),
+        "the call line maps to the CALL at 0x40100a:\n{}\n{:?}",
+        output.code,
+        output.line_mappings
+    );
+}
+
+#[test]
+fn a_variable_one_path_assigns_is_not_the_merged_argument() {
+    // Three paths write only the low half of rdi and meet at a call to
+    // `release`, declared with one parameter. No variable holds the merge, so
+    // the builder must not hand the call the variable the first write was
+    // emitted under: looked up in the canonical register space, the lifted
+    // writes (in the lifter's space, and narrower than the slot) all looked
+    // unnamed, that variable passed for the merge, and the call printed
+    // `release(17)` -- the first path's value on every path.
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let set_edi = |address: u64, value: i64| {
+        op(
+            address,
+            PcodeOpcode::Copy,
+            Some(reg(0x38, 4)),
+            vec![cst(value, 4)],
+        )
+    };
+    let branch_to_join = |address: u64, flag: u64| {
+        vec![
+            op(
+                address + 1,
+                PcodeOpcode::IntEqual,
+                Some(uniq(flag, 1)),
+                vec![reg(0x10, 8), cst(flag as i64, 8)],
+            ),
+            op(
+                address + 2,
+                PcodeOpcode::CBranch,
+                None,
+                vec![cst(0x401030, 8), uniq(flag, 1)],
+            ),
+        ]
+    };
+    let mut block0 = vec![set_edi(base, 0x11)];
+    block0.extend(branch_to_join(base, 0x100));
+    let mut block1 = vec![set_edi(0x401010, 0x22)];
+    block1.extend(branch_to_join(0x401010, 0x101));
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1, 3],
+            ops: block0,
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![2, 3],
+            ops: block1,
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![3],
+            ops: vec![set_edi(0x401020, 0x33)],
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401030,
+            successors: vec![],
+            ops: vec![
+                op(0x401030, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(0x401035, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+            ],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    let args = release_call_args(&code);
+    assert!(
+        !args.is_empty() && !args.contains(','),
+        "the declared argument is kept: release({args})\n{code}"
+    );
+    assert!(
+        !["17", "34", "51"].contains(&args.as_str()) && !args.contains("param_1"),
+        "the argument is neither one path's write nor the entry value: release({args})\n{code}"
+    );
+}
+
+/// `if (c) { [g = 1;] mov edi, 0x1111 } else { mov edi, 0x2222; cmovnz edi,
+/// 0x3333 } join: call release`, `release` declared with one parameter; the
+/// store in the first arm when `store_in_first_arm`. Returns the code and the
+/// call's argument list.
+fn render_cmov_arm_merge(store_in_first_arm: bool) -> (String, String) {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1, 2],
+            ops: vec![
+                op(
+                    base,
+                    PcodeOpcode::IntEqual,
+                    Some(uniq(0x100, 1)),
+                    vec![reg(0x30, 8), cst(0, 8)],
+                ),
+                op(
+                    base + 3,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401020, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![3],
+            ops: [
+                store_in_first_arm.then(|| {
+                    op(
+                        0x401010,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![cst(3, 8), cst(0x500000, 8), cst(1, 4)],
+                    )
+                }),
+                Some(op(
+                    0x401012,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(0x1111, 8)],
+                )),
+                Some(op(
+                    0x401015,
+                    PcodeOpcode::Branch,
+                    None,
+                    vec![cst(0x401040, 8)],
+                )),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![3],
+            ops: vec![
+                op(
+                    0x401020,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(0x2222, 8)],
+                ),
+                op(
+                    0x401025,
+                    PcodeOpcode::IntNotEqual,
+                    Some(uniq(0x200, 1)),
+                    vec![reg(0x18, 8), cst(0, 8)],
+                ),
+                op(
+                    0x401025,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401029, 8), uniq(0x200, 1)],
+                ),
+                op(
+                    0x401025,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(0x3333, 8)],
+                ),
+                op(0x401029, PcodeOpcode::Branch, None, vec![cst(0x401040, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401040,
+            successors: vec![],
+            ops: vec![
+                op(0x401040, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(0x401045, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+            ],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    let args = release_call_args(&code);
+    (code, args)
+}
+
+/// Every write reaching the call is part of its printed argument, or the
+/// argument is marked unknown -- never a value that leaves one out.
+fn assert_argument_covers_every_write(code: &str, args: &str) {
+    assert!(
+        !args.is_empty() && !args.contains(','),
+        "the declared argument is kept: release({args})\n{code}"
+    );
+    if args != "__fission_unrecovered_arg()" {
+        for value in [0x1111, 0x2222, 0x3333] {
+            assert!(
+                code.contains(&value.to_string()),
+                "every write reaching the call is part of its argument ({value} is missing):\n{code}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_merged_argument_keeps_the_write_a_cmov_may_skip() {
+    // On the path where the cmov does not fire, rdi is 0x2222. Taking the
+    // cmov for the last write of its block lost that write: the merge
+    // variable was assigned 0x1111 and 0x3333 only, and read unassigned when
+    // the cmov did not fire.
+    let (code, args) = render_cmov_arm_merge(true);
+    assert_argument_covers_every_write(&code, &args);
+}
+
+#[test]
+fn a_select_over_arms_is_not_the_merge_of_a_cmov() {
+    // Without the store the first arm's write is folded away and the planned
+    // variable is withdrawn; the merged read rebuilt from the diamond's shape
+    // took each arm's last write, the cmov, for the whole second arm and
+    // printed `release(!c ? 0x3333 : 0x1111)` -- 0x2222 nowhere.
+    let (code, args) = render_cmov_arm_merge(false);
+    assert_argument_covers_every_write(&code, &args);
+}
+
+#[test]
+fn an_argument_merging_the_entry_value_with_writes_is_kept() {
+    // if (c) { cmovnz edi, 5 } else { mov edi, 7 } join: call release --
+    // `release` declared with one parameter. One path carries the entry
+    // value of rdi, the others 5 and 7. A write of this function reaches the
+    // call, so the slot is an argument, but no path-complete set of writes
+    // names it: it is kept, marked unknown, not dropped -- and not taken for
+    // the entry value either, which is one path's.
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1, 2],
+            ops: vec![
+                op(
+                    base,
+                    PcodeOpcode::IntEqual,
+                    Some(uniq(0x100, 1)),
+                    vec![reg(0x30, 8), cst(0, 8)],
+                ),
+                op(
+                    base + 3,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401020, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![3],
+            ops: vec![
+                op(
+                    0x401010,
+                    PcodeOpcode::IntNotEqual,
+                    Some(uniq(0x200, 1)),
+                    vec![reg(0x18, 8), cst(0, 8)],
+                ),
+                op(
+                    0x401010,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401014, 8), uniq(0x200, 1)],
+                ),
+                op(
+                    0x401010,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(5, 8)],
+                ),
+                op(0x401014, PcodeOpcode::Branch, None, vec![cst(0x401040, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401020,
+            successors: vec![3],
+            ops: vec![
+                op(
+                    0x401020,
+                    PcodeOpcode::Copy,
+                    Some(rdi.clone()),
+                    vec![cst(7, 8)],
+                ),
+                op(0x401025, PcodeOpcode::Branch, None, vec![cst(0x401040, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401040,
+            successors: vec![],
+            ops: vec![
+                op(0x401040, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(0x401045, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+            ],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    let args = release_call_args(&code);
+    assert!(
+        !args.is_empty() && !args.contains(','),
+        "the declared argument is kept: release({args})\n{code}"
+    );
+    assert!(
+        !["5", "7", "param_1"].contains(&args.as_str()),
+        "the argument is not one path's value: release({args})\n{code}"
+    );
+}
+
+#[test]
+fn an_entry_value_merged_with_cmov_writes_is_the_parameter() {
+    // if (c) { cmovnz edi, 5 } join: call release -- `release` declared with
+    // one parameter. rdi is its entry value unless the cmov fires, and the
+    // cmov is emitted as `param_1 = 5;`, so `param_1` holds the merge at the
+    // call. Counting the skipped path as reaching the entry with no write
+    // made the recovery give up and drop the argument (Thumb `ittt lt;
+    // mov.lt r0, #0` ahead of a tail call printed `f()`).
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1, 2],
+            ops: vec![
+                op(
+                    base,
+                    PcodeOpcode::IntEqual,
+                    Some(uniq(0x100, 1)),
+                    vec![reg(0x30, 8), cst(0, 8)],
+                ),
+                op(
+                    base + 3,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401040, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![2],
+            ops: vec![
+                op(
+                    0x401010,
+                    PcodeOpcode::IntNotEqual,
+                    Some(uniq(0x200, 1)),
+                    vec![reg(0x18, 8), cst(0, 8)],
+                ),
+                op(
+                    0x401010,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401014, 8), uniq(0x200, 1)],
+                ),
+                op(
+                    0x401010,
+                    PcodeOpcode::Copy,
+                    Some(reg(0x38, 8)),
+                    vec![cst(5, 8)],
+                ),
+                op(0x401014, PcodeOpcode::Branch, None, vec![cst(0x401040, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401040,
+            successors: vec![],
+            ops: vec![
+                op(0x401040, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(0x401045, PcodeOpcode::Return, None, vec![cst(0, 8)]),
+            ],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    assert_eq!(release_call_args(&code), "param_1", "{code}");
+    assert!(
+        code.lines().any(|line| line.trim() == "param_1 = 5;"),
+        "the cmov assigns the parameter the call reads:\n{code}"
+    );
+}
+
+#[test]
+fn a_loop_counter_argument_is_read_through_its_loop_variable() {
+    // mov rdi, 1; head: cmp rdi, 9; jg out; call release; inc rdi; jmp head
+    // -- `release` declared with one parameter. Both writes reaching the call
+    // are named by the loop-carried rule, not by the planned merge variable;
+    // each is copied into it where it is written, so the call's variable is
+    // the counter. Without the copy the promise broke and the argument came
+    // out unrecovered.
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: fission_pcode_ir::space::RUST_SLEIGH_REGISTER_SPACE_ID,
+        ..reg(offset, size)
+    };
+    let base = 0x401000;
+    let op = |address: u64, opcode, output, inputs| PcodeOp {
+        seq_num: 0,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let rdi = reg(0x38, 8);
+    let blocks = vec![
+        PcodeBasicBlock {
+            index: 0,
+            start_address: base,
+            successors: vec![1],
+            ops: vec![op(
+                base,
+                PcodeOpcode::Copy,
+                Some(rdi.clone()),
+                vec![cst(1, 8)],
+            )],
+        },
+        PcodeBasicBlock {
+            index: 1,
+            start_address: 0x401010,
+            successors: vec![2, 3],
+            ops: vec![
+                op(
+                    0x401010,
+                    PcodeOpcode::IntSLess,
+                    Some(uniq(0x100, 1)),
+                    vec![cst(9, 8), rdi.clone()],
+                ),
+                op(
+                    0x401014,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![cst(0x401030, 8), uniq(0x100, 1)],
+                ),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 2,
+            start_address: 0x401018,
+            successors: vec![1],
+            ops: vec![
+                op(0x401018, PcodeOpcode::Call, None, vec![cst(0x401200, 8)]),
+                op(
+                    0x40101d,
+                    PcodeOpcode::IntAdd,
+                    Some(rdi.clone()),
+                    vec![rdi.clone(), cst(1, 8)],
+                ),
+                op(0x401021, PcodeOpcode::Branch, None, vec![cst(0x401010, 8)]),
+            ],
+        },
+        PcodeBasicBlock {
+            index: 3,
+            start_address: 0x401030,
+            successors: vec![],
+            ops: vec![op(0x401030, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+        },
+    ];
+    let func = PcodeFunction { blocks };
+    let mut context = PreviewTypeContext::default();
+    context.call_target_refs.insert(
+        0x401200,
+        CallTargetRef {
+            address: Some(0x401200),
+            symbol: "release".to_string(),
+            provenance: CallTargetProvenance::Direct,
+            edge_kind: CallEdgeKind::Direct,
+            confidence: 100,
+        },
+    );
+    context.call_prototype_summaries.insert(
+        "release".to_string(),
+        NirCallPrototypeSummary {
+            min_arity: 1,
+            max_arity: 1,
+            locked_exact_arity: Some(1),
+            ..Default::default()
+        },
+    );
+    let code = crate::midend::render_mechanical_preview_with_context(
+        &func,
+        "caller",
+        base,
+        &preview_options_for(CallingConvention::SystemVAmd64),
+        Some(&context),
+    )
+    .expect("preview render");
+    let args = release_call_args(&code);
+    assert!(
+        !args.is_empty() && args != "1" && args != "__fission_unrecovered_arg()",
+        "release reads the loop counter: release({args})\n{code}"
+    );
+    assert!(
+        code.contains(&format!("{args}++")) || code.contains(&format!("{args} += 1")),
+        "the variable the call reads is the counter the loop increments:\n{code}"
+    );
+}
+
+/// The register-web split renames value-holding registers only. The stack
+/// pointer, the return target and the program counter are machine state the
+/// output keeps under their own names (`lr = ...`, `x30 = ...`); the
+/// callee-saved set comes from the `.cspec` `<unaffected>` list.
+#[test]
+fn register_web_split_leaves_machine_control_registers_named() {
+    for (abi, value, saved, control) in [
+        (
+            CallingConvention::AArch64,
+            ["x0", "w0", "x9"],
+            ["x19", "x29"],
+            ["x30", "sp", "pc"],
+        ),
+        (
+            CallingConvention::Arm32,
+            ["r0", "r1", "r12"],
+            ["r4", "r11"],
+            ["lr", "sp", "pc"],
+        ),
+    ] {
+        let mut options = preview_options_for(abi);
+        options.pspec_programcounter = Some("pc".to_string());
+        let namer = crate::midend::cspec::RegisterNamer::from_options(&options);
+        let (names, callee_saved) =
+            crate::midend::orchestrate::register_web_split_names(&namer, &options);
+        for name in value {
+            assert!(names.contains(name), "{abi:?}: {name} holds values");
+            assert!(
+                !callee_saved.contains(name),
+                "{abi:?}: {name} is not callee-saved"
+            );
+        }
+        for name in saved {
+            assert!(names.contains(name), "{abi:?}: {name} holds values");
+            assert!(
+                callee_saved.contains(name),
+                "{abi:?}: {name} is callee-saved"
+            );
+        }
+        for name in control {
+            assert!(!names.contains(name), "{abi:?}: {name} is machine state");
+        }
+    }
+}
+
+/// Two call results pass through `rax` and never meet at a read:
+/// `rax = sub_2330(); sub_2400(rax); rax = sub_2500(); sub_2600(rax);`.
+/// End to end, each becomes a variable of its own, and neither is spelled
+/// `rax` -- the value-web split in the orchestrator, observed on the printed
+/// output rather than on a hand-built PreHIR tree.
+#[test]
+fn x86_64_two_call_results_through_rax_print_as_two_variables() {
+    let mut options = preview_options_for(CallingConvention::SystemVAmd64);
+    options.format = "ELF64".to_string();
+    options.pointer_size = 8;
+    options.is_64bit = true;
+
+    let rax = || reg(0x0, 8);
+    let rdi = || reg(0x38, 8);
+    let ops = vec![
+        (PcodeOpcode::Call, None, vec![cst(0x2330, 8)], "call 0x2330"),
+        (PcodeOpcode::Copy, Some(rdi()), vec![rax()], "mov rdi,rax"),
+        (PcodeOpcode::Call, None, vec![cst(0x2400, 8)], "call 0x2400"),
+        (PcodeOpcode::Call, None, vec![cst(0x2500, 8)], "call 0x2500"),
+        (PcodeOpcode::Copy, Some(rdi()), vec![rax()], "mov rdi,rax"),
+        (PcodeOpcode::Call, None, vec![cst(0x2600, 8)], "call 0x2600"),
+        (PcodeOpcode::Return, None, vec![cst(0, 8)], "ret"),
+    ];
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x3000,
+            successors: vec![],
+            ops: ops
+                .into_iter()
+                .enumerate()
+                .map(|(seq, (opcode, output, inputs, asm))| PcodeOp {
+                    seq_num: seq as u32,
+                    opcode,
+                    address: 0x3000 + 5 * seq as u64,
+                    output,
+                    inputs,
+                    asm_mnemonic: Some(asm.to_string()),
+                })
+                .collect(),
+        }],
+    };
+
+    let code = render_mlil_preview(&func, "caller", 0x3000, &options).expect("preview render");
+    let result_of = |callee: &str| -> String {
+        code.lines()
+            .find_map(|line| {
+                let (name, rhs) = line.trim().split_once(" = ")?;
+                rhs.starts_with(&format!("{callee}("))
+                    .then(|| name.to_string())
+            })
+            .unwrap_or_else(|| panic!("no result of {callee} in:\n{code}"))
+    };
+    let first = result_of("sub_2330");
+    let second = result_of("sub_2500");
+    assert_ne!(first, second, "one variable per value:\n{code}");
+    assert!(
+        first != "rax" && second != "rax",
+        "a call result is not the register's own value:\n{code}"
+    );
+    assert!(
+        code.contains(&format!("sub_2400({first})"))
+            && code.contains(&format!("sub_2600({second})")),
+        "each read names its own value:\n{code}"
+    );
 }

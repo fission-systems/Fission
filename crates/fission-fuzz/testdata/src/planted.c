@@ -1,8 +1,10 @@
 /* Planted-bug fixture for fission-fuzz.
  *
- * Freestanding x86-64 Linux: no libc, raw syscalls, so the image is a few
- * hundred bytes of code and every instruction the fuzzer runs is ours.
- * It is only ever executed inside Fission's emulator, never on the host.
+ * Freestanding: Linux on x86-64, x86-32 or AArch64 with raw syscalls, or
+ * Windows (PE) with three kernel32 imports and no CRT (sys.h). The image is
+ * a few hundred bytes of code and every instruction the fuzzer runs is
+ * ours. It is only ever executed inside Fission's emulator, never on the
+ * host.
  *
  * `parse` hides a write to an unmapped address behind a four-byte magic,
  * checked one byte at a time with a distinct return value per byte so no
@@ -17,25 +19,11 @@
  * Rebuild with build.sh in this directory.
  */
 
-typedef unsigned long size_t;
-
-static long sys_read(long fd, void *buf, size_t len) {
-    long ret;
-    __asm__ volatile("syscall"
-                     : "=a"(ret)
-                     : "a"(0L), "D"(fd), "S"(buf), "d"(len)
-                     : "rcx", "r11", "memory");
-    return ret;
-}
-
-static __attribute__((noreturn)) void sys_exit(long code) {
-    __asm__ volatile("syscall" : : "a"(60L), "D"(code) : "rcx", "r11", "memory");
-    __builtin_unreachable();
-}
+#include "sys.h"
 
 /* Read at run time, so the compiler cannot see the store is to page zero
  * and turn it into a trap instruction. */
-volatile unsigned long fuzz_bad_address = 0x10;
+volatile __UINTPTR_TYPE__ fuzz_bad_address = 0x10;
 
 __attribute__((noinline)) int parse(const unsigned char *buf, size_t len) {
     if (len < 4) return 0;

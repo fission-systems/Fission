@@ -773,7 +773,7 @@ def main() -> int:
             "compiler": version,
             "compiler_command": compiler,
             "runner_sha256": digest(args.runner.resolve()),
-            "sleigh_manifest_sha256": digest(REPO / "utils/sleigh-specs/MANIFEST.sha256.json"),
+            "sleigh_manifest_sha256": digest(REPO / "crates/fission-sleigh/specs/MANIFEST.sha256.json"),
             "compiler_flags": FLAGS,
             "abi": "x86_64-linux-sysv",
             "fission_revision": run("git", "rev-parse", "HEAD").strip(),

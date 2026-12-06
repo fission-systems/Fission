@@ -495,6 +495,13 @@ pub struct NirTypeContext {
     /// keeps a staged argument live across such a call).
     #[serde(default)]
     pub callee_argument_register_writes: HashMap<u64, Vec<usize>>,
+    /// For direct callees, the stack facts their own bodies prove, keyed by
+    /// entry address: what a call does to the stack pointer and how much of
+    /// the caller's stack the callee can reach. Keyed by address because a
+    /// stripped callee has no symbol, and a prototype summary for it would
+    /// claim an arity no one proved.
+    #[serde(default)]
+    pub callee_stack_frames: HashMap<u64, NirCalleeStackFrame>,
     #[serde(default)]
     pub call_prototype_summaries: HashMap<String, NirCallPrototypeSummary>,
     /// Whether a callee's ABI result storage carries a source-language value.

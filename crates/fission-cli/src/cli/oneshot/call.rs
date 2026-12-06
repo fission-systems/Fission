@@ -89,7 +89,7 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
     };
 
     let mut harness =
-        fission_dir::EmulatorHarness::build_from_binary(binary.clone(), Some(args.max_inst))
+        fission_dir::EmulatorHarness::from_binary(binary.clone(), Some(args.max_inst))
             .context("failed to set up the emulator for this binary")?;
     let mut report = json!({
         "address": hex(address),

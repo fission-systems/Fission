@@ -50,7 +50,9 @@ Two harness kinds, both from one loaded image:
 | One function | `--addr HEX` or `--name NAME` | a guest memory buffer; arguments from `--arg ptr\|len\|INT` (default `ptr len`) | the function returns to a sentinel address, faults, or spends its budget |
 
 **Whole program.** The image is loaded the way `sandbox` loads it, with
-`argv` from `--argv`. The Linux HLE runs it from the ELF entry point.
+`argv` from `--argv`. The Linux HLE runs an ELF from its entry point; the
+Windows HLE runs a PE from its entry point, with `--argv` joined into the
+command line.
 The input is bound under HLE, not by patching the guest:
 
 - **stdin:** the HLE's stdin buffer is seeded per execution, and host stdin is
@@ -76,10 +78,20 @@ a read one past the end faults (the guard-page trick). Each execution:
 
 The fuzzer hand-codes no ISA detail. Registers, argument slots, stack
 alignment and the return-address convention come from cspec/SLEIGH-backed
-`ArchInfo`, as in `fission_cli call`. `Harness::build` accepts any ELF whose
-architecture `ArchInfo` supports, and refuses other formats. **x86-64 is the
-only target tested**, by the planted-bug fixture. Others need a fixture of
-their own before being claimed (§11).
+`ArchInfo`, as in `fission_cli call`. `Harness::build` accepts any ELF
+(Linux HLE) or PE (Windows HLE) whose architecture `ArchInfo` supports, and
+refuses other formats. **Tested targets: ELF on x86-64, x86-32 and AArch64;
+PE on x86-64 and x86-32.** Each is tested by a planted-bug fixture built
+from the same source.
+
+- AArch64 needed no harness code, only a fixture.
+- x86-32 needed one fix: the function harness's return sentinel must fit
+  the guest's pointer width (§12).
+- PE needed the Windows image loader and one crash rule. The Windows HLE
+  delivers no fault signals, so a fault that stops the run is a
+  `memory_fault` crash (§12).
+
+Other targets need a fixture of their own before being claimed (§11).
 
 Typed arguments beyond integers (structs, a second buffer, a length that
 must match a field) are a harness description: future work, and a plugin
@@ -216,7 +228,7 @@ signals:
 
 | `kind` | Emulator evidence |
 |---|---|
-| `memory_fault` | The Linux HLE delivered SIGSEGV/SIGBUS. `last_fault` has the faulting PC, address, access (read/write/execute) and whether the page was mapped. |
+| `memory_fault` | The Linux HLE delivered SIGSEGV/SIGBUS. Under the Windows HLE, which models no SEH dispatch, it is a fault that stopped the run, as an unhandled access violation ends the process. `last_fault` has the faulting PC, address, access (read/write/execute) and whether the page was mapped. |
 | `abort` | SIGABRT: libc `abort`, `assert` failures and stack-protector failures, which raise it through `tkill`/`tgkill`. |
 | `fatal_signal` | Any other signal that killed the guest. |
 | `undecodable_instruction` | The run stopped on bytes SLEIGH cannot decode (`metrics.decode_errors` rose). |
@@ -226,7 +238,11 @@ Not findings:
 - `timeout` (instruction budget spent), which is counted;
 - `emulator_stop` (an HLE-unsupported syscall or an internal limit), which
   is counted with its reason. It says the emulator could not continue, not
-  that the guest is wrong.
+  that the guest is wrong. A run that called a function the HLE does not
+  model is one too, whatever it did next: the HLE answered the call with a
+  synthetic 0, and a crash or hang after that may be the answer's doing
+  (MEASURED on a fixture: a store through the 0 was a reproduced
+  `memory_fault` before this rule).
 
 Crashes are deduplicated by `(kind, pc)`. For each new one the report
 records:
@@ -297,7 +313,8 @@ A crash id is `crash-<n>-<kind>-<pc>`.
   - any decompiler-side crate is reachable: `fission-pcode`,
     `fission-decompiler`, `fission-midend-{prehir,normalize,structuring}`,
     `fission-dir`, `fission-cli`, `fission-causal` or `fission-quotient`;
-  - the set of static-side crates reached grows.
+    since the leak below was removed, also `fission-static`,
+    `fission-midend-core` or `fission-analysis-db`.
 
   It runs in the normal test lane whenever fission-fuzz or any of its
   dependencies change (CI selects reverse dependencies).
@@ -306,10 +323,14 @@ A crash id is `crash-<n>-<kind>-<pc>`.
   ARM/Thumb decode context of an address, `core.rs`, `Emulator::new`). That
   dependency pulls `fission-static`, `fission-cspec`, `fission-midend-core`
   and `fission-analysis-db` into everything that depends on the emulator,
-  `fission-fuzz` included. The boundary test records these four as a
-  ratchet: entries may be removed, never added. Moving that one function
-  into the emulator (or into `fission-cspec` behind a narrower crate) is
-  separate follow-up work.
+  `fission-fuzz` included. The boundary test recorded these four as a
+  ratchet. **Removed after the MVP:** the image facts the rule reads (Thumb
+  image, Cortex-M vector table, known Thumb functions) moved to
+  `fission-loader` (`LoadedBinary::decodes_in_low_bit_mode`), which the
+  emulator applies directly. `fission-static` keeps
+  `decode_context_for_address` as the static side's composition of that fact
+  with the frontend's context override. The emulator no longer depends on
+  `fission-static`.
 - **Feature gate.** `fission_cli fuzz` is behind the non-default cargo
   feature `fuzz`, and the subcommand always parses. A build without the
   feature answers "Fuzzing support is not compiled into this build", as the
@@ -347,13 +368,19 @@ per-execution hot path:
      feedback is disabled);
    - the emulator pieces each have a test that fails without them.
 3. **Next.**
-   - AArch64 and x86-32 ELF, then PE, each behind a planted-bug fixture built
-     from source;
+   - AArch64 ELF behind a planted-bug fixture built from source (done:
+     `planted_aarch64.elf`, §12);
+   - x86-32 ELF behind a planted-bug fixture (done: `planted_x86_32.elf`,
+     §12);
+   - PE behind planted-bug fixtures built from source (done:
+     `planted_x64.exe`, `planted_x86_32.exe`, §12);
+   - on PE, a `CreateFile`/`ReadFile` model that reads `--file` (done:
+     `planted_file_x64.exe`, `tests/pe_file.rs`);
+   - on PE, a Windows HLE that dispatches faults to SEH handlers;
    - argv placeholders;
    - a harder fixture (a checksum-gated or word-compared magic) to evaluate
      mutation apart from cmp-log;
    - the bounded solver stage;
-   - removing the `fission-static` edge;
    - deciding whether `fuzz` joins the default features.
 
 ## 12. Measurement plan and Phase 2 measurements
@@ -411,6 +438,153 @@ coverage, corpus; `fission_cli fuzz planted_x64.elf {--name parse|--stdin}
 - function harness: 255,600 – 270,100 execs/s;
 - whole program: 46,000 – 48,600 execs/s.
 
+**AArch64, MEASURED.** `planted_aarch64.elf` is the same `planted.c`,
+built by clang 18 and LLD 18 (`--target=aarch64-linux-gnu`, same flags;
+`build.sh`). The acceptance tests in `tests/planted.rs` run on both
+fixtures. Time to first crash, with the same command and seeds 0–19 as the
+x86-64 table:
+
+| Harness | Mode | Budget | Seeds that found it | Executions to the crash |
+|---|---|---|---|---|
+| function (`--name parse`) | coverage + cmp-log | 20,000 | 20/20 | 131 on every seed |
+| whole program (`--stdin`) | coverage + cmp-log | 20,000 | 20/20 | 774 on every seed |
+| function | coverage, `--no-cmplog` | 20,000 | 3/20 | 16,457; 16,994; 18,158 |
+| whole program | coverage, `--no-cmplog` | 20,000 | 2/20 | 11,703; 17,459 |
+| both | seeds only or uniform random | 20,000 | 0/20 | — |
+
+Execs/s, quick-release, `--seed 1 --execs 20000 --max-inst 10000 --max-len
+64 --json`, 3 runs each, same 4-core container for both ISAs:
+
+| Fixture | function harness | whole program |
+|---|---|---|
+| `planted_x64.elf` | 233,000 – 239,500 | 37,200 – 41,800 |
+| `planted_aarch64.elf` | 298,700 – 316,300 | 10,500 – 11,100 |
+
+The AArch64 whole program is slower because it runs more guest code, not
+because of the harness. With `--feedback none --no-cmplog` it retires 118
+instructions per execution against 26 on x86-64 (MEASURED, `instructions /
+execs`). gcc drops the `checksum` call in `_start`, whose result is masked
+with `& 0`; clang keeps it, and that loop runs over the bytes read (seen in
+the disassembly).
+
+**x86-32, MEASURED.** `planted_x86_32.elf` is the same `planted.c`, built
+by the same gcc with `-m32` (`build.sh`). `parse` is cdecl, so both of its
+arguments are on the stack: this fixture also tests stack-argument
+placement. Writing it found a harness bug. The first return-sentinel
+candidate, `0x7FF0_F155_0000`, does not fit a 4-byte pointer. Written
+truncated to `0xF155_0000`, it sent `parse` back to an address the harness
+was not waiting at. Every execution ended as an `undecodable_instruction`
+crash at `0xf1550000`. The harness now skips candidates wider than the
+guest's pointer. `Emulator::set_call_frame` now refuses a return address
+that does not fit, instead of truncating it.
+
+Same command and seeds as the tables above:
+
+| Harness | Mode | Budget | Seeds that found it | Executions to the crash |
+|---|---|---|---|---|
+| function (`--name parse`) | coverage + cmp-log | 20,000 | 20/20 | 144 on every seed |
+| whole program (`--stdin`) | coverage + cmp-log | 20,000 | 20/20 | 192 on every seed |
+| function | coverage, `--no-cmplog` | 20,000 | 3/20 | 16,457; 16,994; 18,158 |
+| whole program | coverage, `--no-cmplog` | 20,000 | 3/20 | 16,457; 16,994; 18,158 |
+| both | seeds only or uniform random | 20,000 | 0/20 | — |
+
+Execs/s, same command and machine as the AArch64 table, 3 runs: function
+harness 234,600 – 236,600; whole program 39,100 – 42,700. With `--feedback
+none --no-cmplog` the whole program retires 24 instructions per execution.
+As on x86-64, gcc drops the `checksum` call.
+
+**PE, MEASURED.** `planted_x64.exe` and `planted_x86_32.exe` are the same
+`planted.c`, built by clang 18 and lld-link for `{x86_64,i686}-pc-windows-msvc`
+with no CRT (`build.sh`). Their only imports are `GetStdHandle`, `ReadFile`
+and `ExitProcess` from kernel32, linked through import libraries that
+llvm-dlltool makes from `.def` files in the repo. Both rebuild
+byte-for-byte. There is no symbol table, so `--addr` names `parse`.
+
+Two harness changes:
+
+- `Harness::build` loads a PE with the Windows HLE.
+- A fault that stops the run with `last_fault` set is a `memory_fault`
+  crash. Without that rule the planted fault was an emulator stop, and the
+  guided run found nothing in 20,001 executions (MEASURED: the acceptance
+  test with the rule disabled).
+
+Same command and seeds as the tables above:
+
+| Fixture | Harness | coverage + cmp-log | coverage, `--no-cmplog` | seeds only / random |
+|---|---|---|---|---|
+| `planted_x64.exe` | function (`--addr 0x140001000`) | 20/20, 166 every seed | 3/20 (16,457; 16,994; 18,158) | 0/20 |
+| `planted_x64.exe` | whole program (`--stdin`) | 20/20, 774 every seed | 2/20 (11,703; 17,459) | 0/20 |
+| `planted_x86_32.exe` | function (`--addr 0x401000`) | 20/20, 136 every seed | 3/20 (16,457; 16,994; 18,158) | 0/20 |
+| `planted_x86_32.exe` | whole program (`--stdin`) | 20/20, 774 every seed | 0/20 | 0/20 |
+
+Execs/s, same machine as the AArch64 table, 3 runs each:
+
+| Fixture | function harness | whole program |
+|---|---|---|
+| `planted_x64.exe` | 279,400 – 280,400 | 23,000 – 25,300 |
+| `planted_x86_32.exe` | 265,200 – 271,700 | 18,500 – 29,200 |
+
+The whole-program runs retire 155 (x64) and 176 (x86-32) instructions per
+execution with `--feedback none --no-cmplog`. Like the AArch64 build, clang
+keeps the `checksum` call.
+
+**PE file input, MEASURED.** `planted_file_x64.exe` is `planted.c` built
+with `FISSION_FUZZ_INPUT_FILE` set to `input.bin`: it opens that file with
+`CreateFileA` and reads it with `ReadFile`, and the planted store is at the
+same address as in `planted_x64.exe`. With `--file input.bin` and the same
+command and seeds it finds the planted store on 20/20 seeds at exec 774,
+the same as `planted_x64.exe` on `--stdin`, with no emulator stops.
+`tests/pe_file.rs` checks that, and that the same budget on stdin or another
+file name finds nothing.
+
+**Word compares and a checksum, MEASURED.** `planted.c` checks its magic
+one byte at a time, so coverage alone can climb it by havoc (the
+`--no-cmplog` rows above). `gated.c` removes that ladder. It builds into
+`gated_x64.elf` (gcc) and `gated_aarch64.elf` (clang), and `parse` has three
+gates:
+
+1. a 32-bit magic at bytes 0..4, one compare;
+2. a second 32-bit magic at bytes 8..12, one compare;
+3. at bytes 4..8, a checksum of bytes 8 to the end of the input (`sum * 31 +
+   byte`), also one compare.
+
+The disassembly shows each gate as a single word compare: `cmpl $imm,(%rdi)`,
+`cmpl $imm,8(%rdi)` and `cmp 4(%rdi),%eax` on x86-64; `ldr w8` then `cmp` on
+AArch64. No partial match opens an edge. The checksum's expected value is
+computed, not a constant, and any change to the body breaks it again.
+
+Same command as the tables above (`--execs N --max-inst 10000 --max-len 64
+--stop-on-crash --json`, seeds 0–19), on the function harness (`--name
+parse`) and the whole program (`--stdin`):
+
+| Fixture | Mode | Budget | Function harness | Whole program |
+|---|---|---|---|---|
+| `gated_x64.elf` | coverage + cmp-log | 20,000 | 20/20, 243 every seed | 20/20, 277 every seed |
+| `gated_aarch64.elf` | coverage + cmp-log | 20,000 | 20/20, 94 every seed | 20/20, 120 every seed |
+| both | coverage, `--no-cmplog` | 20,000 | 0/20 (4 edges) | 0/20 (8 edges) |
+| both | coverage, `--no-cmplog` | 200,000 | 0/20 (4 edges) | not run |
+| both | seeds only (`--feedback none`), cmp-log on | 200,000 | 0/20 (6 edges) | not run |
+| both | uniform random | 200,000 | 0/20 (4 edges) | not run |
+
+So:
+
+- On word-wide compares, havoc with coverage feedback made no progress at
+  all: 200,000 executions never got past the first gate.
+- The input-to-state stage reads all three values off the recorded
+  comparisons, the computed checksum included.
+- The stage needs coverage feedback to chain: with feedback off, it runs on
+  the seeds only, and the input that passes the first word is never admitted
+  for it to read the second off.
+- With the stage limited to one-byte operands, the fuzzer no longer gets
+  through; this was the acceptance test's negative control.
+
+Minimization does not reach the 12-byte minimum here. The checksum ties
+bytes 4..8 to the body's length, so no single deletion keeps the input
+crashing. Minimization stopped at 16 bytes: `BUG!` followed by four zero
+bytes, with the checksum of that body. The acceptance tests
+(`tests/gated.rs`) therefore check the minimized input against all three
+gates rather than against one byte string.
+
 **MEASURED binary size** (`cargo build -p fission-cli --release --locked`,
 with and without `--features fuzz`, same tree):
 
@@ -422,7 +596,8 @@ with and without `--features fuzz`, same tree):
 ## 13. Risks and open questions
 
 - **A crash is an emulator-semantics finding.** The crash comes from the
-  emulator's model of the guest: SLEIGH semantics plus the Linux HLE.
+  emulator's model of the guest: SLEIGH semantics plus the Linux or
+  Windows HLE.
   Fission's emulator is the accepted execution oracle (AGENTS.md;
   ADR 0018/0021), and the host never runs the guest. Upstream SLEIGH specs
   and HLE models can still be wrong. Before calling a finding a bug in the
@@ -430,11 +605,14 @@ with and without `--features fuzz`, same tree):
   architecture manual, and any syscall on the path against the HLE's model.
   `verify` and `call` remain the tools for decompiler correctness; `fuzz`
   does not feed them.
-- **Run-time resources.** The fuzzer lifts with the compiled `.sla` under
-  `utils/sleigh-specs/`, resolved through `PathConfig`
-  (`--resource-root`). It adds no resource paths. Its test fixture
-  `planted_x64.elf` is a checked-in 9 KiB binary, rebuilt from
-  `testdata/src/planted.c` by `build.sh`.
+- **Run-time resources.** The fuzzer lifts with the `.sla` compiled from the
+  spec source (`crates/fission-sleigh/specs/`, embedded in the binary),
+  resolved through `PathConfig` (`--resource-root`). It adds no resource
+  paths. Its test fixtures `planted_x64.elf` (9 KiB), `planted_x86_32.elf`
+  (8.6 KiB), `planted_aarch64.elf` (1.4 KiB), `planted_x64.exe` (2.5 KiB) and
+  `planted_x86_32.exe` (3 KiB), `gated_x64.elf` (9 KiB) and
+  `gated_aarch64.elf` (1.4 KiB) are checked-in binaries, rebuilt from
+  `testdata/src/planted.c` and `gated.c` (with `sys.h`) by `build.sh`.
 
 - **Translation blocks vs CFG edges.** Block boundaries split basic blocks
   every 8 instructions. That adds edges; that it never loses path
@@ -442,8 +620,16 @@ with and without `--features fuzz`, same tree):
   block, so it should add no distinguishing power, but this is untested). If map pressure shows up on large targets, key edges on
   branch-target blocks only.
 - **HLE coverage of real programs.** A whole-program harness stops at the
-  first syscall the HLE does not model (`emulator_stop`, counted and never a
-  finding). The report's stop count, with the first reason, makes that
-  visible.
+  first syscall or call the HLE does not model (`emulator_stop`, counted and
+  never a finding). The report's stop count, with the reason, makes that
+  visible. MEASURED on 42 programs from a Linux distribution, 2,000 execs
+  each:
+  - 25 busybox applets and a Go program, all static, ran with no stops.
+  - Every dynamically linked glibc tool (16) stopped at startup, before
+    reading input.
+    - 15 stopped on a libc data object (`program_invocation_name`, `stderr`,
+      `stdout`, `optind`). Until the emulator stopped there, these were false
+      `memory_fault` crashes.
+    - 1 stopped on unmodelled calls; it was a timeout before this rule.
 - **Default feature.** Whether `fuzz` becomes default is the owner's call,
   once the size numbers are in.

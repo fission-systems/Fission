@@ -6698,7 +6698,9 @@ fn a_register_name_that_touches_emitted_storage_stays_checked() {
 #[test]
 fn a_definition_named_in_pieces_joins_its_block_as_statements() {
     let wide = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);
-    let pcode = ssa_widened_register_triangle(None);
+    // The merge reads the whole register, so both halves are read there; a
+    // half nothing reads is not emitted at all.
+    let pcode = ssa_widened_register_triangle(Some(wide.clone()));
     let options = crate::midend::builder::materialize::test_support::test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.prepare_ssa_emission();
