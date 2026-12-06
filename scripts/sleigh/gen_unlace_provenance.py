@@ -151,7 +151,7 @@ NOT_COPIED = re.compile(r"no (?:[\w-]+ ){0,3}text|not copied|nothing was copied"
 # Data a README says was extracted from LLVM, which is Apache-2.0 WITH
 # LLVM-exception, not Unlace's plain Apache-2.0.
 LLVM_SOURCE = re.compile(r"\bLLVM\b")
-DERIVED = re.compile(r"\b(?:extracted|taken|generated|derived) from\b", re.I)
+DERIVED = re.compile(r"\b(?:extracted|taken|generated|derived) (?:from|with)\b", re.I)
 
 
 def readme_sentences(unlace, proc):

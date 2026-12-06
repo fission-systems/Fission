@@ -916,6 +916,7 @@ binaries that embed the spec tree (`fission_cli` among them).
   - "The encodings of the high-word, z14/z15, pair and test-data-class rows were taken from the binutils `s390-opc.txt` table (opcode and format only), and `tools/difffuzz --arch s390x --oracle qemu` checks the p-code against `qemu-s390x -cpu max`."
 - LLVM-derived data (Apache-2.0 with LLVM Exceptions), as README.md states:
   - "`vector_insts.json` lists every non-pseudo `E6`/`E7` instruction of LLVM's SystemZ target (mnemonic, operands, and the 48 encoding bits), extracted from the TableGen records of LLVM release/22.x (Apache-2.0 with LLVM exceptions) with `llvm-tblgen -dump-json -I llvm/include -I llvm/lib/Target/SystemZ SystemZ.td` and `python3 gen_vector.py --extract dump.json`."
+  - "`hfpdec_insts.json` lists the LLVM SystemZ records (release/22.x) whose mnemonic is in `gen_hfpdec.py`'s `WANT` set, extracted with `python3 gen_hfpdec.py --extract dump.json` from the same TableGen dump as the vector facility;"
 
 ## SAM8
 

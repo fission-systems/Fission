@@ -94,6 +94,16 @@ class ReadmeClassificationTests(unittest.TestCase):
         self.assertFalse(not_copied)
         self.assertEqual(len(quotes), 1)
 
+    def test_llvm_records_extracted_with_a_script_are_llvm_derived(self) -> None:
+        self.readme(
+            "P",
+            "# P\n\n`more.json` lists the LLVM P records whose mnemonic is wanted, extracted with"
+            " `python3 gen.py --extract dump.json` from the same TableGen dump.\n",
+        )
+        not_copied, quotes = self.gen.llvm_statements(str(self.root), "P")
+        self.assertFalse(not_copied)
+        self.assertEqual(len(quotes), 1)
+
     def test_llvm_used_with_a_no_copy_statement_is_not_derived(self) -> None:
         self.readme(
             "P",
@@ -117,7 +127,9 @@ class CommittedRecordTests(unittest.TestCase):
         self.assertIn("- GPL sources:", provenance_section("NiosII"))
 
     def test_s390x_llvm_data_is_attributed(self) -> None:
-        self.assertIn("- LLVM-derived data", provenance_section("s390x"))
+        section = provenance_section("s390x")
+        self.assertIn("- LLVM-derived data", section)
+        self.assertIn("`hfpdec_insts.json`", section)
         notice = (LICENCE_DIR / "NOTICE").read_text()
         self.assertIn("Apache License v2.0 with LLVM Exceptions", notice)
         self.assertIn("\n- s390x\n", notice)
