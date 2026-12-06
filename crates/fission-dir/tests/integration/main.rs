@@ -13,6 +13,7 @@ mod ground_truth_admissibility;
 mod ground_truth_calls;
 mod ground_truth_initial_state;
 mod ground_truth_memory;
+mod ground_truth_return_pair;
 mod ground_truth_undefined;
 mod metamorphic_relations;
 mod mutation_kill_rate;

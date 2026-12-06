@@ -848,7 +848,12 @@ fn output_until(
 }
 
 /// Stop the child and, on Unix, every process in its group.
-pub fn kill_tree(child: &mut std::process::Child) {
+///
+/// Private on purpose: it signals the child's process-group id, which is only
+/// the child's own group while the child is not yet reaped. After `wait` or a
+/// successful `try_wait` the pid may belong to an unrelated process, so the
+/// only caller, [`output_with_timeout`], calls it before it reaps.
+fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
         // SAFETY: killpg only sends a signal; the group is the one the child

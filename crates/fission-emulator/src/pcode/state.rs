@@ -1,55 +1,14 @@
 use crate::pcode::page_map::PageMap;
+use crate::pcode::persistent_map::PersistentMap;
 use crate::pcode::spaces::SpaceLayout;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// A persistent map keyed by an address-space id or a page address.
-///
-/// Hashed with [`crate::block_cache::PcHasher`], not `im`'s default SipHash:
-/// every register, temporary and memory access looks a key up here, and
-/// SipHash was about a third of an emulation-bound run. The keys are space
-/// ids and page addresses, which a guest cannot pick to collide any more
-/// than it picks its own code layout.
-pub type AddrMap<V> =
-    im::HashMap<u64, V, std::hash::BuildHasherDefault<crate::block_cache::PcHasher>>;
-
-/// Deserialize an `im::HashMap` without trusting the encoded length for allocation.
-///
-/// `im`'s own `Deserialize` calls `Vec::with_capacity(len)` with the length read from
-/// the (untrusted) stream, so a crafted length aborts or panics before any entry is
-/// read. Here entries are pushed one at a time; the byte limit bounds the real work.
-fn deserialize_im_map<'de, D, K, V, S>(deserializer: D) -> Result<im::HashMap<K, V, S>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
-    V: Deserialize<'de> + Clone,
-    S: std::hash::BuildHasher + Default,
-{
-    struct MapVisitor<K, V, S>(std::marker::PhantomData<(K, V, S)>);
-    impl<'de, K, V, S> serde::de::Visitor<'de> for MapVisitor<K, V, S>
-    where
-        K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
-        V: Deserialize<'de> + Clone,
-        S: std::hash::BuildHasher + Default,
-    {
-        type Value = im::HashMap<K, V, S>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a map")
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut access: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut map = im::HashMap::default();
-            while let Some((k, v)) = access.next_entry()? {
-                map.insert(k, v);
-            }
-            Ok(map)
-        }
-    }
-    deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
-}
+/// A persistent map keyed by an address-space id or a page address: cloning
+/// it (every snapshot, every restore) shares storage, and a write copies only
+/// what it touches. See [`PersistentMap`].
+pub type AddrMap<V> = PersistentMap<V>;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MemoryPage {
@@ -87,7 +46,6 @@ impl MemoryPage {
 pub struct AddressSpace {
     pub name: String,
     // Hybrid Page-based memory allocation (4KB pages)
-    #[serde(deserialize_with = "deserialize_im_map")]
     pub pages: AddrMap<MemoryPage>,
     pub page_size: u64,
     /// Root symbolic array representing this address space in SMT Array Theory
@@ -107,12 +65,10 @@ impl AddressSpace {
     fn get_page_mut(&mut self, addr: u64) -> &mut MemoryPage {
         let page_addr = addr & !(self.page_size - 1);
         let ps = self.page_size as usize;
-        // One lookup, not two. `pages` is a persistent HAMT keyed with SipHash
-        // -- chosen so a snapshot is a cheap clone -- so `contains_key` then
-        // `get_mut` hashed the same address twice on every access.
+        // One lookup, not two: `contains_key` then `get_mut` would hash the
+        // same address twice on every access.
         self.pages
-            .entry(page_addr)
-            .or_insert_with(|| MemoryPage::new_concrete(ps))
+            .get_or_insert_with(page_addr, || MemoryPage::new_concrete(ps))
     }
 
     fn get_page(&self, addr: u64) -> Option<&MemoryPage> {
@@ -150,7 +106,7 @@ impl AddressSpace {
     /// Read `size` bytes, a page span at a time.
     ///
     /// Not byte at a time: each byte used to cost its own page lookup, and a
-    /// lookup is a SipHash into a persistent HAMT, so an eight-byte guest load
+    /// lookup is a hash into a persistent map, so an eight-byte guest load
     /// hashed the same page address eight times. Accesses that stay inside one
     /// page -- nearly all of them -- now hash once.
     pub fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>> {
@@ -282,7 +238,7 @@ pub type LazyMemory = std::sync::Arc<dyn Fn(u64) -> u8 + Send + Sync>;
 /// shadow (taint or symbolic node) has been put on it.
 ///
 /// Every op reads or writes temporaries, and the address-space map is a
-/// persistent HAMT: each access paid a lookup in the space map, one in the
+/// persistent map: each access paid a lookup in the space map, one in the
 /// page map, and a copy-on-write check on both. Temporaries live only within
 /// one instruction, so nothing else needs them in that form. Offsets past
 /// [`UNIQUE_FILE_LIMIT`] stay in the map.
@@ -412,7 +368,6 @@ pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
 /// Holds the complete state of the emulated machine.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MachineState {
-    #[serde(deserialize_with = "deserialize_im_map")]
     pub spaces: AddrMap<AddressSpace>,
 
     /// Guest virtual memory map + protections (user-mode).
@@ -682,15 +637,14 @@ impl MachineState {
             size,
             crate::pcode::page_map::AccessKind::Read,
         )?;
-        // A read needs no `entry`: that takes the map's nodes for writing
+        // A read needs no `get_or_insert_with`: that takes the map's nodes for writing
         // (a copy-on-write check on each), and memory reads come through
         // here. A space read before it exists is still created, as before.
         match self.spaces.get(&space_id) {
             Some(space) => space.read_into(addr, buf),
             None => self
                 .spaces
-                .entry(space_id)
-                .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")))
+                .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
                 .read_into(addr, buf),
         }
 
@@ -720,8 +674,7 @@ impl MachineState {
                 let ram = self.spaces_layout.ram;
                 let space = self
                     .spaces
-                    .entry(ram)
-                    .or_insert_with(|| AddressSpace::new(format!("space_{ram}")));
+                    .get_or_insert_with(ram, || AddressSpace::new(format!("space_{ram}")));
                 let _ = space.write(page, &bytes);
             }
             if page >= page_align_down(last) {
@@ -963,15 +916,13 @@ impl MachineState {
             self.unique_file.write(addr, data);
             return Ok(());
         }
-        // One lookup: `spaces` is a SipHash HAMT, and every register and
-        // temporary write comes through here. `write` also clears the shadow
+        // One lookup: every register and temporary write comes through here. `write` also clears the shadow
         // of the bytes it writes. (A per-byte `clear_shadow` loop used to
         // follow it, to trace the shadow it removed; it ran after `write` had
         // already cleared it, so it never found any and only cost a page
         // lookup per byte.)
         self.spaces
-            .entry(space_id)
-            .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")))
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
             .write(addr, data)?;
 
         // The host register file *is* register space, so keeping it current is
@@ -996,8 +947,7 @@ impl MachineState {
             let pages = self.unique_file.drain();
             let space = self
                 .spaces
-                .entry(space_id)
-                .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")));
+                .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
             for (at, bytes) in pages {
                 let _ = space.write(at, &bytes[..]);
             }
