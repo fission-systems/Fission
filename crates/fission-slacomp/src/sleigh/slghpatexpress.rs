@@ -1,0 +1,2232 @@
+// Modified for Fission from kuna's decompiler/crates/kuna-sleigh/src/slghpatexpress.rs (Apache-2.0, kuna c6cf22c45f5eb608808e71d6f1e85ff59d243cfe); see the crate README.md.
+//! SLEIGH pattern expressions and compile-time equations, based on
+//! `decompiler/cpp/slghpatexpress.{hh,cc}`.
+//!
+//! [`PatternValue`] and [`PatternExpression`] represent owned expression trees
+//! with boxed children. Runtime evaluation uses [`PatternExpressionContext`],
+//! implemented by the walkers in [`crate::sleigh::sleigh`]. Encoded operand references
+//! carry table and constructor IDs, validated through [`OperandValueResolver`].
+//!
+//! [`TokenPattern`] builds token-aligned patterns. [`PatternEquation`] nodes
+//! live in an [`EquationArena`] and refer to children by [`EqId`]; the compiler
+//! driver supplies token and symbol state. [`TokenField`] retains token size
+//! and identity for pattern generation, unlike fields decoded from `.sla`.
+//!
+//! The context-free [`OperandValue::get_sub_value`] entry point cannot evaluate
+//! an operand's defining expression without symbol state and still returns an
+//! error. This limitation does not mean the equation compiler is absent.
+
+use crate::base::address::{sign_extend, zero_extend, Address};
+use crate::base::error::{SlaError, SlaResult};
+use crate::base::marshal::{Decoder, Encoder};
+use crate::base::space::AddrSpace;
+use crate::base::types::Wrap;
+use std::sync::OnceLock;
+
+use crate::sleigh::slghpattern::{
+    sla, ContextPattern, DisjointPattern, InstructionPattern, Pattern, PatternBlock,
+};
+
+// ---------------------------------------------------------------------------
+// PatternExpressionContext — the ParserWalker hook
+// ---------------------------------------------------------------------------
+
+/// Walker state needed to evaluate patterns and expressions. Runtime walkers
+/// and synthetic test providers implement the same interface.
+pub trait PatternExpressionContext {
+    /// C++ `ParserWalker::getInstructionBytes(int4 byteoff,int4 numbytes)`:
+    /// packed big-endian instruction bytes, `byteoff` relative to the
+    /// current constructor's starting offset within the instruction (the
+    /// `point->offset` plumbing lives in the implementor).  The C++
+    /// `ParserContext::getInstructionBytes` throws `BadDataError` when the
+    /// read runs past `MAX_INSTRUCTION_LEN`; implementors surface that as
+    /// `Err(SlaError::BadData)`.
+    fn get_instruction_bytes(&self, byteoff: i32, numbytes: i32) -> SlaResult<u32>;
+
+    /// C++ `ParserWalker::getContextBytes(int4 byteoff,int4 numbytes)`:
+    /// packed bytes from the local context-word array.
+    fn get_context_bytes(&self, byteoff: i32, numbytes: i32) -> SlaResult<u32>;
+
+    /// C++ `ParserWalker::getAddr()`: starting address of the instruction.
+    fn get_addr(&self) -> Address;
+
+    /// C++ `ParserWalker::getNaddr()`: address of the next instruction.
+    fn get_naddr(&self) -> Address;
+
+    /// C++ `ParserWalker::getN2addr()`: address of the instruction after the
+    /// next.  `ParserContext::getN2addr` throws `LowlevelError` ("inst_next2
+    /// not available in this context") when it cannot be computed, hence the
+    /// `Result`.
+    fn get_n2addr(&self) -> SlaResult<Address>;
+
+    /// Evaluate a constructor operand using this context's symbol and walker state.
+    fn operand_value(&self, index: i32, table_id: u32, ct_id: u32) -> SlaResult<i64>;
+}
+
+/// Decode-time hook standing in for the `Translate*` (really `SleighBase*`)
+/// argument of `PatternExpression::decodeExpression`; see module docs.
+pub trait OperandValueResolver {
+    /// C++ `OperandValue::decode`: look up the subtable by id and return its
+    /// `getNumConstructors()`.  A failed lookup/downcast is a null
+    /// dereference (UB) in C++; implementors may error or panic.
+    fn num_constructors(&self, table_id: u32) -> SlaResult<i32>;
+}
+
+// ---------------------------------------------------------------------------
+// Static helpers (slghpatexpress.cc file-local functions)
+// ---------------------------------------------------------------------------
+
+/// C++ static `getInstructionBytes(ParserWalker&,int4,int4,bool)`:
+/// build an intb from the instruction bytes.
+fn instruction_bytes(
+    walker: &(impl PatternExpressionContext + ?Sized),
+    bytestart: i32,
+    byteend: i32,
+    bigendian: bool,
+) -> SlaResult<i64> {
+    let mut res: i64 = 0;
+    let mut bytestart = bytestart;
+    let size = byteend - bytestart + 1;
+    let mut tmpsize = size;
+    // C++ `tmpsize >= sizeof(uintm)` compares int4 against size_t: tmpsize
+    // converts to 64-bit unsigned (sign-extended), so a negative tmpsize
+    // keeps looping until the walker errors out (the C++ loop runs until
+    // getInstructionBytes throws BadDataError).  Replicated explicitly.
+    while (tmpsize as i64 as u64) >= 4 {
+        let tmp = walker.get_instruction_bytes(bytestart, 4)?;
+        res = res.wshl(32); // intb << 32: high bits drop intentionally
+        res |= i64::from(tmp); // uintm -> intb: zero-extending u32 -> i64
+        bytestart += 4;
+        tmpsize -= 4;
+    }
+    if tmpsize > 0 {
+        let tmp = walker.get_instruction_bytes(bytestart, tmpsize)?;
+        // tmpsize in (0,4) here: shift in (0,32)
+        res = res.wshl((8 * tmpsize) as u32);
+        res |= i64::from(tmp); // uintm -> intb: zero-extending u32 -> i64
+    }
+    if !bigendian {
+        res = crate::sleigh::instructionbytes::little_endian(res, size);
+    }
+    Ok(res)
+}
+
+/// C++ static `getContextBytes(ParserWalker&,int4,int4)`:
+/// build an intb from the context bytes.
+fn context_bytes(
+    walker: &(impl PatternExpressionContext + ?Sized),
+    bytestart: i32,
+    byteend: i32,
+) -> SlaResult<i64> {
+    let mut res: i64 = 0;
+    let mut bytestart = bytestart;
+    let mut size = byteend - bytestart + 1;
+    // C++ `size >= sizeof(uintm)` is the same int4 vs size_t mixed
+    // comparison as in instruction_bytes; replicated explicitly.
+    while (size as i64 as u64) >= 4 {
+        let tmp = walker.get_context_bytes(bytestart, 4)?;
+        res = res.wshl(32); // intb << 32: high bits drop intentionally
+        res |= i64::from(tmp); // uintm -> intb: zero-extending u32 -> i64
+        bytestart += 4;
+        size = byteend - bytestart + 1;
+    }
+    if size > 0 {
+        let tmp = walker.get_context_bytes(bytestart, size)?;
+        // size in (0,4) here: shift in (0,32)
+        res = res.wshl((8 * size) as u32);
+        res |= i64::from(tmp); // uintm -> intb: zero-extending u32 -> i64
+    }
+    Ok(res)
+}
+
+// ---------------------------------------------------------------------------
+// PatternValue leaves
+// ---------------------------------------------------------------------------
+
+/// A bit range within an instruction token. Compilation retains token size and
+/// identity for pattern generation; runtime decoding leaves both unset (-1).
+#[derive(Debug, Clone)]
+pub struct TokenField {
+    bigendian: bool,
+    signbit: bool,
+    /// Bits within the token, 0 bit is LEAST significant
+    bitstart: i32,
+    bitend: i32,
+    /// Bytes to read to get value
+    bytestart: i32,
+    byteend: i32,
+    /// Amount to shift to align value (bitstart % 8)
+    shift: i32,
+    /// Token byte size for pattern generation; -1 after runtime decoding.
+    tok_size: i32,
+    /// Token identity for pattern alignment; -1 after runtime decoding.
+    tok_index: i32,
+}
+
+impl TokenField {
+    /// C++ `TokenField(Token *tk,bool s,int4 bstart,int4 bend)`.  `Token` is
+    /// SLEIGH-compiler state; the three properties the C++ constructor reads
+    /// from it (`tok->getSize()`, `tok->isBigEndian()`, and — for the build
+    /// side — `tok->getIndex()` for token identity) are passed directly.
+    /// `tok_index` defaults to -1 for callers that do not build patterns
+    /// (use [`TokenField::new_for_build`] to carry the token identity).
+    pub fn new(tok_size: i32, tok_bigendian: bool, s: bool, bstart: i32, bend: i32) -> TokenField {
+        TokenField::new_for_build(tok_size, tok_bigendian, -1, s, bstart, bend)
+    }
+
+    /// C++ `TokenField(Token *tk,bool s,int4 bstart,int4 bend)` retaining the
+    /// token index (its identity) for the SLEIGH-compiler build side.
+    pub fn new_for_build(
+        tok_size: i32,
+        tok_bigendian: bool,
+        tok_index: i32,
+        s: bool,
+        bstart: i32,
+        bend: i32,
+    ) -> TokenField {
+        let (bytestart, byteend) = if tok_bigendian {
+            (
+                (tok_size * 8 - bend - 1) / 8,
+                (tok_size * 8 - bstart - 1) / 8,
+            )
+        } else {
+            (bstart / 8, bend / 8)
+        };
+        TokenField {
+            bigendian: tok_bigendian,
+            signbit: s,
+            bitstart: bstart,
+            bitend: bend,
+            bytestart,
+            byteend,
+            shift: bstart % 8,
+            tok_size,
+            tok_index,
+        }
+    }
+
+    /// C++ `TokenField::genPattern(intb val)`: the basic instruction pattern
+    /// `TokenPattern(tok, val, bitstart, bitend)`.
+    pub fn gen_pattern(&self, val: i64) -> TokenPattern {
+        TokenPattern::new_instruction_field(
+            BuildToken {
+                size: self.tok_size,
+                bigendian: self.bigendian,
+                index: self.tok_index,
+            },
+            val,
+            self.bitstart,
+            self.bitend,
+        )
+    }
+
+    /// C++ `TokenField::genMinPattern`: `TokenPattern(tok)` (a TRUE pattern
+    /// associated with the field's token).
+    pub fn gen_min_pattern(&self) -> TokenPattern {
+        TokenPattern::new_token(BuildToken {
+            size: self.tok_size,
+            bigendian: self.bigendian,
+            index: self.tok_index,
+        })
+    }
+
+    /// C++ `TokenField::getValue`: construct value given specific
+    /// instruction stream.
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        let mut res = instruction_bytes(walker, self.bytestart, self.byteend, self.bigendian)?;
+        // intb >> int4: shift is bitstart%8 from the constructor, but comes
+        // raw from decode; out-of-range counts resolve x86-masked (ADR 0003)
+        res = res.wshr(self.shift as u32); // count masked mod 64 anyway
+        if self.signbit {
+            res = sign_extend(res, self.bitend - self.bitstart);
+        } else {
+            res = zero_extend(res, self.bitend - self.bitstart);
+        }
+        Ok(res)
+    }
+
+    /// C++ `TokenField::minValue`.
+    pub fn min_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `TokenField::maxValue`: `zero_extend(~(intb)0, bitend-bitstart)`.
+    pub fn max_value(&self) -> i64 {
+        let res: i64 = 0;
+        zero_extend(!res, self.bitend - self.bitstart)
+    }
+
+    /// C++ `TokenField::encode`.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        encoder.open_element(&sla::ELEM_TOKENFIELD);
+        encoder.write_bool(&sla::ATTRIB_BIGENDIAN, self.bigendian);
+        encoder.write_bool(&sla::ATTRIB_SIGNBIT, self.signbit);
+        encoder.write_signed_integer(&sla::ATTRIB_STARTBIT, i64::from(self.bitstart));
+        encoder.write_signed_integer(&sla::ATTRIB_ENDBIT, i64::from(self.bitend));
+        encoder.write_signed_integer(&sla::ATTRIB_STARTBYTE, i64::from(self.bytestart));
+        encoder.write_signed_integer(&sla::ATTRIB_ENDBYTE, i64::from(self.byteend));
+        encoder.write_signed_integer(&sla::ATTRIB_SHIFT, i64::from(self.shift));
+        encoder.close_element(&sla::ELEM_TOKENFIELD);
+    }
+
+    /// C++ `TokenField::decode` (sets `tok = (Token*)0`, which the port
+    /// drops entirely).
+    pub fn decode(decoder: &mut dyn Decoder) -> SlaResult<TokenField> {
+        let el = decoder.open_element_id(&sla::ELEM_TOKENFIELD)?;
+        let bigendian = decoder.read_bool_id(&sla::ATTRIB_BIGENDIAN)?;
+        let signbit = decoder.read_bool_id(&sla::ATTRIB_SIGNBIT)?;
+        let bitstart = decoder.read_signed_integer_id(&sla::ATTRIB_STARTBIT)? as i32; // C++ implicit intb -> int4
+        let bitend = decoder.read_signed_integer_id(&sla::ATTRIB_ENDBIT)? as i32; // C++ implicit intb -> int4
+        let bytestart = decoder.read_signed_integer_id(&sla::ATTRIB_STARTBYTE)? as i32; // C++ implicit intb -> int4
+        let byteend = decoder.read_signed_integer_id(&sla::ATTRIB_ENDBYTE)? as i32; // C++ implicit intb -> int4
+        let shift = decoder.read_signed_integer_id(&sla::ATTRIB_SHIFT)? as i32; // C++ implicit intb -> int4
+        decoder.close_element(el)?;
+        Ok(TokenField {
+            bigendian,
+            signbit,
+            bitstart,
+            bitend,
+            bytestart,
+            byteend,
+            shift,
+            // C++ decode nulls `tok` and never calls genPattern; -1 sentinel.
+            tok_size: -1,
+            tok_index: -1,
+        })
+    }
+}
+
+/// C++ `ContextField`: a value extracted from a bit range of the context.
+#[derive(Debug, Clone)]
+pub struct ContextField {
+    startbit: i32,
+    endbit: i32,
+    startbyte: i32,
+    endbyte: i32,
+    shift: i32,
+    signbit: bool,
+}
+
+impl ContextField {
+    /// C++ `ContextField(bool s,int4 sbit,int4 ebit)`.
+    pub fn new(s: bool, sbit: i32, ebit: i32) -> ContextField {
+        ContextField {
+            signbit: s,
+            startbit: sbit,
+            endbit: ebit,
+            startbyte: sbit / 8,
+            endbyte: ebit / 8,
+            shift: 7 - (ebit % 8),
+        }
+    }
+
+    /// C++ `ContextField::getStartBit`.
+    pub fn get_start_bit(&self) -> i32 {
+        self.startbit
+    }
+
+    /// C++ `ContextField::getEndBit`.
+    pub fn get_end_bit(&self) -> i32 {
+        self.endbit
+    }
+
+    /// C++ `ContextField::getSignBit`.
+    pub fn get_sign_bit(&self) -> bool {
+        self.signbit
+    }
+
+    /// C++ `ContextField::genPattern(intb val)`:
+    /// `TokenPattern(val, startbit, endbit)` (a context pattern).
+    pub fn gen_pattern(&self, val: i64) -> TokenPattern {
+        TokenPattern::new_context_field(val, self.startbit, self.endbit)
+    }
+
+    /// C++ `ContextField::genMinPattern`: `TokenPattern()` (TRUE, no token).
+    pub fn gen_min_pattern(&self) -> TokenPattern {
+        TokenPattern::new_true()
+    }
+
+    /// C++ `ContextField::getValue`.
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        let mut res = context_bytes(walker, self.startbyte, self.endbyte)?;
+        // intb >> int4: same x86-masked transcription as TokenField (ADR 0003)
+        res = res.wshr(self.shift as u32); // count masked mod 64 anyway
+        if self.signbit {
+            res = sign_extend(res, self.endbit - self.startbit);
+        } else {
+            res = zero_extend(res, self.endbit - self.startbit);
+        }
+        Ok(res)
+    }
+
+    /// C++ `ContextField::minValue`.
+    pub fn min_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `ContextField::maxValue`: `zero_extend(~(intb)0, endbit-startbit)`.
+    pub fn max_value(&self) -> i64 {
+        let res: i64 = 0;
+        zero_extend(!res, self.endbit - self.startbit)
+    }
+
+    /// C++ `ContextField::encode`.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        encoder.open_element(&sla::ELEM_CONTEXTFIELD);
+        encoder.write_bool(&sla::ATTRIB_SIGNBIT, self.signbit);
+        encoder.write_signed_integer(&sla::ATTRIB_STARTBIT, i64::from(self.startbit));
+        encoder.write_signed_integer(&sla::ATTRIB_ENDBIT, i64::from(self.endbit));
+        encoder.write_signed_integer(&sla::ATTRIB_STARTBYTE, i64::from(self.startbyte));
+        encoder.write_signed_integer(&sla::ATTRIB_ENDBYTE, i64::from(self.endbyte));
+        encoder.write_signed_integer(&sla::ATTRIB_SHIFT, i64::from(self.shift));
+        encoder.close_element(&sla::ELEM_CONTEXTFIELD);
+    }
+
+    /// C++ `ContextField::decode`.
+    pub fn decode(decoder: &mut dyn Decoder) -> SlaResult<ContextField> {
+        let el = decoder.open_element_id(&sla::ELEM_CONTEXTFIELD)?;
+        let signbit = decoder.read_bool_id(&sla::ATTRIB_SIGNBIT)?;
+        let startbit = decoder.read_signed_integer_id(&sla::ATTRIB_STARTBIT)? as i32; // C++ implicit intb -> int4
+        let endbit = decoder.read_signed_integer_id(&sla::ATTRIB_ENDBIT)? as i32; // C++ implicit intb -> int4
+        let startbyte = decoder.read_signed_integer_id(&sla::ATTRIB_STARTBYTE)? as i32; // C++ implicit intb -> int4
+        let endbyte = decoder.read_signed_integer_id(&sla::ATTRIB_ENDBYTE)? as i32; // C++ implicit intb -> int4
+        let shift = decoder.read_signed_integer_id(&sla::ATTRIB_SHIFT)? as i32; // C++ implicit intb -> int4
+        decoder.close_element(el)?;
+        Ok(ContextField {
+            startbit,
+            endbit,
+            startbyte,
+            endbyte,
+            shift,
+            signbit,
+        })
+    }
+}
+
+/// C++ `ConstantValue`.
+#[derive(Debug, Clone)]
+pub struct ConstantValue {
+    val: i64,
+}
+
+impl ConstantValue {
+    /// C++ `ConstantValue(intb v)`.
+    pub fn new(v: i64) -> ConstantValue {
+        ConstantValue { val: v }
+    }
+
+    /// C++ `ConstantValue::getValue` (ignores the walker).
+    pub fn get_value(&self) -> i64 {
+        self.val
+    }
+
+    /// C++ `ConstantValue::minValue`.
+    pub fn min_value(&self) -> i64 {
+        self.val
+    }
+
+    /// C++ `ConstantValue::maxValue`.
+    pub fn max_value(&self) -> i64 {
+        self.val
+    }
+
+    /// C++ `ConstantValue::encode`.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        encoder.open_element(&sla::ELEM_INTB);
+        encoder.write_signed_integer(&sla::ATTRIB_VAL, self.val);
+        encoder.close_element(&sla::ELEM_INTB);
+    }
+
+    /// C++ `ConstantValue::decode`.
+    pub fn decode(decoder: &mut dyn Decoder) -> SlaResult<ConstantValue> {
+        let el = decoder.open_element_id(&sla::ELEM_INTB)?;
+        let val = decoder.read_signed_integer_id(&sla::ATTRIB_VAL)?;
+        decoder.close_element(el)?;
+        Ok(ConstantValue { val })
+    }
+}
+
+/// Shared body of the three instruction-address values: C++
+/// `(intb)AddrSpace::byteToAddress(addr.getOffset(),
+/// addr.getSpace()->getWordSize())`.
+fn address_value(addr: &Address) -> i64 {
+    let spc = addr
+        .get_space()
+        .expect("instruction address has no space (C++ dereferences the space unconditionally)");
+    // (intb) cast of the uintb result: two's-complement reinterpret
+    AddrSpace::byte_to_address(addr.get_offset(), spc.get_word_size()) as i64
+}
+
+/// C++ `StartInstructionValue`: the address of the current instruction.
+#[derive(Debug, Clone, Default)]
+pub struct StartInstructionValue;
+
+impl StartInstructionValue {
+    /// C++ `StartInstructionValue::getValue`.
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        Ok(address_value(&walker.get_addr()))
+    }
+
+    /// C++ `StartInstructionValue::minValue`.
+    pub fn min_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `StartInstructionValue::maxValue`.
+    pub fn max_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `StartInstructionValue::encode`.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        encoder.open_element(&sla::ELEM_START_EXP);
+        encoder.close_element(&sla::ELEM_START_EXP);
+    }
+
+    /// C++ `StartInstructionValue::decode`.
+    pub fn decode(decoder: &mut dyn Decoder) -> SlaResult<StartInstructionValue> {
+        let el = decoder.open_element_id(&sla::ELEM_START_EXP)?;
+        decoder.close_element(el)?;
+        Ok(StartInstructionValue)
+    }
+}
+
+/// C++ `EndInstructionValue`: the address of the next instruction.
+#[derive(Debug, Clone, Default)]
+pub struct EndInstructionValue;
+
+impl EndInstructionValue {
+    /// C++ `EndInstructionValue::getValue`.
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        Ok(address_value(&walker.get_naddr()))
+    }
+
+    /// C++ `EndInstructionValue::minValue`.
+    pub fn min_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `EndInstructionValue::maxValue`.
+    pub fn max_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `EndInstructionValue::encode`.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        encoder.open_element(&sla::ELEM_END_EXP);
+        encoder.close_element(&sla::ELEM_END_EXP);
+    }
+
+    /// C++ `EndInstructionValue::decode`.
+    pub fn decode(decoder: &mut dyn Decoder) -> SlaResult<EndInstructionValue> {
+        let el = decoder.open_element_id(&sla::ELEM_END_EXP)?;
+        decoder.close_element(el)?;
+        Ok(EndInstructionValue)
+    }
+}
+
+/// C++ `Next2InstructionValue`: the address of the instruction after the
+/// next.  NOTE: like upstream, the [`PatternExpression::decode_expression`]
+/// factory does NOT recognize `next2_exp` (the C++ factory omits it); the
+/// symbol table constructs this value directly when decoding a
+/// `Next2Symbol`.
+#[derive(Debug, Clone, Default)]
+pub struct Next2InstructionValue;
+
+impl Next2InstructionValue {
+    /// C++ `Next2InstructionValue::getValue`.
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        Ok(address_value(&walker.get_n2addr()?))
+    }
+
+    /// C++ `Next2InstructionValue::minValue`.
+    pub fn min_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `Next2InstructionValue::maxValue`.
+    pub fn max_value(&self) -> i64 {
+        0
+    }
+
+    /// C++ `Next2InstructionValue::encode`.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        encoder.open_element(&sla::ELEM_NEXT2_EXP);
+        encoder.close_element(&sla::ELEM_NEXT2_EXP);
+    }
+
+    /// C++ `Next2InstructionValue::decode`.
+    pub fn decode(decoder: &mut dyn Decoder) -> SlaResult<Next2InstructionValue> {
+        let el = decoder.open_element_id(&sla::ELEM_NEXT2_EXP)?;
+        decoder.close_element(el)?;
+        Ok(Next2InstructionValue)
+    }
+}
+
+/// C++ `OperandValue`: the value of another operand of the same
+/// constructor, used inside an expression.  C++ caches a `Constructor *ct`;
+/// the port stores the `(table_id, ct_id)` pair the C++ decode resolves the
+/// pointer from (see module docs for the hook).
+#[derive(Debug, Clone)]
+pub struct OperandValue {
+    /// This is the defining field of expression (C++ `index`)
+    index: i32,
+    /// Id of the SubtableSymbol owning the constructor (C++
+    /// `ct->getParent()->getId()`)
+    table_id: u32,
+    /// Id of the constructor within its table (C++ `ct->getId()`)
+    ct_id: u32,
+}
+
+impl OperandValue {
+    /// C++ `OperandValue(int4 ind,Constructor *c)`, with the constructor
+    /// identified by ids instead of a pointer.
+    pub fn new(index: i32, table_id: u32, ct_id: u32) -> OperandValue {
+        OperandValue {
+            index,
+            table_id,
+            ct_id,
+        }
+    }
+
+    /// C++ `OperandValue::changeIndex`.
+    pub fn change_index(&mut self, newind: i32) {
+        self.index = newind;
+    }
+
+    /// The operand index within the constructor.
+    pub fn index(&self) -> i32 {
+        self.index
+    }
+
+    /// The id of the SubtableSymbol owning the constructor.
+    pub fn table_id(&self) -> u32 {
+        self.table_id
+    }
+
+    /// Remap the owning subtable after symbol renumbering.
+    pub fn set_table_id(&mut self, id: u32) {
+        self.table_id = id;
+    }
+
+    /// The id of the constructor within its table.
+    pub fn ct_id(&self) -> u32 {
+        self.ct_id
+    }
+
+    /// C++ `OperandValue::getValue` — the body lives behind the
+    /// [`PatternExpressionContext::operand_value`] hook (see its docs for
+    /// the exact C++ code the implementor transcribes).
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        walker.operand_value(self.index, self.table_id, self.ct_id)
+    }
+
+    /// C++ `OperandValue::minValue`: `throw SleighError(...)`.
+    pub fn min_value(&self) -> SlaResult<i64> {
+        Err(SlaError::sleigh("Operand used in pattern expression"))
+    }
+
+    /// C++ `OperandValue::maxValue`: `throw SleighError(...)`.
+    pub fn max_value(&self) -> SlaResult<i64> {
+        Err(SlaError::sleigh("Operand used in pattern expression"))
+    }
+
+    /// This entry point lacks the symbol state needed to evaluate the operand's
+    /// defining expression and reports an error.
+    pub fn get_sub_value(&self, _replace: &[i64], _listpos: &mut i32) -> SlaResult<i64> {
+        Err(SlaError::sleigh(
+            "OperandValue::getSubValue requires the SLEIGH compiler symbol table (not ported)",
+        ))
+    }
+
+    /// C++ `OperandValue::encode`.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        encoder.open_element(&sla::ELEM_OPERAND_EXP);
+        encoder.write_signed_integer(&sla::ATTRIB_INDEX, i64::from(self.index));
+        encoder.write_unsigned_integer(&sla::ATTRIB_TABLE, u64::from(self.table_id));
+        encoder.write_unsigned_integer(&sla::ATTRIB_CT, u64::from(self.ct_id)); // Save id of our constructor
+        encoder.close_element(&sla::ELEM_OPERAND_EXP);
+    }
+
+    /// C++ `OperandValue::decode`, with the symbol-table lookup behind the
+    /// [`OperandValueResolver`] hook.
+    pub fn decode(
+        decoder: &mut dyn Decoder,
+        trans: &dyn OperandValueResolver,
+    ) -> SlaResult<OperandValue> {
+        let el = decoder.open_element_id(&sla::ELEM_OPERAND_EXP)?;
+        let index = decoder.read_signed_integer_id(&sla::ATTRIB_INDEX)? as i32; // C++ implicit intb -> int4
+        let tabid = decoder.read_unsigned_integer_id(&sla::ATTRIB_TABLE)? as u32; // C++ implicit uintb -> uintm
+        let ctid = decoder.read_unsigned_integer_id(&sla::ATTRIB_CT)? as u32; // C++ implicit uintb -> uintm
+        let numct = trans.num_constructors(tabid)?;
+        // C++ `ctid >= tab->getNumConstructors()` compares uintm against
+        // int4: the int4 converts to uintm (usual arithmetic conversions)
+        if ctid >= numct as u32 {
+            return Err(SlaError::decoder("Invalid constructor id"));
+        }
+        decoder.close_element(el)?;
+        Ok(OperandValue {
+            index,
+            table_id: tabid,
+            ct_id: ctid,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PatternValue — the C++ `PatternValue` abstract class
+// ---------------------------------------------------------------------------
+
+/// The C++ `PatternValue` subclasses as an enum (see module docs).
+#[derive(Debug, Clone)]
+pub enum PatternValue {
+    TokenField(TokenField),
+    ContextField(ContextField),
+    ConstantValue(ConstantValue),
+    OperandValue(OperandValue),
+    StartInstructionValue(StartInstructionValue),
+    EndInstructionValue(EndInstructionValue),
+    Next2InstructionValue(Next2InstructionValue),
+}
+
+impl PatternValue {
+    /// C++ virtual `getValue` dispatch over the `PatternValue` subclasses.
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        match self {
+            PatternValue::TokenField(v) => v.get_value(walker),
+            PatternValue::ContextField(v) => v.get_value(walker),
+            PatternValue::ConstantValue(v) => Ok(v.get_value()),
+            PatternValue::OperandValue(v) => v.get_value(walker),
+            PatternValue::StartInstructionValue(v) => v.get_value(walker),
+            PatternValue::EndInstructionValue(v) => v.get_value(walker),
+            PatternValue::Next2InstructionValue(v) => v.get_value(walker),
+        }
+    }
+
+    /// C++ virtual `minValue` (Result because `OperandValue::minValue`
+    /// throws `SleighError`).
+    pub fn min_value(&self) -> SlaResult<i64> {
+        match self {
+            PatternValue::TokenField(v) => Ok(v.min_value()),
+            PatternValue::ContextField(v) => Ok(v.min_value()),
+            PatternValue::ConstantValue(v) => Ok(v.min_value()),
+            PatternValue::OperandValue(v) => v.min_value(),
+            PatternValue::StartInstructionValue(v) => Ok(v.min_value()),
+            PatternValue::EndInstructionValue(v) => Ok(v.min_value()),
+            PatternValue::Next2InstructionValue(v) => Ok(v.min_value()),
+        }
+    }
+
+    /// C++ virtual `maxValue` (Result because `OperandValue::maxValue`
+    /// throws `SleighError`).
+    pub fn max_value(&self) -> SlaResult<i64> {
+        match self {
+            PatternValue::TokenField(v) => Ok(v.max_value()),
+            PatternValue::ContextField(v) => Ok(v.max_value()),
+            PatternValue::ConstantValue(v) => Ok(v.max_value()),
+            PatternValue::OperandValue(v) => v.max_value(),
+            PatternValue::StartInstructionValue(v) => Ok(v.max_value()),
+            PatternValue::EndInstructionValue(v) => Ok(v.max_value()),
+            PatternValue::Next2InstructionValue(v) => Ok(v.max_value()),
+        }
+    }
+
+    /// C++ virtual `PatternValue::genPattern(intb val)`: the pattern forcing
+    /// this value to `val`.  `OperandValue::genPattern` throws (operands
+    /// cannot appear in a pattern expression).
+    pub fn gen_pattern(&self, val: i64) -> SlaResult<TokenPattern> {
+        match self {
+            PatternValue::TokenField(v) => Ok(v.gen_pattern(val)),
+            PatternValue::ContextField(v) => Ok(v.gen_pattern(val)),
+            // C++ `ConstantValue::genPattern`: `TokenPattern(val==v)`
+            PatternValue::ConstantValue(v) => Ok(TokenPattern::new_bool(v.get_value() == val)),
+            PatternValue::OperandValue(_) => {
+                Err(SlaError::sleigh("Operand used in pattern expression"))
+            }
+            // Start/End/Next2 `genPattern` all return `TokenPattern()` (TRUE)
+            PatternValue::StartInstructionValue(_)
+            | PatternValue::EndInstructionValue(_)
+            | PatternValue::Next2InstructionValue(_) => Ok(TokenPattern::new_true()),
+        }
+    }
+
+    /// C++ virtual `PatternValue::genMinPattern(const vector<TokenPattern>&)`.
+    /// `TokenField` returns its token; `OperandValue` returns `ops[index]`;
+    /// the rest return TRUE.
+    pub fn gen_min_pattern(&self, ops: &[TokenPattern]) -> TokenPattern {
+        match self {
+            PatternValue::TokenField(v) => v.gen_min_pattern(),
+            PatternValue::ContextField(v) => v.gen_min_pattern(),
+            // C++ `OperandValue::genMinPattern`: `return ops[index]`
+            PatternValue::OperandValue(v) => ops[v.index() as usize].clone(),
+            PatternValue::ConstantValue(_)
+            | PatternValue::StartInstructionValue(_)
+            | PatternValue::EndInstructionValue(_)
+            | PatternValue::Next2InstructionValue(_) => TokenPattern::new_true(),
+        }
+    }
+
+    /// C++ `PatternValue::getSubValue`: `return replace[listpos++]`
+    /// (overridden by `OperandValue`).
+    pub fn get_sub_value(&self, replace: &[i64], listpos: &mut i32) -> SlaResult<i64> {
+        match self {
+            PatternValue::OperandValue(v) => v.get_sub_value(replace, listpos),
+            _ => {
+                // C++ replace[listpos++]: out-of-range indexing is UB in
+                // C++, an indexing panic here (ADR 0004)
+                let v = replace[*listpos as usize]; // listpos >= 0 by construction
+                *listpos += 1;
+                Ok(v)
+            }
+        }
+    }
+
+    /// C++ virtual `encode` dispatch.
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        match self {
+            PatternValue::TokenField(v) => v.encode(encoder),
+            PatternValue::ContextField(v) => v.encode(encoder),
+            PatternValue::ConstantValue(v) => v.encode(encoder),
+            PatternValue::OperandValue(v) => v.encode(encoder),
+            PatternValue::StartInstructionValue(v) => v.encode(encoder),
+            PatternValue::EndInstructionValue(v) => v.encode(encoder),
+            PatternValue::Next2InstructionValue(v) => v.encode(encoder),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Binary / Unary expressions
+// ---------------------------------------------------------------------------
+
+/// C++ `BinaryExpression` base: owns its two child expressions (the C++
+/// refcount/layClaim protocol is replaced by ownership).
+#[derive(Debug, Clone)]
+pub struct BinaryExpression {
+    left: Box<PatternExpression>,
+    right: Box<PatternExpression>,
+    prepared: OnceLock<Option<Box<crate::sleigh::expressionplan::ExpressionPlan>>>,
+}
+
+impl BinaryExpression {
+    /// C++ `BinaryExpression(PatternExpression *l,PatternExpression *r)`.
+    pub fn new(l: PatternExpression, r: PatternExpression) -> BinaryExpression {
+        BinaryExpression {
+            left: Box::new(l),
+            right: Box::new(r),
+            prepared: OnceLock::from(None),
+        }
+    }
+
+    /// C++ `BinaryExpression::getLeft`.
+    pub fn get_left(&self) -> &PatternExpression {
+        &self.left
+    }
+
+    /// C++ `BinaryExpression::getRight`.
+    pub fn get_right(&self) -> &PatternExpression {
+        &self.right
+    }
+
+    /// Borrow the left child for expression rewrites.
+    pub fn get_left_mut(&mut self) -> &mut PatternExpression {
+        self.prepared = OnceLock::from(None);
+        &mut self.left
+    }
+    pub fn get_right_mut(&mut self) -> &mut PatternExpression {
+        self.prepared = OnceLock::from(None);
+        &mut self.right
+    }
+
+    /// C++ `BinaryExpression::encode` (outer tag is generated by the
+    /// dispatching variant).
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        self.left.encode(encoder);
+        self.right.encode(encoder);
+    }
+
+    /// C++ `BinaryExpression::decode`: generic `openElement()` (the outer
+    /// tag was already identified by the factory peek), two child
+    /// expressions, close.
+    pub fn decode(
+        decoder: &mut dyn Decoder,
+        trans: &dyn OperandValueResolver,
+    ) -> SlaResult<BinaryExpression> {
+        let el = decoder.open_element()?;
+        let left = PatternExpression::decode_tree(decoder, trans)?;
+        let right = PatternExpression::decode_tree(decoder, trans)?;
+        decoder.close_element(el)?;
+        Ok(BinaryExpression {
+            left: Box::new(left),
+            right: Box::new(right),
+            prepared: OnceLock::from(None),
+        })
+    }
+}
+
+/// C++ `UnaryExpression` base: owns its child expression.
+#[derive(Debug, Clone)]
+pub struct UnaryExpression {
+    unary: Box<PatternExpression>,
+    prepared: OnceLock<Option<Box<crate::sleigh::expressionplan::ExpressionPlan>>>,
+}
+
+impl UnaryExpression {
+    /// C++ `UnaryExpression(PatternExpression *u)`.
+    pub fn new(u: PatternExpression) -> UnaryExpression {
+        UnaryExpression {
+            unary: Box::new(u),
+            prepared: OnceLock::from(None),
+        }
+    }
+
+    /// C++ `UnaryExpression::getUnary`.
+    pub fn get_unary(&self) -> &PatternExpression {
+        &self.unary
+    }
+
+    /// Borrow the child for expression rewrites.
+    pub fn get_unary_mut(&mut self) -> &mut PatternExpression {
+        self.prepared = OnceLock::from(None);
+        &mut self.unary
+    }
+
+    /// C++ `UnaryExpression::encode` (outer tag is generated by the
+    /// dispatching variant).
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        self.unary.encode(encoder);
+    }
+
+    /// C++ `UnaryExpression::decode`.
+    pub fn decode(
+        decoder: &mut dyn Decoder,
+        trans: &dyn OperandValueResolver,
+    ) -> SlaResult<UnaryExpression> {
+        let el = decoder.open_element()?;
+        let unary = PatternExpression::decode_tree(decoder, trans)?;
+        decoder.close_element(el)?;
+        Ok(UnaryExpression {
+            unary: Box::new(unary),
+            prepared: OnceLock::from(None),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// PatternExpression — the C++ class hierarchy root
+// ---------------------------------------------------------------------------
+
+/// The C++ `PatternExpression` hierarchy as an enum: a `PatternValue` leaf
+/// or one of the operator nodes.
+#[derive(Debug, Clone)]
+pub enum PatternExpression {
+    Value(PatternValue),
+    Plus(BinaryExpression),
+    Sub(BinaryExpression),
+    Mult(BinaryExpression),
+    LeftShift(BinaryExpression),
+    RightShift(BinaryExpression),
+    And(BinaryExpression),
+    Or(BinaryExpression),
+    Xor(BinaryExpression),
+    Div(BinaryExpression),
+    Minus(UnaryExpression),
+    Not(UnaryExpression),
+}
+
+impl PatternExpression {
+    /// C++ virtual `getValue(ParserWalker&)`.
+    ///
+    /// Arithmetic notes (ADR 0003): the C++ operates on `intb` where signed
+    /// overflow is UB but the oracle hardware wraps; the port uses the
+    /// explicit wrapping helpers.  Shift counts are evaluated expression
+    /// values and resolve x86-masked; `Div` panics on a zero divisor (C++
+    /// SIGFPE/UB, an internal invariant violation per ADR 0004).
+    #[inline]
+    pub fn get_value(&self, walker: &(impl PatternExpressionContext + ?Sized)) -> SlaResult<i64> {
+        if let Self::Value(value) = self {
+            return value.get_value(walker);
+        }
+        let prepared = match self {
+            Self::Plus(b)
+            | Self::Sub(b)
+            | Self::Mult(b)
+            | Self::LeftShift(b)
+            | Self::RightShift(b)
+            | Self::And(b)
+            | Self::Or(b)
+            | Self::Xor(b)
+            | Self::Div(b) => &b.prepared,
+            Self::Minus(u) | Self::Not(u) => &u.prepared,
+            Self::Value(_) => unreachable!(),
+        };
+        let prepared = prepared
+            .get_or_init(|| crate::sleigh::expressionplan::ExpressionPlan::new(self).map(Box::new));
+        if let Some(plan) = prepared {
+            if plan.applies_to(self) {
+                return plan.get_value(walker);
+            }
+        }
+        self.evaluate(&mut |value| value.get_value(walker))
+    }
+
+    /// Enable lazy plans for decoded roots; compiler-built trees retain tree evaluation.
+    pub(crate) fn prepare_runtime(&mut self) {
+        match self {
+            Self::Value(_) => {}
+            Self::Plus(b)
+            | Self::Sub(b)
+            | Self::Mult(b)
+            | Self::LeftShift(b)
+            | Self::RightShift(b)
+            | Self::And(b)
+            | Self::Or(b)
+            | Self::Xor(b)
+            | Self::Div(b) => b.prepared = OnceLock::new(),
+            Self::Minus(u) | Self::Not(u) => u.prepared = OnceLock::new(),
+        }
+    }
+
+    /// Evaluate leaves left to right with wrapping arithmetic in both modes.
+    fn evaluate(&self, leaf: &mut impl FnMut(&PatternValue) -> SlaResult<i64>) -> SlaResult<i64> {
+        match self {
+            PatternExpression::Value(v) => leaf(v),
+            PatternExpression::Plus(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                Ok(leftval.wadd(rightval))
+            }
+            PatternExpression::Sub(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                Ok(leftval.wsub(rightval))
+            }
+            PatternExpression::Mult(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                Ok(leftval.wmul(rightval))
+            }
+            PatternExpression::LeftShift(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                // intb << intb: count truncated then masked mod 64 (x86)
+                Ok(leftval.wshl(rightval as u32))
+            }
+            PatternExpression::RightShift(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                // intb >> intb: arithmetic shift; count truncated then
+                // masked mod 64 (x86)
+                Ok(leftval.wshr(rightval as u32))
+            }
+            PatternExpression::And(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                Ok(leftval & rightval)
+            }
+            PatternExpression::Or(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                Ok(leftval | rightval)
+            }
+            PatternExpression::Xor(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                Ok(leftval ^ rightval)
+            }
+            PatternExpression::Div(b) => {
+                let leftval = b.get_left().evaluate(leaf)?;
+                let rightval = b.get_right().evaluate(leaf)?;
+                Ok(leftval.wdiv(rightval))
+            }
+            PatternExpression::Minus(u) => {
+                let val = u.get_unary().evaluate(leaf)?;
+                Ok(val.wneg())
+            }
+            PatternExpression::Not(u) => {
+                let val = u.get_unary().evaluate(leaf)?;
+                Ok(!val)
+            }
+        }
+    }
+
+    /// C++ virtual `genMinPattern(const vector<TokenPattern> &ops)`.  Only
+    /// `PatternValue` leaves do anything; every `BinaryExpression`/
+    /// `UnaryExpression` returns `TokenPattern()` (TRUE).
+    pub fn gen_min_pattern(&self, ops: &[TokenPattern]) -> TokenPattern {
+        match self {
+            PatternExpression::Value(v) => v.gen_min_pattern(ops),
+            // BinaryExpression::genMinPattern / UnaryExpression::genMinPattern
+            _ => TokenPattern::new_true(),
+        }
+    }
+
+    /// C++ virtual `listValues`: collect the `PatternValue` leaves in
+    /// depth-first, left-to-right order.
+    pub fn list_values<'a>(&'a self, list: &mut Vec<&'a PatternValue>) {
+        match self {
+            PatternExpression::Value(v) => list.push(v),
+            // BinaryExpression::listValues: left then right
+            PatternExpression::Plus(b)
+            | PatternExpression::Sub(b)
+            | PatternExpression::Mult(b)
+            | PatternExpression::LeftShift(b)
+            | PatternExpression::RightShift(b)
+            | PatternExpression::And(b)
+            | PatternExpression::Or(b)
+            | PatternExpression::Xor(b)
+            | PatternExpression::Div(b) => {
+                b.get_left().list_values(list);
+                b.get_right().list_values(list);
+            }
+            // UnaryExpression::listValues
+            PatternExpression::Minus(u) | PatternExpression::Not(u) => {
+                u.get_unary().list_values(list);
+            }
+        }
+    }
+
+    /// Remap operand table ids after symbol compaction.
+    pub fn remap_table_id(&mut self, remap: &dyn Fn(u32) -> u32) {
+        self.visit_operands_mut(&mut |operand| operand.set_table_id(remap(operand.table_id())));
+    }
+
+    /// Remap cloned operand references after constructor operand ordering.
+    pub fn remap_operand_index(&mut self, handmap: &[i32]) {
+        self.visit_operands_mut(&mut |operand| {
+            if let Some(&index) = handmap.get(operand.index() as usize) {
+                operand.change_index(index);
+            }
+        });
+    }
+
+    /// Visit operand references from left to right.
+    fn visit_operands_mut(&mut self, visit: &mut impl FnMut(&mut OperandValue)) {
+        match self {
+            PatternExpression::Value(PatternValue::OperandValue(operand)) => visit(operand),
+            PatternExpression::Value(_) => {}
+            PatternExpression::Plus(b)
+            | PatternExpression::Sub(b)
+            | PatternExpression::Mult(b)
+            | PatternExpression::LeftShift(b)
+            | PatternExpression::RightShift(b)
+            | PatternExpression::And(b)
+            | PatternExpression::Or(b)
+            | PatternExpression::Xor(b)
+            | PatternExpression::Div(b) => {
+                b.get_left_mut().visit_operands_mut(visit);
+                b.get_right_mut().visit_operands_mut(visit);
+            }
+            PatternExpression::Minus(u) | PatternExpression::Not(u) => {
+                u.get_unary_mut().visit_operands_mut(visit);
+            }
+        }
+    }
+
+    /// C++ virtual `getMinMax`: push min/max for every leaf in `listValues`
+    /// order.
+    pub fn get_min_max(&self, minlist: &mut Vec<i64>, maxlist: &mut Vec<i64>) -> SlaResult<()> {
+        match self {
+            PatternExpression::Value(v) => {
+                minlist.push(v.min_value()?);
+                maxlist.push(v.max_value()?);
+                Ok(())
+            }
+            // BinaryExpression::getMinMax: left then right
+            PatternExpression::Plus(b)
+            | PatternExpression::Sub(b)
+            | PatternExpression::Mult(b)
+            | PatternExpression::LeftShift(b)
+            | PatternExpression::RightShift(b)
+            | PatternExpression::And(b)
+            | PatternExpression::Or(b)
+            | PatternExpression::Xor(b)
+            | PatternExpression::Div(b) => {
+                b.get_left().get_min_max(minlist, maxlist)?;
+                b.get_right().get_min_max(minlist, maxlist)
+            }
+            // UnaryExpression::getMinMax
+            PatternExpression::Minus(u) | PatternExpression::Not(u) => {
+                u.get_unary().get_min_max(minlist, maxlist)
+            }
+        }
+    }
+
+    /// C++ virtual `getSubValue(const vector<intb>&,int4&)`: re-evaluate the
+    /// expression substituting `replace[..]` for the leaves in `listValues`
+    /// order.  Arithmetic transcription matches [`Self::get_value`].
+    pub fn get_sub_value(&self, replace: &[i64], listpos: &mut i32) -> SlaResult<i64> {
+        self.evaluate(&mut |value| value.get_sub_value(replace, listpos))
+    }
+
+    /// C++ non-virtual `getSubValue(const vector<intb>&)`: start the leaf
+    /// cursor at 0.
+    pub fn get_sub_value_root(&self, replace: &[i64]) -> SlaResult<i64> {
+        let mut listpos: i32 = 0;
+        self.get_sub_value(replace, &mut listpos)
+    }
+
+    /// C++ virtual `encode` dispatch (each operator writes its own outer
+    /// tag, then the Binary/Unary base encodes the children).
+    pub fn encode(&self, encoder: &mut dyn Encoder) {
+        match self {
+            PatternExpression::Value(v) => v.encode(encoder),
+            PatternExpression::Plus(b) => {
+                encoder.open_element(&sla::ELEM_PLUS_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_PLUS_EXP);
+            }
+            PatternExpression::Sub(b) => {
+                encoder.open_element(&sla::ELEM_SUB_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_SUB_EXP);
+            }
+            PatternExpression::Mult(b) => {
+                encoder.open_element(&sla::ELEM_MULT_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_MULT_EXP);
+            }
+            PatternExpression::LeftShift(b) => {
+                encoder.open_element(&sla::ELEM_LSHIFT_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_LSHIFT_EXP);
+            }
+            PatternExpression::RightShift(b) => {
+                encoder.open_element(&sla::ELEM_RSHIFT_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_RSHIFT_EXP);
+            }
+            PatternExpression::And(b) => {
+                encoder.open_element(&sla::ELEM_AND_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_AND_EXP);
+            }
+            PatternExpression::Or(b) => {
+                encoder.open_element(&sla::ELEM_OR_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_OR_EXP);
+            }
+            PatternExpression::Xor(b) => {
+                encoder.open_element(&sla::ELEM_XOR_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_XOR_EXP);
+            }
+            PatternExpression::Div(b) => {
+                encoder.open_element(&sla::ELEM_DIV_EXP);
+                b.encode(encoder);
+                encoder.close_element(&sla::ELEM_DIV_EXP);
+            }
+            PatternExpression::Minus(u) => {
+                encoder.open_element(&sla::ELEM_MINUS_EXP);
+                u.encode(encoder);
+                encoder.close_element(&sla::ELEM_MINUS_EXP);
+            }
+            PatternExpression::Not(u) => {
+                encoder.open_element(&sla::ELEM_NOT_EXP);
+                u.encode(encoder);
+                encoder.close_element(&sla::ELEM_NOT_EXP);
+            }
+        }
+    }
+
+    /// C++ `PatternExpression::decodeExpression`: factory keyed by the
+    /// peeked ElementId.  NOTE (faithful to upstream): `next2_exp` is NOT
+    /// recognized here — the C++ factory omits it; see
+    /// [`Next2InstructionValue`].
+    pub fn decode_expression(
+        decoder: &mut dyn Decoder,
+        trans: &dyn OperandValueResolver,
+    ) -> SlaResult<PatternExpression> {
+        let mut expression = Self::decode_tree(decoder, trans)?;
+        expression.prepare_runtime();
+        Ok(expression)
+    }
+
+    fn decode_tree(
+        decoder: &mut dyn Decoder,
+        trans: &dyn OperandValueResolver,
+    ) -> SlaResult<PatternExpression> {
+        let el = decoder.peek_element()?;
+        if el == sla::ELEM_TOKENFIELD {
+            Ok(PatternExpression::Value(PatternValue::TokenField(
+                TokenField::decode(decoder)?,
+            )))
+        } else if el == sla::ELEM_CONTEXTFIELD {
+            Ok(PatternExpression::Value(PatternValue::ContextField(
+                ContextField::decode(decoder)?,
+            )))
+        } else if el == sla::ELEM_INTB {
+            Ok(PatternExpression::Value(PatternValue::ConstantValue(
+                ConstantValue::decode(decoder)?,
+            )))
+        } else if el == sla::ELEM_OPERAND_EXP {
+            Ok(PatternExpression::Value(PatternValue::OperandValue(
+                OperandValue::decode(decoder, trans)?,
+            )))
+        } else if el == sla::ELEM_START_EXP {
+            Ok(PatternExpression::Value(
+                PatternValue::StartInstructionValue(StartInstructionValue::decode(decoder)?),
+            ))
+        } else if el == sla::ELEM_END_EXP {
+            Ok(PatternExpression::Value(PatternValue::EndInstructionValue(
+                EndInstructionValue::decode(decoder)?,
+            )))
+        } else if el == sla::ELEM_PLUS_EXP {
+            Ok(PatternExpression::Plus(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_SUB_EXP {
+            Ok(PatternExpression::Sub(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_MULT_EXP {
+            Ok(PatternExpression::Mult(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_LSHIFT_EXP {
+            Ok(PatternExpression::LeftShift(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_RSHIFT_EXP {
+            Ok(PatternExpression::RightShift(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_AND_EXP {
+            Ok(PatternExpression::And(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_OR_EXP {
+            Ok(PatternExpression::Or(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_XOR_EXP {
+            Ok(PatternExpression::Xor(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_DIV_EXP {
+            Ok(PatternExpression::Div(BinaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_MINUS_EXP {
+            Ok(PatternExpression::Minus(UnaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else if el == sla::ELEM_NOT_EXP {
+            Ok(PatternExpression::Not(UnaryExpression::decode(
+                decoder, trans,
+            )?))
+        } else {
+            Err(SlaError::decoder("Invalid pattern expression element"))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Compiler token patterns and equation arena
+// ---------------------------------------------------------------------------
+
+/// Token layout and identity used to build and align instruction patterns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuildToken {
+    /// C++ `tok->getSize()`.
+    pub size: i32,
+    /// C++ `tok->isBigEndian()`.
+    pub bigendian: bool,
+    /// C++ pointer identity, as the token's `getIndex()`.
+    pub index: i32,
+}
+
+/// A pattern with its token alignment and leading/trailing ellipses.
+#[derive(Debug, Clone)]
+pub struct TokenPattern {
+    pattern: Pattern,
+    toklist: Vec<BuildToken>,
+    leftellipsis: bool,
+    rightellipsis: bool,
+}
+
+impl TokenPattern {
+    /// C++ `TokenPattern(void)`: TRUE pattern unassociated with a token.
+    pub fn new_true() -> TokenPattern {
+        Self::new_bool(true)
+    }
+
+    /// C++ `TokenPattern(bool tf)`: TRUE or FALSE pattern, no token.
+    pub fn new_bool(tf: bool) -> TokenPattern {
+        TokenPattern {
+            pattern: Pattern::Disjoint(DisjointPattern::Instruction(
+                InstructionPattern::new_always(tf),
+            )),
+            toklist: Vec::new(),
+            leftellipsis: false,
+            rightellipsis: false,
+        }
+    }
+
+    /// C++ `TokenPattern(Token *tok)`: TRUE pattern associated with `tok`.
+    pub fn new_token(tok: BuildToken) -> TokenPattern {
+        TokenPattern {
+            pattern: Pattern::Disjoint(DisjointPattern::Instruction(
+                InstructionPattern::new_always(true),
+            )),
+            toklist: vec![tok],
+            leftellipsis: false,
+            rightellipsis: false,
+        }
+    }
+
+    /// C++ `TokenPattern(Token *tok,intb value,int4 bitstart,int4 bitend)`:
+    /// a basic instruction pattern.
+    pub fn new_instruction_field(
+        tok: BuildToken,
+        value: i64,
+        bitstart: i32,
+        bitend: i32,
+    ) -> TokenPattern {
+        let block = if tok.bigendian {
+            build_big_block(tok.size, bitstart, bitend, value)
+        } else {
+            build_little_block(tok.size, bitstart, bitend, value)
+        };
+        TokenPattern {
+            pattern: Pattern::Disjoint(DisjointPattern::Instruction(InstructionPattern::new(
+                block,
+            ))),
+            toklist: vec![tok],
+            leftellipsis: false,
+            rightellipsis: false,
+        }
+    }
+
+    /// C++ `TokenPattern(intb value,int4 startbit,int4 endbit)`: a basic
+    /// context pattern.
+    pub fn new_context_field(value: i64, startbit: i32, endbit: i32) -> TokenPattern {
+        let size = (endbit / 8) + 1;
+        let block = build_big_block(size, size * 8 - 1 - endbit, size * 8 - 1 - startbit, value);
+        TokenPattern {
+            pattern: Pattern::Disjoint(DisjointPattern::Context(ContextPattern::new(block))),
+            toklist: Vec::new(),
+            leftellipsis: false,
+            rightellipsis: false,
+        }
+    }
+
+    /// The wrapped [`Pattern`] (C++ `getPattern`).
+    pub fn get_pattern(&self) -> &Pattern {
+        &self.pattern
+    }
+
+    /// Consume into the wrapped [`Pattern`].
+    pub fn into_pattern(self) -> Pattern {
+        self.pattern
+    }
+
+    /// C++ `TokenPattern::setLeftEllipsis`.
+    pub fn set_left_ellipsis(&mut self, val: bool) {
+        self.leftellipsis = val;
+    }
+
+    /// C++ `TokenPattern::setRightEllipsis`.
+    pub fn set_right_ellipsis(&mut self, val: bool) {
+        self.rightellipsis = val;
+    }
+
+    /// C++ `TokenPattern::getLeftEllipsis`.
+    pub fn get_left_ellipsis(&self) -> bool {
+        self.leftellipsis
+    }
+
+    /// C++ `TokenPattern::getRightEllipsis`.
+    pub fn get_right_ellipsis(&self) -> bool {
+        self.rightellipsis
+    }
+
+    /// C++ `TokenPattern::alwaysTrue`.
+    pub fn always_true(&self) -> bool {
+        self.pattern.always_true()
+    }
+
+    /// C++ `TokenPattern::alwaysFalse`.
+    pub fn always_false(&self) -> bool {
+        self.pattern.always_false()
+    }
+
+    /// C++ `TokenPattern::alwaysInstructionTrue`.
+    pub fn always_instruction_true(&self) -> bool {
+        self.pattern.always_instruction_true()
+    }
+
+    /// C++ `TokenPattern::getMinimumLength`: sum of the spanned token sizes.
+    pub fn get_minimum_length(&self) -> i32 {
+        let mut length = 0;
+        for tok in &self.toklist {
+            length += tok.size;
+        }
+        length
+    }
+
+    /// C++ `TokenPattern::resolveTokens`: decide how `tok1`/`tok2` align,
+    /// returning the shift `tok2` needs and storing the resulting token list
+    /// and ellipses into `self`.
+    fn resolve_tokens(&mut self, tok1: &TokenPattern, tok2: &TokenPattern) -> SlaResult<i32> {
+        let mut reversedirection = false;
+        self.leftellipsis = false;
+        self.rightellipsis = false;
+        let mut ressa: i32 = 0;
+        let l1 = tok1.toklist.len();
+        let l2 = tok2.toklist.len();
+        let minsize = l1.min(l2);
+        if minsize == 0 {
+            // Check if pattern doesn't care about tokens
+            if l1 == 0 && !tok1.leftellipsis && !tok1.rightellipsis {
+                self.toklist = tok2.toklist.clone();
+                self.leftellipsis = tok2.leftellipsis;
+                self.rightellipsis = tok2.rightellipsis;
+                return Ok(0);
+            } else if l2 == 0 && !tok2.leftellipsis && !tok2.rightellipsis {
+                self.toklist = tok1.toklist.clone();
+                self.leftellipsis = tok1.leftellipsis;
+                self.rightellipsis = tok1.rightellipsis;
+                return Ok(0);
+            }
+            // If one of the ellipses is true then the pattern still cares
+            // about tokens even though none are specified
+        }
+
+        if tok1.leftellipsis {
+            reversedirection = true;
+            if tok2.rightellipsis {
+                return Err(SlaError::sleigh("Right/left ellipsis"));
+            } else if tok2.leftellipsis {
+                self.leftellipsis = true;
+            } else if l1 != minsize {
+                return Err(SlaError::sleigh(format!(
+                    "Mismatched pattern sizes -- {} != {}",
+                    l1, minsize
+                )));
+            } else if l1 == l2 {
+                return Err(SlaError::sleigh(
+                    "Pattern size cannot vary (missing '...'?)",
+                ));
+            }
+        } else if tok1.rightellipsis {
+            if tok2.leftellipsis {
+                return Err(SlaError::sleigh("Left/right ellipsis"));
+            } else if tok2.rightellipsis {
+                self.rightellipsis = true;
+            } else if l1 != minsize {
+                return Err(SlaError::sleigh(format!(
+                    "Mismatched pattern sizes -- {} != {}",
+                    l1, minsize
+                )));
+            } else if l1 == l2 {
+                return Err(SlaError::sleigh(
+                    "Pattern size cannot vary (missing '...'?)",
+                ));
+            }
+        } else if tok2.leftellipsis {
+            reversedirection = true;
+            if l2 != minsize {
+                return Err(SlaError::sleigh(format!(
+                    "Mismatched pattern sizes -- {} != {}",
+                    l2, minsize
+                )));
+            } else if l1 == l2 {
+                return Err(SlaError::sleigh(
+                    "Pattern size cannot vary (missing '...'?)",
+                ));
+            }
+        } else if tok2.rightellipsis {
+            if l2 != minsize {
+                return Err(SlaError::sleigh(format!(
+                    "Mismatched pattern sizes -- {} != {}",
+                    l2, minsize
+                )));
+            } else if l1 == l2 {
+                return Err(SlaError::sleigh(
+                    "Pattern size cannot vary (missing '...'?)",
+                ));
+            }
+        } else if l2 != l1 {
+            return Err(SlaError::sleigh(format!(
+                "Mismatched pattern sizes -- {} != {}",
+                l2, l1
+            )));
+        }
+
+        let (left, right) = if reversedirection {
+            (&tok1.toklist[l1 - minsize..], &tok2.toklist[l2 - minsize..])
+        } else {
+            (&tok1.toklist[..minsize], &tok2.toklist[..minsize])
+        };
+        let mut pairs = left.iter().zip(right);
+        let mismatch = if reversedirection {
+            pairs.rfind(|(a, b)| a != b)
+        } else {
+            pairs.find(|(a, b)| a != b)
+        };
+        if let Some((a, b)) = mismatch {
+            return Err(SlaError::sleigh(format!(
+                "Mismatched tokens when combining patterns -- {} != {}",
+                a.index, b.index
+            )));
+        }
+
+        if reversedirection {
+            let extra = if l1 <= l2 {
+                &tok2.toklist[..l2 - minsize]
+            } else {
+                &tok1.toklist[..l1 - minsize]
+            };
+            for token in extra.iter().rev() {
+                ressa += token.size;
+            }
+            if l1 < l2 {
+                ressa = -ressa;
+            }
+        }
+        let selected = if l1 <= l2 { tok2 } else { tok1 };
+        self.toklist = selected.toklist.clone();
+        Ok(ressa)
+    }
+
+    /// C++ `TokenPattern::doAnd`.
+    pub fn do_and(&self, tokpat: &TokenPattern) -> SlaResult<TokenPattern> {
+        let mut res = TokenPattern::new_true();
+        let sa = res.resolve_tokens(self, tokpat)?;
+        // C++ returns `res` by value; the caller's TokenPattern copy/assign
+        // runs `pattern->simplifyClone()`.  Apply it here so the stored
+        // pattern is the simplified one (e.g. a trivial AND collapses).
+        res.pattern = self.pattern.do_and(&tokpat.pattern, sa).simplify_clone();
+        Ok(res)
+    }
+
+    /// C++ `TokenPattern::doOr`.
+    pub fn do_or(&self, tokpat: &TokenPattern) -> SlaResult<TokenPattern> {
+        let mut res = TokenPattern::new_true();
+        let sa = res.resolve_tokens(self, tokpat)?;
+        // do_or takes &mut on both operands (the upstream const-cast quirk);
+        // operate on clones since C++ `doOr` may mutate either receiver.
+        let mut left = self.pattern.clone();
+        let mut right = tokpat.pattern.clone();
+        res.pattern = left.do_or(&mut right, sa).simplify_clone();
+        Ok(res)
+    }
+
+    /// C++ `TokenPattern::doCat`: concatenation of `self` and `tokpat`.
+    pub fn do_cat(&self, tokpat: &TokenPattern) -> SlaResult<TokenPattern> {
+        let mut res = TokenPattern::new_true();
+        res.leftellipsis = self.leftellipsis;
+        res.rightellipsis = self.rightellipsis;
+        res.toklist = self.toklist.clone();
+        let sa: i32;
+        if self.rightellipsis || tokpat.leftellipsis {
+            // Check for interior ellipsis
+            if self.rightellipsis && !tokpat.always_instruction_true() {
+                return Err(SlaError::sleigh("Interior ellipsis in pattern"));
+            }
+            if tokpat.leftellipsis {
+                if !self.always_instruction_true() {
+                    return Err(SlaError::sleigh("Interior ellipsis in pattern"));
+                }
+                res.leftellipsis = true;
+            }
+            sa = -1;
+        } else {
+            sa = self.get_minimum_length();
+            for tok in &tokpat.toklist {
+                res.toklist.push(*tok);
+            }
+            res.rightellipsis = tokpat.rightellipsis;
+        }
+        if res.rightellipsis && res.leftellipsis {
+            return Err(SlaError::sleigh("Double ellipsis in pattern"));
+        }
+        res.pattern = self
+            .pattern
+            .do_and(&tokpat.pattern, sa.max(0))
+            .simplify_clone();
+        Ok(res)
+    }
+
+    /// C++ `TokenPattern::commonSubPattern`.
+    pub fn common_sub_pattern(&self, tokpat: &TokenPattern) -> SlaResult<TokenPattern> {
+        let mut patres = TokenPattern::new_true();
+        let mut reversedirection = false;
+
+        if self.leftellipsis || tokpat.leftellipsis {
+            if self.rightellipsis || tokpat.rightellipsis {
+                return Err(SlaError::sleigh("Right/left ellipsis in commonSubPattern"));
+            }
+            reversedirection = true;
+        }
+
+        // Find common subset of tokens and ellipses
+        patres.leftellipsis = self.leftellipsis || tokpat.leftellipsis;
+        patres.rightellipsis = self.rightellipsis || tokpat.rightellipsis;
+        let maxnum = self.toklist.len().max(tokpat.toklist.len());
+        let common = if reversedirection {
+            self.toklist
+                .iter()
+                .rev()
+                .zip(tokpat.toklist.iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count()
+        } else {
+            self.toklist
+                .iter()
+                .zip(&tokpat.toklist)
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        if reversedirection {
+            patres.toklist = self.toklist[self.toklist.len() - common..].to_vec();
+            if common < maxnum {
+                patres.leftellipsis = true;
+            }
+        } else {
+            patres.toklist = self.toklist[..common].to_vec();
+            if common < maxnum {
+                patres.rightellipsis = true;
+            }
+        }
+        patres.pattern = self
+            .pattern
+            .common_sub_pattern(&tokpat.pattern, 0)
+            .simplify_clone();
+        Ok(patres)
+    }
+}
+
+/// C++ static `TokenPattern::buildSingle(int4 startbit,int4 endbit,uintm
+/// byteval)`: a mask/value pattern within a single word.  bit 0 is the MOST
+/// significant bit of the word.
+fn build_single(mut startbit: i32, endbit: i32, mut byteval: u32) -> PatternBlock {
+    let mut offset = 0;
+    let size = endbit - startbit + 1;
+    // C++ also lowers endbit here; nothing reads it afterwards.
+    while startbit >= 8 {
+        offset += 1;
+        startbit -= 8;
+    }
+    // shift count in [0,32) for valid fields
+    let mut mask: u32 = (!0u32).wshl((32 - size) as u32);
+    byteval = byteval.wshl((32 - size) as u32) & mask;
+    mask = mask.wshr(startbit as u32);
+    byteval = byteval.wshr(startbit as u32);
+    PatternBlock::new(offset, mask, byteval)
+}
+
+/// C++ static `TokenPattern::buildBigBlock(int4 size,int4 bitstart,int4
+/// bitend,intb value)`: pattern block for a bigendian contiguous bit range.
+fn build_big_block(size: i32, bitstart: i32, bitend: i32, mut value: i64) -> PatternBlock {
+    let startbit = 8 * size - 1 - bitend;
+    let mut endbit = 8 * size - 1 - bitstart;
+
+    let mut block: Option<PatternBlock> = None;
+    while endbit >= startbit {
+        let mut tmpstart = endbit - (endbit & 7);
+        if tmpstart < startbit {
+            tmpstart = startbit;
+        }
+        let tmpblock = build_single(tmpstart, endbit, value as u32);
+        block = Some(match block {
+            None => tmpblock,
+            Some(b) => b.intersect(&tmpblock),
+        });
+        // value >>= (endbit-tmpstart+1): intb arithmetic shift, count in [1,8]
+        value = value.wshr((endbit - tmpstart + 1) as u32);
+        endbit = tmpstart - 1;
+    }
+    // C++ may return a null block when endbit < startbit on entry; that only
+    // happens for an empty range, which the build call sites never produce.
+    block.expect("build_big_block: empty bit range (C++ returns a null PatternBlock)")
+}
+
+/// C++ static `TokenPattern::buildLittleBlock(int4 size,int4 bitstart,int4
+/// bitend,intb value)`: pattern block for a littleendian contiguous bit
+/// range.
+fn build_little_block(
+    size: i32,
+    mut bitstart: i32,
+    mut bitend: i32,
+    mut value: i64,
+) -> PatternBlock {
+    let _ = size; // C++ takes size but never reads it in this branch
+    let mut startbit = (bitstart / 8) * 8;
+    let endbit = (bitend / 8) * 8;
+    bitend %= 8;
+    bitstart %= 8;
+
+    let block: PatternBlock;
+    if startbit == endbit {
+        startbit += 7 - bitend;
+        let e = endbit + 7 - bitstart;
+        block = build_single(startbit, e, value as u32);
+    } else {
+        let mut blk = build_single(startbit, startbit + (7 - bitstart), value as u32);
+        value = value.wshr((8 - bitstart) as u32); // Cut off bits we just encoded
+        startbit += 8;
+        while startbit != endbit {
+            let tmpblock = build_single(startbit, startbit + 7, value as u32);
+            blk = blk.intersect(&tmpblock);
+            value = value.wshr(8);
+            startbit += 8;
+        }
+        let tmpblock = build_single(endbit + (7 - bitend), endbit + 7, value as u32);
+        blk = blk.intersect(&tmpblock);
+        block = blk;
+    }
+    block
+}
+
+/// C++ static `advance_combo`: increment the multi-dimensional counter `val`
+/// (each digit ranges `[min, max]` inclusive); returns false when it wraps.
+fn advance_combo(val: &mut [i64], min: &[i64], max: &[i64]) -> bool {
+    let mut i = 0;
+    while i < val.len() {
+        val[i] += 1;
+        if val[i] <= max[i] {
+            // maximum is inclusive
+            return true;
+        }
+        val[i] = min[i];
+        i += 1;
+    }
+    false
+}
+
+/// C++ static `buildPattern(PatternValue *lhs,intb lhsval,vector<const
+/// PatternValue*> &semval,vector<intb> &val)`: AND the lhs's pattern with the
+/// forced pattern of every rhs leaf.
+fn build_equation_pattern(
+    lhs: &PatternValue,
+    lhsval: i64,
+    semval: &[&PatternValue],
+    val: &[i64],
+) -> SlaResult<TokenPattern> {
+    let mut respattern = lhs.gen_pattern(lhsval)?;
+    for (i, sv) in semval.iter().enumerate() {
+        respattern = respattern.do_and(&sv.gen_pattern(val[i])?)?;
+    }
+    Ok(respattern)
+}
+
+// ---------------------------------------------------------------------------
+// OperandResolve (slghpatexpress.hh:339)
+// ---------------------------------------------------------------------------
+
+/// Left-to-right operand-layout traversal state. Symbol updates pass through
+/// [`OperandResolveSink`].
+pub struct OperandResolve {
+    /// Current base operand (as we traverse left to right).
+    pub base: i32,
+    /// Bytes traversed from the LEFT edge of the current base.
+    pub offset: i32,
+    /// (resulting) rightmost operand in the pattern.
+    pub cur_rightmost: i32,
+    /// (resulting) bytes traversed from the LEFT edge of the rightmost.
+    pub size: i32,
+}
+
+impl Default for OperandResolve {
+    fn default() -> OperandResolve {
+        OperandResolve {
+            base: -1,
+            offset: 0,
+            cur_rightmost: -1,
+            size: 0,
+        }
+    }
+}
+
+impl OperandResolve {
+    /// C++ `OperandResolve(vector<OperandSymbol*> &ops)`.
+    pub fn new() -> OperandResolve {
+        OperandResolve::default()
+    }
+}
+
+/// Symbol access needed to resolve operand offsets in a pattern equation.
+pub trait OperandResolveSink {
+    /// C++ `OperandSymbol::isOffsetIrrelevant()` for operand `index`.
+    fn is_offset_irrelevant(&self, index: i32) -> bool;
+    /// C++ `sym->offsetbase = base; sym->reloffset = offset;` for `index`.
+    fn set_offset(&mut self, index: i32, offsetbase: i32, reloffset: u32);
+}
+
+// ---------------------------------------------------------------------------
+// PatternEquation arena (slghpatexpress.hh:351-487, slghpatexpress.cc)
+// ---------------------------------------------------------------------------
+
+/// Index of a [`PatternEquation`] node in its owning arena.
+pub type EqId = u32;
+
+/// An equation node with owned leaf values and child indices into its
+/// [`EquationArena`].
+#[derive(Debug, Clone)]
+pub enum PatternEquation {
+    /// C++ `OperandEquation(int4 index)`.
+    Operand { index: i32 },
+    /// C++ `UnconstrainedEquation(PatternExpression*)`.
+    Unconstrained { patex: PatternExpression },
+    /// C++ `EqualEquation(PatternValue*, PatternExpression*)`.
+    Equal {
+        lhs: PatternValue,
+        rhs: PatternExpression,
+    },
+    /// C++ `NotEqualEquation`.
+    NotEqual {
+        lhs: PatternValue,
+        rhs: PatternExpression,
+    },
+    /// C++ `LessEquation`.
+    Less {
+        lhs: PatternValue,
+        rhs: PatternExpression,
+    },
+    /// C++ `LessEqualEquation`.
+    LessEqual {
+        lhs: PatternValue,
+        rhs: PatternExpression,
+    },
+    /// C++ `GreaterEquation`.
+    Greater {
+        lhs: PatternValue,
+        rhs: PatternExpression,
+    },
+    /// C++ `GreaterEqualEquation`.
+    GreaterEqual {
+        lhs: PatternValue,
+        rhs: PatternExpression,
+    },
+    /// C++ `EquationAnd(left,right)`.
+    And { left: EqId, right: EqId },
+    /// C++ `EquationOr(left,right)`.
+    Or { left: EqId, right: EqId },
+    /// C++ `EquationCat(left,right)`.
+    Cat { left: EqId, right: EqId },
+    /// C++ `EquationLeftEllipsis(eq)`.
+    LeftEllipsis { eq: EqId },
+    /// C++ `EquationRightEllipsis(eq)`.
+    RightEllipsis { eq: EqId },
+}
+
+/// Driver-owned equation nodes. Pattern generation returns new patterns
+/// without caching them in the arena.
+#[derive(Debug, Clone, Default)]
+pub struct EquationArena {
+    nodes: Vec<PatternEquation>,
+}
+
+impl EquationArena {
+    /// A fresh empty arena.
+    pub fn new() -> EquationArena {
+        EquationArena { nodes: Vec::new() }
+    }
+
+    /// Store a node and return its id.
+    pub fn alloc(&mut self, eq: PatternEquation) -> EqId {
+        let id = self.nodes.len() as u32;
+        self.nodes.push(eq);
+        id
+    }
+
+    /// Borrow a node by id (panics on a bad id — an internal invariant
+    /// violation, ADR 0004).
+    pub fn get(&self, id: EqId) -> &PatternEquation {
+        &self.nodes[id as usize]
+    }
+
+    /// Number of nodes (test surface).
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// Whether the arena is empty.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// C++ `PatternEquation::genPattern(const vector<TokenPattern> &ops)`:
+    /// build the [`TokenPattern`] for equation `id` (returned, not cached).
+    pub fn gen_pattern(&self, id: EqId, ops: &[TokenPattern]) -> SlaResult<TokenPattern> {
+        match self.get(id) {
+            // OperandEquation::genPattern: resultpattern = ops[index]
+            PatternEquation::Operand { index } => Ok(ops[*index as usize].clone()),
+            // UnconstrainedEquation::genPattern: patex->genMinPattern(ops)
+            PatternEquation::Unconstrained { patex } => Ok(patex.gen_min_pattern(ops)),
+            PatternEquation::Equal { lhs, rhs } => gen_comparison(lhs, rhs, ops, Comparison::Equal),
+            PatternEquation::NotEqual { lhs, rhs } => {
+                gen_comparison(lhs, rhs, ops, Comparison::NotEqual)
+            }
+            PatternEquation::Less { lhs, rhs } => gen_comparison(lhs, rhs, ops, Comparison::Less),
+            PatternEquation::LessEqual { lhs, rhs } => {
+                gen_comparison(lhs, rhs, ops, Comparison::LessEqual)
+            }
+            PatternEquation::Greater { lhs, rhs } => {
+                gen_comparison(lhs, rhs, ops, Comparison::Greater)
+            }
+            PatternEquation::GreaterEqual { lhs, rhs } => {
+                gen_comparison(lhs, rhs, ops, Comparison::GreaterEqual)
+            }
+            // EquationAnd::genPattern
+            PatternEquation::And { left, right } => {
+                let l = self.gen_pattern(*left, ops)?;
+                let r = self.gen_pattern(*right, ops)?;
+                l.do_and(&r)
+            }
+            // EquationOr::genPattern
+            PatternEquation::Or { left, right } => {
+                let l = self.gen_pattern(*left, ops)?;
+                let r = self.gen_pattern(*right, ops)?;
+                l.do_or(&r)
+            }
+            // EquationCat::genPattern
+            PatternEquation::Cat { left, right } => {
+                let l = self.gen_pattern(*left, ops)?;
+                let r = self.gen_pattern(*right, ops)?;
+                l.do_cat(&r)
+            }
+            // EquationLeftEllipsis::genPattern
+            PatternEquation::LeftEllipsis { eq } => {
+                let mut p = self.gen_pattern(*eq, ops)?;
+                p.set_left_ellipsis(true);
+                Ok(p)
+            }
+            // EquationRightEllipsis::genPattern
+            PatternEquation::RightEllipsis { eq } => {
+                let mut p = self.gen_pattern(*eq, ops)?;
+                p.set_right_ellipsis(true);
+                Ok(p)
+            }
+        }
+    }
+
+    /// C++ `PatternEquation::resolveOperandLeft(OperandResolve &state)`.  The
+    /// equation needs each sub-equation's `resultpattern` (its
+    /// [`TokenPattern`]'s length/ellipses); `ops` is the operand pattern list
+    /// the caller already built (the same `ops` passed to [`Self::gen_pattern`]).
+    pub fn resolve_operand_left(
+        &self,
+        id: EqId,
+        state: &mut OperandResolve,
+        ops: &[TokenPattern],
+        sink: &mut dyn OperandResolveSink,
+    ) -> SlaResult<bool> {
+        match self.get(id) {
+            PatternEquation::Operand { index } => {
+                let index = *index;
+                if sink.is_offset_irrelevant(index) {
+                    sink.set_offset(index, -1, 0);
+                    return Ok(true);
+                }
+                if state.base == -2 {
+                    // We have no base
+                    return Ok(false);
+                }
+                sink.set_offset(index, state.base, state.offset as u32);
+                state.cur_rightmost = index;
+                state.size = 0; // Distance from right edge
+                Ok(true)
+            }
+            // UnconstrainedEquation / ValExpressEquation share resolveOperandLeft
+            PatternEquation::Unconstrained { .. }
+            | PatternEquation::Equal { .. }
+            | PatternEquation::NotEqual { .. }
+            | PatternEquation::Less { .. }
+            | PatternEquation::LessEqual { .. }
+            | PatternEquation::Greater { .. }
+            | PatternEquation::GreaterEqual { .. } => {
+                state.cur_rightmost = -1;
+                let pat = self.gen_pattern(id, ops)?;
+                if pat.get_left_ellipsis() || pat.get_right_ellipsis() {
+                    state.size = -1; // don't know length
+                } else {
+                    state.size = pat.get_minimum_length();
+                }
+                Ok(true)
+            }
+            // EquationAnd / EquationOr share resolveOperandLeft
+            PatternEquation::And { left, right } | PatternEquation::Or { left, right } => {
+                let mut cur_rightmost = -1;
+                let mut cur_size = -1;
+                if !self.resolve_operand_left(*right, state, ops, sink)? {
+                    return Ok(false);
+                }
+                if state.cur_rightmost != -1 && state.size != -1 {
+                    cur_rightmost = state.cur_rightmost;
+                    cur_size = state.size;
+                }
+                if !self.resolve_operand_left(*left, state, ops, sink)? {
+                    return Ok(false);
+                }
+                if state.cur_rightmost == -1 || state.size == -1 {
+                    state.cur_rightmost = cur_rightmost;
+                    state.size = cur_size;
+                }
+                Ok(true)
+            }
+            PatternEquation::Cat { left, right } => {
+                if !self.resolve_operand_left(*left, state, ops, sink)? {
+                    return Ok(false);
+                }
+                let cur_base = state.base;
+                let cur_offset = state.offset;
+                let leftpat = self.gen_pattern(*left, ops)?;
+                if !leftpat.get_left_ellipsis() && !leftpat.get_right_ellipsis() {
+                    // Keep the same base
+                    state.offset += leftpat.get_minimum_length();
+                } else if state.cur_rightmost != -1 {
+                    state.base = state.cur_rightmost;
+                    state.offset = state.size;
+                } else if state.size != -1 {
+                    state.offset += state.size;
+                } else {
+                    state.base = -2; // We have no anchor
+                }
+                let cur_rightmost = state.cur_rightmost;
+                let cur_size = state.size;
+                if !self.resolve_operand_left(*right, state, ops, sink)? {
+                    return Ok(false);
+                }
+                state.base = cur_base; // Restore base and offset
+                state.offset = cur_offset;
+                if state.cur_rightmost == -1
+                    && state.size != -1
+                    && cur_rightmost != -1
+                    && cur_size != -1
+                {
+                    state.cur_rightmost = cur_rightmost;
+                    state.size += cur_size;
+                }
+                Ok(true)
+            }
+            PatternEquation::LeftEllipsis { eq } => {
+                let cur_base = state.base;
+                state.base = -2;
+                if !self.resolve_operand_left(*eq, state, ops, sink)? {
+                    return Ok(false);
+                }
+                state.base = cur_base;
+                Ok(true)
+            }
+            PatternEquation::RightEllipsis { eq } => {
+                if !self.resolve_operand_left(*eq, state, ops, sink)? {
+                    return Ok(false);
+                }
+                state.size = -1; // Cannot predict size
+                Ok(true)
+            }
+        }
+    }
+
+    /// C++ `PatternEquation::operandOrder(Constructor*,vector<OperandSymbol*>
+    /// &order)`: append the self-defining operand indices in left-to-right
+    /// order, skipping ones already in `order` (the C++ `isMarked` set is the
+    /// `seen` set here).
+    pub fn operand_order(&self, id: EqId, order: &mut Vec<i32>, seen: &mut Vec<bool>) {
+        match self.get(id) {
+            PatternEquation::Operand { index } => {
+                let index = *index;
+                let idx = index as usize;
+                if idx < seen.len() && !seen[idx] {
+                    order.push(index);
+                    seen[idx] = true;
+                }
+            }
+            PatternEquation::And { left, right }
+            | PatternEquation::Or { left, right }
+            | PatternEquation::Cat { left, right } => {
+                self.operand_order(*left, order, seen); // List operands left
+                self.operand_order(*right, order, seen); //  to right
+            }
+            PatternEquation::LeftEllipsis { eq } | PatternEquation::RightEllipsis { eq } => {
+                self.operand_order(*eq, order, seen);
+            }
+            // ValExpress/Unconstrained equations have no operandOrder override
+            _ => {}
+        }
+    }
+}
+
+/// The six comparison flavors of `ValExpressEquation::genPattern`.
+#[derive(Clone, Copy)]
+enum Comparison {
+    Equal,
+    NotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+/// Shared body of the six `ValExpressEquation` subclasses' `genPattern`: for
+/// every combination of rhs leaf values and every lhs value passing the
+/// comparison, OR in `buildPattern(lhs,lhsval,semval,cur)`.
+fn gen_comparison(
+    lhs: &PatternValue,
+    rhs: &PatternExpression,
+    _ops: &[TokenPattern],
+    cmp: Comparison,
+) -> SlaResult<TokenPattern> {
+    let lhsmin = lhs.min_value()?;
+    let lhsmax = lhs.max_value()?;
+    let mut semval: Vec<&PatternValue> = Vec::new();
+    rhs.list_values(&mut semval);
+    let mut min: Vec<i64> = Vec::new();
+    let mut max: Vec<i64> = Vec::new();
+    rhs.get_min_max(&mut min, &mut max)?;
+    let mut cur = min.clone();
+
+    let mut result: Option<TokenPattern> = None;
+    loop {
+        let val = rhs.get_sub_value_root(&cur)?;
+        match cmp {
+            Comparison::Equal => {
+                if val >= lhsmin && val <= lhsmax {
+                    let p = build_equation_pattern(lhs, val, &semval, &cur)?;
+                    result = Some(match result {
+                        None => p,
+                        Some(acc) => acc.do_or(&p)?,
+                    });
+                }
+            }
+            _ => {
+                let mut lhsval = lhsmin;
+                while lhsval <= lhsmax {
+                    let keep = match cmp {
+                        Comparison::NotEqual => lhsval != val,
+                        Comparison::Less => lhsval < val,
+                        Comparison::LessEqual => lhsval <= val,
+                        Comparison::Greater => lhsval > val,
+                        Comparison::GreaterEqual => lhsval >= val,
+                        Comparison::Equal => unreachable!(),
+                    };
+                    if keep {
+                        let p = build_equation_pattern(lhs, lhsval, &semval, &cur)?;
+                        result = Some(match result {
+                            None => p,
+                            Some(acc) => acc.do_or(&p)?,
+                        });
+                    }
+                    lhsval += 1;
+                }
+            }
+        }
+        if !advance_combo(&mut cur, &min, &max) {
+            break;
+        }
+    }
+    match result {
+        Some(p) => Ok(p),
+        None => Err(SlaError::sleigh(match cmp {
+            Comparison::Equal => "Equal constraint is impossible to match",
+            Comparison::NotEqual => "Notequal constraint is impossible to match",
+            Comparison::Less => "Less than constraint is impossible to match",
+            Comparison::LessEqual => "Less than or equal constraint is impossible to match",
+            Comparison::Greater => "Greater than constraint is impossible to match",
+            Comparison::GreaterEqual => "Greater than or equal constraint is impossible to match",
+        })),
+    }
+}

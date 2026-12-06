@@ -1,0 +1,28 @@
+{
+  "cmd": [
+    "verify",
+    "{{BIN}}",
+    "--addr",
+    "0x1001570",
+    "--tier",
+    "ground-truth",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit_in": [
+        0,
+        1
+      ]
+    },
+    {
+      "stdout": "contains",
+      "value": "Diverged"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "float_gate.O0.x86_64",
+  "timeout_s": 120
+}

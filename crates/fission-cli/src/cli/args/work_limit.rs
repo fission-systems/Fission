@@ -13,14 +13,20 @@ enum WorkLimit {
     ConditionRecoverySubcalls,
     SeseRegionProofCalls,
     VarnodeLoweringWork,
+    NirBuildWork,
+    NormalizeWork,
+    RenderWork,
 }
 
 impl WorkLimit {
-    const ALL: [Self; 4] = [
+    const ALL: [Self; 7] = [
         Self::StructuringTotalWork,
         Self::ConditionRecoverySubcalls,
         Self::SeseRegionProofCalls,
         Self::VarnodeLoweringWork,
+        Self::NirBuildWork,
+        Self::NormalizeWork,
+        Self::RenderWork,
     ];
 
     fn name(self) -> &'static str {
@@ -29,6 +35,9 @@ impl WorkLimit {
             Self::ConditionRecoverySubcalls => "condition_recovery_subcalls",
             Self::SeseRegionProofCalls => "sese_region_proof_calls",
             Self::VarnodeLoweringWork => "varnode_lowering_work",
+            Self::NirBuildWork => "nir_build_work",
+            Self::NormalizeWork => "normalize_work",
+            Self::RenderWork => "render_work",
         }
     }
 
@@ -55,6 +64,9 @@ impl WorkLimitFlag {
             }
             WorkLimit::SeseRegionProofCalls => overrides.sese_region_proof_calls = Some(self.value),
             WorkLimit::VarnodeLoweringWork => overrides.varnode_lowering_work = Some(self.value),
+            WorkLimit::NirBuildWork => overrides.nir_build_work = Some(self.value),
+            WorkLimit::NormalizeWork => overrides.normalize_work = Some(self.value),
+            WorkLimit::RenderWork => overrides.render_work = Some(self.value),
         }
     }
 }
@@ -122,6 +134,9 @@ mod tests {
         assert_eq!(overrides.condition_recovery_subcalls, Some(2));
         assert_eq!(overrides.sese_region_proof_calls, Some(3));
         assert_eq!(overrides.varnode_lowering_work, Some(4));
+        assert_eq!(overrides.nir_build_work, Some(5));
+        assert_eq!(overrides.normalize_work, Some(6));
+        assert_eq!(overrides.render_work, Some(7));
     }
 
     #[test]

@@ -29,7 +29,7 @@ render/
 | `presentation` | Readability-only tree polish before HIR print |
 | `lang` | `render_final_surface`: prints the presented tree in `options.output_language`. C is the existing printer and must stay byte-identical; other languages share `walk.rs` (explicit break/continue scopes, case fall-through) and may not reorder or duplicate an evaluation |
 | `layered` | `render_pseudocode_with_provenance` (the one output surface) + print-time decls/stubs |
-| `globals` | `recover_global_symbol_accesses` (address→name rewrites) |
+| `globals` | `recover_global_symbol_accesses` (address→name rewrites; an unsymbolized load/store base becomes `DAT_<hex>`) and `address_constants` (constants used as addresses print in hex) |
 | `pipeline` | Facade only — prefer importing from `crate::render` |
 
 **Do not rename this module to `hir`.** It owns both print profiles; only the HIR one is an output (ADR 0015).
@@ -83,3 +83,18 @@ cargo nextest run -p fission-pcode
 
 Structural firewall codes: `use_without_def`, `call_count_increased`,
 `load_count_increased`, `empty_if_shell` (see ADR 0011 §7).
+
+## Global address spelling (lossless, default output)
+
+One scheme, so a reader and a consumer can map every printed address back:
+
+| Address | Use | Printed as |
+|---|---|---|
+| has a loader symbol | any | the symbol (existing rules) |
+| no symbol, inside a mapped section | the whole pointer of a load or store, one scalar type in the function, sharing no byte with another constant access or a declared global (symbol, or the builder's `DAT_`/`tmp_`), not inside a sized symbol and no symbol inside it, a name no symbol has, the address spelled nowhere else in the function | `DAT_<hex>`, lowercase, no padding (the builder's spelling for a RAM varnode), declared at file scope with the access type |
+| no symbol, inside a mapped section, `>= 0x10000` | a term of a dereferenced pointer, a pointer cast, a value stored in a pointer variable or returned as a pointer, or an indirect call/jump target | hex literal, whenever the function spells that value; never in `[2^31, 2^32)` or from `2^63`, where hex and decimal literals have different C types |
+| anything else | compared, passed, masked, plain arithmetic | unchanged decimal: nothing says it is an address |
+
+No `PTR_`/`FUN_` prefixes: a section's kind does not say what the bytes are, and a function entry already prints under its function name.
+
+The `DAT_` name is spelling, decided at print time (`globals::address_names`, called from `layered::printed_global_decls`): the tree keeps its `Load`/`Deref` through the constant. Presentation, `verify` (which evaluates `printed_hir`), the `variables` list and the Go/Rust emitters see the program they saw without the name; `printed_globals` reports each name with its address. Do not turn these accesses into `Var`s before presentation: a `Var` is not a memory read to the purity queries unless it is in the global set, which is how an earlier version of this rule reordered loads and dropped reads.

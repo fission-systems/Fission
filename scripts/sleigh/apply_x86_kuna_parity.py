@@ -60,7 +60,7 @@ Evidence: the SDM sections named below plus a before/after lift of the encodings
    address there; `x86.pspec` leaves `protectedMode` at 0, so that field cannot tell them
    apart), and the 64-bit build is untouched.
 
-Usage: apply_x86_kuna_parity.py LANG_DIR      (LANG_DIR is utils/sleigh-specs/languages/x86)
+Usage: apply_x86_kuna_parity.py LANG_DIR      (LANG_DIR is crates/fission-sleigh/specs/languages/x86)
 It edits ia.sinc and avx512.sinc in place and is idempotent. Recompile x86.slaspec and
 x86-64.slaspec with the Ghidra `support/sleigh` of the same release and refresh
 MANIFEST.sha256.json.

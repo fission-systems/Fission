@@ -31,12 +31,16 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`crates/fission-emulator`](https://github.com/fission-systems/Fission/tree/main/crates/fission-emulator) | P-code execution engine and OS high-level emulation; backs the execution differential |
 | [`crates/fission-solver`](https://github.com/fission-systems/Fission/tree/main/crates/fission-solver) | Native SMT/SAT stack (AST, AIG, CNF, SAT, theory) used by symbolic and concolic paths |
 | [`crates/fission-ttd`](https://github.com/fission-systems/Fission/tree/main/crates/fission-ttd) | Time-travel / trace-adjacent support |
+| `crates/fission-fuzz` | Coverage-guided fuzzing of guest code inside the emulator (`docs/proposals/2026-12-04-fission-fuzz.md`); dynamic side only, reached through `fission_cli fuzz` behind the `fuzz` cargo feature |
 | `crates/fission-causal` | Experimental CSIC (RFC #1101 Track B): one-variable counterfactual interventions on emulator replays; no production dependents |
 | [`crates/fission-plugin`](https://github.com/fission-systems/Fission/tree/main/crates/fission-plugin) | Plugin contracts (`contracts`), manager/loader/hooks (`interactive_runtime`) |
 | [`crates/fission-cli`](https://github.com/fission-systems/Fission/tree/main/crates/fission-cli) | CLI product (`fission_cli`) |
+| `crates/fission-mcp` | MCP server core for `fission_cli mcp`: JSON-RPC on stdio, protocol negotiation, call queue, child-process supervisor; a library linked into `fission_cli`, not a binary, and no Fission crate dependency (the tool table and flags stay in `fission-cli`) |
+| `crates/fission-wasm` | The CLI's JSON contract (`info`, `list`, `disasm`, `decomp --addr`) and an emulator debug session as a `wasm32-wasip1` module: bytes in, JSON out, resources embedded, no filesystem, no processes; a library and contract, no UI (see its README) |
 | [`crates/fission-script`](https://github.com/fission-systems/Fission/tree/main/crates/fission-script) | Rust-native embedded scripting (Rhai) for read-only binary automation |
 | [`crates/fission-decompiler`](https://github.com/fission-systems/Fission/tree/main/crates/fission-decompiler) | Decompilation orchestration, Rust-Sleigh bridge, routing/workers |
-| [`crates/fission-sleigh`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh) | Sleigh decode/lift; CFG skeleton |
+| [`crates/fission-sleigh`](https://github.com/fission-systems/Fission/tree/main/crates/fission-sleigh) | Sleigh decode/lift; CFG skeleton. `specs/` is the SLEIGH spec source, crate `fission-sleigh-specs`, compiled into the binary (ADR 0022) |
+| [`crates/fission-slacomp`](https://github.com/fission-systems/Fission/tree/main/crates/fission-slacomp) | SLEIGH compiler (`.slaspec` to `.sla`, `fission_slacomp`); builds each language from `crates/fission-sleigh/specs` on first use, checked against `compiled.sha256` (#1199) |
 
 ## Top-level directories
 
@@ -45,12 +49,12 @@ Declared in root [`Cargo.toml`](https://github.com/fission-systems/Fission/blob/
 | [`bench/`](https://github.com/fission-systems/Fission/tree/main/bench) | Emulator throughput comparison against Unicorn and Ghidra's `PcodeEmulator`, with the sources to reproduce it |
 | [`benchmark/`](https://github.com/fission-systems/Fission/tree/main/benchmark) | Corpus configs and patch-validation pool (benchmark: see [`BENCHMARK_FRESHBENCH.md`](BENCHMARK_FRESHBENCH.md)) |
 | [`docs/`](index.md) | Versioned guides: architecture, CLI, evaluation, changelog, onboarding (this tree) |
-| [`image/`](https://github.com/fission-systems/Fission/tree/main/image) | Logo and mark artwork (the READMEs link `fission-logo.svg`) |
+| [`image/`](https://github.com/fission-systems/Fission/tree/main/image) | Logo and mark artwork (the READMEs link `fission-logo.svg`, and `fission-logo-dark.svg` for dark mode) |
 | [`nix/`](https://github.com/fission-systems/Fission/tree/main/nix), `flake.nix` | Nix package (source build), checked by `distribution-smoke.yml`; see [`DISTRIBUTION.md`](DISTRIBUTION.md) |
-| [`packaging/`](https://github.com/fission-systems/Fission/tree/main/packaging) | Container image definition, built from the release archives |
+| [`packaging/`](https://github.com/fission-systems/Fission/tree/main/packaging) | Container image definition, built from the release archives; the Claude Code plugin (`claude-plugin/`: the `fission-cli` skill and `fission_cli mcp`), listed by `.claude-plugin/marketplace.json` |
 | [`scripts/`](https://github.com/fission-systems/Fission/tree/main/scripts) | Benchmark/test helpers (`scripts/quality`, `scripts/ci`, `scripts/release`, `scripts/test`) |
 | [`skills/`](https://github.com/fission-systems/Fission/tree/main/skills) | Agent usage skill, embedded in and printed by `fission_cli skill` |
-| [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) | Checked-in specs/data (see [`utils/MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md)) |
+| [`utils/`](https://github.com/fission-systems/Fission/tree/main/utils) | [`MANIFEST.md`](https://github.com/fission-systems/Fission/blob/main/utils/MANIFEST.md) and the gitignored `source/` (packer inputs). Runtime data is compiled in from `crates/fission-resources/data/` and `crates/fission-sleigh/specs/` (ADR 0022) |
 | `vendor/` (local) | Optional reference trees described in [`THIRD_PARTY.md`](https://github.com/fission-systems/Fission/blob/main/THIRD_PARTY.md); gitignored, never committed |
 | [`xtask/`](https://github.com/fission-systems/Fission/tree/main/xtask) | `cargo xtask preflight` (the CI Fast Gate checks, run locally), `cleanup`, `remote` |
 | [`.github/workflows/`](https://github.com/fission-systems/Fission/tree/main/.github/workflows) | CI/CD: `ci.yml` (L0), `ci-heavy.yml` (L1), `release-e2e.yml` (L2), `release-tag.yml`, `cd.yml` (L3), `reusable-*.yml` |

@@ -86,7 +86,8 @@ pub(super) fn collect_return_enum_groups(func: &HirFunction, out: &mut HashMap<S
             }
             let group = match rhs {
                 HirExpr::Call { target, args, .. } => {
-                    let callee = if target == "__fission_callind_opaque" {
+                    let callee = if fission_midend_core::labels::is_transfer_through_pointer(target)
+                    {
                         args.first().and_then(callind_target_symbol)
                     } else {
                         Some(target.clone())

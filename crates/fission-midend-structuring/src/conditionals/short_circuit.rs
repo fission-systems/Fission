@@ -35,12 +35,79 @@ fn fold_checked_condition_prefix(
     Ok(Some(folded))
 }
 
+struct FirstShortCircuitBlock {
+    prefix: Vec<PreHirStmt>,
+    cond: PreHirExpr,
+    origin: fission_midend_core::ir::StmtOrigin,
+    next_idx: usize,
+    target_idx: usize,
+}
+
+fn prepare_first_short_circuit_block(
+    host: &mut impl StructuringHost,
+    idx: usize,
+    reject_bumps: usize,
+) -> Result<Option<FirstShortCircuitBlock>, MlilPreviewError> {
+    let prefix = host.lower_block_stmts(idx)?;
+    if !prefix.iter().all(is_trivial_structuring_stmt) {
+        for _ in 0..reject_bumps {
+            host.bump_condition_fold_rejected_side_effect();
+        }
+        return Ok(None);
+    }
+    let LoweredTerminator::Cond {
+        cond,
+        true_target,
+        false_target,
+        origin,
+    } = host.lower_block_terminator(idx)?
+    else {
+        return Ok(None);
+    };
+    let Some(next_idx) = host.fallthrough_index(idx) else {
+        return Ok(None);
+    };
+    if false_target != Some(host.block_target_key(next_idx)) {
+        return Ok(None);
+    }
+    let Some(target_idx) = host
+        .find_block_index_by_address(true_target)
+        .filter(|target_idx| *target_idx > idx)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(FirstShortCircuitBlock {
+        prefix,
+        cond,
+        origin,
+        next_idx,
+        target_idx,
+    }))
+}
+
+fn wrap_first_prefix(
+    first_prefix: Vec<PreHirStmt>,
+    stmt: PreHirStmt,
+    skip_to: usize,
+) -> (PreHirStmt, usize) {
+    if first_prefix.is_empty() {
+        (stmt, skip_to)
+    } else {
+        let mut wrapped = first_prefix;
+        wrapped.push(stmt);
+        (PreHirStmt::Block(std::rc::Rc::new(wrapped)), skip_to)
+    }
+}
+
 /// Dispatch short-circuit or / and-else / and patterns at `idx`.
 pub fn try_lower_short_circuit_if(
     host: &mut impl StructuringHost,
     idx: usize,
 ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
-    if let Some(lowered) = try_lower_short_circuit_or(host, idx)? {
+    let Some(first) = prepare_first_short_circuit_block(host, idx, 3)? else {
+        return Ok(None);
+    };
+    if let Some(lowered) = try_lower_short_circuit_or_with_first(host, idx, first)? {
         return Ok(Some(lowered));
     }
     if let Some(lowered) = try_lower_short_circuit_and_else(host, idx)? {
@@ -151,16 +218,7 @@ pub fn try_lower_short_circuit_and(
             else_body: std::rc::Rc::new(Vec::new()),
         };
 
-        if first_prefix.is_empty() {
-            return Ok(Some((stmt, skip_to)));
-        } else {
-            let mut wrapped = first_prefix;
-            wrapped.push(stmt);
-            return Ok(Some((
-                PreHirStmt::Block(std::rc::Rc::new(wrapped)),
-                skip_to,
-            )));
-        }
+        return Ok(Some(wrap_first_prefix(first_prefix, stmt, skip_to)));
     }
 }
 
@@ -268,16 +326,7 @@ pub fn try_lower_short_circuit_and_else(
             else_body,
         };
 
-        if first_prefix.is_empty() {
-            return Ok(Some((stmt, skip_to)));
-        } else {
-            let mut wrapped = first_prefix;
-            wrapped.push(stmt);
-            return Ok(Some((
-                PreHirStmt::Block(std::rc::Rc::new(wrapped)),
-                skip_to,
-            )));
-        }
+        return Ok(Some(wrap_first_prefix(first_prefix, stmt, skip_to)));
     }
 }
 
@@ -286,37 +335,22 @@ pub fn try_lower_short_circuit_or(
     host: &mut impl StructuringHost,
     idx: usize,
 ) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
+    let Some(first) = prepare_first_short_circuit_block(host, idx, 1)? else {
+        return Ok(None);
+    };
+    try_lower_short_circuit_or_with_first(host, idx, first)
+}
+
+fn try_lower_short_circuit_or_with_first(
+    host: &mut impl StructuringHost,
+    idx: usize,
+    first: FirstShortCircuitBlock,
+) -> Result<Option<(PreHirStmt, usize)>, MlilPreviewError> {
     let diag = structuring_diag_enabled();
-
-    let first_prefix = host.lower_block_stmts(idx)?;
-    if !first_prefix.iter().all(is_trivial_structuring_stmt) {
-        host.bump_condition_fold_rejected_side_effect();
-        return Ok(None);
-    }
-
-    let LoweredTerminator::Cond {
-        cond,
-        true_target,
-        false_target,
-        origin,
-    } = host.lower_block_terminator(idx)?
-    else {
-        return Ok(None);
-    };
-    let Some(mut next_idx) = host.fallthrough_index(idx) else {
-        return Ok(None);
-    };
-    if false_target != Some(host.block_target_key(next_idx)) {
-        return Ok(None);
-    }
-    let Some(body_idx) = host
-        .find_block_index_by_address(true_target)
-        .filter(|body_idx| *body_idx > idx)
-    else {
-        return Ok(None);
-    };
-
-    let mut conds = vec![cond];
+    let origin = first.origin;
+    let body_idx = first.target_idx;
+    let mut next_idx = first.next_idx;
+    let mut conds = vec![first.cond];
     loop {
         let is_conditional_chain = matches!(
             host.lower_block_terminator(next_idx)?,
@@ -350,21 +384,12 @@ pub fn try_lower_short_circuit_or(
 
                 let stmt = PreHirStmt::If {
                     origin,
-                    cond: conds[0].clone(),
+                    cond: conds.into_iter().next().unwrap(),
                     then_body,
                     else_body: std::rc::Rc::new(Vec::new()),
                 };
 
-                if first_prefix.is_empty() {
-                    return Ok(Some((stmt, skip_to)));
-                } else {
-                    let mut wrapped = first_prefix;
-                    wrapped.push(stmt);
-                    return Ok(Some((
-                        PreHirStmt::Block(std::rc::Rc::new(wrapped)),
-                        skip_to,
-                    )));
-                }
+                return Ok(Some(wrap_first_prefix(first.prefix, stmt, skip_to)));
             }
             let Some(exit) = shared_forward_linear_exit(host, idx, body_idx, false_entry_idx)?
             else {
@@ -395,16 +420,7 @@ pub fn try_lower_short_circuit_or(
                 else_body: std::rc::Rc::new(Vec::new()),
             };
 
-            if first_prefix.is_empty() {
-                return Ok(Some((stmt, skip_to)));
-            } else {
-                let mut wrapped = first_prefix;
-                wrapped.push(stmt);
-                return Ok(Some((
-                    PreHirStmt::Block(std::rc::Rc::new(wrapped)),
-                    skip_to,
-                )));
-            }
+            return Ok(Some(wrap_first_prefix(first.prefix, stmt, skip_to)));
         }
 
         let next_prefix = host.lower_block_stmts(next_idx)?;

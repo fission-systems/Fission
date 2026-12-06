@@ -93,6 +93,14 @@ const EDGES: [u64; 24] = [
     64,
 ];
 
+/// Which edge value the word `h` picks: reduced in `u64`, so the pick (and
+/// every initial state) is the same on a 32-bit host such as wasm32 as on a
+/// 64-bit one. `(h >> 8) as usize % len` truncated to the low 32 bits first
+/// there, and the same seed and run drew different states.
+fn edge_index(h: u64) -> usize {
+    ((h >> 8) % EDGES.len() as u64) as usize
+}
+
 /// One part of a uniform run: every word the same, or drawn as usual.
 #[derive(Debug, Clone, Copy)]
 enum Uniform {
@@ -169,7 +177,7 @@ impl InitialState {
         }
         let edge_run = (UNIFORM_RUNS as u32..EDGE_RUNS).contains(&self.run);
         if edge_run || h.is_multiple_of(8) {
-            EDGES[(h >> 8) as usize % EDGES.len()]
+            EDGES[edge_index(h)]
         } else {
             splitmix(h)
         }
@@ -486,6 +494,17 @@ pub struct InitialStateIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The edge pick reads every bit of the word, not the low 32: `h >> 8`
+    /// here is 2^40, which is 16 mod 24 and would be 0 truncated to a
+    /// 32-bit `usize`. Native, this pins the arithmetic; the wasm32 build
+    /// is checked end to end by `fission-wasm/tests/node/smoke.mjs`, whose
+    /// run counts must equal the native command's.
+    #[test]
+    fn the_edge_pick_does_not_depend_on_the_host_word_size() {
+        assert_eq!(edge_index(1 << 48), 16);
+        assert_eq!(edge_index((1 << 48) | (5 << 8)), (16 + 5) % EDGES.len());
+    }
 
     #[test]
     fn a_run_is_a_pure_function_of_its_seed_and_number() {

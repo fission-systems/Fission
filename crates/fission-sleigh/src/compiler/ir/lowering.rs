@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::Path;
 
 use anyhow::{anyhow, Context, Result};
@@ -104,7 +103,9 @@ pub fn compile_frontend(
         sla_register_space_index: u64::MAX,
         sla_uniqbase: 0,
         sla_uniqmask: 0,
+        sla_alignment: 1,
         userops: std::sync::Arc::new(BTreeMap::new()),
+        fast_spaces: Default::default(),
     })
 }
 
@@ -116,11 +117,11 @@ fn infer_default_context_from_pspec(
     let pspec_path = processor_spec
         .map(Path::to_path_buf)
         .unwrap_or_else(|| entry_spec.with_extension("pspec"));
-    if !pspec_path.exists() {
+    if !fission_core::resource_fs::exists(&pspec_path) {
         return Ok(PackedContextOverride::default());
     }
 
-    let content = fs::read_to_string(&pspec_path)
+    let content = fission_core::resource_fs::read_to_string(&pspec_path)
         .with_context(|| format!("read pspec {}", pspec_path.display()))?;
     let mut default_context = ContextWords::ZERO;
     let mut default_context_known_mask = ContextWords::ZERO;
@@ -233,6 +234,7 @@ pub fn build_frontend_from_sla_native_model(
     compiled.sla_register_space_index = library.register_space_index;
     compiled.sla_uniqbase = library.uniqbase;
     compiled.sla_uniqmask = library.uniqmask;
+    compiled.sla_alignment = library.alignment;
     compiled.userops = std::sync::Arc::new(library.userops.clone());
     // Once a packaged .sla library is available, runtime execution must be
     // driven by that constructor identity domain only.
@@ -271,8 +273,10 @@ pub fn build_frontend_from_sla_native_model(
                 constructors: executable_constructors
                     .into_iter()
                     .map(std::sync::Arc::new)
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .into(),
                 decision_tree,
+                shared_name: Default::default(),
             },
         );
     }
@@ -281,7 +285,7 @@ pub fn build_frontend_from_sla_native_model(
     compiled.construct_templates = compiled
         .subtables
         .values()
-        .flat_map(|subtable| &subtable.constructors)
+        .flat_map(|subtable| subtable.constructors.expect_built())
         .map(|constructor| CompiledConstructTpl {
             constructor_hash: constructor.signature_hash,
             num_labels: constructor.constructor_template.num_labels,
@@ -356,6 +360,10 @@ fn executable_constructor_from_sla_template(
     let decode_failed = sla_template.decode_status != CompiledSlaDecodeStatus::Decoded;
     CompiledExecutableConstructor {
         consumes_sequential_operand_bytes: Default::default(),
+        handle_references: Default::default(),
+        export_handle_spec: Default::default(),
+        replace_current_wrapper: Default::default(),
+        unbound_min_length: Default::default(),
         constructor_id: sla_template.id,
         sla_identity: Some(CompiledSlaConstructorIdentity {
             subtable_id: sla_template.subtable_id,
@@ -815,6 +823,10 @@ impl Collector {
 
         Some(CompiledExecutableConstructor {
             consumes_sequential_operand_bytes: Default::default(),
+            handle_references: Default::default(),
+            export_handle_spec: Default::default(),
+            replace_current_wrapper: Default::default(),
+            unbound_min_length: Default::default(),
             constructor_id: u32::MAX,
             sla_identity: None,
             sla_decode_status: CompiledSlaDecodeStatus::Unsupported,
@@ -1224,6 +1236,7 @@ fn build_bucket_node(
             branches: Vec::new(),
             leaf_constructor_indexes: Vec::new(),
             leaf_entries: Vec::new(),
+            shared_leaf_constructor_indexes: Default::default(),
         });
         let mut branches = Vec::new();
         for (value, mut specific) in groups {
@@ -1260,6 +1273,7 @@ fn push_leaf_node(
         branches: Vec::new(),
         leaf_constructor_indexes: sorted,
         leaf_entries: Vec::new(),
+        shared_leaf_constructor_indexes: Default::default(),
     });
     node_index
 }

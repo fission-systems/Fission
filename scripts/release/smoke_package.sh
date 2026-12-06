@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prove a release archive works the way a user runs it: unpacked somewhere
 # that is not a source checkout, invoked from an unrelated directory, with no
-# FISSION_* environment. The binary must find its own resources and decompile.
+# FISSION_* environment. The archive is the binary and its paperwork; the
+# binary carries its own resources (ADR 0022) and must decompile.
 #
 #   smoke_package.sh <archive> <fixture-binary>
 #
@@ -37,8 +38,10 @@ root=$(find "$work/unpack" -mindepth 1 -maxdepth 1 -type d | head -1)
 cli="$root/bin/fission_cli"
 [ -f "$cli.exe" ] && cli="$cli.exe"
 [ -x "$cli" ] || { echo "smoke: no bin/fission_cli in $archive" >&2; exit 1; }
-for d in sleigh-specs signatures ghidra-data; do
-  [ -d "$root/share/fission/$d" ] || { echo "smoke: share/fission/$d missing" >&2; exit 1; }
+# Nothing beside the binary is needed, so nothing beside it ships.
+[ ! -e "$root/share" ] || { echo "smoke: the archive still ships share/" >&2; exit 1; }
+for f in LICENSE NOTICE README.md THIRD_PARTY.md resources.lock; do
+  [ -f "$root/$f" ] || { echo "smoke: $f missing from the archive" >&2; exit 1; }
 done
 cp "$fixture" "$work/cwd/"
 
@@ -51,16 +54,30 @@ run() {
 run --version
 status=$(run resources status --json)
 # A release build (FISSION_BUILD_SHA set, as cd.yml does) must report the
-# release it was built from, and its bundle's manifest must name the same one.
+# release it was built from, and resolve no bundle (manifest state embedded).
 if [ -n "${FISSION_BUILD_SHA:-}" ]; then
   py=python3
   "$py" -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1 || py=python
   echo "$status" | "$py" "$(dirname "$0")/check_identity.py" status \
     --tag "${FISSION_BUILD_TAG:-}" --sha "$FISSION_BUILD_SHA"
 fi
-# JSON escapes Windows separators as `\\`, hence `+`.
-echo "$status" | grep -Eq '"signatures_base": *"[^"]*share[/\\]+fission[/\\]+signatures"' || {
-  echo "smoke: signatures did not resolve to the archive's share/fission" >&2
+echo "$status" | grep -Eq '"state": *"embedded"' || {
+  echo "smoke: a resource bundle was resolved; the archive binary should use its own" >&2
+  echo "$status" >&2
+  exit 1
+}
+echo "$status" | grep -Eq '"path": *"embedded:ghidra-data"' || {
+  echo "smoke: the Ghidra data is not the embedded copy" >&2
+  echo "$status" >&2
+  exit 1
+}
+run resources notices | grep -q '==== embedded:ghidra-data/NOTICE ====' || {
+  echo "smoke: resources notices does not carry Ghidra's NOTICE" >&2
+  exit 1
+}
+# Function-start patterns ship inside the binary (ADR 0022), not beside it.
+echo "$status" | grep -Eq '"patterns_dir": *"embedded:signatures/patterns"' || {
+  echo "smoke: function-start patterns are not the embedded copy" >&2
   echo "$status" >&2
   exit 1
 }

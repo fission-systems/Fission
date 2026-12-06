@@ -1249,6 +1249,7 @@ fn loop_carried_byte_accumulator_with_movzx_preserves_add() {
     let al = reg(0x0, 1);
     let edx = reg(0x10, 4);
     let loaded = varnode(0x170);
+    let more = varnode(0x180);
     let mut blocks = vec![
         block_at(
             0x1000,
@@ -1286,14 +1287,22 @@ fn loop_carried_byte_accumulator_with_movzx_preserves_add() {
                     Some(edx.clone()),
                     vec![edx.clone(), constant(1)],
                 ),
-                op(6, PcodeOpcode::Branch, None, vec![constant(0x1010)]),
+                // The latch can leave, so the sum reaches the return and is
+                // observable: a loop that never exits has nothing to keep.
+                op(
+                    6,
+                    PcodeOpcode::IntNotEqual,
+                    Some(more.clone()),
+                    vec![edx.clone(), constant(0)],
+                ),
+                op(7, PcodeOpcode::CBranch, None, vec![constant(0x1010), more]),
             ],
         ),
         // Exit successor so the latch is a proper loop tail (not an infinite SCC only).
         block_at(
             0x1020,
             2,
-            vec![op(7, PcodeOpcode::Return, None, vec![eax.clone()])],
+            vec![op(8, PcodeOpcode::Return, None, vec![eax.clone()])],
         ),
     ];
     blocks[0].successors = vec![1];

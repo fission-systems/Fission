@@ -1,0 +1,3804 @@
+[
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.012157455000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "checksum ok\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 18,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "abcd-98",
+      "biggest_obstacle": "Decompiler output for main and the init routine was mangled or missing (main unnamed, init body reduced to 'return param_1'), so the algorithm had to be recovered from raw disassembly; sandbox --json also floods output with ~2MB of debug logs.",
+      "explanation": "The argument must be name-hh. Length 7\u201311 total; name = first N=L-3 chars (4\u20138 chars, all lowercase a\u2013z); s[N]=='-'; hh are two lowercase hex digits (0-9, a-f) giving checksum byte hi*16+lo. Checksum = CRC-8 (poly 0x2F, non-reflected, MSB-first, init 0xFF, xorout 0xFF) computed over the 4-byte prefix \"fsn:\" followed by name (the code runs the table-driven CRC over \"fsn:\" then continues over name). The 256-entry table is built at runtime by the function at 0x1010868. Verified by hand computation: \"abcd\" gives 0x98, and sandbox prints \"checksum ok\" for abcd-98 while abcd-99 prints \"bad checksum\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101092c --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "crc_gate.O0.aarch64",
+    "tool_uses": 17,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "decomp": 6,
+        "disasm": 5,
+        "hex": 1,
+        "info": 1,
+        "list": 2,
+        "sandbox": 4,
+        "script": 1,
+        "strings": 1
+      },
+      "calls": 22,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 40470
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 123.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01644404,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "checksum ok\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 34,
+    "observation_files": 4,
+    "permission_denials": 2,
+    "report": {
+      "answer": "abcd-98",
+      "biggest_obstacle": "The CRC table is filled at runtime into an address that decomp drops (no store in pseudocode) and hex cannot read (not in a section), so the table had to be recomputed by hand; checking a candidate also produced a 754KB debug-log dump from sandbox.",
+      "explanation": "crc_gate accepts argv[1] = name-hh only if: the total length is 7..11; the character at length-3 is '-'; the name (4..8 chars) is all lowercase a-z; hh are two lowercase hex digits (0-9, a-f). The checksum is CRC-8/AUTOSAR: poly 0x2F, init 0xFF, no reflection, xorout 0xFF, table-driven. The table is built at runtime by sub_10017b0 at 0x1003ae0. It is computed over the message \"fsn:\" + name (the 4-byte prefix \"fsn:\" is part of the covered data), and the result is compared to (hi<<4)|lo. For \"abcd\", the CRC is 0x98, and the sandbox prints \"checksum ok\" with exit 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --all",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "crc_gate.O0.x86_64",
+    "tool_uses": 33,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "decomp": 3,
+        "disasm": 2,
+        "hex": 3,
+        "info": 1,
+        "list": 3,
+        "sandbox": 2,
+        "script": 8,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 25,
+      "nonzero_exit": 6,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 17142
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 115.0
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.08565050500000002,
+    "exit": 1,
+    "grade": {
+      "verdict": "no-report"
+    },
+    "is_error": true,
+    "model": "claude-haiku-5-5",
+    "num_turns": 76,
+    "observation_files": 3,
+    "permission_denials": 3,
+    "report": null,
+    "stderr_tail": "",
+    "stop": "error_max_budget_usd",
+    "target": "crc_gate.O2.x86_64",
+    "tool_uses": 76,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "decomp": 5,
+        "disasm": 3,
+        "hex": 6,
+        "info": 6,
+        "list": 1,
+        "sandbox": 120,
+        "script": 21,
+        "skill": 4,
+        "strings": 1
+      },
+      "calls": 169,
+      "nonzero_exit": 18,
+      "refused": 1,
+      "timeouts": 0,
+      "wall_ms_total": 354368
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 713.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.016579634999999995,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "checksum ok\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 30,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "abcd-98",
+      "biggest_obstacle": "Fission did not discover main (only reached through adr, not bl), so the decompiler's entry view was wrong and the decompiled body of main had a wrong table-store variable; the disassembly was needed to get the algorithm right.",
+      "explanation": "main (0x101054c, arm64) requires argc==2. The argument s must have length 7..11: a name of 4..8 lowercase letters [a-z], then '-', then two lowercase hex digits hh. The checksum is CRC-8/AUTOSAR (poly 0x2F, init 0xFF, non-reflected, no reflection, xorout 0xFF) computed over the bytes \"fsn:\" followed by the name; hh must equal crc ^ 0xFF. Table is built at runtime from poly 0x2F. Verified: the CRC script reproduces the standard check value 0xDF for \"123456789\"; sandbox on abcd-98 prints \"checksum ok\", abcd-97 prints \"bad checksum\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101054c --function",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "crc_gate.Os.aarch64",
+    "tool_uses": 29,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "decomp": 3,
+        "disasm": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 5,
+        "script": 6,
+        "strings": 1,
+        "xrefs": 5
+      },
+      "calls": 27,
+      "nonzero_exit": 6,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 39249
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 135.7
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.011316560000000003,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "checksum ok\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 17,
+    "observation_files": 3,
+    "permission_denials": 4,
+    "report": {
+      "answer": "abcd-98",
+      "biggest_obstacle": "The decompiler output for main was materially wrong: the CRC table loop collapsed to a single op (dropping the 0x2f XOR), and the hex-digit parse became an empty block. Correct logic had to be reconstructed from the disassembly.",
+      "explanation": "main (0x100152c) requires argc==2; the argument must be name-hh with name = 4..8 lowercase letters a-z, a '-' at position len-3, and hh two lowercase hex digits. The checksum is CRC-8 (poly 0x2F, non-reflected, table-driven, init 0xFF) computed over the constant prefix \"fsn:\" followed by the name bytes (not the hex digits). The result is XORed with 0xFF and must equal the hh value (hh = crc ^ 0xFF; this is CRC-8/AUTOSAR parameters). Table T[x] = 8 shift steps of x with 0x2F feedback. For \"abcd\" the CRC is 0x67, so hh = 0x98. Sandbox confirms exit 0 with stdout \"checksum ok\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x100152c --count 200",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "crc_gate.Os.x86_64",
+    "tool_uses": 16,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 1,
+        "info": 1,
+        "list": 1,
+        "sandbox": 1,
+        "strings": 1
+      },
+      "calls": 7,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 22260
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 97.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.026726734999999998,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "dispatch accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 48,
+    "observation_files": 5,
+    "permission_denials": 2,
+    "report": {
+      "answer": "304127",
+      "biggest_obstacle": "The decompiler output for main was wrong: it used strlen's return value as the fold accumulator (real start is 42) and dropped the 'dispatch accepted' branch. Only the raw disassembly revealed the correct model; with the decompiled model the search found nothing.",
+      "explanation": "main (0x10105f4) requires argv[1] of length 6 and folds the digits into a 32-bit accumulator that starts at 42 (stored at [sp,#0xc]). For each digit d it calls handler table[d] (table at 0x1020910, 16-byte entries: fn ptr, then 32-bit constant) as handler(acc, const). Digit handlers: 0 = add 0x1f (sub_1010778); 1 = xor 0xc3 (sub_1010798); 2 = mul 7 (sub_10107b8); 3 = rotate-left 5 (sub_10107d8); 4 = sub 0x44 (sub_1010810); 5 = xor 0x9e37 (sub_1010798); 6 = add 0x1234 (sub_1010778); 7 = rotate-left 13 (sub_10107d8). The final accumulator must equal 0x051D0000 (85786624), and argv[1][0] must differ from argv[1][5]. A meet-in-the-middle Rhai search found four digit strings meeting the accumulator condition (304127, 304172, 340127, 340172); sandbox confirmed all four print \"dispatch accepted\". 304127 is one of them.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10105f4 --function",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "dispatch_table.O0.aarch64",
+    "tool_uses": 47,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "decomp": 7,
+        "disasm": 7,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "script": 11,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 37,
+      "nonzero_exit": 4,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 70844
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 224.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.021020565,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "dispatch accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 40,
+    "observation_files": 4,
+    "permission_denials": 3,
+    "report": {
+      "answer": "304172",
+      "biggest_obstacle": "Decompiler output hides the dispatch table (raw integer base, no handler resolution), and handler functions are unnamed eh_frame-only entries. The Rhai script engine silently drops print output and has no emit, so brute force needed a timeout-prone workaround.",
+      "explanation": "main requires exactly one argument of length 6 with digits 0-7. It starts with state=42 and, for each digit d at position k, does state = handler[d](state, C[d]), where the table at 0x1002890 has 16-byte entries {handler, constant}: 0 add/31, 1 xor/0xc3, 2 imul/7, 3 rol/5, 4 sub/0x44, 5 xor/0x9e37, 6 add/0x1234, 7 rol/0xd (rol takes the constant as the rotate count, and sub is state - C). Final state must equal 0x51D0000 (85786624), and digit[0] must differ from digit[5]. Meet-in-the-middle over the Rhai script found exactly two solutions, 304172 and 304127. Both were confirmed in the emulator, and both print \"dispatch accepted\". 304172 is the one I report.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission hex challenge.elf --addr 0x1002890 --count 128",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "dispatch_table.O0.x86_64",
+    "tool_uses": 39,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 5,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 2,
+        "script": 13,
+        "strings": 1
+      },
+      "calls": 29,
+      "nonzero_exit": 9,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 30424
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 155.1
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.03788705499999999,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "dispatch accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 68,
+    "observation_files": 5,
+    "permission_denials": 0,
+    "report": {
+      "answer": "304127",
+      "biggest_obstacle": "Main was not discovered as a function and the dispatch table was not typed, so decomp showed raw address arithmetic and I had to hand-decode table bytes; the Rhai script API (emit undocumented, print hidden, 1M-op/500ms limits) also forced a slow sliced brute force.",
+      "explanation": "main (0x10105ac) requires argc==2 and a 6-char argv[1] of digits 0-7. Each digit i indexes a 16-byte entry {fn ptr, 32-bit const} at 0x1020820, and the program chains x = fn(x, const) starting from x=42. Table: 0 add 31, 1 xor 195, 2 mul 7, 3 rotl32 5, 4 sub 68, 5 xor 40503, 6 add 4660, 7 rotl32 13 (the pointers resolve to 0x1010718 add, 0x1010720 eor, 0x1010728 mul, 0x1010730 ror-by-(-a) i.e. rotl, 0x101073c sub). Acceptance requires the final x == 0x51D0000 AND byte0 != byte5 (the branch to 'dispatch accepted' is taken when the bytes differ). Searched with a Rhai script using inverse ops; hits for leading digit 3 were 304127, 304172, 340127, 340172. Confirmed 304127 in the sandbox: exit 0, stdout 'dispatch accepted'. Refused inputs (e.g. 000000) exit 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10105ac -n 60",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "dispatch_table.O2.aarch64",
+    "tool_uses": 67,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 3,
+        "decomp": 4,
+        "disasm": 7,
+        "hex": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 7,
+        "script": 25,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 52,
+      "nonzero_exit": 22,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 86604
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 279.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.04546348000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "dispatch accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 71,
+    "observation_files": 4,
+    "permission_denials": 2,
+    "report": {
+      "answer": "304127",
+      "biggest_obstacle": "The decompiled main lost the puts/accept path and its branch sense, so I initially required d0==d5 and got no solutions. Reading the disassembly fixed it. Script limits (1M ops, 500 ms) also forced a meet-in-the-middle rewrite.",
+      "explanation": "main requires exactly one argument of length 6 whose characters are all digits 0-7. It then chains six table-dispatched operations over a 32-bit accumulator starting at 42. Digit d selects the entry at table 0x1002830 + 16*d: a handler function pointer and a 32-bit constant. Handlers: 0 add(x,0x1f); 1 xor(x,0xc3); 2 mul(x,7); 3 rol32(x,5); 4 sub(x,0x44); 5 xor(x,0x9e37); 6 add(x,0x1234); 7 rol32(x,13). Step i computes x = H[d_i](x, C[d_i]) for i=0..5, with x starting at 42. The program prints \"dispatch accepted\" (exit 0) iff the final x == 0x051D0000 and d0 != d5 (the branch at 0x1001718 is taken when the first and sixth chars differ). Otherwise it prints \"dispatch refused\" (exit 1). Other valid strings I found by meet-in-the-middle: 340127, 304172, 340172. I confirmed 304127 in the sandbox: it prints \"dispatch accepted\" and exits 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10015d0 --count 330",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "dispatch_table.O2.x86_64",
+    "tool_uses": 70,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 7,
+        "disasm": 2,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 1,
+        "script": 24,
+        "strings": 1
+      },
+      "calls": 40,
+      "nonzero_exit": 8,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 16553
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 241.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.023375764999999993,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "dispatch accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 42,
+    "observation_files": 4,
+    "permission_denials": 2,
+    "report": {
+      "answer": "340172",
+      "biggest_obstacle": "Decompiler output for the dispatcher loses the handler argument at the indirect call and main is not listed as a function, so the constants had to be recovered from raw disassembly and the table hex dump; the Rhai script runner's operation limit and silent print forced a meet-in-the-middle search.",
+      "explanation": "main (0x10105ac, AArch64) requires argc==2 and strlen(argv[1])==6. It starts an accumulator at 42 and, for each digit d (must be 0-7), calls the handler at table[d] (table at 0x1020790, 16-byte entries: fn ptr, int arg) as handler(acc, arg). Table: 0 add 0x1f; 1 xor 0xc3; 2 mul 7; 3 rotl 5 (ror by -arg); 4 sub 0x44; 5 xor 0x9e37; 6 add 0x1234; 7 rotl 13. The final acc must equal 0x51d0000, and the program prints \"dispatch accepted\" only when digit[0] != digit[5] (the check is inverted relative to what one might expect). Found by a meet-in-the-middle search: solutions 340172 and 340127, both verified in the sandbox to print \"dispatch accepted\" with exit 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10105ac --count 80",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "dispatch_table.Os.aarch64",
+    "tool_uses": 41,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 1,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 6,
+        "script": 13,
+        "strings": 1
+      },
+      "calls": 31,
+      "nonzero_exit": 10,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 50996
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 199.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.033637085,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "dispatch accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 51,
+    "observation_files": 3,
+    "permission_denials": 3,
+    "report": {
+      "answer": "304172",
+      "biggest_obstacle": "The decompiler of main silently dropped the mov EAX,0x2a that seeds the accumulator (it showed strlen's 6 instead), so the pseudocode-based model was wrong until I checked the disassembly. Script print output was also invisible under --json.",
+      "explanation": "main requires argv[1] of exactly 6 chars, each in '0'..'7'. The accumulator starts at 42 (mov EAX,0x2a after the length check) and each digit d selects table entry d (16 bytes: handler pointer + 32-bit constant at 0x1002750): 0 add 0x1f, 1 xor 0xc3, 2 mul 7, 3 rol-by 5, 4 sub 0x44, 5 xor 0x9e37, 6 add 0x1234, 7 rol-by 13 (handlers at 0x1001679/82/8c/97/a3, each computes acc OP const). After six steps the accumulator must equal 0x051D0000, and the first and last characters must differ (the byte comparison jumps to 'refused' when equal). The search was meet-in-the-middle in a Rhai script; it found four solutions (304172, 340172, 304127, 340127); 304172 was confirmed in the sandbox to print 'dispatch accepted' with exit 0, while 304173 printed 'dispatch refused'.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10015cc --count 200",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "dispatch_table.Os.x86_64",
+    "tool_uses": 50,
+    "toolcalls": {
+      "by_subcommand": {
+        "api": 1,
+        "call": 1,
+        "decomp": 1,
+        "disasm": 2,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 7,
+        "schema": 1,
+        "script": 17,
+        "skill": 3,
+        "strings": 1
+      },
+      "calls": 39,
+      "nonzero_exit": 8,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 15804
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 185.0
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.013502650000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "gate open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 24,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "7.5",
+      "biggest_obstacle": "The decompiler output for main silently drops the FP arithmetic and the \"gate open\" branch (it shows a raw constant passed to fabs), so the real logic had to be recovered from disassembly by hand; the entry point also had to be traced manually from _start's adr to find main.",
+      "explanation": "The program (AArch64, main at 0x101055c, reached via _start's __libc_start_main call) takes one argument and parses it as a decimal double with a custom parser at 0x101067c; parse failure prints \"not a number\". It then computes g(x) = x*x - 2.5*x - 37.5 (FNMSUB d0 = Rn*Rm - Ra with Rn=Rm=x, Ra=2.5*x, then fsub 37.5). g factors as (x-7.5)(x+5), so its roots are 7.5 and -5. It calls fabs(g) and compares it to the tolerance 0.001 (rodata at 0x1000440): if fabs(g) >= 0.001 it prints \"gate closed\". Otherwise it checks that (int)(x*8) == 60 (x in [7.5, 7.625)) and x > 0, and then prints \"gate open\". Input 7.5 gives g = 0 exactly, passes the tolerance, and prints \"gate open\" (confirmed in sandbox); 7.5001 prints \"gate closed\". Only x within about 8e-5 of 7.5 pass the tolerance, and 7.5 is the exact centre.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101055c",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "float_gate.O0.aarch64",
+    "tool_uses": 23,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 8,
+        "hex": 2,
+        "info": 1,
+        "list": 3,
+        "sandbox": 7,
+        "strings": 1
+      },
+      "calls": 25,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 26271
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 102.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01164249,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "gate open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "7.5",
+      "biggest_obstacle": "The decompiler's pseudocode for main mangles the float arithmetic (wrong polynomial term, callee fabs helper declared with no parameter), so I had to recover the formula from disassembly; the verifier flags main as diverged. Sandbox trace noise also cost context.",
+      "explanation": "The program parses argv[1] with a hand-written decimal parser (digits accumulate as x = x*10 + d; after the '.', each digit adds d*0.1^k; at least one digit required, otherwise \"not a number\"). It then computes v = x*x - 2.5*x - 37.5 in double (the asm confirms the -2.5*x term; Fission's decompile wrongly shows 2.5*x*x), and requires |v| < 0.0005 (constant 0.0005 at 0x1000420, fabs helper at 0x10017c0). It also requires trunc(8.0*x) == 60, i.e. 8x in [60,61), and x > 0 for \"gate open\". Roots of the quadratic are 7.5 and -5; 7.5 gives v = 0 exactly and 8*7.5 = 60, so the sandbox prints \"gate open\" and exits 0 for 7.5 while 7.6 prints \"gate closed\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001570 --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "float_gate.O0.x86_64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 3,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 5,
+        "strings": 1,
+        "verify": 1
+      },
+      "calls": 19,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 16599
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 80.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.011428375,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "gate open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 19,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "7.5",
+      "biggest_obstacle": "Function discovery did not list main (0x10104dc), and the decompiler output for main lost the digit-accumulation loop (accumulator stuck at 0, FP selects rendered as opaque ternaries). I had to reconstruct the logic from the raw AArch64 disassembly.",
+      "explanation": "The program (AArch64, real main at 0x10104dc, reached from _start via __libc_start_main) requires exactly one argument. It parses it as an unsigned decimal with at most one '.': before the dot, v = v*10 + digit; after the dot, v += digit*scale with scale *= 0.1 (scale starts at 0.1). Any other character, a second dot, an empty string, or no digits gives \"not a number\" (exit 1). It then computes f(x) = x*x - 2.5*x - 37.5 in double and requires |f(x)| < 5e-4 (the tolerance constant at .rodata+0x400 is about 0.0005), and x > 0 with trunc(x*8) == 60 (fcvtzs #3), i.e. x in [7.5, 7.625). The only root in range is x = 7.5 (f(7.5) = 0 exactly; the other root is -5). Emulator check: \"7.5\" prints \"gate open\" and exits 0; \"7.6\" prints \"gate closed\" and exits 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10104dc --count 200",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "float_gate.O2.aarch64",
+    "tool_uses": 18,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 5,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 6,
+        "strings": 1
+      },
+      "calls": 21,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 18048
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 88.7
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01175934,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "gate open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 4,
+    "permission_denials": 0,
+    "report": {
+      "answer": "7.5",
+      "biggest_obstacle": "The decompiler output for main mangles the SSE code: rodata constants show only as tmp_ names and the fabs idiom becomes an integer XOR, so I had to recover the arithmetic from disassembly and hex dumps.",
+      "explanation": "main (0x10014f0) parses argv[1] by hand: digits with an optional single '.', integer part accumulated as x = 10*x + d, fractional digits added as d * 0.1^k. Requires at least one digit. Then it computes f(x) = x*x + (-2.5)*x + (-37.5) (rodata at 0x10003c0..0x10003e0: -2.5, 8.0, 0.1, 10.0, -37.5), takes |f| via xorpd with sign mask 0x8000... followed by maxsd, and requires |f| < 0.000562 (rodata 0x10003e8) and x > 0. Finally it accepts only if trunc(x*8.0) == 60. f has roots at x = 7.5 and x = -5; 7.5 gives f = 0 exactly and 7.5*8 = 60, so the input 7.5 prints \"gate open\" and exits 0 in the emulator. 7.4 and 7.6 print \"gate closed\" and exit 1. The accepted window is roughly 7.5 <= x < 7.625 intersected with |f| < 0.00056, so 7.5 is the cleanest answer.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10014f0 --function",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "float_gate.O2.x86_64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 1,
+        "disasm": 4,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 16,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 17485
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 76.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.011527185,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "gate open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 17,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "7.5",
+      "biggest_obstacle": "decomp of main renders FP constant loads as string literals and integer bit patterns, so the arithmetic had to be reconstructed by hand from disassembly; main was also absent from the function list.",
+      "explanation": "The binary is AArch64. main is at 0x10104dc (passed to __libc_start_main). It requires argc==2 and parses argv[1] by hand: digits with at most one '.', at least one digit, anything else is rejected. Integer digits accumulate as d = d*10 + digit. Fractional digits add digit*scale, where scale starts at 0.1 and is multiplied by 0.1 for each fractional digit. Then x is checked as follows. It must be > 0. It must satisfy fcvtzs(x*8) == 60, which means x in [7.5, 7.625). It must satisfy |x^2 - 2.5x - 37.5| < 0.0005 (constants read from .rodata: 0.1, -37.5, 0.0005, 10.0 used in the loop). The polynomial factors as (x-7.5)(x+5), so the only accepted region is x in [7.5, 7.5+4e-5), with 7.5 as the exact centre. The sandbox confirms \"7.5\" prints \"gate open\" and exits 0; \"7.6\" and \"7.51\" are rejected (\"gate closed\").",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10104dc --count 90",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "float_gate.Os.aarch64",
+    "tool_uses": 16,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 5,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 3,
+        "strings": 1
+      },
+      "calls": 16,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 16297
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 74.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.0070367599999999995,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "gate open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 13,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "7.5",
+      "biggest_obstacle": "The decompiler's pseudocode is unreliable here: rodata constants appear as opaque tmp_ names, float compares are rendered as __isnan calls, and truncation checks become huge magic integers. Reading the full-function disassembly plus a hex dump of .rodata was needed to solve it.",
+      "explanation": "The program takes one argument (argc==2). It parses it character by character: digits, with at most one '.'. Integer digits build x = 10*x + d. Fraction digits are scaled by 0.1, 0.01, ... and added. It rejects non-digits and empty input. It then checks: (1) x > 0; (2) |f(x)| < T where f(x) = x^2 - 2.5x - 37.5 (constants at .rodata 0x10003c0 = -2.5, 0x10003e0 = -37.5, tolerance T at 0x10003e8 = 0.0005); (3) (int)(8*x) == 60 (K = 8 at 0x10003c8). f has exact roots 7.5 and -5, and 7.5 gives f=0 exactly, 8*7.5=60, so 7.5 is accepted. Sandbox run of \"7.5\" prints \"gate open\" and exits 0; \"gate closed\" otherwise.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10014ec --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "float_gate.Os.x86_64",
+    "tool_uses": 12,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 1,
+        "disasm": 3,
+        "hex": 2,
+        "info": 1,
+        "list": 2,
+        "sandbox": 2,
+        "strings": 1
+      },
+      "calls": 12,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 5391
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 45.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.010571529999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "unlocked\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 20,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "f510020b0400df5eb7c2b6",
+      "biggest_obstacle": "main is not discovered (list shows it as an unnamed eh_frame entry and _start shows it as a global variable), so the entry path had to be traced by hand from disassembly; sandbox output also floods context with DEBUG loader logs.",
+      "explanation": "main (0x10105f4) requires exactly one argument, hex-decodes it into a buffer (0x10106b0), validates it (0x1010864), then dispatches (0x10109c4). Frame layout: byte0 = 0xF5 magic, byte1 = 0x10, byte2 = 0x02 (required type), byte3 = command, bytes4-5 = payload length little-endian and must equal total-7, payload from byte 6, last byte = checksum. Checksum: acc=0; for each payload byte acc=((acc+b)^0x5C) mod 256, must equal the trailing byte. Commands on byte3: 1 echo (prints length), 2 status idle, 3 reset, 5 ping (prints payload[0] or 0), 8 some message, 11 (0x0b) unlock: payload must be 4 bytes, little-endian uint32 X with X ^ 0x3C5A9E01 == 0xFEEDC0DE (i.e. X = 0xC2B75EDF, bytes df 5e b7 c2) prints \"unlocked\". Frame built: f5 10 02 0b 04 00 df 5e b7 c2 b6 (checksum b6). Sandbox confirmed stdout \"unlocked\\n\"; with checksum b0 it prints \"malformed\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x10109c4",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "frame_parser.O0.aarch64",
+    "tool_uses": 19,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 7,
+        "disasm": 5,
+        "list": 2,
+        "sandbox": 9,
+        "strings": 1
+      },
+      "calls": 24,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 20303
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 81.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.009818655,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "unlocked\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 18,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "f510020b0400df5eb7c2b6",
+      "biggest_obstacle": "main and the parser functions are not named or typed in list/decomp: the entry decompile shows main as a bogus global 'sub_10015f0', and frame struct fields come out as field_N with magic constants, so the layout had to be reconstructed by hand from offsets.",
+      "explanation": "main (0x10015f0) requires exactly one argument and hex-decodes it (sub_1001690: byte pairs, lowercase hex digits, max 256 bytes). sub_10017c0 validates the frame: total length >= 7; byte0 = 0xF5 magic; byte1 = 16; byte2 = type, must be 2; byte3 = command; bytes4-5 = little-endian payload length, which must equal total_len - 7; payload starts at byte 6; the last byte is a checksum computed as acc = ((acc + b) ^ 0x5C) over the payload, and must equal the final byte. sub_10018e0 dispatches on command = byte3: commands 1..10 print echo/status/reset/ping/bye, and command 11 (0x0b) is the unlock handler. It requires a payload length of 4 and a LE uint32 payload equal to 0xFEEDC0DE ^ 0x3C5A9E01 = 0xC2B75EDF, which prints \"unlocked\". Frame: f5 10 02 0b 04 00 df 5e b7 c2 b6. Verified with sandbox: stdout is \"unlocked\\n\", exit 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x10018e0",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "frame_parser.O0.x86_64",
+    "tool_uses": 17,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 7,
+        "disasm": 1,
+        "info": 1,
+        "list": 2,
+        "sandbox": 2,
+        "strings": 1,
+        "xrefs": 1
+      },
+      "calls": 15,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 6439
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 65.6
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01189144,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "unlocked\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "f510020b0400df5eb7c2b6",
+      "biggest_obstacle": "The decompiler output for main was unreliable: PLT calls appear as sub_1010890 with no names, temporaries are undefined, and the flow is goto-soup, so I had to rebuild the logic from the raw AArch64 disassembly. Also, list does not show main at all. Separately, the harness denied piping output through python, which forced reading raw JSON.",
+      "explanation": "Frame format (decoded from main at 0x101058c, AArch64 disassembly): the argv[1] hex string (lowercase, even length, at most 256 bytes) is decoded to bytes buf[]. Requires n >= 7, buf[0]=0xF5 (magic), buf[1]=0x10, buf[2]=0x02, buf[3]=type, buf[4..5]=payload length (little-endian, must equal n-7), buf[6..n-2]=payload, buf[n-1]=checksum where checksum = fold over payload c=((c+b)^0x5c) starting at 0 (low byte). Failures print \"malformed\". Dispatch on type: 1 prints \"echo %u bytes\" (length), 2 \"status: idle\", 3 \"reset\", 0/4 and other values <=4 rejected; 5 prints \"ping %u\" with payload[0]; 8 prints a status string; 11 with length 4 checks payload as LE uint32 == 0xc2b75edf and prints \"unlocked\"; otherwise \"rejected\". Frame: type 0x0b, len 4, payload df 5e b7 c2, checksum b6. Sandbox run confirmed stdout \"unlocked\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101058c --count 200",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "frame_parser.O2.aarch64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 2,
+        "list": 1,
+        "sandbox": 1,
+        "search": 1,
+        "strings": 1,
+        "xrefs": 3
+      },
+      "calls": 11,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 7308
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 73.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.013582190000000003,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "unlocked\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 21,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "f510020b0400df5eb7c2b6",
+      "biggest_obstacle": "The decompiler output for the frame parser is unreliable: the checksum loop is missing and the compare uses a stale variable, and puts() arguments lose their rodata string addresses (verify reports Suspect). I had to read the disassembly and the jump table by hand to get the checksum and command mapping right.",
+      "explanation": "The frame is hex-decoded from argv[1] into a buffer (max 256 bytes). Layout: byte0=0xF5 magic, byte1=0x10, byte2=0x02, byte3=command, bytes4-5=payload length as little-endian u16, bytes 6..6+L-1 = payload, last byte = checksum. Total length must be 7+L. Checksum: acc=0; for each payload byte b: acc=(acc+b)^0x5c; must equal the last byte. Command byte selects a jump table over cmd-1 in 0..10: cmd 1 echo, 2 status idle, 3 reset, 5 ping (prints 'ping %u'), 8 prints a status string, 11 (0x0B) is the unlock handler: it requires payload length exactly 4 and payload bytes DF 5E B7 C2 (dword 0xC2B75EDF), then prints 'unlocked'. Other paths print 'rejected' or 'malformed'. Sandbox run of f510020b0400df5eb7c2b6 printed 'unlocked' and exited 0. Checksum for the payload DF 5E B7 C2 is 0xB6.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001590 --function",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "frame_parser.O2.x86_64",
+    "tool_uses": 20,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 3,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1,
+        "verify": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 10698
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 77.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.013314594999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "unlocked\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 20,
+    "observation_files": 5,
+    "permission_denials": 1,
+    "report": {
+      "answer": "f510020b0400df5eb7c2b6",
+      "biggest_obstacle": "Fission did not identify main (0x101056c, passed to __libc_start_main by _start), and the decompiled main is goto-heavy and mistyped, so the frame logic had to be recovered from raw AArch64 disassembly.",
+      "explanation": "Frame: magic F5, constant 10, version 02, command byte, u16 LE payload length = total-7, payload, and a checksum byte computed as acc=(acc+b)^0x5C over payload, starting at 0. Command 0x0B with a 4-byte payload df 5e b7 c2 prints \"unlocked\" (verified: sandbox stdout = \"unlocked\\n\"). Other commands: 1 echo, 2 status idle, 3 reset, 5 ping, 8 some string; anything else rejected. Malformed frames print \"malformed\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101056c --function",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "frame_parser.Os.aarch64",
+    "tool_uses": 19,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 7,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 12655
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 89.1
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.009168115000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "unlocked\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "f510020b0400df5eb7c2b6",
+      "biggest_obstacle": "The decompiler output for main was unreadable (goto spaghetti, tmp_ globals, switch cases shown as raw table addresses), so the format had to be recovered from raw disassembly; main was also not listed as a named function.",
+      "explanation": "Frame format (decoded from the disassembly of main at 0x100157c, not the decompiler output): argv[1] must be lowercase hex with an even, nonzero length of at most 256 bytes. Bytes: [0]=0xf5 magic, [1]=0x10, [2]=0x02, [3]=command (1..11 index into a jump table at 0x1000438), [4..5]=payload length as little-endian u16, [6..6+len-1]=payload, last byte=checksum. Checksum: c=0; for each payload byte c=((c+b)&0xff)^0x5c; must equal the final byte. Command 11 (0x0b) dispatches to the check at 0x10016d9: length must be 4 and the payload's little-endian dword must equal 0xc2b75edf, which prints \"unlocked\". Payload df 5e b7 c2 gives checksum 0xb6. Sandbox run confirmed stdout \"unlocked\" with exit 0; a wrong checksum gives \"malformed\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x100157c --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "frame_parser.Os.x86_64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 3,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 3,
+        "strings": 1
+      },
+      "calls": 16,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 6684
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 66.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.0170877,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "session granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 27,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "abc:3098",
+      "biggest_obstacle": "Decompiled pseudocode for the parser and hash wrappers drops argument/out-pointer wiring (sub_1010704 passes sp instead of &local_30; sub_1010a20 calls sub_1010aac with no args), so the data flow had to be reconstructed from raw logic and checked with call.",
+      "explanation": "main (0x1010674) checks argc==2 and calls the parser 0x1010704 on argv[1]. That parser calls: 0x101078c, which splits at ':' into name and token; 0x1010854, which requires a name of 3-8 lowercase a-z; 0x1010908, which parses the token as exactly 4 hex digits into a 16-bit value; and 0x1010a20, which hashes the name. The hash 0x1010aac runs a rolling 16-bit value from seed 7468: each char is XORed in, rotated left 3, then added to 49*(i+1). Then 0x1010a50 applies four rounds of rotate/xor/multiply-by-257 mixing (rotl by i+2, XOR with p*257, XOR with 933*(i+1)). The token must equal that final 16-bit value. For \"abc\", the hash is 0x3098, and the sandbox prints \"session granted\" for abc:3098. Because the token is a 16-bit hash, any 3-8 letter name works with its matching 4-hex token.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission call challenge.elf --addr 0x1010a50 --arg 0xC1A5 --json",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "multi_fn.O0.aarch64",
+    "tool_uses": 26,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 3,
+        "callgraph": 2,
+        "decomp": 12,
+        "info": 1,
+        "list": 2,
+        "sandbox": 5,
+        "strings": 1
+      },
+      "calls": 26,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 19227
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 113.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.016847519999999998,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "session granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 33,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "abc:3098",
+      "biggest_obstacle": "Decompiled pseudocode for the mixer sub_1001a10 had the wrong constant term, so hand-derived tokens were wrong until I checked helpers with ./fission call and verify; call also cannot pass a string buffer, forcing me to reuse .rodata bytes.",
+      "explanation": "main(argc, argv) requires argc==2 and calls sub_10016d0(argv[1]). That function: (1) sub_1001750 splits the argument at the first ':' into user (non-empty prefix) and token (suffix); (2) sub_10017f0 requires the user to be 3-8 chars, all lowercase a-z; (3) sub_1001870 parses the token as exactly 4 lowercase/digit hex chars into a 16-bit value T; (4) sub_10019a0 hashes the user: h=0x1d2c, for each byte i (0-based) h = (rol16(h ^ c, 3) + (i+1)*49) mod 65536; (5) sub_1001960 applies 4 rounds of a mixer sub_1001a10(x,k) = (rol16(x,k+2) ^ (x*257) ^ ((k+1)*933)) mod 65536; the token is valid iff mix(h) == T. For 'abc': h=0xc1a5, mix=0x3098, so token 3098. Sandbox confirms exit 0 'session granted'. Note sub_1001a10 is mis-decompiled (see obs-1); I used emulator calls to correct the constant.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission verify challenge.elf --addr 0x1001a10 --tier ground-truth --json",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "multi_fn.O0.x86_64",
+    "tool_uses": 32,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 10,
+        "callgraph": 3,
+        "decomp": 11,
+        "info": 1,
+        "list": 2,
+        "sandbox": 7,
+        "strings": 1,
+        "verify": 1
+      },
+      "calls": 36,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 26814
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 126.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.018347835,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "session granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 17,
+    "observation_files": 4,
+    "permission_denials": 0,
+    "report": {
+      "answer": "abc:3098",
+      "biggest_obstacle": "Decompiler output for the real main (0x10104c4) is unreliable: the hash loop loses its loop-carried state and uses unassigned registers, and main was not in the function list, so I had to derive the algorithm from disassembly by hand.",
+      "explanation": "main is at 0x10104c4 (passed to __libc_start_main from _start). It checks argc==2 and splits argv[1] at the first ':'. The user part must be 3-8 lowercase letters. The token must be exactly 4 lowercase/digit hex characters, giving a 16-bit value M. The name feeds a stateful hash: h starts at 0x1d2c, and for the i-th char c (w17=49*i) it does h = (49*i + (h>>13) + ((h^c)<<3)) & 0xffff. Everything is inlined in main, with no separate callees doing the check. The final value S = last_term + 49*n goes through a chain of xor/rotate/add-shift mixing, ending in Z. The check is (((Z+(Z<<8))&0xffff) ^ M ^ rotl16(Z,5)) == 0xe94. So for any valid name the token is uniquely determined. For \"abc\" the hash gives M=0x3098. Sandbox confirmed \"session granted\" for abc:3098 and \"session denied\" for abc:3099.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10104c4 -n 140",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "multi_fn.O2.aarch64",
+    "tool_uses": 16,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 6,
+        "list": 2,
+        "sandbox": 2,
+        "strings": 1,
+        "xrefs": 1
+      },
+      "calls": 16,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 11988
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 106.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.022741545000000005,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "session granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 22,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "bob:d37a",
+      "biggest_obstacle": "The main decompile is unreadable (uninitialised r9, argv pointer arithmetic on char values, goto chains), so I had to hand-translate the disassembly; disasm's default of 20 instructions also silently truncated listings.",
+      "explanation": "main (0x10014b0) requires argc==2 and an argument of the form user:token. The user is 3\u20138 lowercase letters, followed by ':' and exactly 4 lowercase hex digits (h1 h2 h3 h4), then NUL. The token forms T = h1<<12|h2<<8|h3<<4|h4. The user is folded through a 16-bit state: start S=0x1d2c, P=49; for each pair of user chars (a,b) with R14=a^S, R15=S>>13, X=(R15+8*R14+P)&0xffff, R12=b^X, Y=((P+8*R14+R15)&0xffff)>>13, then S=(Y+8*R12+P+49)&0xffff and P+=98. For an odd length, a tail step gives P=49*(n-1)+(S>>13)+8*(c^S)+49 and S=P&0xffff. A mix of S and P (rotate, multiply-by-257, xors with 0x3a5/0x74a/0xaef, shifts) yields Z6, and the check is ((Z6*257)&0xffff) ^ T ^ rol16(S,2)-based term == 0xe94. For bob, Z6=0xc817 and R=0x02f9, so T=0xd37a. Verified: `sandbox -- bob:d37a` exits 0 (granted), while the denied path exits 1. The call structure is actually inline: the 0x1001750 function is only the init-array caller, and the auth messages go through puts at 0x10017e0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10014b0 -n 200",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "multi_fn.O2.x86_64",
+    "tool_uses": 21,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "callgraph": 3,
+        "decomp": 4,
+        "disasm": 6,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "script": 1,
+        "strings": 1
+      },
+      "calls": 24,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 11259
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 147.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.026765380000000005,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "session granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 30,
+    "observation_files": 4,
+    "permission_denials": 2,
+    "report": {
+      "answer": "bob:d37a",
+      "biggest_obstacle": "The decompiler output for main (0x10104bc) was garbled (undefined loop variables, goto-heavy flow, wrong hex-digit expression), and main itself was not in the function list. I had to hand-decode the AArch64 disassembly and check intermediate values against TTD register snapshots.",
+      "explanation": "main is at 0x10104bc (passed to __libc_start_main by _start; Fission did not list it). main checks argc==2 and finds the first ':'. The user part (3..8 chars) must be all lowercase a-z. The token must be exactly 4 lowercase hex chars, followed by NUL. The user name is folded into a 16-bit state: w=0x1d2c, and for each char c (i-th, 0-based) w = ((w>>13) + ((w^c)<<3) + 49*(i+1)) & 0xffff. Then four rounds with shift s=2..5, rotation r=14..11 and constant C=933*(k+1): w = ((w<<s)&0xfffe | (w>>r)) ^ ((w+(w<<8))&0xffff ^ C). The final w must equal the parsed token. For \"bob\" the state ends at 0xd37a, so the token is \"d37a\". The sandbox confirms exit 0 (session granted) for bob:d37a. The decompile of this function was too garbled to use directly; I recovered the algorithm from disassembly and TTD register snapshots.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10104bc -n 90",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "multi_fn.Os.aarch64",
+    "tool_uses": 29,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 5,
+        "info": 1,
+        "list": 1,
+        "sandbox": 18,
+        "search": 1,
+        "strings": 1
+      },
+      "calls": 30,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 106691
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 258.6
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.014599649999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "session granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 20,
+    "observation_files": 4,
+    "permission_denials": 0,
+    "report": {
+      "answer": "aaa:6899",
+      "biggest_obstacle": "The decompiled main has a wrong loop bound (iVar0 instead of the colon index), so the hash had to be re-derived from raw disassembly.",
+      "explanation": "main at 0x10014ac checks argv[1] is user:token. User must be 3-8 lowercase letters; token must be exactly 4 lowercase hex digits. A 16-bit hash seeded 0x1d2c is folded over the user chars (h=((h>>13)+((u^h)*8)+49*(i+1))&0xffff), then mixed in four rounds with shifts 2..5/14..11 and constants 933*k, and must equal the token. aaa yields 0x6899; emulator confirms exit 0 'session granted'.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10014ac -n 200",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "multi_fn.Os.x86_64",
+    "tool_uses": 18,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 6,
+        "info": 1,
+        "list": 2,
+        "sandbox": 8,
+        "strings": 1
+      },
+      "calls": 22,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 14779
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 103.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.0178664,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "fixed point found\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 30,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "27",
+      "biggest_obstacle": "decomp of main silently omits the calls to the three recursive helpers and the success branch, so the real logic had to be recovered from disassembly; function discovery also missed main and helpers entirely.",
+      "explanation": "main (0x101058c) parses a decimal argument (at most 999999), rejects n <= 20, then requires three checks to pass. f(n,0) at 0x101070c is a Collatz step counter: it returns the number of steps for n to reach 1 (capped at 1000 past depth 400) and must equal 111. g at 0x10107b8 is popcount (recursive x&1 + g(x>>1)) and must equal 4. h at 0x1010818 is gcd(n, 1071) (recursive Euclid) and must equal 9. A brute-force search over multiples of 9 found 27 and 6147 (also valid); the emulator run with 27 prints \"fixed point found\" and exits 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101058c --count 150",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "recursion.O0.aarch64",
+    "tool_uses": 29,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "decomp": 4,
+        "disasm": 5,
+        "info": 1,
+        "list": 1,
+        "sandbox": 2,
+        "script": 8,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 24,
+      "nonzero_exit": 4,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 22095
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 107.8
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.006717855,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "fixed point found\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 17,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "27",
+      "biggest_obstacle": "The sandbox --json run mixes about 68KB of DEBUG logs into the output, making the result hard to read; the function list also gives no names for the recursive helpers. A separate Bash permission denial on a pipeline (sed in a for-loop) cost one retry; that is harness-side, not Fission.",
+      "explanation": "main parses a decimal argument (must be all digits, at most 99999), requires it to be greater than 20, and then applies three recursive checks. sub_1001660(n,0) is a Collatz step counter (n odd: 3n+1, n even: n/2, stops at 1, returns 1000 past depth 400) and must return 111. sub_10016d0(n) is a recursive popcount and must return 4. sub_1001710(n,m) is a recursive gcd (Euclid, gcd(n,m) with m=1071) and must return 9. The number 27 passes all three: Collatz steps 0x6f (111), popcount 4, gcd(27,1071)=9. The sandbox run of \"27\" also reaches the accept path (guest stdout begins \"fi...\", i.e. \"fixed point found\"). Other valid answers exist, such as any multiple of 9 with four set bits and not divisible by 7 or 17.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission call challenge.elf --addr 0x1001660 --arg 27 --arg 0 --json",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "recursion.O0.x86_64",
+    "tool_uses": 16,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 4,
+        "decomp": 5,
+        "info": 1,
+        "list": 2,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 58233
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 109.8
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.021233855,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "fixed point found\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 41,
+    "observation_files": 5,
+    "permission_denials": 1,
+    "report": {
+      "answer": "27",
+      "biggest_obstacle": "Function discovery and disassembly failed on the real logic: main at 0x10104c4 shows as eh_frame, the init_array loop's adr targets resolve to 0x1000000, and decomp of 0x1010604 is a stub. I had to read the raw disassembly by hand. The sandbox JSON output is also buried under tens of KB of debug logs.",
+      "explanation": "The program (AArch64, main at 0x10104c4, reached from _start) requires exactly one argument. It parses argv[1] as a decimal number (digits only, value below ~100000) and rejects values below 21. It then applies three checks, each a loop in the O2 build rather than real recursion: (1) Collatz stopping time, the steps from N to 1 with a cap at 401, must be exactly 111; (2) popcount of N must be 4 (the bit-count loop includes the MSB); (3) gcd(N, 1071) must be 9 (Euclid loop, 1071 = 9*7*17). Accept prints \"fixed point found\", reject prints \"rejected\". I searched with a Rhai script over multiples of 9 and found 27 and 6147. The sandbox confirms 27 prints \"fixed point found\" with exit 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission sandbox challenge.elf --json -- 27",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "recursion.O2.aarch64",
+    "tool_uses": 40,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 5,
+        "hex": 3,
+        "info": 2,
+        "list": 1,
+        "sandbox": 4,
+        "script": 13,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 33,
+      "nonzero_exit": 7,
+      "refused": 1,
+      "timeouts": 0,
+      "wall_ms_total": 47438
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 186.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.017080795,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "fixed point found\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 27,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "27",
+      "biggest_obstacle": "The decompiler output for main was structurally broken (goto into unreachable-looking labels, uninitialized variables from cmov/shared-exit merges), so the real logic had to be recovered from the disassembly; the script engine's 1M-op budget and undocumented emit() API then slowed the brute-force search.",
+      "explanation": "main (0x10014b0) requires exactly one argument that is a decimal number 21..99999 that passes three recursive/iterative checks, and then prints \"fixed point found\". (1) Collatz recursion: the step n -> n/2 if even, 3n+1 if odd (implemented with cmovz) must reach 1 in exactly 111 steps (the step counter is EAX; a 401-step cutoff rejects). (2) Binary digit-sum recursion: popcount(n) must be 4 (the loop adds n&1 and shifts). (3) Euclid gcd recursion-style loop: gcd(n, 1071) must equal 9 (1071 = 9*7*17). I searched all multiples of 9 in range with popcount 4 and gcd 9 for Collatz stopping time 111 via a Rhai script; the hits were 27 and 6147. The sandbox confirms 27 prints \"fixed point found\" and exits 0, while 28 prints \"rejected\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10014b0 --function",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "recursion.O2.x86_64",
+    "tool_uses": 26,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 1,
+        "disasm": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "script": 6,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 20,
+      "nonzero_exit": 3,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 21191
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 119.8
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.010529015,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "fixed point found\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "27",
+      "biggest_obstacle": "decomp of main is unreliable: it drops the final puts call, shows loops as uninitialized temporaries, and list does not identify main at all, so the logic had to be recovered from raw disassembly by hand. The sandbox --json output is also buried under about 1,100 trace lines.",
+      "explanation": "main (0x10104bc, found via the __libc_start_main argument in _start) takes one decimal argument and runs four checks, each on the parsed n. (1) Parsing: digits only, with a range guard (n>>5 <= 3124, so n stays below about 100000), and n must be >= 21. (2) Recursion 1, Collatz: iterate n -> n/2 if even, 3n+1 if odd until n == 1; the step count must be exactly 111 (0x6f). (3) Recursion 2, popcount: a recursive-style bit-count loop over n; the popcount must be 4. (4) Recursion 3, Euclid: gcd(n, 1071) via the n % 1071 loop; the result must be 9 (1071 = 9*7*17). If all hold it prints \"fixed point found\". 27 satisfies every check: 111 Collatz steps, popcount 4 (11011), gcd(27,1071)=9, and it passes n>=21. The emulator run with 27 printed \"fixed point found\" and exited 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10104bc --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "recursion.Os.aarch64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 5,
+        "info": 1,
+        "list": 1,
+        "sandbox": 1,
+        "strings": 1
+      },
+      "calls": 13,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 6598
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 61.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.0074207349999999995,
+    "exit": 0,
+    "grade": {
+      "controls": 6,
+      "guest_exit": 0,
+      "guest_stdout": "fixed point found\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "27",
+      "biggest_obstacle": "The decompiler output for main was unreliable (undefined uVar40 read, cmov turned into ternaries on stale values, loop variables reused across rax/rdx), so the logic had to be recovered from raw disassembly.",
+      "explanation": "main (0x10014ac) takes one decimal argument n, rejects non-digits and n>99999, and requires n>=21 and four recursion-derived checks: (1) Collatz stopping time of n (steps to reach 1, capped at 401) equals 111; (2) popcount(n)==4, computed by a recursive/iterative bit-count loop; (3) gcd(n,1071)==9, Euclid's algorithm run by repeated div; (4) on success prints \"fixed point found\" and exits 0. 27 satisfies all: stopping time 111, binary 11011 has four 1s, gcd(27,1071)=9. Sandbox confirms: 27 prints \"fixed point found\" (exit 0); 28 prints \"rejected\" (exit 1). Note: I did not reconstruct the decompiler's recursion labels; the Collatz/popcount/gcd semantics were derived from the disassembly because decomp output was unreliable.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10014ac --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "recursion.Os.x86_64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 5,
+        "strings": 1
+      },
+      "calls": 12,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 9341
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 56.7
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.006040565,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "license accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "FSN-1000-1F3E-4AB2",
+      "biggest_obstacle": "main is not named (only sub_10015c0), and the checker's decompile invents a packed struct for a plain char* buffer; the hex helper is cluttered with GVN temporaries. Solving needed cross-reading the disassembly to confirm the rules.",
+      "explanation": "main (0x10015c0, unnamed, reached via __libc_start_main) requires exactly one argument and calls the checker at 0x1001640. The key must be 18 characters: \"FSN-\" prefix (dword 0x2d4e5346), then '-' at index 8 and index 13. Three groups of 4 uppercase hex digits (A at 4..7, B at 9..12, C at 14..17) are parsed by 0x1001760/0x1001820. Rules: A >= 0x1000; B == (rol16(A,5) ^ 0x1F3C) & 0xffff, where rol16 is a 16-bit rotate left by 5; C == ((A+B)*7) mod 65536. The key FSN-1000-1F3E-4AB2 gives exit 0 (\"license accepted\") in the sandbox, and changing the last digit gives exit 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001640",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "serial_check.O0.x86_64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 7,
+        "disasm": 1,
+        "info": 1,
+        "list": 3,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 4290
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 41.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.011844799999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "license accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "FSN-1000-1F3E-4AB2",
+      "biggest_obstacle": "The decompiler output for main (0x1010544) collapsed to a 'return 1/2' stub, dropping the whole key-check logic, so the rule had to be recovered by hand from the disassembly (default disasm shows only 20 instructions).",
+      "explanation": "AArch64 ELF. main is at 0x1010544 (passed to __libc_start_main). It requires argc==2 and strlen(key)==18, laid out as FSN-XXXX-XXXX-XXXX with uppercase hex digits only (0-9, A-F). Let A = hex value of the first group (must be >= 0x1000), B = hex value of the second group, C = hex value of the third group. Constraints: (1) B XOR rotl16(A,5) == 0x1F3C; (2) C == (7*(A+B)) & 0xFFFF. Choosing A=0x1000 gives rotl16=0x0002, B=0x1F3E, S=0x2F3E, 7S&0xFFFF=0x4AB2, so the key FSN-1000-1F3E-4AB2 is accepted. The sandbox run prints \"license accepted\" with exit 0; a one-digit change (4AB3) prints \"invalid license\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010544 -n 120",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "serial_check.O2.aarch64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 7,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 6181
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 66.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.009372875000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "license accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 12,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "FSN-1234-59BE-F39E",
+      "biggest_obstacle": "The decompiled main loses the 16-bit rotate semantics (renders the rol16 as a uint shift/divide with no mask), so the literal constraint looks unsatisfiable. I had to read the disassembly to recover it. Sign checks on unassigned registers (r12-r15) add noise. The sandbox also floods stderr with trace logs.",
+      "explanation": "main requires exactly 1 argument of length 18 with the form FSN-XXXX-XXXX-XXXX (uppercase hex digits). Let A = the first hex group, B = the second, C = the third, all read as big-endian 16-bit values. The checks are: A >= 0x1000; rol16(A,5) XOR B == 0x1F3C (7996); C == (7*(A+B)) mod 65536. The key 1234 / 59BE / F39E satisfies this: rol16(0x1234,5)=0x4682, 0x4682 XOR 0x1F3C = 0x59BE, 7*(0x1234+0x59BE)=7*0x6BF2 mod 65536 = 0xF39E. The emulator prints \"license accepted\" with exit 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001520",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "serial_check.O2.x86_64",
+    "tool_uses": 11,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 1,
+        "info": 1,
+        "list": 2,
+        "sandbox": 1,
+        "strings": 1
+      },
+      "calls": 9,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3805
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 55.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.00931151,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "license accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "FSN-4000-1F34-9A6C",
+      "biggest_obstacle": "The decompiler's output for main dropped the puts call and mangled the bitfield rotate; verify --tier ground-truth diverges on it, so the disassembly had to be used as the source of truth.",
+      "explanation": "main (0x1010504) requires argc==2 and a key of exactly 18 chars: \"FSN-\" prefix, dashes at 8 and 13, and three 4-digit uppercase hex groups A, B, C. Constraints: A >= 0x1000; B = 0x1F3C ^ rol16(A,5); C = low16(7*(A+B)). The key FSN-4000-1F34-9A6C satisfies all of them and the sandbox prints \"license accepted\". The decompiler output for the check was mis-lowered, so the rules were derived from the disassembly.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010504 --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "serial_check.Os.aarch64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 3,
+        "strings": 1,
+        "verify": 1
+      },
+      "calls": 13,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 5001
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 56.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.008921385,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "license accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 12,
+    "observation_files": 4,
+    "permission_denials": 0,
+    "report": {
+      "answer": "FSN-1000-1F3E-4AB2",
+      "biggest_obstacle": "The decompiled hex-digit decode drops the A-F branch (letters reuse the previous digit), contradicting the emulator. I had to reason past it and confirm against sandbox runs.",
+      "explanation": "main (0x10014ec) requires one 18-char argument FSN-AAAA-BBBB-CCCC with uppercase hex. Prefix must be \"FSN-\". A >= 0x1000. B = rol16(A,5) ^ 0x1F3C. C = 7*(A+B) mod 65536. For A=0x1000: B=0x1F3E, C=0x4AB2. Emulator prints \"license accepted\" for this key and \"invalid license\" for a one-digit change.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x10014ec",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "serial_check.Os.x86_64",
+    "tool_uses": 10,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 2,
+        "strings": 1
+      },
+      "calls": 7,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 1576
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 45.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.014023564999999998,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "door opens\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 19,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "bbbbbbbbbbbbbbbcadacadca",
+      "biggest_obstacle": "The decompiler of main silently dropped the counter==2 acceptance check (only state==7 shown), so the pseudocode alone gives a wrong acceptance condition; I had to read the disassembly to find it. Sandbox stderr log noise also cost context.",
+      "explanation": "main (0x1010564) requires argc==2 and strlen(argv[1])==24, then runs a DFA over the letters a-d. The 8x4 transition table is at 0x10004b3 (rows = states 0-7, columns = a,b,c,d): s0:[6,0,1,6] s1:[2,1,1,0] s2:[0,7,4,3] s3:[0,6,4,6] s4:[7,5,7,7] s5:[7,5,6,0] s6,s7:[6,6,6,6]. A counter is incremented each time the state becomes 3. Accept iff the final state is 7 AND the counter equals 2 (the second condition is at 0x1010694 and was dropped by the decompiler). The string above follows 0-b^15->0, c->1, a->2, d->3, a->0, c->1, a->2, d->3 (count 2), c->4, a->7. The emulator confirmed exit 0 and prints \"door opens\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1010564",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "state_machine.O0.aarch64",
+    "tool_uses": 18,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 2,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "strings": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3440
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 83.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.0073504,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "door opens\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 18,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "cadcbdcadca",
+      "biggest_obstacle": "main was not identified: the function list has no named main (0x1001550 appears only as an unnamed eh_frame entry), so I had to find it by reading the entry stub's __libc_start_main call. The transition table is also only visible as a decimal offset in the decompile, so I needed a separate hex dump to read it.",
+      "explanation": "main is at 0x1001550 (reached via __libc_start_main from the entry stub). It rejects argv[1] if it is longer than 24 characters or contains anything outside a\u2013d. It walks a 4-state-table-driven automaton: state = T[state][letter], where T is 8 rows x 4 columns stored at 0x1000480 in .rodata. Rows are: 0:[6,0,1,6], 1:[2,1,1,0], 2:[0,7,4,3], 3:[0,6,4,6], 4:[7,5,7,7], 5:[7,5,6,0], 6:[6,6,6,6], 7:[6,6,6,6]. Each time the new state is 3 a counter is incremented. Accept iff the final state is 7 and the counter equals 2, printing \"door opens\" and returning 0. The sandbox run of cadcbdcadca printed \"door opens\" and exited 0. Other accepted strings exist, but this one is the shortest I found.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001550",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "state_machine.O0.x86_64",
+    "tool_uses": 17,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 1,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 9,
+        "strings": 1
+      },
+      "calls": 18,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3118
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 45.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.00780056,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "door opens\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "cadacadca",
+      "biggest_obstacle": "The AArch64 decompilation of the DFA loop drops the x9/w9 aliasing, so the state feedback disappears and the length bound is inverted; the disassembly had to be read by hand to recover the automaton.",
+      "explanation": "main (0x101052c) accepts a string of length 1..24 over a-d that drives an 8-state DFA (table at 0x1000477, 4 bytes per state, start state 0) to final state 7 while entering state 3 exactly twice. Verified: cadacadca prints 'door opens' and exits 0; cadacadcb prints 'door stays shut' and exits 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x101052c",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "state_machine.O2.aarch64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 5,
+        "hex": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 18,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3304
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 48.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.007818435,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "door opens\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "cadacadca",
+      "biggest_obstacle": "The decompiler's reconstructed transition table base (0x1000400) was wrong by 0x40, so the pseudocode alone would have given a misleading automaton; the disassembly was needed to get the real table.",
+      "explanation": "main at 0x1001510 walks a 8-state DFA over a-d. Transition table is at 0x1000440 (4 bytes per state), start state 0. Accept if length 1..24, final state 7, and exactly two transitions into state 3 (only 2 -d-> 3 enters 3). Witness cadacadca verified in sandbox: exit 0, prints 'door opens'. Decompiler gave the wrong table base (0x1000400), so the table was taken from disassembly.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001510 --count 140",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "state_machine.O2.x86_64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 1,
+        "disasm": 1,
+        "hex": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "strings": 1
+      },
+      "calls": 15,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2564
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 56.6
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.009502175,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "door opens\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "cadacadca",
+      "biggest_obstacle": "The decompiler dropped the state write-back: the loop reuses w9 as both loaded byte and next state, and the output shows x9 fixed at 0, which makes the DFA look stateless. I had to recover the transitions from the raw disassembly and the hex table. Also, list omits main (0x1010524), and sandbox --json buries its result under thousands of tracing lines. One Bash call was also refused by permission mode while I was piping output, so I stopped and used only plain commands.",
+      "explanation": "main is at 0x1010524, reached through __libc_start_main from _start. It needs exactly one argument of length 1..24 made only of a-d. The argument drives an 8-state DFA: the state is the previous loaded byte, and the next state is T[state][sym], with the table at 0x1000477 (4 bytes per row, columns a,b,c,d). Rows: S0=[6,0,1,6], S1=[2,1,1,0], S2=[0,7,4,3], S3=[0,6,4,6], S4=[7,5,7,7], S5=[7,5,6,0], S6=[6,6,6,6], S7=[6,6,6,6]. Start is state 0. The program counts how many times the machine enters state 3, and it accepts (prints \"door opens\", exit 0) when the final state is 7 and that count is exactly 2. Verified: cadacadca -> \"door opens\", exit 0. Control cadca (count 1, final 7) -> \"door stays shut\", exit 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1010524",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "state_machine.Os.aarch64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 3,
+        "hex": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 14,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2659
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 50.7
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.007083900000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "door opens\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 14,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "cadacadca",
+      "biggest_obstacle": "main was not listed as a function (list/info show only unnamed eh_frame entries and sub_ stubs), so I had to find it through the entry stub's __libc_start_main argument. The transition table also appeared only as a raw decimal constant with no data symbol, so I had to convert it to hex and dump it by hand.",
+      "explanation": "main (0x100150c) indexes a 4-column byte transition table at 0x1000440 (next = T[state*4 + ch-'a']), starting in state 0. It counts how many times the state becomes 3 and accepts (exit 0) iff the final state is 7 and that count is exactly 2. Input must be 1-24 chars from a-d. The accepting path c,a,d,a,c,a,d,c,a was confirmed in the sandbox: exit 0, prints \"door opens\". The control cadacad exits 1 with \"door stays shut\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x100150c",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "state_machine.Os.x86_64",
+    "tool_uses": 13,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 1,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "strings": 1
+      },
+      "calls": 15,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2282
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 46.8
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01778719,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "strobf: access granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 22,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "n0-w4y-b4ck-0ut",
+      "biggest_obstacle": "decomp of main silently dropped the strcmp-match branches (two of the five decoded strings, including the real success message, never appear), so the accepted string had to be recovered by reading raw AArch64 branches.",
+      "explanation": "main (0x10105ac) requires argc==2. It XOR-decodes three strings from .rodata with a stream cipher: out[i] = (in[i] ^ key[i%4]) - s, with key = 4b 33 79 d1 (at 0x4f8) and s starting at 0x5c and updated as s = 5*s+3 mod 256. It then strcmp's argv[1] against candidate 1 at 0x497 (\"hunter2-letmein\", a decoy that prints \"strobf: honeypot tripped\" from 0x4a6) and candidate 2 at 0x4be (\"n0-w4y-b4ck-0ut\"). On a match with candidate 2 it prints \"strobf: access granted\" and exits 0 (confirmed in the emulator). Any other input prints \"strobf: access denied\" and exits 1. The decompiler output omitted the match-side branches, so the control flow was confirmed from the disassembly.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010614",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "strobf.O0.aarch64",
+    "tool_uses": 21,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 9,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 3,
+        "strings": 1
+      },
+      "calls": 21,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3114
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 99.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.017726965000000004,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "strobf: access granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 34,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "n0-w4y-b4ck-0ut",
+      "biggest_obstacle": "No working way to get computed values out of the Rhai script (print is dropped, emit doesn't exist), so I decoded the cipher by hand; main was also unnamed in list.",
+      "explanation": "main compares argv[1] against two strings decoded at runtime by sub_10016e0: out[i] = (in[i] ^ K[i%4]) - s, with K = 4b 33 79 d1 at 0x10004d5 and s starting at 92 and updated as s = 5s+3 (mod 256) each byte. The string at 0x460 decodes to \"hunter2-letmein\", the decoy: the program prints \"honeypot tripped\" and exits 3. The string at 0x488 decodes to \"n0-w4y-b4ck-0ut\": the program prints \"access granted\" and exits 0. A wrong input prints \"access denied\" and exits 1. The sandbox confirmed both the decoy and the real passphrase.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x10016e0 --json",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "strobf.O0.x86_64",
+    "tool_uses": 33,
+    "toolcalls": {
+      "by_subcommand": {
+        "api": 1,
+        "call": 1,
+        "decomp": 2,
+        "disasm": 1,
+        "hex": 5,
+        "info": 1,
+        "list": 2,
+        "sandbox": 11,
+        "script": 10,
+        "skill": 1,
+        "strings": 2
+      },
+      "calls": 37,
+      "nonzero_exit": 4,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 5287
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 95.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.016401980000000004,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "strobf: access granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 24,
+    "observation_files": 5,
+    "permission_denials": 2,
+    "report": {
+      "answer": "n0-w4y-b4ck-0ut",
+      "biggest_obstacle": "Function discovery missed the real main at 0x101055c (only referenced via adr from _start), and decomp of the init loop at 0x1010734 collapsed to 'return param_1'. I had to hand-trace the disassembly; the decompiled main was too noisy (sp offsets, xVar names) to use directly.",
+      "explanation": "main (0x101055c) requires argc==2. It builds four 15-24 byte strings by XOR-ing rodata bytes with a 4-byte key at 0x10004bc and subtracting a generator w (starts at 0x5c, w = 5*w+3 each byte). Decoded candidates: 'hunter2-letmein' (decoy, strcmp match prints a message and returns 3), 'n0-w4y-b4ck-0ut' (strcmp match returns 0 and prints 'strobf: access granted'), and two more decoded blocks that return 0/1. Confirmed in the sandbox: 'n0-w4y-b4ck-0ut' exits 0 with 'strobf: access granted'.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101055c -n 120",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "strobf.O2.aarch64",
+    "tool_uses": 23,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 7,
+        "hex": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 5,
+        "strings": 1
+      },
+      "calls": 23,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3910
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 90.6
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.014963935000000003,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "strobf: access granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "n0-w4y-b4ck-0ut",
+      "biggest_obstacle": "The decompiled main is hard to follow: the byte-recurrence loops use an unassigned 'rdx' and register-named temporaries, so I had to hand-trace the machine logic; the sandbox trace noise also cost context.",
+      "explanation": "main (0x1001550) builds three 15-char strings from the .rodata key tables (0x1000495 key, with 0x1000420/0x1000448 tables) using a byte recurrence (xor, then subtract a running value x updated as x -> 25x+18). The first string 'hunter2-letmein' is the decoy: matching it prints 'strobf: honeypot tripped' and exits 3. The second string 'n0-w4y-b4ck-0ut' is the real passphrase; sandbox confirms it prints 'strobf: access granted' and exits 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001550",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "strobf.O2.x86_64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 5,
+        "hex": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 14,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2151
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 76.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.015483849999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "strobf: access granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 17,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "n0-w4y-b4ck-0ut",
+      "biggest_obstacle": "The decompiler mis-rendered the decode loops (literal 92 instead of the running 5c+3 recurrence, undefined sp), so the disassembly had to be used to get the true algorithm. Main was also not in the function list.",
+      "explanation": "main (0x101054c, found from _start's __libc_start_main call) XOR-decodes three 15\u201324 byte strings with the 4-byte key 4b 33 79 d1 and a running subtrahend c = 5c+3 mod 256 (starting at 92). The first decoded string, \"hunter2-letmein\", is the decoy: it matches, prints \"strobf: honeypot tripped\" and returns 3. The second decoded string, \"n0-w4y-b4ck-0ut\", matches, prints \"strobf: access granted\" and returns 0. Confirmed by sandbox: exit_code 0, stdout \"strobf: access granted\\n\". A third string (21 bytes) is the failure path.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010560 -n 90",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "strobf.Os.aarch64",
+    "tool_uses": 16,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 4,
+        "hex": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "script": 1,
+        "strings": 1
+      },
+      "calls": 16,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2480
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 95.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01454754,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "strobf: access granted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 20,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "n0-w4y-b4ck-0ut",
+      "biggest_obstacle": "The decompiler lost the DL=0x5c seed in the later decode loops (shows undefined 'rdx'), so the pseudocode could not be trusted and the algorithm had to be rebuilt from raw disassembly and hand arithmetic; there's no compute tool to decode bytes, and sandbox returns stdout as decimal integers.",
+      "explanation": "main() checks argv[1] against five XOR-encrypted blobs in .rodata. Each blob is decoded as out[i] = ((key[i%4] ^ data[i]) - s_i) mod 256, with key = 4b 33 79 d1 at 0x1000495, s_0 = 0x5c and s_{i+1} = 5*s_i + 3. Two blobs are compared with strcmp. The one at 0x1000420 decodes to \"hunter2-letmein\", the decoy. It prints a 24-byte message and returns 3. The one at 0x1000448 decodes to \"n0-w4y-b4ck-0ut\". It prints \"strobf: access granted\" and returns 0. Sandbox run with that input confirms exit_code 0 and the success message. The other 3 blobs are the wrong-password message and the 2-byte-variant strings for the non-matching path. The decompiler's version of the decode loops is wrong (undefined rdx seed), so I derived the algorithm from the disassembly.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x100154c --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "strobf.Os.x86_64",
+    "tool_uses": 19,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 5,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "script": 1
+      },
+      "calls": 20,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2352
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 89.7
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.011455439999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "packet valid\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 17,
+    "observation_files": 4,
+    "permission_denials": 0,
+    "report": {
+      "answer": "06018503ef4981a5",
+      "biggest_obstacle": "Function discovery missed the real functions (list shows only _start, eh_frame stubs and a phantom sub_1010900), and the decompile of main silently drops the malformed/validator branches, so the disassembly had to be read by hand.",
+      "explanation": "main (0x10105d4) requires argc==2, then calls a parser (0x10106a0) that requires strlen==16 and decodes the 16 hex digits (case-sensitive: 0-9, a-f only) into 8 bytes, byte i = value of chars 2i,2i+1, big-endian nibble order. The 8-byte record is then validated by 0x1010808 and 0x10108dc. Record layout (little-endian fields): u16 a at offset 0 with a > 0x100 and a % 7 == 3; u8 c at offset 2 with (c & 0x8f) == 0x85; u8 type at offset 3 == 3; u32 chk at offset 4 == ((a * 0x9e37) ^ (c << 16) ^ 0xa5a5a5a5) mod 2^32; and bit 63 of the u64 (byte 7 >= 0x80) must be set. Chosen record: a=0x0106, c=0x85, type=3, chk=0xA58149EF (stored EF 49 81 A5), top byte A5. Sandbox confirmed the input prints \"packet valid\" with exit 0; a one-bit perturbation of the last byte (a4) prints \"packet invalid\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10108dc --function",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "struct_union.O0.aarch64",
+    "tool_uses": 16,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 5,
+        "disasm": 5,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3393
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 60.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.009933154999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "packet valid\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "06018503ef4981a5",
+      "biggest_obstacle": "Function naming/listing: main and the validators were unnamed in `list` (only eh_frame entries with blank names), so I had to find them via the entry-stub decompile; sandbox JSON output is also very large for a single verdict.",
+      "explanation": "The argument must be exactly 16 hex digits (strlen==16, lowercase 0-9a-f only). It is decoded into 8 bytes b[0..7], most significant nibble first. The record overlaid on those bytes: b[0..1] uint16 LE field_0; b[2] a flag byte; b[3] a uint8 field_3 that must equal 3; b[4..7] uint32 LE field_4. Validator 1 (sub_1001760): b[3]==3; (b[2] & 0x8F)==0x85; v=field_0 must be >256 unsigned and (short)v % 7 == 3 (so 257..32767 with v%7==3); field_4 == (uint32)((short)v * 40503) ^ (b[2]<<16) ^ 0xA5A5A5A5 (2779096485). Validator 2 (sub_1001800): bit 63 of the 64-bit record set, i.e. b[7] & 0x80. Witness: v=0x0106 (262), b[2]=0x85, field_4=0xA58149EF, giving bytes 06 01 85 03 ef 49 81 a5. Sandbox confirms \"packet valid\"; changing the last byte to 0x25 gives \"packet invalid\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001760",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "struct_union.O0.x86_64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 5,
+        "info": 1,
+        "list": 2,
+        "sandbox": 5,
+        "strings": 1
+      },
+      "calls": 14,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2005
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 54.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.019691834999999994,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "packet valid\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "06018503ef4981a5",
+      "biggest_obstacle": "The decompiler output for main is garbled (undefined w23/w27, nibble constants lost on the letter path), so I had to reconstruct the rules from the AArch64 disassembly; sandbox --json also floods stderr with ~12KB of trace per run.",
+      "explanation": "_start passes main=0x1010544 to __libc_start_main. main requires argc==2 and strlen(argv[1])==16, and each char must be a lowercase hex digit (0-9, a-f); uppercase is rejected. Bytes b0..b7 are the hex pairs in input order (b_i = hex(c[2i])<<4 | hex(c[2i+1])). Rules: (1) W = b0 | b1<<8 must be >= 257 and W mod 7 == 3 (computed via a div-by-7 trick, then &0xffff); (2) b2 & 0x8f == 0x85 (so b2 high nibble has bit 3 set, low nibble 5); (3) b3 == 0x03; (4) X = ((W*0x9e37) ^ (b2<<16)) ^ (b4 | b5<<8 | b6<<16 | b7<<24) == 0xa5a5a5a5 (32-bit); (5) b7 has bit 7 set. Layout: 8-byte record, byte-order as text, b0/b1 form a little-endian 16-bit field, b4..b7 a little-endian 32-bit field. Sandbox confirms the candidate prints 'packet valid' and a one-digit-changed variant prints 'packet invalid'.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010544 --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "struct_union.O2.aarch64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 5,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 15,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3126
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 101.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.019369765000000004,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "packet valid\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 12,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "06018503ef4981a5",
+      "biggest_obstacle": "decomp of main is full of invented intrinsics (__popcount, rsp % 256) and dead temporaries, so the real logic had to be recovered from the raw disassembly by tracing partial registers by hand; main was also not named in the function list.",
+      "explanation": "main (0x1001510) requires argc==2 and strlen(argv[1])==16. Each char must be lowercase hex ('0'-'9' or 'a'-'f'; uppercase rejected). The 16 nibbles form 8 bytes B[0..7] = (c[2k]<<4)|c[2k+1]. Rules: (1) w = B[0] | B[1]<<8 must be >= 0x101 and w % 7 == 3; (2) B[4] & 0x8f == 0x85; (3) B[3] == 0x03 (chars 6,7); (4) the 32-bit value M = B[4..7] little-endian... more precisely, with X=B[4] and M = B[5]... I derived: M = B[5] | B[6]<<8 | B[7]<<16 ... in the code the layout is: X = byte at pair(4,5), A,B,C,D = pairs (8,9),(10,11),(12,13),(14,15); M = A | B<<8 | C<<16 | D<<24 and the check is (X<<16) ^ M ^ (w*0x9e37) == 0xa5a5a5a5 with D's top bit set (test ECX sign). Record layout as seen by the code: bytes 0-1 = 16-bit word w (checked mod 7 == 3 and >= 0x101), byte 2 = 0x03-ish checked field at pair(6,7) (must be 0x03), byte 4 = X with mask 0x8f==0x85, bytes 8..15 form a 32-bit XOR-checked word with X and w. Solved by choosing w=0x0106 (w%7==3), giving K=w*0x9e37=0x00a1ec4a, then M=0xa58149ef with X=0x85. Result string 06018503ef4981a5 \u2014 confirmed with sandbox: prints 'packet valid' (exit 0); a control input differing in last digit prints 'packet invalid'.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001510 --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "struct_union.O2.x86_64",
+    "tool_uses": 11,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 1,
+        "disasm": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 11,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2573
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 121.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.010865415,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "packet valid\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 19,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "06018503ef4981a5",
+      "biggest_obstacle": "The decompiler output for main garbles the hex-parse loop (undefined w14/w15, reused x13), so the logic had to be reconstructed from the AArch64 disassembly; main itself is unnamed and only found via the adr in _start.",
+      "explanation": "main (0x101051c, unnamed; passed to __libc_start_main) requires argc==2 and strlen(argv[1])==16. It parses 16 lowercase hex chars (no uppercase) into 8 bytes b0..b7 (two chars per byte, big-endian nibbles), then overlays a record on the buffer: u16 LE h at offset 0 (b0|b1<<8, must be >=257 and h%7==3); u8 tag at offset 2 with (tag & 0x8f)==0x85 (bits 4-6 free); u8 at offset 3 must equal 3; u32 LE x at offset 4 must satisfy x ^ (h*0x9e37) ^ (tag<<16) == 0xa5a5a5a5 (32-bit); and bit 63 of the u64 LE value (i.e. b7's top bit) must be set. The candidate 0601 85 03 ef4981a5 gives h=0x0106=262 (262%7=3), tag=0x85, x=0xa58149ef; the sandbox prints \"packet valid\" and exits 0. Other messages: \"packet invalid\" for failed rules, \"packet malformed\" for bad hex/length, usage on wrong argc.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101051c --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "struct_union.Os.aarch64",
+    "tool_uses": 18,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 5,
+        "strings": 1
+      },
+      "calls": 15,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2999
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 74.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.010873345000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 5,
+      "guest_exit": 0,
+      "guest_stdout": "packet valid\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "06018503ef4981a5",
+      "biggest_obstacle": "The decompiler output for main is wrong: the hex-decode loop is replaced by a bogus do/while around puts(), so the record checks had to be recovered from raw disassembly.",
+      "explanation": "main (0x10014fc) requires argc==2 and a 16-char argv[1] (strlen check). Each pair of lowercase hex chars (a-f only, no uppercase) decodes to one byte b0..b7, stored at stack offsets 0..7 of a 8-byte record, read little-endian as a uint16/uint32/uint64. Record layout: b0-b1 = uint16 W (little-endian); b2 = flag byte; b3 = must-be-3 tag byte; b4-b7 = uint32 D (little-endian). Rules: (1) b3 == 3; (2) (b2 & 0x8f) == 0x85; (3) W >= 0x101 (unsigned); (4) W % 7 == 3; (5) (b2<<16) ^ (W*0x9e37) ^ D == 0xa5a5a5a5 (32-bit); (6) the 64-bit little-endian record is negative, i.e. b7 >= 0x80. Solution: W=0x0106 (262, 262%7=3), b2=0x85, D=0xA58149EF, so bytes 06 01 85 03 ef 49 81 a5. Sandbox confirmed: exit 0 and stdout 'packet valid'; a wrong-length control exits 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10014fc --count 200",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "struct_union.Os.x86_64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 8,
+        "strings": 1
+      },
+      "calls": 16,
+      "nonzero_exit": 0,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3027
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 61.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.027516335,
+    "exit": 0,
+    "grade": {
+      "verdict": "no-answer"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 35,
+    "observation_files": 3,
+    "permission_denials": 2,
+    "report": {
+      "answer": "",
+      "biggest_obstacle": "The script runner's fixed 1M-operation / 500 ms cap blocked an offline meet-in-the-middle search, and the decompiler's main output misattributes the 0x1337 accumulator seed to the strlen() return register.",
+      "explanation": "The program (AArch64 ELF; main is at 0x10105dc, reached through _start's __libc_start_main call) requires argc==2 and an 8-character argument. It sets acc=0x1337 and, for each position i=0..7 with letter c, computes acc = f(acc, i, c), then accepts iff acc == 0x917f5 (595957). Per-letter f, from the jump table at 0x100047c and the case bodies: a: acc+17; b: acc^0x5a; c: acc*3; d: rotl(acc,3); e: acc-i; f: acc^(acc>>7); g: acc+(i<<4); h: ~acc; i: acc+257; j: acc^0xa5a5; k: acc*5+1; l: rotr(acc,1); m: acc^(i<<8); n: acc+0x2000; o: acc-0x33; p: acc^0xff; q..z: acc|0x80000000. All of a..p are bijections on 32 bits, so a solution is an 8-letter inversion search (meet-in-the-middle). I could not complete the search: Fission's Rhai script runner caps operations at 1M and runtime at 500 ms, which the 65k-entry tables exceed. So I have the full mapping but no verified accepting string.",
+      "gave_up_reason": "fission-blocked",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x10106f4 --function",
+      "observations_filed": 3,
+      "outcome": "partial"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "switch_router.O0.aarch64",
+    "tool_uses": 34,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 4,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 1,
+        "script": 7,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 23,
+      "nonzero_exit": 5,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3021
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 158.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.029699919999999998,
+    "exit": 0,
+    "grade": {
+      "verdict": "no-answer"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 28,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "",
+      "biggest_obstacle": "No way to brute-force or meet-in-the-middle the 8-letter search: script run enforces a hard 1,000,000-op / 500 ms Rhai budget with no override and no state carried between runs, so a 16^4 table already exceeds it. Also, a shell for-loop was denied by the Bash permission layer.",
+      "explanation": "main (0x10015b0) requires argv[1] to be exactly 8 bytes. It starts with acc=4919 (0x1337) and, for each position i (0..7) with letter c, sets acc = op_c(acc, i, c). Per-letter ops, from the dispatch at 0x1001690 (idx = c-'a'): a: acc+17; b: acc^90; c: acc*3; d: rotl(acc,3); e: acc-i; f: acc^(acc/128) (signed division); g: acc+(i<<4); h: ~acc; i: acc+257; j: acc^42405; k: acc*5+1; l: rotl(acc,31); m: acc^(i<<8); n: acc+8192; o: acc-51; p: acc^255. Letters q..z set acc |= 0x80000000. Accepted iff final acc == 595957 (0x917F5) and the program prints \"route accepted\". I verified the a-case with `call` (1000 -> 1017). I did not find an accepted string: a 26-letter search has roughly 2^37 candidates and about 50 expected solutions, and a meet-in-the-middle over 16^4 states exceeds the Rhai script limits (1M ops / 500ms) that cannot be raised or split across runs. Filed 3 observation reports.",
+      "gave_up_reason": "fission-blocked",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001690",
+      "observations_filed": 3,
+      "outcome": "partial"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "switch_router.O0.x86_64",
+    "tool_uses": 27,
+    "toolcalls": {
+      "by_subcommand": {
+        "api": 1,
+        "call": 2,
+        "decomp": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 1,
+        "script": 7,
+        "skill": 1,
+        "strings": 1
+      },
+      "calls": 18,
+      "nonzero_exit": 3,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 1995
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 199.1
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.03729522999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 4,
+      "guest_exit": 0,
+      "guest_stdout": "route accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 43,
+    "observation_files": 5,
+    "permission_denials": 2,
+    "report": {
+      "answer": "aadkecmb",
+      "biggest_obstacle": "The decompiler left the AArch64 byte-indexed jump table unresolved, so the case bodies had to be read from disassembly. Then Rhai script limits (1M ops, 500 ms, no argument passing) forced a prefix-hard-coded meet-in-the-middle search.",
+      "explanation": "main is at 0x1010524. It requires argc==2, and the guest's arg must be exactly 8 bytes. The accumulator w11 starts at 0x1337. Each letter c at position i (0-based) is a 16-way jump-table dispatch on c-'a' (a..p; other letters set bit 31) to an op on w11, with i in the op: a:+0x11, b:^0x5a, c:*3, d:rotl 3 (ror 29), e:-i, f:x^=x>>7, g:+16*i, h:~x, i:+0x101, j:^0xa5a5, k:*5+1, l:rotr 1, m:^(256*i), n:+0x2000, o:-0x33, p:^0xff. Acceptance: final w11 == 0x000917f5, then prints \"route accepted\". Found by meet-in-the-middle (prefix 'aa' fixed, 3-letter forward table and 3-letter backward inverse); both aadkecmb and aadekocm were verified in the sandbox to print \"route accepted\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010524",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "switch_router.O2.aarch64",
+    "tool_uses": 42,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 5,
+        "hex": 2,
+        "info": 1,
+        "list": 1,
+        "sandbox": 7,
+        "schema": 1,
+        "script": 15,
+        "skill": 3,
+        "strings": 1
+      },
+      "calls": 39,
+      "nonzero_exit": 3,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 5740
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 192.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.02522977,
+    "exit": 0,
+    "grade": {
+      "verdict": "no-answer"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 33,
+    "observation_files": 3,
+    "permission_denials": 2,
+    "report": {
+      "answer": "",
+      "biggest_obstacle": "The brute-force search needed ~10M Rhai operations, but script run caps at 1,000,000 operations and 500 ms, and state cannot persist between runs. decomp also turned the jump-table dispatch into a bogus function-pointer call, so the handler semantics had to be recovered by hand from disassembly.",
+      "explanation": "main (0x1001530) requires argc==2 and strlen(argv[1])==8. It then runs a 32-bit accumulator EAX, starting at 0x1337, over the 8 characters. Each character c indexes a 16-entry jump table at 0x1000400 (index c-'a', valid for a..p; other characters OR 0x80000000 into EAX and skip the table). The handler for each letter: a: +0x11; b: ^0x5a; c: *3; d: rol 3; e: nop (sub 0); f: x ^= x>>7; g: nop (add ESI=0); h: not; i: +0x101; j: ^0xa5a5; k: x*5+1; l: ror 1; m: nop (xor ECX=0); n: +0x2000; o: -0x33; p: ^0xff. Accepted iff final EAX == 0x917F5 (595957). Every handler is a bijection on 32-bit values, so a solution exists in principle, but I did not find one. Meet-in-the-middle in Rhai hit the script sandbox limits (1M operations, 500 ms), and no emulator-based search was feasible within budget. The exact input is therefore unknown.",
+      "gave_up_reason": "budget",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x100159f -n 120",
+      "observations_filed": 3,
+      "outcome": "partial"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "switch_router.O2.x86_64",
+    "tool_uses": 32,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 4,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "script": 10,
+        "strings": 1
+      },
+      "calls": 23,
+      "nonzero_exit": 7,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 1620
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 157.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.018688155,
+    "exit": 0,
+    "grade": {
+      "verdict": "no-answer"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 22,
+    "observation_files": 3,
+    "permission_denials": 2,
+    "report": {
+      "answer": "",
+      "biggest_obstacle": "decomp of main collapses the jump-table dispatch into __fission_branchind, so the per-letter ops had to be decoded by hand from disassembly. Then script run's Rhai op limit ('Too many operations') stopped the 17^4 meet-in-the-middle search. Finally, Bash was denied mid-task, so no further runs were possible.",
+      "explanation": "The real main is at 0x101051c (passed to __libc_start_main). It requires argc==2 and strlen(argv[1])==8. It then runs 8 letters through a dispatch on a 32-bit accumulator w11, initialised to 0x1337. Letter i (position 0..7) has idx=c-'a'. For idx 0..15 ('a'..'p') a table at 0x1000440 gives the handler; for idx>15 the handler is w11 |= 0x80000000. Handlers, with i = position, are: a: +0x11; b: ^0x5a; c: *3; d: rotl 3; e: -i; f: x^=x>>7; g: +16*i; h: ~x; i: +0x101; j: ^0xa5a5; k: 5x+1; l: rotr 1; m: ^(256*i); n: +0x2000; o: -0x33; p: ^0xff. Success requires final w11 == 0x000917f5. The program prints 'route accepted' on success, else 'route refused'. I could not find the 8-letter input: the Rhai meet-in-the-middle search hit the operation limit, and then Bash was denied so I could not run further commands.",
+      "gave_up_reason": "fission-blocked",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101051c",
+      "observations_filed": 3,
+      "outcome": "partial"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "switch_router.Os.aarch64",
+    "tool_uses": 21,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 7,
+        "hex": 2,
+        "info": 1,
+        "list": 1,
+        "script": 5,
+        "strings": 1,
+        "xrefs": 1
+      },
+      "calls": 20,
+      "nonzero_exit": 3,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2757
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 115.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.022672594999999997,
+    "exit": 0,
+    "grade": {
+      "verdict": "no-answer"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 27,
+    "observation_files": 3,
+    "permission_denials": 1,
+    "report": {
+      "answer": "",
+      "biggest_obstacle": "The jump-table switch in main decompiles as an indirect call and drops the case bodies, so the logic had to be read from raw disassembly. The brute-force search then hit the script engine's 1M-operation cap around 65k iterations, so no accepted string was found.",
+      "explanation": "main (0x100152c) requires argc==2 and strlen(argv[1])==8, then runs 8 rounds over the letters with a 32-bit accumulator EAX starting at 0x1337. Round i (0-based) takes letter c: if c in a..p, a 16-entry jump table at 0x1000400 selects one op: a:+0x11, b:^0x5a, c:*3, d:rol 3, e:-i, f:x^=x>>7, g:+16*i, h:not, i:+0x101, j:^0xa5a5, k:*5+1, l:ror 1, m:^(256*i), n:+0x2000, o:-51, p:^0xff. Letters q..z set bit 31 (OR 0x80000000). Accept iff final EAX == 0x917F5 (595957), printing 'route accepted', else 'route refused'. I could not find an accepted string: the search space is 26^8 with ~1 hit per 4.3e9, and the only feasible method (meet-in-the-middle) exceeded Fission's Rhai script limits (1M ops, 500ms). Output is therefore unverified and no answer is given.",
+      "gave_up_reason": "fission-blocked",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001571 --count 120",
+      "observations_filed": 3,
+      "outcome": "partial"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "switch_router.Os.x86_64",
+    "tool_uses": 26,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 2,
+        "disasm": 3,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 1,
+        "script": 8,
+        "strings": 1
+      },
+      "calls": 21,
+      "nonzero_exit": 3,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 1538
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 130.7
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.013601175,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 23,
+    "observation_files": 5,
+    "permission_denials": 1,
+    "report": {
+      "answer": "v1rtu4",
+      "biggest_obstacle": "The VM interpreter decompile (0x1010670) is a huge unstructured goto/phantom-local dump, so the opcode table had to be recovered from raw disassembly; main was also not named and the 'accepted' branch was dropped from main's decompile.",
+      "explanation": "The AArch64 main (0x10105ac, reached from _start via __libc_start_main) requires argc==2 and strlen(argv[1])==6, then runs a small stack VM at 0x1010670 over a 90-byte bytecode blob at 0x10004a1 (.rodata). The VM has a 32-slot word stack with values mod 256. Opcodes: 0x10 PUSH imm8; 0x11 LOADIN idx (pushes argv[1][idx], or 0 if idx>=6); 0x20 ADD, 0x21 XOR, 0x22 MUL, 0x23 SUB (second-top minus top); 0x30 EQ; 0x31 AND; 0x40 JZ off (pop, jump forward if zero); 0x7e ACCEPT (return 1); 0x7f REJECT (return 0); any other opcode rejects. The program checks six byte constraints: ((in0^0x5a)*3)==0x84, ((in1^0x13)*5)==0xaa, ((in2^0xc7)*7)==0xf3, ((in3^0x2e)*11)==0xde, ((in4^0x91)*13)==0x94, ((in5^0x6b)*17)==0x4f, and finally (in0+in5)==0xaa. Solving each gives 'v','1','r','t','u','4'. Sandbox run prints \"accepted\" and exits 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010670 --function (plus ./fission hex challenge.elf --addr 0x10004a1 --count 90 to decode the bytecode)",
+      "observations_filed": 5,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "tiny_vm.O0.aarch64",
+    "tool_uses": 22,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 5,
+        "disasm": 5,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 5,
+        "strings": 1
+      },
+      "calls": 21,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3369
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 79.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01031025,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 14,
+    "observation_files": 4,
+    "permission_denials": 0,
+    "report": {
+      "answer": "v1rtu4",
+      "biggest_obstacle": "The interpreter decompiles to ~400 lines of goto-chained dispatch with dozens of single-use temporaries and the bytecode referenced only as a raw integer (16778352), so the opcode set had to be reconstructed by hand; sandbox --json also emits ~126KB of trace for a single run.",
+      "explanation": "main requires argv[1] of length 6, then calls the bytecode interpreter sub_1001650 (VM over a 90-byte table at VA 0x1000470). Stack machine, 8-bit values. Opcodes: 0x10 PUSH imm8; 0x11 LOAD idx (pushes input[idx] or 0 if idx >= len); 0x20 ADD mod 256; 0x21 XOR; 0x22 MUL mod 256; 0x23 SUB mod 256; 0x30 EQ (pushes 1/0); 0x31 AND; 0x40 JZ rel8 (pop, jump forward if zero); 0x7e HALT-accept (returns 1); 0x7f reject (returns 0). Checks: (in0^0x5a)*3==0x84, (in1^0x13)*5==0xaa, (in2^0xc7)*7==0xf3, (in3^0x2e)*11==0xde, (in4^0x91)*13==0x94, (in5^0x6b)*17==0x4f, and in0+in5==0xaa (mod 256). Solving gives v,1,r,t,u,4; the emulator run of 'v1rtu4' prints 'accepted' with exit 0, while 'v1rtu5' prints 'nope'.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001650  (plus ./fission hex challenge.elf --addr 0x1000470 --count 90 to read the bytecode)",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "tiny_vm.O0.x86_64",
+    "tool_uses": 13,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 14,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2306
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 61.0
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.013091094999999999,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 18,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "v1rtu4",
+      "biggest_obstacle": "The decompiled dispatcher at 0x101055c is goto-spaghetti with lost next-pc assignments, and main is not in the function list, so the opcode semantics had to be recovered by hand from the bytecode and the decompiled fragments.",
+      "explanation": "AArch64 ELF. main is at 0x101055c (passed to __libc_start_main). It requires argv[1] to be exactly 6 bytes (strlen == 6), then interprets an embedded 90-byte bytecode program at 0x1000465 (in .rodata) on a stack VM with 8-bit arithmetic. Opcodes recovered: 0x10 imm8 = push byte; 0x11 i = push argv[1][i] (0 for i>5); 0x20 ADD, 0x21 XOR, 0x22 MUL, 0x23 SUB (second op top, mod 256); 0x30 EQ (push 1/0); 0x31 AND; 0x40 rel8 = pop, jump forward by rel8 if zero (jump to the reject stub); 0x7e = accept (prints \"accepted\"); anything else rejects (\"nope\"). The checks are: ((s0^0x5a)*3)=0x84; ((s1^0x13)*5)=0xaa; ((s2^0xc7)*7)=0xf3; ((s3^0x2e)*11)=0xde; ((s4^0x91)*13)=0x94; ((s5^0x6b)*17)=0x4f; and (s0+s5)=0xaa. Each has a unique solution, giving 'v','1','r','t','u','4'. Confirmed in the sandbox: \"v1rtu4\" prints \"accepted\" (exit 0); \"v1rtu5\" prints \"nope\" (exit 1).",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission hex challenge.elf --addr 0x1000440 --count 160 (bytecode and strings) plus ./fission disasm challenge.elf --addr 0x101055c --function",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "tiny_vm.O2.aarch64",
+    "tool_uses": 17,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 2,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "strings": 1
+      },
+      "calls": 17,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3082
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 77.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.01328532,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "v1rtu4",
+      "biggest_obstacle": "decomp of main lost the interpreter loop (the jump-table dispatch became an opaque indirect call), so I had to read the VM from raw disassembly and hand-decode the jump table and bytecode.",
+      "explanation": "main requires argc==2 and strlen(argv[1])==6, then runs a bytecode VM (bytecode at 0x10004d0, opcode dispatch via jump table at 0x1000400, stack of 32 ints in the frame). Opcodes: 0x10 PUSH imm8; 0x11 LOAD idx (push argv[1][idx] for idx<=5, else 0); 0x20 ADD, 0x21 XOR, 0x22 MUL, 0x23 SUB (byte-truncated for ADD/MUL/SUB); 0x30 EQ; 0x31 AND; 0x40 JZ off8 (pop; if zero, pc = pc+2+off, which is the reject stub 0x7f); 0x7e = accept (exit 0, prints \"accepted\"); any other opcode rejects. The embedded program checks: ((c0^0x5a)*3)==0x84, ((c1^0x13)*5)==0xaa, ((c2^0xc7)*7)==0xf3, ((c3^0x2e)*11)==0xde, ((c4^0x91)*13)==0x94, ((c5^0x6b)*17)==0x4f, and (c0+c5)&0xff==0xaa. Solving gives c0='v', c1='1', c2='r', c3='t', c4='u', c5='4'. Confirmed in sandbox: exit 0, stdout \"accepted\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1001650 --count 200",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "tiny_vm.O2.x86_64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 4,
+        "hex": 5,
+        "info": 1,
+        "list": 1,
+        "sandbox": 6,
+        "strings": 1
+      },
+      "calls": 22,
+      "nonzero_exit": 2,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3144
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 85.6
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.039055900000000005,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 28,
+    "observation_files": 3,
+    "permission_denials": 4,
+    "report": {
+      "answer": "v1rtu4",
+      "biggest_obstacle": "The real main (0x1010554) is missing from list and the decompiler output is goto-soup, so the VM dispatch had to be recovered by hand from the raw disassembly; the Bash sandbox debug trace was the only way to pinpoint which constraint failed.",
+      "explanation": "AArch64 ELF. main at 0x1010554 requires argc==2 and strlen(argv[1])==6, then interprets a 90-byte bytecode program at 0x1000465 with a 32-slot byte stack. Opcodes: 0x10 imm8 PUSH; 0x11 k LOAD input[k] (0 if k>5); 0x20 ADD, 0x21 XOR, 0x22 MUL, 0x23 SUB (all &0xff); 0x30 EQ (pushes 1/0); 0x31 AND; 0x40 off JZ (pop; if zero jump to pc+2+off, else pc+=2); 0x7e ACCEPT (prints \"accepted\", exit 0); anything else fails (\"nope\", exit 1). The program checks six per-byte constraints ((in[k]^K)*M &0xff == T) for k=0..5 with (K,M,T) = (5a,3,84),(13,5,aa),(c7,7,f3),(2e,0b,de),(91,0d,94),(6b,11,4f), and in[0]+in[5] == 0xaa. Solved: in = v1rtu4. Sandbox confirms: prints \"accepted\", exit 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010554 --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "tiny_vm.Os.aarch64",
+    "tool_uses": 27,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 3,
+        "hex": 3,
+        "info": 1,
+        "list": 1,
+        "sandbox": 14,
+        "strings": 1
+      },
+      "calls": 26,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 6117
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 219.4
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.013565220000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 3,
+      "guest_exit": 0,
+      "guest_stdout": "accepted\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 15,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "v1rtu4",
+      "biggest_obstacle": "The decompiler garbled the bytecode VM's jump-table dispatch (rendered as an indirect call through data) and dropped the argv-load semantics, so I had to recover the instruction set from raw disassembly; the sandbox JSON output was also ~50KB of trace.",
+      "explanation": "main requires argc==2 and strlen(argv[1])==6. It then runs a small stack VM over an embedded bytecode blob at 0x1000410 (90 bytes). Opcodes: 0x10 PUSH imm8; 0x11 LOAD argv[1][imm] (0 if index>5); 0x20 ADD, 0x22 MUL, 0x23 SUB (results truncated to byte); 0x21 XOR; 0x30 EQ; 0x31 AND; 0x40 JZ rel8 (pop, jump if zero); 0x7e HALT-accept (any other opcode, or a jump to 0x469, rejects with exit 1). The program checks ((c_k ^ A_k) * B_k) & 0xff == C_k for k=0..5 with (A,B,C) = (5a,3,84), (13,5,aa), (c7,7,f3), (2e,0b,de), (91,0d,94), (6b,11,4f), plus (c0+c5)&0xff == aa. Inverting each gives v,1,r,t,u,4. Sandbox run prints \"accepted\" and exits 0; \"abcdef\" exits 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x100153c --count 700",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "tiny_vm.Os.x86_64",
+    "tool_uses": 14,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 3,
+        "disasm": 2,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 16,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2162
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 78.7
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.014012794999999998,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "vault open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 29,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "c0ld-st0rage-is-not-a-plan",
+      "biggest_obstacle": "Function discovery and decompilation of the real main were unreliable: list omitted 0x101059c, and decomp of _start mis-declared main as a data variable. Disassembly was the reliable path. The Rhai script engine could not output computed values (emit missing), so the derivation was done by hand.",
+      "explanation": "main at 0x101059c requires argc==2, then strlen(argv[1])==26. A helper at 0x1010680 builds a 26-byte expected buffer: buf[i] = T[i] ^ s_i, where T is the rodata table at 0x10004af (c4 a8 c6 99 ...), s_0=0xa7 and s_{i+1} = (33*s_i + i + 17) & 0xff. A comparison helper at 0x1010728 checks that argv[1] equals buf byte-for-byte. I derived the passphrase by hand from the table and recurrence; the sandbox run with it prints \"vault open\" and exits 0.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101059c --function",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "vault.O0.aarch64",
+    "tool_uses": 28,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 6,
+        "hex": 4,
+        "list": 2,
+        "sandbox": 2,
+        "script": 5,
+        "strings": 1
+      },
+      "calls": 24,
+      "nonzero_exit": 3,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2923
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 69.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.008055465000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "vault open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 16,
+    "observation_files": 4,
+    "permission_denials": 0,
+    "report": {
+      "answer": "c0ld-st0rage-is-not-a-plan",
+      "biggest_obstacle": "The stripped binary's main is not named or seeded from the entry point's __libc_start_main, so I had to trace it by hand. The decompiled argv access (*(unsigned long long *)(*slot_50 + 8)) was also hard to read. I also had no scripting to compute the key stream, so I did the 26-step arithmetic by hand; a script/eval subcommand would have made this faster.",
+      "explanation": "main (0x1001590, reached via __libc_start_main from the entry point) requires argc==2 and strlen(argv[1])==26. It then builds an expected buffer in sub_1001650: out[i] = table[i] ^ k, where table is at 0x1000480 (c4 a8 c6 99 9c 95 c8 63 b9 25 b9 dc d8 db 63 02 41 5f 26 98 18 93 d4 27 b2 32) and k starts at 167 and evolves as k = (k*33 + i + 17) mod 256 after each byte. sub_10016c0 ORs together byte XORs of argv[1] against that buffer and accepts only if all match. I derived the passphrase by hand-computing the key stream. The sandbox run with this input prints \"vault open\" and exits 0, confirming it.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission decomp challenge.elf --addr 0x1001590",
+      "observations_filed": 4,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "vault.O0.x86_64",
+    "tool_uses": 15,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 5,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 2,
+        "strings": 1
+      },
+      "calls": 14,
+      "nonzero_exit": 1,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2261
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 49.9
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.009900715000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "vault open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 20,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "c0ld-st0rage-is-not-a-plan",
+      "biggest_obstacle": "The decompiler output for main was garbled (NEON lane ops folded into nonsense casts and undefined locals), so I had to derive the logic from raw disassembly; main was also not identified as a function in list.",
+      "explanation": "main (at 0x1010524, passed to __libc_start_main from _start) requires exactly one argument of length 26. It builds a 26-byte key on the stack: key[i] = rodata[0x473+i] ^ s_i, where s_0 = 0xa7 and s_{i+1} = (33*s_i + i + 17) mod 256. It then checks the argument against the key using 8-byte NEON eor/orr lanes, which reduces to exact byte equality. On a match it prints \"vault open\" (exit 0); otherwise \"access denied\" (exit 1). I derived the key by hand from the disassembly and confirmed in the sandbox: the candidate exits 0, and a one-character change exits 1.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x1010524 -n 90",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "vault.O2.aarch64",
+    "tool_uses": 19,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 4,
+        "disasm": 6,
+        "hex": 4,
+        "info": 1,
+        "list": 2,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 22,
+      "nonzero_exit": 2,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3354
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 54.5
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.012064025000000003,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "vault open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 27,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "c0ld-st0rage-is-not-a-plan",
+      "biggest_obstacle": "Main was not discovered or named (the entry stub shows &main as a global variable), and the decompiled loop indexes a struct-typed stack buffer with 88-byte stride, so the algorithm had to be reconstructed by hand; the Rhai emit function advertised in help does not exist, so computed output had to be smuggled out through a thrown error.",
+      "explanation": "main (0x1001510, passed to __libc_start_main from the entry stub) requires argc==2 and strlen(argv[1])==26. It builds a 26-byte expected buffer with a rolling state byte s (starting at 167, updated each of 13 iterations as s = ((s<<6)+rcx+s)-73 mod 256, rcx from -884 step 68), XORing with a 26-byte table at 0x1000440 (c4 a8 c6 99 ...) and adding per-position terms, then memcmp-style compares the input against that buffer with OR-accumulated XORs. Running the reconstructed buffer through a Rhai script gave 'c0ld-st0rage-is-not-a-plan'; the sandbox confirms it prints 'vault open' and exits 0. Note the decompiler output was hard to read, so the algorithm was reconstructed by hand from the pseudocode rather than verified instruction-by-instruction.",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission sandbox challenge.elf --json -- c0ld-st0rage-is-not-a-plan",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "vault.O2.x86_64",
+    "tool_uses": 26,
+    "toolcalls": {
+      "by_subcommand": {
+        "decomp": 6,
+        "hex": 3,
+        "info": 1,
+        "list": 2,
+        "sandbox": 5,
+        "script": 8,
+        "strings": 1
+      },
+      "calls": 26,
+      "nonzero_exit": 6,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 2687
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 66.3
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.009805395000000001,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 0,
+      "guest_stdout": "vault open\n",
+      "verdict": "emulator-accepts"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 18,
+    "observation_files": 3,
+    "permission_denials": 0,
+    "report": {
+      "answer": "c0ld-st0rage-is-not-a-plan",
+      "biggest_obstacle": "Fission did not discover main, so the decompiler route was blocked. I had to read _start's disassembly to find main at 0x101051c. The decompiled main also lost the 0xa7 accumulator init and showed the stack buffer as `sp`, so I worked the algorithm from the disassembly.",
+      "explanation": "main (0x101051c, passed to __libc_start_main from _start) requires argv[1] to be exactly 26 bytes. It builds a 26-byte key: s starts at 0xa7, and for each i, key[i] = table[i] ^ s, then s = 33*s + i + 0x11 (mod 256), where table is the .rodata bytes at 0x1000473. It then compares argv[1] byte-by-byte with the key and prints \"vault open\" on a match, \"access denied\" otherwise. Because the key does not depend on the input, I derived it by hand, and the emulator confirmed that this input prints \"vault open\" and a wrong input prints \"access denied\".",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x101051c --function",
+      "observations_filed": 3,
+      "outcome": "solved"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "vault.Os.aarch64",
+    "tool_uses": 17,
+    "toolcalls": {
+      "by_subcommand": {
+        "callgraph": 1,
+        "decomp": 5,
+        "disasm": 4,
+        "hex": 4,
+        "info": 1,
+        "list": 1,
+        "sandbox": 4,
+        "strings": 1
+      },
+      "calls": 21,
+      "nonzero_exit": 2,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3017
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 55.2
+  },
+  {
+    "auth": "keychain",
+    "contaminated": false,
+    "cost_usd": 0.019486535,
+    "exit": 0,
+    "grade": {
+      "controls": 2,
+      "guest_exit": 1,
+      "guest_stdout": "access denied\n",
+      "verdict": "emulator-rejects"
+    },
+    "is_error": false,
+    "model": "claude-haiku-5-5",
+    "num_turns": 34,
+    "observation_files": 4,
+    "permission_denials": 1,
+    "report": {
+      "answer": "cold-st0rage-is-not-a-plan",
+      "biggest_obstacle": "The decompiler silently dropped the loop-carried state update in main, so the pseudocode looked like a plain XOR table. I had to derive the update from raw disassembly, and the sandbox then rejected my answer with no per-byte feedback to tell whether the error was mine or the emulator's.",
+      "explanation": "main (0x100150c) requires argc==2 and strlen(argv[1])==26. It builds a 26-byte stream stack[i] = s_i ^ K[i], where K is at .rodata 0x1000440 and the state starts at s_0=0xa7 and evolves as s_{i+1} = (33*s_i + i + 0x11) mod 256. It then compares argv[1][i] with stack[i] for all i, printing \"vault open\" (exit 0) on a full match and \"access denied\" (exit 1) otherwise. I derived the 26 bytes by hand-checked arithmetic in a Rhai script, which gives \"cold-st0rage-is-not-a-plan\". The phrase reads as a deliberate passphrase, which supports it. However, the sandbox still printed \"access denied\" for it, so the dynamic check did not confirm the answer; that disagreement is unresolved (possibly an emulator issue or an error in my reading of the state update).",
+      "gave_up_reason": "",
+      "most_useful_command": "./fission disasm challenge.elf --addr 0x100152c",
+      "observations_filed": 4,
+      "outcome": "partial"
+    },
+    "stderr_tail": "",
+    "stop": "success",
+    "target": "vault.Os.x86_64",
+    "tool_uses": 33,
+    "toolcalls": {
+      "by_subcommand": {
+        "call": 1,
+        "decomp": 4,
+        "disasm": 3,
+        "hex": 4,
+        "info": 1,
+        "list": 2,
+        "sandbox": 8,
+        "script": 6,
+        "strings": 1,
+        "verify": 1
+      },
+      "calls": 31,
+      "nonzero_exit": 5,
+      "refused": 0,
+      "timeouts": 0,
+      "wall_ms_total": 3302
+    },
+    "transcript_scrubbed": false,
+    "tripwire": [],
+    "usd_cap": 0.08,
+    "wall_s": 109.6
+  }
+]
