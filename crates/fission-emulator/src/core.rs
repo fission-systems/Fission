@@ -470,6 +470,21 @@ struct TtdRuntimeSnapshot {
     exit_signal: Option<i32>,
 }
 
+fn ensure_archive_shadow_history_restorable(archive: &TraceArchive) -> Result<()> {
+    let has_shadow_history = archive
+        .snapshots()
+        .iter()
+        .any(|snapshot| !snapshot.shadow_deltas.is_empty());
+    anyhow::ensure!(
+        !has_shadow_history
+            || archive.manifest().capabilities.is_some_and(|capabilities| {
+                capabilities.shadow_history == fission_ttd::CapabilitySupport::Available
+            }),
+        "trace archive contains solver-local shadow node ids without a restorable solver arena"
+    );
+    Ok(())
+}
+
 impl EmulatorCheckpoint {
     /// The guest instruction position captured by this checkpoint.
     pub fn step_index(&self) -> u64 {
@@ -2691,6 +2706,7 @@ impl Emulator {
             archive.manifest().backend == "fission-emulator",
             "trace archive backend is not fission-emulator"
         );
+        ensure_archive_shadow_history_restorable(archive)?;
         anyhow::ensure!(
             archive
                 .completeness()
@@ -2746,6 +2762,7 @@ impl Emulator {
             archive.manifest().backend == "fission-emulator",
             "trace archive backend is not fission-emulator"
         );
+        ensure_archive_shadow_history_restorable(archive)?;
         anyhow::ensure!(
             archive
                 .manifest()
@@ -2808,6 +2825,7 @@ impl Emulator {
     /// Build a durable archive containing normalized trace history and the
     /// emulator-owned state needed to restore each retained snapshot.
     pub fn ttd_trace_archive(&self, manifest: TraceManifest) -> Result<TraceArchive> {
+        let manifest = manifest.with_ttd_status(TtdBackend::ttd_status(self));
         let snapshots: Vec<_> = self.ttd.snapshots().into_iter().cloned().collect();
         let mut completeness = self.ttd.ttd_completeness();
         let backend_states = snapshots
@@ -4767,6 +4785,33 @@ fn decode_emulator_backend_checkpoint(
 mod tests {
     use super::*;
 
+    #[test]
+    fn archived_shadow_node_ids_require_a_restorable_solver_arena() {
+        let mut snapshot = fission_ttd::ExecutionSnapshot::new(0, RegisterState::at(0x1000), 0);
+        snapshot.add_shadow_delta(fission_ttd::ShadowDelta {
+            space_id: 1,
+            address: 0x2000,
+            old_node: None,
+            new_node: Some(7),
+        });
+        let archive = TraceArchive::new(
+            TraceManifest {
+                binary_sha256: None,
+                architecture: None,
+                operating_system: None,
+                backend: "fission-emulator".to_string(),
+                position_kind: Some(fission_ttd::TimelinePositionKind::InstructionCount),
+                capability_schema_version: Some(1),
+                capabilities: Some(fission_ttd::TtdCapabilities::unknown()),
+            },
+            vec![snapshot],
+        )
+        .unwrap();
+
+        let error = ensure_archive_shadow_history_restorable(&archive).unwrap_err();
+        assert!(error.to_string().contains("solver-local shadow node ids"));
+    }
+
     fn fixture_emulator() -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("testdata/x64_static_printf_malloc.elf");
@@ -4926,6 +4971,9 @@ mod tests {
                 architecture: Some(emulator.arch.name.to_string()),
                 operating_system: Some("linux".to_string()),
                 backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
             })
             .unwrap();
 
@@ -5416,6 +5464,9 @@ mod tests {
             architecture: Some(source.arch.name.to_string()),
             operating_system: Some("linux".to_string()),
             backend: "fission-emulator".to_string(),
+            position_kind: None,
+            capability_schema_version: None,
+            capabilities: None,
         };
         let archive = source.ttd_trace_archive(manifest).unwrap();
         assert_eq!(archive.backend_state_coverage_complete(), Some(true));
@@ -5535,6 +5586,9 @@ mod tests {
                 architecture: Some(emulator.arch.name.to_string()),
                 operating_system: Some("linux".to_string()),
                 backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
             })
             .unwrap();
         assert_eq!(archive.backend_state_coverage_complete(), Some(true));
@@ -5579,6 +5633,9 @@ mod tests {
                 architecture: Some(emulator.arch.name.to_string()),
                 operating_system: Some("linux".to_string()),
                 backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
             },
             vec![emulator.ttd.get_snapshot(0).unwrap().clone()],
             Vec::new(),

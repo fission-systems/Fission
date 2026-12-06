@@ -119,7 +119,7 @@ capabilities.
 | `TTDRecorder` | `fission-ttd` | Manages the bounded in-memory history of `ExecutionSnapshot`s |
 | `ExecutionSnapshot` | `fission-ttd` | Single-point snapshot: registers + memory + shadow deltas |
 | `MemoryDelta` | `fission-ttd` | Before/after memory diff for one address range |
-| `ShadowDelta` | `fission-ttd` | Before/after taint AST node diff for one byte position |
+| `ShadowDelta` | `fission-ttd` | Before/after taint AST node diff for one byte position; node ids are local to the solver arena and cannot be restored from a reopened archive |
 | `RegisterState` | `fission-ttd` | Named word and wide-register values plus the program counter |
 | `TraceArchive` | `fission-ttd` | Versioned persistence for snapshots, external input events, and history completeness; not a replay engine |
 | `EmulatorCheckpoint` | `fission-emulator` | Versioned machine-state checkpoint for emulator restore and replay |

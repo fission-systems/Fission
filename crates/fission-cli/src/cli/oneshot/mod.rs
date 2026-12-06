@@ -1337,6 +1337,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
             _ => "linux".to_string(),
         }),
         backend: "fission-emulator".to_string(),
+        position_kind: None,
+        capability_schema_version: None,
+        capabilities: None,
     };
 
     // Choose OS environment based on binary format

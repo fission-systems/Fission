@@ -7,7 +7,8 @@
 
 use crate::{
     ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, RegisterState,
-    RegisterValue, ShadowDelta, TTDRecorder, TraceCompleteness, TtdBackend,
+    RegisterValue, ShadowDelta, TTDRecorder, TimelinePositionKind, TraceCompleteness, TtdBackend,
+    TtdCapabilities, TtdStatusReport,
 };
 use anyhow::{Context, ensure};
 use bincode::Options;
@@ -19,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const MAGIC: &[u8; 8] = b"FISTRACE";
-const FORMAT_VERSION: u16 = 4;
+const FORMAT_VERSION: u16 = 5;
 const HEADER_LEN: usize = 8 + 2 + 8 + 4;
 /// Maximum on-disk archive size accepted by the reader and writer.
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -39,6 +40,22 @@ pub struct TraceManifest {
     pub operating_system: Option<String>,
     /// Backend that produced the snapshots, such as `fission-emulator`.
     pub backend: String,
+    /// Position domain used by the backend, when the recorder reported it.
+    pub position_kind: Option<TimelinePositionKind>,
+    /// Schema version for the capability contract below, when present.
+    pub capability_schema_version: Option<u16>,
+    /// Operations and evidence the recording backend reported.
+    pub capabilities: Option<TtdCapabilities>,
+}
+
+impl TraceManifest {
+    /// Attach the backend's versioned capability report to this recording.
+    pub fn with_ttd_status(mut self, status: TtdStatusReport) -> Self {
+        self.position_kind = Some(status.capabilities.position_kind);
+        self.capability_schema_version = Some(status.schema_version);
+        self.capabilities = Some(status.capabilities);
+        self
+    }
 }
 
 /// Opaque backend-owned state paired with one normalized instruction snapshot.
@@ -72,6 +89,7 @@ pub struct TraceArchive {
 impl TraceArchive {
     /// Build an archive from the snapshots still retained by `recorder`.
     pub fn from_recorder(manifest: TraceManifest, recorder: &TTDRecorder) -> anyhow::Result<Self> {
+        let manifest = manifest.with_ttd_status(recorder.ttd_status());
         let mut archive = Self::with_history(
             manifest,
             recorder.snapshots().into_iter().cloned().collect(),
@@ -252,12 +270,6 @@ impl TraceArchive {
         ))
     }
 
-    /// This archive preserves history and inputs, but not a restorable machine
-    /// checkpoint or the backend execution environment required for replay.
-    pub const fn supports_deterministic_replay(&self) -> bool {
-        false
-    }
-
     /// Write the archive to any byte sink.
     pub fn write_to(&self, mut writer: impl Write) -> anyhow::Result<()> {
         let wire = WireArchive::from(self);
@@ -327,8 +339,11 @@ impl TraceArchive {
                 let wire: WireArchiveV1 = bincode_options()
                     .deserialize(&payload)
                     .context("decode TTD archive v1 payload")?;
-                let snapshots: Vec<ExecutionSnapshot> =
-                    wire.snapshots.into_iter().map(Into::into).collect();
+                let snapshots: Vec<ExecutionSnapshot> = wire
+                    .snapshots
+                    .into_iter()
+                    .map(Into::<ExecutionSnapshot>::into)
+                    .collect();
                 let completeness = TraceCompleteness {
                     retained_range: snapshot_range(&snapshots),
                     retained_snapshots: Some(snapshots.len() as u64),
@@ -337,7 +352,7 @@ impl TraceArchive {
                     evicted_external_inputs: None,
                     retained_backend_states: None,
                 };
-                Self::with_history(wire.manifest, snapshots, Vec::new(), completeness)
+                Self::with_history(wire.manifest.into(), snapshots, Vec::new(), completeness)
             }
             2 => {
                 let wire: WireArchiveV2 = bincode_options()
@@ -349,8 +364,11 @@ impl TraceArchive {
                     .map(TryInto::try_into)
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 Self::with_history(
-                    wire.manifest,
-                    wire.snapshots.into_iter().map(Into::into).collect(),
+                    wire.manifest.into(),
+                    wire.snapshots
+                        .into_iter()
+                        .map(Into::<ExecutionSnapshot>::into)
+                        .collect(),
                     external_inputs,
                     wire.completeness.into(),
                 )
@@ -365,18 +383,48 @@ impl TraceArchive {
                     .map(TryInto::try_into)
                     .collect::<anyhow::Result<Vec<_>>>()?;
                 let mut archive = Self::with_history(
-                    wire.manifest,
-                    wire.snapshots.into_iter().map(Into::into).collect(),
+                    wire.manifest.into(),
+                    wire.snapshots
+                        .into_iter()
+                        .map(Into::<ExecutionSnapshot>::into)
+                        .collect(),
                     external_inputs,
                     wire.completeness.into(),
                 )?;
                 archive.recording_id = wire.recording_id;
                 Ok(archive)
             }
-            FORMAT_VERSION => {
-                let wire: WireArchive = bincode_options()
+            4 => {
+                let wire: WireArchiveV4 = bincode_options()
                     .deserialize(&payload)
                     .context("decode TTD archive v4 payload")?;
+                let external_inputs = wire
+                    .external_inputs
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let backend_states = wire
+                    .backend_states
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<_>>();
+                let mut archive = Self::with_history_and_backend_states(
+                    wire.manifest.into(),
+                    wire.snapshots
+                        .into_iter()
+                        .map(Into::<ExecutionSnapshot>::into)
+                        .collect(),
+                    external_inputs,
+                    backend_states,
+                    wire.completeness.into(),
+                )?;
+                archive.recording_id = wire.recording_id;
+                Ok(archive)
+            }
+            5 => {
+                let wire: WireArchive = bincode_options()
+                    .deserialize(&payload)
+                    .context("decode TTD archive v5 payload")?;
                 let external_inputs = wire
                     .external_inputs
                     .into_iter()
@@ -395,6 +443,7 @@ impl TraceArchive {
                     wire.completeness.into(),
                 )?;
                 archive.recording_id = wire.recording_id;
+                archive.mark_nonportable_shadow_history();
                 Ok(archive)
             }
             _ => unreachable!("archive version was checked above"),
@@ -447,6 +496,20 @@ impl TraceArchive {
             "TTD archive file size {size} is outside the supported range"
         );
         Self::read_from(file)
+    }
+
+    /// Solver node ids are local to the originating solver arena. An archive
+    /// has no portable node arena yet, so do not advertise its shadow deltas
+    /// as restorable after reopening.
+    fn mark_nonportable_shadow_history(&mut self) {
+        if self
+            .snapshots
+            .iter()
+            .any(|snapshot| !snapshot.shadow_deltas.is_empty())
+            && let Some(capabilities) = self.manifest.capabilities.as_mut()
+        {
+            capabilities.shadow_history = crate::CapabilitySupport::Unsupported;
+        }
     }
 }
 
@@ -509,9 +572,42 @@ fn validate_backend_states(
 }
 
 #[derive(Serialize, Deserialize)]
+struct LegacyTraceManifest {
+    binary_sha256: Option<String>,
+    architecture: Option<String>,
+    operating_system: Option<String>,
+    backend: String,
+}
+
+impl From<&TraceManifest> for LegacyTraceManifest {
+    fn from(manifest: &TraceManifest) -> Self {
+        Self {
+            binary_sha256: manifest.binary_sha256.clone(),
+            architecture: manifest.architecture.clone(),
+            operating_system: manifest.operating_system.clone(),
+            backend: manifest.backend.clone(),
+        }
+    }
+}
+
+impl From<LegacyTraceManifest> for TraceManifest {
+    fn from(manifest: LegacyTraceManifest) -> Self {
+        Self {
+            binary_sha256: manifest.binary_sha256,
+            architecture: manifest.architecture,
+            operating_system: manifest.operating_system,
+            backend: manifest.backend,
+            position_kind: None,
+            capability_schema_version: None,
+            capabilities: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 struct WireArchiveV1 {
-    manifest: TraceManifest,
-    snapshots: Vec<WireSnapshot>,
+    manifest: LegacyTraceManifest,
+    snapshots: Vec<WireSnapshotV4>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -525,9 +621,19 @@ struct WireArchive {
 }
 
 #[derive(Serialize, Deserialize)]
+struct WireArchiveV4 {
+    manifest: LegacyTraceManifest,
+    snapshots: Vec<WireSnapshotV4>,
+    external_inputs: Vec<WireExternalInput>,
+    backend_states: Vec<WireBackendSnapshotState>,
+    completeness: WireTraceCompleteness,
+    recording_id: Option<u128>,
+}
+
+#[derive(Serialize, Deserialize)]
 struct WireArchiveV3 {
-    manifest: TraceManifest,
-    snapshots: Vec<WireSnapshot>,
+    manifest: LegacyTraceManifest,
+    snapshots: Vec<WireSnapshotV4>,
     external_inputs: Vec<WireExternalInput>,
     completeness: WireTraceCompletenessV3,
     recording_id: Option<u128>,
@@ -535,8 +641,8 @@ struct WireArchiveV3 {
 
 #[derive(Serialize, Deserialize)]
 struct WireArchiveV2 {
-    manifest: TraceManifest,
-    snapshots: Vec<WireSnapshot>,
+    manifest: LegacyTraceManifest,
+    snapshots: Vec<WireSnapshotV4>,
     external_inputs: Vec<WireExternalInput>,
     completeness: WireTraceCompletenessV3,
 }
@@ -710,12 +816,25 @@ struct WireSnapshot {
     step_index: u64,
     registers: Vec<(String, WireRegisterValue)>,
     pc: u64,
+    raw_pc_register: bool,
     memory_deltas: Vec<WireMemoryDelta>,
     shadow_deltas: Vec<WireShadowDelta>,
     thread_id: u32,
 }
 
-impl From<&ExecutionSnapshot> for WireSnapshot {
+/// v1-v4 did not preserve whether a named PC register held its captured raw
+/// storage bytes. Keep this exact legacy layout for backward-compatible reads.
+#[derive(Serialize, Deserialize)]
+struct WireSnapshotV4 {
+    step_index: u64,
+    registers: Vec<(String, WireRegisterValue)>,
+    pc: u64,
+    memory_deltas: Vec<WireMemoryDelta>,
+    shadow_deltas: Vec<WireShadowDelta>,
+    thread_id: u32,
+}
+
+impl From<&ExecutionSnapshot> for WireSnapshotV4 {
     fn from(snapshot: &ExecutionSnapshot) -> Self {
         Self {
             step_index: snapshot.step_index,
@@ -732,8 +851,47 @@ impl From<&ExecutionSnapshot> for WireSnapshot {
     }
 }
 
+impl From<&ExecutionSnapshot> for WireSnapshot {
+    fn from(snapshot: &ExecutionSnapshot) -> Self {
+        Self {
+            step_index: snapshot.step_index,
+            registers: snapshot
+                .registers
+                .iter_all()
+                .map(|(name, value)| (name.to_owned(), value.into()))
+                .collect(),
+            pc: snapshot.registers.pc,
+            raw_pc_register: snapshot.registers.has_raw_pc_register(),
+            memory_deltas: snapshot.memory_deltas.iter().map(Into::into).collect(),
+            shadow_deltas: snapshot.shadow_deltas.iter().map(Into::into).collect(),
+            thread_id: snapshot.thread_id,
+        }
+    }
+}
+
 impl From<WireSnapshot> for ExecutionSnapshot {
     fn from(snapshot: WireSnapshot) -> Self {
+        let mut registers = if snapshot.raw_pc_register {
+            RegisterState::from_register_storage(snapshot.pc)
+        } else {
+            RegisterState::at(snapshot.pc)
+        };
+        for (name, value) in snapshot.registers {
+            registers.set_value(&name, value.into());
+        }
+        Self {
+            step_index: snapshot.step_index,
+            timestamp: Instant::now(),
+            registers,
+            memory_deltas: snapshot.memory_deltas.into_iter().map(Into::into).collect(),
+            shadow_deltas: snapshot.shadow_deltas.into_iter().map(Into::into).collect(),
+            thread_id: snapshot.thread_id,
+        }
+    }
+}
+
+impl From<WireSnapshotV4> for ExecutionSnapshot {
+    fn from(snapshot: WireSnapshotV4) -> Self {
         let mut registers = RegisterState::at(snapshot.pc);
         for (name, value) in snapshot.registers {
             registers.set_value(&name, value.into());
@@ -837,12 +995,28 @@ mod tests {
             architecture: Some("x86:LE:64:default".into()),
             operating_system: Some("linux".into()),
             backend: "fission-emulator".into(),
+            position_kind: Some(TimelinePositionKind::InstructionCount),
+            capability_schema_version: Some(TtdStatusReport::SCHEMA_VERSION),
+            capabilities: Some(TtdCapabilities {
+                position_kind: TimelinePositionKind::InstructionCount,
+                recording: crate::CapabilitySupport::Available,
+                checkpoint: crate::CapabilitySupport::Available,
+                seek: crate::CapabilitySupport::Available,
+                reverse_step: crate::CapabilitySupport::Partial,
+                reverse_continue: crate::CapabilitySupport::Partial,
+                state_restore: crate::CapabilitySupport::Partial,
+                deterministic_replay: crate::CapabilitySupport::Partial,
+                memory_history: crate::CapabilitySupport::Available,
+                shadow_history: crate::CapabilitySupport::Available,
+                external_inputs: crate::CapabilitySupport::Partial,
+            }),
         }
     }
 
     fn archive() -> TraceArchive {
-        let mut registers = RegisterState::at(0x1234);
+        let mut registers = RegisterState::from_register_storage(0x1234);
         registers.set("RAX", 7);
+        registers.set("RIP", 0xDEAD_BEEF);
         registers.set_bytes("XMM0", &[0xA5; 16]);
         let mut first = ExecutionSnapshot::new(4, registers, 9);
         first.add_memory_delta(MemoryDelta::new(0x2000, vec![0; 2], vec![7; 2]));
@@ -868,14 +1042,38 @@ mod tests {
     #[test]
     fn archive_round_trips_manifest_register_widths_and_deltas() {
         let archive = archive();
-        assert!(!archive.supports_deterministic_replay());
         let mut bytes = Vec::new();
         archive.write_to(&mut bytes).unwrap();
         let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
 
-        assert_eq!(restored.manifest(), archive.manifest());
+        assert_eq!(
+            restored.manifest().binary_sha256,
+            archive.manifest().binary_sha256
+        );
+        assert_eq!(
+            restored.manifest().architecture,
+            archive.manifest().architecture
+        );
+        assert_eq!(
+            restored.manifest().operating_system,
+            archive.manifest().operating_system
+        );
+        assert_eq!(restored.manifest().backend, archive.manifest().backend);
+        assert_eq!(
+            restored.manifest().capability_schema_version,
+            Some(TtdStatusReport::SCHEMA_VERSION)
+        );
+        assert_eq!(
+            restored.manifest().position_kind,
+            Some(TimelinePositionKind::InstructionCount)
+        );
         assert_eq!(restored.step_range(), Some((4, 8)));
         assert_eq!(restored.snapshots()[0].registers.get("RAX"), Some(7));
+        assert!(restored.snapshots()[0].registers.has_raw_pc_register());
+        assert_eq!(
+            restored.snapshots()[0].registers.get("RIP"),
+            Some(0xDEAD_BEEF)
+        );
         assert_eq!(
             restored.snapshots()[0].registers.get_bytes("XMM0"),
             Some(vec![0xA5; 16])
@@ -885,6 +1083,10 @@ mod tests {
             vec![7; 2]
         );
         assert_eq!(restored.snapshots()[0].shadow_deltas[0].new_node, Some(17));
+        assert_eq!(
+            restored.manifest().capabilities.unwrap().shadow_history,
+            crate::CapabilitySupport::Unsupported
+        );
         assert_eq!(restored.snapshots()[1].thread_id, 9);
     }
 
@@ -995,8 +1197,12 @@ mod tests {
     fn archive_v1_opens_with_unknown_eviction_counts() {
         let original = archive();
         let wire = WireArchiveV1 {
-            manifest: original.manifest.clone(),
-            snapshots: original.snapshots.iter().map(Into::into).collect(),
+            manifest: (&original.manifest).into(),
+            snapshots: original
+                .snapshots
+                .iter()
+                .map(WireSnapshotV4::from)
+                .collect(),
         };
         let payload = bincode_options().serialize(&wire).unwrap();
         let mut bytes = Vec::new();
@@ -1018,8 +1224,12 @@ mod tests {
         let snapshot_archive = archive();
         let external_inputs = vec![event(4, ExternalInputResult::Eof)];
         let wire = WireArchiveV2 {
-            manifest: snapshot_archive.manifest.clone(),
-            snapshots: snapshot_archive.snapshots.iter().map(Into::into).collect(),
+            manifest: (&snapshot_archive.manifest).into(),
+            snapshots: snapshot_archive
+                .snapshots
+                .iter()
+                .map(WireSnapshotV4::from)
+                .collect(),
             external_inputs: external_inputs.iter().map(Into::into).collect(),
             completeness: TraceCompleteness {
                 retained_range: Some((4, 8)),
@@ -1048,8 +1258,12 @@ mod tests {
     fn archive_v3_opens_with_backend_state_coverage_unknown() {
         let snapshot_archive = archive();
         let wire = WireArchiveV3 {
-            manifest: snapshot_archive.manifest.clone(),
-            snapshots: snapshot_archive.snapshots.iter().map(Into::into).collect(),
+            manifest: (&snapshot_archive.manifest).into(),
+            snapshots: snapshot_archive
+                .snapshots
+                .iter()
+                .map(WireSnapshotV4::from)
+                .collect(),
             external_inputs: Vec::new(),
             completeness: TraceCompleteness {
                 retained_range: Some((4, 8)),
@@ -1074,6 +1288,36 @@ mod tests {
         assert!(restored.backend_states().is_empty());
         assert_eq!(restored.backend_state_coverage_complete(), None);
         assert_eq!(restored.recording_id(), Some(42));
+    }
+
+    #[test]
+    fn archive_v4_opens_with_legacy_manifest_and_pc_storage_defaults() {
+        let original = archive();
+        let wire = WireArchiveV4 {
+            manifest: (&original.manifest).into(),
+            snapshots: original
+                .snapshots
+                .iter()
+                .map(WireSnapshotV4::from)
+                .collect(),
+            external_inputs: Vec::new(),
+            backend_states: Vec::new(),
+            completeness: original.completeness.into(),
+            recording_id: Some(77),
+        };
+        let payload = bincode_options().serialize(&wire).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
+        assert_eq!(restored.recording_id(), Some(77));
+        assert_eq!(restored.manifest().position_kind, None);
+        assert_eq!(restored.manifest().capabilities, None);
+        assert!(!restored.snapshots()[0].registers.has_raw_pc_register());
     }
 
     #[test]
@@ -1161,5 +1405,29 @@ mod tests {
         let reopened = TraceArchive::open(&path).unwrap();
         assert_eq!(reopened.step_range(), Some((4, 8)));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn archive_atomic_save_failure_preserves_destination_and_cleans_temporary_file() {
+        let parent = std::env::temp_dir().join(format!(
+            "fission-ttd-archive-save-failure-{}-{}",
+            std::process::id(),
+            TEMP_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&parent).unwrap();
+        let destination = parent.join("existing.fisstrace");
+        fs::create_dir(&destination).unwrap();
+
+        assert!(archive().save_atomic(&destination).is_err());
+        assert!(destination.is_dir());
+        let leftovers: Vec<_> = fs::read_dir(&parent)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temporary archive was not cleaned up");
+
+        fs::remove_dir(destination).unwrap();
+        fs::remove_dir(parent).unwrap();
     }
 }
