@@ -3,6 +3,8 @@
 
 use super::errors::{self, ErrorKind};
 use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX};
+use crate::cli::build_identity::build_identity;
+use fission_core::resource_manifest::BuildIdentity;
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
 use std::io::Write;
@@ -86,11 +88,18 @@ fn command_name(child_args: &[OsString]) -> String {
         .to_string()
 }
 
+/// Help anywhere, or the program version. `--version` names the program's
+/// version only before the subcommand: after it, `fid build --version 2.41`
+/// is that command's own value flag and must run under the supervisor.
 fn wants_help(child_args: &[OsString]) -> bool {
-    child_args
-        .iter()
-        .filter_map(|arg| arg.to_str())
-        .any(|arg| matches!(arg, "--help" | "-h" | "--version" | "-V" | "help"))
+    let mut before_command = true;
+    child_args.iter().filter_map(|arg| arg.to_str()).any(|arg| {
+        if crate::cli::args::CANONICAL_SUBCOMMANDS.contains(&arg) {
+            before_command = false;
+        }
+        matches!(arg, "--help" | "-h" | "help")
+            || (before_command && matches!(arg, "--version" | "-V"))
+    })
 }
 
 fn has_json_flag(child_args: &[OsString]) -> bool {
@@ -125,6 +134,10 @@ pub fn maybe_supervise() -> Option<i32> {
             None,
             start,
         )),
+        // `mcp` speaks JSON-RPC on stdout for as long as the client stays
+        // connected; wrapping it in one envelope would end the session. It
+        // sets the contract on each call it makes instead.
+        Parsed::Request(request) if command_name(&request.child_args) == "mcp" => None,
         Parsed::Request(request) => Some(supervise(request, start)),
     }
 }
@@ -416,19 +429,23 @@ fn base(command: &str, ok: bool, start: Instant) -> Map<String, Value> {
     map.insert("command".into(), json!(command));
     map.insert("ok".into(), json!(ok));
     map.insert("warnings".into(), json!([]));
-    map.insert(
-        "tool".into(),
-        json!({
-            "name": "fission_cli",
-            "version": env!("CARGO_PKG_VERSION"),
-            "commit": option_env!("FISSION_GIT_COMMIT"),
-        }),
-    );
+    map.insert("tool".into(), tool_json(&build_identity()));
     map.insert(
         "elapsed_ms".into(),
         json!(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)),
     );
     map
+}
+
+/// The envelope's `tool` object. `commit` is the commit the release workflow
+/// built from (the same value `--version` prints), or `null` for any other
+/// build.
+fn tool_json(identity: &BuildIdentity) -> Value {
+    json!({
+        "name": "fission_cli",
+        "version": identity.version,
+        "commit": identity.sha,
+    })
 }
 
 /// Write the envelope; a reader that closed the pipe is not an error, and the
@@ -456,6 +473,29 @@ fn excerpt_tail(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release build's commit reaches `tool.commit`, so a caller can tell
+    /// which build answered from the JSON alone (#1208).
+    #[test]
+    fn tool_commit_is_the_build_identity_sha() {
+        let release = BuildIdentity::new("1.2.3", Some("v1.2.3"), Some("0123abcd"));
+        assert_eq!(
+            tool_json(&release),
+            json!({"name": "fission_cli", "version": "1.2.3", "commit": "0123abcd"})
+        );
+        let local = BuildIdentity::new("1.2.3", None, None);
+        assert_eq!(tool_json(&local)["commit"], Value::Null);
+    }
+
+    /// The envelope reports this binary's own identity, the one `--version`
+    /// prints.
+    #[test]
+    fn envelope_tool_matches_this_binary() {
+        let envelope = base("info", true, Instant::now());
+        let identity = build_identity();
+        assert_eq!(envelope["tool"]["version"], json!(identity.version));
+        assert_eq!(envelope["tool"]["commit"], json!(identity.sha));
+    }
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()
@@ -573,6 +613,23 @@ mod tests {
         let args = os(&["--resource-root", "dir", "decomp", "a.exe"]);
         assert_eq!(command_name(&args), "decomp");
         assert_eq!(command_name(&os(&["a.exe"])), "unknown");
+    }
+
+    #[test]
+    fn version_is_help_only_before_the_subcommand() {
+        assert!(wants_help(&os(&["--version"])));
+        assert!(wants_help(&os(&["-V"])));
+        assert!(wants_help(&os(&["decomp", "--help"])));
+        assert!(!wants_help(&os(&[
+            "fid",
+            "build",
+            "a.a",
+            "-o",
+            "out",
+            "--version",
+            "2.41",
+            "--json"
+        ])));
     }
 
     #[test]

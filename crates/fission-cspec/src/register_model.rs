@@ -590,6 +590,24 @@ impl RegisterNamer {
             || (vn.space_id == UNIQUE_SPACE_ID && self.hw_name(vn).is_some())
     }
 
+    /// Whether this exact register stores the Windows TEB segment base.
+    /// Callers must first establish the Windows target environment.
+    pub fn is_windows_teb_base(&self, vn: &Varnode) -> bool {
+        let name = match self.abi {
+            CallingConvention::WindowsX64 => "gs_offset",
+            CallingConvention::X86_32 => "fs_offset",
+            _ => return false,
+        };
+        if !is_register_space_id(vn.space_id) || vn.size != self.pointer_size {
+            return false;
+        }
+        self.sla_map
+            .as_ref()
+            .and_then(|map| map.get(&(vn.offset, vn.size)).map(String::as_str))
+            .or_else(|| self.model.as_ref()?.exact_name_for(vn.offset, vn.size))
+            .is_some_and(|register| register.eq_ignore_ascii_case(name))
+    }
+
     pub fn hw_name_at(&self, offset: u64, size: u32) -> Option<String> {
         if matches!(
             self.abi,

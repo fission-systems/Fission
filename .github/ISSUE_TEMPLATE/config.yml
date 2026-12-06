@@ -1,1 +1,11 @@
 blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/fission-systems/Fission/discussions
+    about: Ask how to do something, or suggest an idea, in GitHub Discussions.
+  - name: Chat on Discord
+    url: https://discord.gg/grDMvFfDRx
+    about: Quick questions and conversation with users and maintainers.
+  - name: Security vulnerability
+    url: https://github.com/fission-systems/Fission/security/advisories/new
+    about: Report it privately; do not open a public issue.

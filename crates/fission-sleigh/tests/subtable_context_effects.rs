@@ -345,7 +345,7 @@ fn parisc_shift_cond_nullify_subtable_globalset_guards_next_instruction() {
     let frontend =
         RuntimeSleighFrontend::new_for_language("pa-risc32be").expect("pa-risc32be runtime");
 
-    // Per `utils/sleigh-specs/languages/PA-RISC/pa-riscInstructions.sinc:1125`
+    // Per `crates/fission-sleigh/specs/languages/PA-RISC/pa-riscInstructions.sinc:1125`
     // and `pa-risc.sinc:1435-1439`:
     //   SHRPW^SEDCondSym R1, R2, SAR, RT is
     //     opfam=0x34 (bits 26..31) | reg2 (21..25) | reg1 (16..20)

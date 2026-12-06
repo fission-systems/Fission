@@ -1,4 +1,4 @@
-// Sample program for the README demo GIF (docs/assets/demo/demo.tape).
+// Sample program for the README demo (docs/assets/demo/remotion/).
 // Small on purpose: a switch, a struct and a loop, each in its own function.
 #include <stdio.h>
 

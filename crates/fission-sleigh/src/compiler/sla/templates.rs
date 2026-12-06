@@ -89,6 +89,12 @@ pub(super) fn decode_construct_templates(
     let uniqmask = root
         .attr_unsigned(sla_format::ATTR_UNIQMASK)
         .unwrap_or_else(ghidra_absent_uniqmask_default);
+    // Ghidra always writes `align` on the root (`SleighBase::encode`) and
+    // reads it back unconditionally; a root without it is not a `.sla`.
+    let alignment = root
+        .attr_unsigned(sla_format::ATTR_ALIGN)
+        .filter(|align| *align > 0)
+        .ok_or_else(|| anyhow!("compiled SLEIGH root missing align"))?;
 
     // 1. Pass One: Build a complete symbol ID -> name mapping from the symbol table
     let mut symbol_names = BTreeMap::new();
@@ -569,6 +575,7 @@ pub(super) fn decode_construct_templates(
         register_space_index,
         uniqbase,
         uniqmask,
+        alignment,
         userops,
         constructors_by_source,
         subtables,
