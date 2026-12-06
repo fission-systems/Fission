@@ -62,13 +62,15 @@ For a manual spot check, use the Windows x64 fixture in the
 ## 3. Verify the release attachments
 
 - Six `fission-<target>.tar.gz` archives (`.zip` on Windows), each with
-  `bin/fission_cli` (`fission_cli.exe` on Windows) and `share/fission/`.
+  `bin/fission_cli` (`fission_cli.exe` on Windows), the optional FID
+  installer `bin/fission-install-resources` with `resources.lock`, and
+  `LICENSE`, `NOTICE`, `README.md`, `THIRD_PARTY.md`. No `share/`: the binary
+  carries its resources (ADR 0022).
 - `fission-cli_{amd64,arm64}.deb`, `fission-cli.{x86_64,aarch64}.rpm` and the
   AUR `fission-cli-bin.PKGBUILD` / `.SRCINFO`, the Scoop manifest
   `fission-cli.scoop.json` and the three `FissionSystems.FissionCli*.yaml`
   winget manifests; see
   [Distribution channels](DISTRIBUTION.md).
-- `fission-resources.tar.gz` for installs that need a separate resource bundle.
 - `fission-cli.rb` for the
   [Homebrew tap](https://github.com/fission-systems/homebrew-tap).
 - `fission_cli-x86_64-unknown-linux-gnu`, the standalone Linux x64 benchmark binary.

@@ -959,7 +959,7 @@ pub(crate) fn render_hir_function_with_provenance(
         printable.body.clear();
         printable.locals.clear();
     }
-    let mut decls = collect_referenced_global_decls(&printable, options);
+    let (mut decls, address_spelling) = printed_global_decls(&printable, options);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -973,6 +973,7 @@ pub(crate) fn render_hir_function_with_provenance(
     // result to compile as a project rather than as one loose function.
     let undefined_types = collect_undefined_surface_types(&printable, options);
     let mut called_externs = collect_called_externs(&printable);
+    declare_internal_sentinels_as_printed(&mut called_externs, profile);
     let calls_stdio = called_externs
         .keys()
         .any(|name| is_stdio_declared_symbol(name) || called_api_uses_file_surface(name));
@@ -987,9 +988,10 @@ pub(crate) fn render_hir_function_with_provenance(
         && undefined_types.is_empty()
         && !include_stdio
     {
-        return super::printer::print_hir_function_with_provenance(
+        return super::printer::print_hir_function_with_address_spelling(
             &printable,
             Some(&options.global_names),
+            Some(&address_spelling),
             profile,
             definitions,
         );
@@ -1043,9 +1045,10 @@ pub(crate) fn render_hir_function_with_provenance(
     }
     rendered.push('\n');
     let prefix_lines = rendered.bytes().filter(|byte| *byte == b'\n').count();
-    let (code, mut mappings) = super::printer::print_hir_function_with_provenance(
+    let (code, mut mappings) = super::printer::print_hir_function_with_address_spelling(
         &printable,
         Some(&options.global_names),
+        Some(&address_spelling),
         profile,
         definitions,
     );
@@ -1300,6 +1303,28 @@ impl CalledExtern<'_> {
             first.push("...".into());
         }
         Some(first)
+    }
+}
+
+/// Declarations follow what the printer prints for an internal sentinel
+/// call target. An opaque indirect call prints as a call through its pointer
+/// in every profile, so nothing is declared for it. In the output profile an
+/// unresolved indirect jump prints the same way, and the unrecovered-argument
+/// marker prints under its surface name, which is the one declared.
+fn declare_internal_sentinels_as_printed(
+    calls: &mut BTreeMap<String, CalledExtern<'_>>,
+    profile: PrintProfile,
+) {
+    use fission_midend_core::labels::{
+        OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT, UNRECOVERED_ARGUMENT_SURFACE, is_indirect_jump,
+    };
+    calls.remove(OPAQUE_INDIRECT_CALL);
+    if !matches!(profile, PrintProfile::Hir) {
+        return;
+    }
+    calls.retain(|name, _| !is_indirect_jump(name));
+    if let Some(call) = calls.remove(UNRECOVERED_ARGUMENT) {
+        calls.insert(UNRECOVERED_ARGUMENT_SURFACE.to_string(), call);
     }
 }
 
@@ -2815,7 +2840,8 @@ pub(crate) fn printed_globals(
     for (address, name) in &options.global_names {
         addresses.entry(name.as_str()).or_default().push(*address);
     }
-    collect_referenced_global_decls(hir, options)
+    printed_global_decls(hir, options)
+        .0
         .into_iter()
         .map(|(name, ty)| {
             let address = match addresses.get(name.as_str()).map(Vec::as_slice) {
@@ -2859,8 +2885,10 @@ pub(crate) fn printed_string_literals<'s>(
         .into_iter()
         .map(|(name, address)| PrintedGlobal {
             name: name.clone(),
+            // One character of the literal: a byte, or a UTF-16 code unit.
             ty: NirType::Int {
-                bits: 8,
+                bits: fission_midend_core::ir::string_literal_width(name)
+                    .map_or(8, |width| width.unit_bits()),
                 signed: false,
             },
             address: *address,
@@ -2887,8 +2915,10 @@ pub(crate) fn printed_declared_callees(
         .collect()
 }
 
-/// The file-scope objects the C print declares for `hir`, with their types;
-/// the other output languages declare the same set.
+/// The file-scope objects `hir` references, with their types: what the Go and
+/// Rust prints declare. The C print declares these plus a `DAT_<hex>` for
+/// each constant-address access it names ([`printed_global_decls`]); the other
+/// languages print those accesses through the address.
 pub(super) fn referenced_global_decls(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
@@ -3057,6 +3087,26 @@ fn collect_candidate_global_var_names<'a>(
         visit_expr(initializer, &shadowed, &mut out);
     }
     out
+}
+
+/// The file-scope declarations `hir` prints with, and how it spells its
+/// constant addresses: the globals it references, plus a `DAT_<hex>` for each
+/// constant-address access the printer names
+/// ([`super::globals::address_names`]).
+pub(crate) fn printed_global_decls(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+) -> (BTreeMap<String, NirType>, super::globals::AddressSpelling) {
+    let mut decls = collect_referenced_global_decls(hir, options);
+    let names = super::globals::address_names(hir, options, &decls);
+    for (name, ty) in names.values() {
+        decls.entry(name.clone()).or_insert_with(|| ty.clone());
+    }
+    let spelling = super::globals::AddressSpelling {
+        names,
+        hex: super::globals::address_constants(hir, options),
+    };
+    (decls, spelling)
 }
 
 fn collect_referenced_global_decls(
@@ -3850,6 +3900,157 @@ mod global_decl_tests {
         let rendered = render_hir_function_with_global_decls(&hir, &options);
 
         assert!(rendered.starts_with("uint math_sink;\n\n"), "{rendered}");
+        assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
+        assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
+    }
+
+    /// A function whose `uVar1` may point at the global at 0x2000, or at
+    /// `param_2`, depending on the path that reached each statement.
+    fn global_alias_function(body: Vec<HirStmt>) -> HirFunction {
+        let uint = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let binding = |name: &str, ty: NirType, origin| NirBinding {
+            name: name.to_string(),
+            ty,
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+        HirFunction {
+            name: "store_through_label".to_string(),
+            int_param_offsets: Vec::new(),
+            params: vec![
+                binding("param_1", uint.clone(), NirBindingOrigin::ParamIndex(0)),
+                binding(
+                    "param_2",
+                    NirType::Ptr(Box::new(uint.clone())),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            locals: vec![binding(
+                "uVar1",
+                NirType::Ptr(Box::new(uint)),
+                NirBindingOrigin::TempPreserved,
+            )],
+            return_type: NirType::Unknown,
+            body,
+            ..HirFunction::default()
+        }
+    }
+
+    fn assign_var(name: &str, rhs: HirExpr) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    fn point_at_global() -> HirStmt {
+        assign_var(
+            "uVar1",
+            HirExpr::Const(
+                0x2000,
+                NirType::Ptr(Box::new(NirType::Int {
+                    bits: 32,
+                    signed: false,
+                })),
+            ),
+        )
+    }
+
+    fn store_through_alias() -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Deref {
+                ptr: Box::new(HirExpr::Var("uVar1".to_string())),
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            },
+            rhs: HirExpr::Var("param_1".to_string()),
+        }
+    }
+
+    fn goto_if_param_1(label: &str) -> HirStmt {
+        HirStmt::If {
+            cond: HirExpr::Var("param_1".to_string()),
+            then_body: vec![HirStmt::Goto(label.to_string())],
+            else_body: Vec::new(),
+            origin: Default::default(),
+        }
+    }
+
+    fn render_after_global_recovery(mut hir: HirFunction) -> String {
+        let options = preview_options_with_global("math_sink");
+        crate::render::recover_global_symbol_accesses(&mut hir, &options);
+        render_hir_function_with_global_decls(&hir, &options)
+    }
+
+    /// A goto reaches `L` while `uVar1` still holds `param_2`, so the store
+    /// after `L` cannot be renamed to the global that only the fall-through
+    /// path assigned.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_at_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            point_at_global(),
+            HirStmt::Label("L".to_string()),
+            store_through_alias(),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// The goto after the loop enters its body at `L` with `uVar1` holding
+    /// `param_2`, and the back edge carries that value to the store at the top
+    /// of the body, although the body never assigns `uVar1`.
+    #[test]
+    fn recover_global_symbol_accesses_forgets_aliases_in_a_loop_entered_by_goto() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            point_at_global(),
+            HirStmt::While {
+                cond: HirExpr::Var("param_1".to_string()),
+                body: vec![
+                    store_through_alias(),
+                    HirStmt::Label("L".to_string()),
+                    assign_var(
+                        "param_1",
+                        HirExpr::Binary {
+                            op: fission_midend_core::HirBinaryOp::Sub,
+                            lhs: Box::new(HirExpr::Var("param_1".to_string())),
+                            rhs: Box::new(HirExpr::Const(1, NirType::Unknown)),
+                            ty: NirType::Unknown,
+                        },
+                    ),
+                ],
+                origin: Default::default(),
+            },
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            HirStmt::Goto("L".to_string()),
+        ]));
+
+        assert!(rendered.contains("*uVar1 = param_1;"), "{rendered}");
+        assert!(!rendered.contains("math_sink = param_1;"), "{rendered}");
+    }
+
+    /// Control: an alias made after the label holds on every path to the
+    /// store, so the store still names the global.
+    #[test]
+    fn recover_global_symbol_accesses_keeps_aliases_assigned_after_a_label() {
+        let rendered = render_after_global_recovery(global_alias_function(vec![
+            assign_var("uVar1", HirExpr::Var("param_2".to_string())),
+            goto_if_param_1("L"),
+            HirStmt::Label("L".to_string()),
+            point_at_global(),
+            store_through_alias(),
+        ]));
+
         assert!(rendered.contains("math_sink = param_1;"), "{rendered}");
         assert!(!rendered.contains("*uVar1 = param_1;"), "{rendered}");
     }
@@ -4843,6 +5044,108 @@ mod global_decl_tests {
         );
         assert!(c_64.contains("union {"), "{c_64}");
         assert_eq!(layout_64.layout, CTypeLayout { size: 8, align: 8 });
+    }
+
+    /// The output names no internal sentinel: a transfer through a pointer
+    /// prints as a call through it and declares nothing, a bare indirect
+    /// jump says it jumps, and the unrecovered-argument marker prints as
+    /// `UNRECOVERED_ARG`. The result is still valid C11.
+    #[test]
+    fn internal_sentinels_print_as_c_and_are_never_declared() {
+        use fission_midend_core::labels::{
+            INDIRECT_JUMP, OPAQUE_INDIRECT_CALL, UNRECOVERED_ARGUMENT,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let call = |target: &str, args: Vec<HirExpr>| HirExpr::Call {
+            origin: None,
+            target: target.to_string(),
+            args,
+            ty: NirType::Unknown,
+        };
+        let pointer = |name: &str| HirExpr::Var(name.to_string());
+        let hir = HirFunction {
+            name: "caller".to_string(),
+            params: vec![
+                NirBinding {
+                    name: "fp".to_string(),
+                    ty: u64_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(0)),
+                    initializer: None,
+                },
+                NirBinding {
+                    name: "target".to_string(),
+                    ty: u64_ty.clone(),
+                    surface_type_name: None,
+                    origin: Some(NirBindingOrigin::ParamIndex(1)),
+                    initializer: None,
+                },
+            ],
+            return_type: u64_ty.clone(),
+            body: vec![
+                HirStmt::Expr(
+                    // No arguments: a call through a prototype-less pointer
+                    // with arguments is a separate -Wdeprecated-non-prototype
+                    // question, not this test's.
+                    call(OPAQUE_INDIRECT_CALL, vec![pointer("fp")]),
+                    Default::default(),
+                ),
+                HirStmt::Expr(
+                    call(
+                        "take",
+                        vec![HirExpr::Call {
+                            origin: None,
+                            target: UNRECOVERED_ARGUMENT.to_string(),
+                            args: Vec::new(),
+                            ty: u64_ty.clone(),
+                        }],
+                    ),
+                    Default::default(),
+                ),
+                HirStmt::If {
+                    cond: pointer("fp"),
+                    then_body: vec![HirStmt::Expr(
+                        call(INDIRECT_JUMP, vec![pointer("target")]),
+                        Default::default(),
+                    )],
+                    else_body: Vec::new(),
+                    origin: Default::default(),
+                },
+                HirStmt::Return(
+                    Some(call(INDIRECT_JUMP, vec![pointer("target")])),
+                    Default::default(),
+                ),
+            ],
+            ..HirFunction::default()
+        };
+
+        let rendered = render_hir_function_with_profile(
+            &hir,
+            &MlilPreviewOptions::default(),
+            PrintProfile::Hir,
+        );
+
+        assert!(!rendered.contains("__fission_"), "{rendered}");
+        assert!(
+            rendered.contains("((unsigned long long (*)())(fp))();"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("((unsigned long long (*)())(target))(); /* indirect jump */"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("return ((unsigned long long (*)())(target))();"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("take(UNRECOVERED_ARG())"), "{rendered}");
+        assert!(rendered.contains("UNRECOVERED_ARG(void);"), "{rendered}");
+        if let Some(result) = c11_diagnostics("sentinels", &format!("{C_PRELUDE}{rendered}")) {
+            result.unwrap_or_else(|err| panic!("{err}\n{rendered}"));
+        }
     }
 
     /// Compile `source` as C11 with the compiler the oracle test above uses.

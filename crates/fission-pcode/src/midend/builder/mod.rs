@@ -22,6 +22,7 @@ mod materialize;
 mod memory;
 mod pointee_layout;
 mod scalar_ssa;
+mod ssa_dead_pieces;
 mod ssa_emission;
 mod ssa_live_ranges;
 mod ssa_recurrences;
@@ -29,7 +30,6 @@ mod ssa_recurrences;
 mod ssa_test_support;
 mod ssa_value_facts;
 mod ssa_value_numbering;
-mod stack_elaboration;
 pub(in crate::midend) use scalar_ssa::resolve_lifted_direct_call_target;
 mod stats;
 pub(super) mod switch_table;
@@ -681,43 +681,8 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(super) fn build_hir(
-        &mut self,
-        name: &str,
-        address: u64,
-    ) -> Result<PreHirFunction, MlilPreviewError> {
-        self.current_function_name = Some(name.to_string());
-        let _build = trace_span!(
-            "preview_build_hir",
-            fn_name = name,
-            address = address,
-            blocks = self.pcode.blocks.len()
-        )
-        .entered();
-        if self.should_suppress_entry_register_params(name, address) {
-            self.register_param_aliases.clear();
-            self.suppress_entry_register_params = true;
-        }
-        if self.pcode.blocks.is_empty() {
-            return Err(MlilPreviewError::UnsupportedPattern("empty pcode"));
-        }
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-        MlilPreviewError::work_budget_checkpoint()?;
-
-        self.run_incremental_heritage()?;
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-        MlilPreviewError::work_budget_checkpoint()?;
-        self.prime_call_result_bindings();
-        self.prepare_ssa_emission();
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-        MlilPreviewError::work_budget_checkpoint()?;
-
+    /// Lower every block of the function into its statement list.
+    pub(super) fn lower_function_body(&mut self) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
         let mut body = Vec::new();
         if self.pcode.blocks.len() == 1 {
             if preview_builder_diag_enabled() {
@@ -866,6 +831,48 @@ impl<'a> PreviewBuilder<'a> {
                 eprintln!("[DIAG] build_hir multiblock_done: stmts={}", body.len());
             }
         }
+        Ok(body)
+    }
+
+    pub(super) fn build_hir(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        self.current_function_name = Some(name.to_string());
+        let _build = trace_span!(
+            "preview_build_hir",
+            fn_name = name,
+            address = address,
+            blocks = self.pcode.blocks.len()
+        )
+        .entered();
+        if self.should_suppress_entry_register_params(name, address) {
+            self.register_param_aliases.clear();
+            self.suppress_entry_register_params = true;
+        }
+        if self.pcode.blocks.is_empty() {
+            return Err(MlilPreviewError::UnsupportedPattern("empty pcode"));
+        }
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+
+        self.run_incremental_heritage()?;
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+        self.prime_call_result_bindings();
+        self.prepare_ssa_emission();
+        self.plan_exact_call_argument_merges();
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+
+        let mut body = self.lower_body_keeping_call_argument_promises()?;
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body

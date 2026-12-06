@@ -321,6 +321,10 @@ fn merge_type_and_normalize_stats(target: &mut NirBuildStats, other: &NirBuildSt
         other,
         [
             entry_param_promotion_spill_rename_count,
+            variable_split_candidate_count,
+            variable_split_name_count,
+            variable_split_new_variable_count,
+            variable_split_declined_count,
             variadic_stack_region_fold_count,
             abi_slot_recovered_count,
             home_slot_promoted_count,

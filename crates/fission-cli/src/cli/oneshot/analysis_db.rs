@@ -55,10 +55,7 @@ pub fn run(args: DbArgs) -> Result<()> {
             (None, revision) => (Project::for_binary(&binary), revision),
         };
 
-    let before = project.clone();
-    let history_move = matches!(&args.command, DbCommand::Undo | DbCommand::Redo);
-    let mut reports = Vec::new();
-    match args.command {
+    let command = match args.command {
         DbCommand::Show => return show(&project, &path, args.json),
         DbCommand::History => {
             if args.json {
@@ -92,6 +89,45 @@ pub fn run(args: DbArgs) -> Result<()> {
                 serde_json::to_string_pretty(&json!({ "changes": changes }))?
             );
             return Ok(());
+        }
+        command => command,
+    };
+
+    let (value, text) = edit(&mut project, &binary, command)?;
+    lock.as_ref()
+        .expect("mutating command owns its project lock")
+        .write_if_revision(&project, &persisted_revision)
+        .with_context(|| format!("failed to save {}", path.display()))?;
+    // A success payload describes committed bytes, never a pending edit.
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!("{text}");
+    }
+    Ok(())
+}
+
+/// Make one edit to `project`, or move through its history (`undo`,
+/// `redo`), and record the edit as a revision. Returns the `--json` report
+/// (with the new `revision` for an edit) and the line printed without
+/// `--json`. `binary` is the program the decisions are about: a name or a
+/// signature must be for an address a function starts at.
+///
+/// The one implementation of every `fission_cli db` edit; the browser build
+/// (`embed::Workspace`) calls it too. On an error `project` may be part way
+/// through the edit, so a caller that keeps its project edits a copy.
+/// `show`, `history` and `diff` are reads, not edits, and are refused.
+pub(crate) fn edit(
+    project: &mut Project,
+    binary: &LoadedBinary,
+    command: DbCommand,
+) -> Result<(serde_json::Value, String)> {
+    let before = project.clone();
+    let history_move = matches!(&command, DbCommand::Undo | DbCommand::Redo);
+    let mut reports = Vec::new();
+    match command {
+        DbCommand::Show | DbCommand::History | DbCommand::Diff { .. } => {
+            bail!("`show`, `history` and `diff` read the project; they do not edit it")
         }
         command @ (DbCommand::Undo | DbCommand::Redo) => {
             let (action, revision) = if matches!(command, DbCommand::Undo) {
@@ -272,27 +308,11 @@ pub fn run(args: DbArgs) -> Result<()> {
         }
     }
 
-    let revision = if history_move {
-        None
-    } else {
-        project.record_edit(&before)?
-    };
-    lock.as_ref()
-        .expect("mutating command owns its project lock")
-        .write_if_revision(&project, &persisted_revision)
-        .with_context(|| format!("failed to save {}", path.display()))?;
-    // A success payload describes committed bytes, never a pending edit.
-    for (mut value, text) in reports {
-        if !history_move {
-            value["revision"] = json!(revision);
-        }
-        if args.json {
-            println!("{}", serde_json::to_string_pretty(&value)?);
-        } else {
-            println!("{text}");
-        }
+    let (mut value, text) = reports.pop().expect("every edit above reports what it did");
+    if !history_move {
+        value["revision"] = json!(project.record_edit(&before)?);
     }
-    Ok(())
+    Ok((value, text))
 }
 
 /// A decision has to be about something that exists.

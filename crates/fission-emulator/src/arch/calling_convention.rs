@@ -318,7 +318,6 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         | "GetModuleFileNameW"
         | "GetEnvironmentVariableA"
         | "GetEnvironmentVariableW"
-        | "SetFilePointer"
         | "LocalReAlloc"
         | "GlobalReAlloc"
         | "OpenFile"
@@ -329,7 +328,7 @@ pub fn win32_stdcall_pop_known(func_name: &str) -> Option<u64> {
         // 4 args (16 bytes)
         "VirtualAlloc" | "VirtualProtect" | "VirtualFreeEx" | "HeapReAlloc"
         | "RtlReAllocateHeap" | "MessageBoxA" | "MessageBoxW" | "GetPrivateProfileIntA"
-        | "LoadStringA" => Some(16),
+        | "LoadStringA" | "SetFilePointer" => Some(16),
 
         // 5 args / 20 bytes
         "VirtualAllocEx" | "WriteConsoleA" | "WriteConsoleW" | "WriteFile" | "ReadConsoleA"
@@ -483,6 +482,9 @@ mod tests {
         assert_eq!(cc.callee_pop_bytes("GetProcAddress"), 8);
         assert_eq!(cc.callee_pop_bytes("HeapAlloc"), 12);
         assert_eq!(cc.callee_pop_bytes("VirtualAlloc"), 16);
+        // SetFilePointer(hFile, lDistanceToMove, lpDistanceToMoveHigh, dwMoveMethod)
+        assert_eq!(cc.callee_pop_bytes("SetFilePointer"), 16);
+        assert_eq!(cc.callee_pop_bytes("SetFilePointerEx"), 20);
         assert_eq!(cc.callee_pop_bytes("WriteFile"), 20);
         assert_eq!(cc.callee_pop_bytes("CreateFileA"), 28);
         assert_eq!(cc.callee_pop_bytes("WideCharToMultiByte"), 32);

@@ -41,15 +41,7 @@ pub(super) fn run_patch(
     let outcome = if loaded_bytes_are_the_file {
         patch_binary(binary, request, json)
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "patch writes the loaded bytes back as the file, and this {} input was decoded \
-                 into a different image or taken out of an archive; patching it would not keep \
-                 its format",
-                binary.format
-            ),
-        ))
+        Err(not_the_file(binary))
     };
     // Under `--json` a caller parses stdout, and every refusal here is an
     // ordinary result -- an address in a .bss, an output that already exists.
@@ -66,47 +58,35 @@ pub(super) fn run_patch(
     outcome
 }
 
+/// Why a binary whose loaded bytes are not the file's cannot be patched.
+pub(crate) fn not_the_file(binary: &LoadedBinary) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "patch writes the loaded bytes back as the file, and this {} input was decoded \
+             into a different image or taken out of an archive; patching it would not keep \
+             its format",
+            binary.format
+        ),
+    )
+}
+
+/// A patch resolved against the file: where its bytes go, what they
+/// replace and what replaces them. Nothing is changed yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlannedPatch {
+    pub file_offset: usize,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
 fn patch_binary(binary: &mut LoadedBinary, request: &PatchRequest, json: bool) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
-
-    // How long the patch is, before there is a patch. `--nop N` takes N from
-    // the command line and would otherwise size an allocation with it: asking
-    // for forty billion NOPs spent four seconds and 2.9GB to reach a bounds
-    // check it was always going to fail, and asking for `usize::MAX` of them
-    // aborted on capacity overflow before reaching one at all. The length is
-    // all the bounds check needs, so it runs first and the bytes are built
-    // only once the section has room for them.
-    let length = match (&request.bytes, request.nop) {
-        (Some(spec), _) => parse_patch_bytes(spec)?.len(),
-        (None, Some(count)) => count,
-        (None, None) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "nothing to write: pass --bytes <HEX> or --nop <N>",
-            ));
-        }
-    };
-    if length == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the patch is empty",
-        ));
-    }
-    let offset = file_offset_for(&binary.sections, request.address, length)?;
-
-    let patch = match &request.bytes {
-        Some(spec) => parse_patch_bytes(spec)?,
-        None => nop_fill(binary.sleigh_language_id().unwrap_or_default(), length)?,
-    };
-
-    let before = binary
-        .get_bytes_at_offset(offset as u64, patch.len())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("0x{:x} runs past the end of the file", request.address),
-            )
-        })?;
+    let PlannedPatch {
+        file_offset: offset,
+        before,
+        after: patch,
+    } = plan_patch(binary, request)?;
 
     let output = match &request.output {
         None => {
@@ -157,6 +137,60 @@ fn patch_binary(binary: &mut LoadedBinary, request: &PatchRequest, json: bool) -
         Some(output),
     )?;
     Ok(())
+}
+
+/// Resolve `request` against `binary`'s file bytes without changing them:
+/// the length, the section that stores the address, the replacement bytes
+/// (the architecture's NOP for `nop`) and the bytes they replace. Every
+/// refusal of `fission_cli patch` that does not concern `--output` is made
+/// here, so a caller that patches in memory refuses what the command does.
+pub(crate) fn plan_patch(
+    binary: &LoadedBinary,
+    request: &PatchRequest,
+) -> io::Result<PlannedPatch> {
+    // How long the patch is, before there is a patch. `--nop N` takes N from
+    // the command line and would otherwise size an allocation with it: asking
+    // for forty billion NOPs spent four seconds and 2.9GB to reach a bounds
+    // check it was always going to fail, and asking for `usize::MAX` of them
+    // aborted on capacity overflow before reaching one at all. The length is
+    // all the bounds check needs, so it runs first and the bytes are built
+    // only once the section has room for them.
+    let length = match (&request.bytes, request.nop) {
+        (Some(spec), _) => parse_patch_bytes(spec)?.len(),
+        (None, Some(count)) => count,
+        (None, None) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "nothing to write: pass --bytes <HEX> or --nop <N>",
+            ));
+        }
+    };
+    if length == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the patch is empty",
+        ));
+    }
+    let file_offset = file_offset_for(&binary.sections, request.address, length)?;
+
+    let after = match &request.bytes {
+        Some(spec) => parse_patch_bytes(spec)?,
+        None => nop_fill(binary.sleigh_language_id().unwrap_or_default(), length)?,
+    };
+
+    let before = binary
+        .get_bytes_at_offset(file_offset as u64, after.len())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("0x{:x} runs past the end of the file", request.address),
+            )
+        })?;
+    Ok(PlannedPatch {
+        file_offset,
+        before,
+        after,
+    })
 }
 
 /// The file offset that actually stores `address`, or an error saying why not.
@@ -394,6 +428,31 @@ fn containing_section(sections: &[SectionInfo], address: u64) -> Option<&Section
         })
 }
 
+/// `01 02 0a`.
+pub(crate) fn spaced_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The fields of `patch --json` that describe the change itself:
+/// `address`, `file_offset`, `before` and `after`.
+pub(crate) fn patch_json(
+    address: u64,
+    offset: usize,
+    before: &[u8],
+    after: &[u8],
+) -> serde_json::Value {
+    serde_json::json!({
+        "address": format!("0x{address:x}"),
+        "file_offset": format!("0x{offset:x}"),
+        "before": spaced_hex(before),
+        "after": spaced_hex(after),
+    })
+}
+
 fn report(
     stdout: &mut io::StdoutLock<'_>,
     request: &PatchRequest,
@@ -403,25 +462,11 @@ fn report(
     json: bool,
     written: Option<&Path>,
 ) -> io::Result<()> {
-    let hex = |bytes: &[u8]| {
-        bytes
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
+    let hex = spaced_hex;
     if json {
-        writeln!(
-            stdout,
-            "{}",
-            serde_json::json!({
-                "address": format!("0x{:x}", request.address),
-                "file_offset": format!("0x{offset:x}"),
-                "before": hex(before),
-                "after": hex(after),
-                "written": written.map(|path| path.display().to_string()),
-            })
-        )?;
+        let mut value = patch_json(request.address, offset, before, after);
+        value["written"] = serde_json::json!(written.map(|path| path.display().to_string()));
+        writeln!(stdout, "{value}")?;
         return Ok(());
     }
     writeln!(

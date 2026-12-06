@@ -14,7 +14,7 @@ mod use_type_infer;
 mod variadic_stack_region;
 
 pub use callsite_type_prop::apply_callsite_type_prop_pass;
-pub use callsite_type_prop::is_known_api_signature;
+pub use callsite_type_prop::{api_param_string_literal_width, is_known_api_signature};
 pub use constraint::apply_type_constraint_propagation;
 pub use def_scoped::{BindingTypeEvidence, binding_type_evidence};
 pub use entry_param_promotion::apply_entry_param_promotion_pass;

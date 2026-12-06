@@ -1,6 +1,7 @@
 pub mod crt_data;
 pub mod crt_math;
 pub mod crt_stdio;
+pub mod files;
 pub mod heap;
 pub mod hle;
 pub mod image_info;

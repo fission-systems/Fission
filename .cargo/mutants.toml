@@ -1,0 +1,96 @@
+# cargo-mutants configuration (read by local runs and .github/workflows/mutants.yml).
+#
+# Each pattern names one function and one replacement, never a line number,
+# and excludes a mutant no test can kill because the change cannot be
+# observed. Anything a test could observe gets a test instead; dead code is
+# deleted. A new entry needs the same: the reason, next to the pattern.
+
+exclude_re = [
+    # fission-solver/src/aig.rs ------------------------------------------------
+
+    # Keeps a DAG id off u32::MAX; reaching it takes 2^32 interned nodes.
+    'replace match guard index != u32::MAX with true in AigManager::push_dag_node',
+    # A backstop bound on the lowering walk. The walk is linear in the DAG
+    # and no DAG gets near the bound, so no test can reach it.
+    'in AigManager::charge_walk_step$',
+    'replace AigManager::charge_walk_step with \(\)$',
+    # The extract range check: validation refuses an out-of-range extract
+    # before lowering, so this fail-closed copy of the check is never decisive.
+    'replace \|\| with && in AigManager::finish_dag_node$',
+
+    # fission-solver/src/sat.rs ------------------------------------------------
+
+    # The conflict count that drives the restart schedule. Restarts are a
+    # search heuristic: answers do not depend on them, and the conflict budget
+    # is charged separately. The schedule itself is unit-tested.
+    'replace \+= with \*= in SatSolver::solve_with_remaining_budget$',
+    # A learned unit that conflicts at level 0: skipping the immediate
+    # propagate leaves the conflict to the next loop iteration, same answer.
+    'replace \|\| with && in SatSolver::solve_with_remaining_budget$',
+    # Feeds only the eviction count in a debug log line.
+    'replace - with [+/] in SatSolver::gc_learned$',
+    # Which of two equally active children moves up: either keeps the heap
+    # ordered, and the decision-order test checks the order.
+    'replace > with >= in VarOrder::percolate_down$',
+
+    # fission-solver/src/cnf.rs ------------------------------------------------
+
+    # SHA-256 Ch and Maj: the XORed terms never disagree where they overlap,
+    # so `^` and `|` give the same word (FIPS 180-4 defines both forms).
+    'replace \^ with \| in sha256_(choose|majority)$',
+
+    # fission-solver/src/oracle.rs ---------------------------------------------
+
+    # Big-endian assembly ORs a byte into the zeros the shift made: `^` agrees.
+    'replace \| with \^ in read_oracle_with_policy$',
+    # Trait defaults and constructors that already return the type's Default.
+    'replace MemoryOracle::(byte_order|wrap_policy|missing_byte_policy) -> \w+ with Default::default\(\)$',
+    'replace MemoryOracle::memory_bindings -> Vec<MemoryBinding> with vec!\[\]$',
+    'replace OracleModelScope::symbolic_only -> Self with Default::default\(\)$',
+
+    # fission-solver/src/smtlib.rs ---------------------------------------------
+
+    # `has_arrays` (validator) and `declared_arrays` (printer) record the same
+    # fact -- an array occurs -- so `&&` and `||` pick the same logic.
+    'replace && with \|\| in script_checked$',
+
+    # fission-solver/src/validate.rs -------------------------------------------
+
+    # Keeps a DAG id off u32::MAX; reaching it takes 2^32 unique nodes.
+    'replace match guard index != u32::MAX with true in ValidatedDag::push_interned$',
+    # A dag re-syncs when an environment rolls back, but through the public
+    # API a rollback only removes bindings made inside that failed
+    # transaction, never ones a caller's dag holds: the key half is redundant.
+    'replace VarSortEnv::rollback_count -> u64 with [01]$',
+    # Pure-BV mode (`is_pure_supported_bv`) discards the error and only asks
+    # whether a term is pure; these early refusals have a later twin in
+    # `finalize_node`/`expect_bv_sort` that refuses the same operand.
+    'replace match guard pure_bv_only with false in ValidatedDag::',
+
+    # fission-solver/src/solver.rs ---------------------------------------------
+
+    # A constant condition's shortcut: without it the SAT path answers the
+    # same (the negated constant folds and the solver short-circuits it).
+    'delete match arm SymExpr::Const\{.*\} in Solver::is_(true|false)$',
+    # A false assertion or assumption short-circuits to Unsat; without the
+    # shortcut the constant lowers to FALSE and the search says Unsat too.
+    'replace \|\| with && in Solver::check_sat_inner$',
+    # The CEGAR round bound; reaching it takes an oracle that keeps
+    # contradicting ten successive models.
+    'replace > with (==|>=) in Solver::check_sat_inner$',
+    # A value outside 1..=64 bits has no circuit, so lowering it is noted
+    # unsupported and the answer is None/Unknown with or without the guard.
+    'replace match guard \(1\.\.=64\)\.contains\(&bits\) with true in Solver::(check_sat_inner|eval_in_model)$',
+
+    # fission-solver/src/theory/ -----------------------------------------------
+
+    # An iterative shortcut for `get_sort` over store chains; every outcome it
+    # gives up on falls back to `get_sort`, which returns the same sort.
+    'in resolve_array_base_sort$',
+    'replace resolve_array_base_sort -> Option<&Sort> with None$',
+    # Says whether a term may add array terms; answering yes re-runs a scan
+    # that finds nothing new.
+    'replace ArrayTheory::has_new_terms -> bool with true$',
+    # Same as the eval_in_model guard: a value outside 1..=64 bits is noted.
+    'replace match guard \(1\.\.=64\)\.contains\(&width\) with true in BvTheorySolver::evaluate_expr_in_model_with_status$',
+]

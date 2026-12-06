@@ -615,7 +615,7 @@ cargo doc --document-private-items
 
 - **GitHub Issues** - Bug reports and feature requests (see [`docs/contributing/LABELS.md`](docs/contributing/LABELS.md) for the suggested label taxonomy)
 - **GitHub Discussions** - Questions and general discussion
-- **Matrix Chat** - Coming soon
+- **[Discord](https://discord.gg/grDMvFfDRx)** - Quick questions and chat
 
 ### Contributing Beyond Code
 

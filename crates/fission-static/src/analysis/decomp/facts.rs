@@ -681,11 +681,9 @@ impl FactStore {
         // FID matching needs an actual FID database for the target CPU.
         // `PathConfig::get_preferred_fid_paths`/`non_x86_fid_files` cover
         // x86, ARM, AArch64, MIPS, PowerPC, SPARC, SuperH4, avr8, pa-risc,
-        // and 68000 (every processor `utils/signatures/fid/` has both a
-        // compiler-ID and library-ID database for) -- this mirrors that
-        // same set so the expensive per-function CFG-build-and-hash loop
-        // below is skipped outright for anything else, rather than running
-        // it only to find zero matches.
+        // and 68000 (the processors with both compiler-ID and library-ID
+        // databases in the installed FID corpus). This gate skips the
+        // per-function CFG-build-and-hash loop for other processors.
         let arch = binary.arch_spec.to_lowercase();
         let is_covered = arch.contains("x86")
             || arch.contains("x64")
@@ -728,11 +726,10 @@ impl FactStore {
         self.ingest_signature_matches_with_databases(binary, &databases);
     }
 
-    /// Load any FID database Fission bundles for a statically-linked
-    /// third-party library the DIE (Detect-It-Easy) engine recognizes in
-    /// this binary (`utils/signatures/fid/`'s `sigmoid-openssl-*`,
-    /// `SDL-el-*`, `qt5-el7-*`, `libsodium-*` files -- see
-    /// `PathConfig::get_library_fid_paths`).
+    /// Load FID databases for statically linked third-party libraries the DIE
+    /// (Detect-It-Easy) engine recognizes in this binary. The installed FID
+    /// corpus provides `sigmoid-openssl-*`, `SDL-el-*`, `qt5-el7-*`, and
+    /// `libsodium-*` databases, resolved by `PathConfig::get_library_fid_paths`.
     ///
     /// DIE's whole-binary "this binary contains OpenSSL" signal doesn't say
     /// WHICH functions are OpenSSL's -- that's exactly what FID hash
@@ -1846,6 +1843,7 @@ mod tests {
                 name: "main".into(),
                 return_type: Some("int".into()),
                 params: vec![DwarfParamInfo {
+                    byte_size: None,
                     name: "argc".into(),
                     type_name: "int".into(),
                     location: DwarfLocation::Unknown,
@@ -1953,6 +1951,7 @@ mod tests {
                 name: "debug_name".into(),
                 return_type: Some("int".into()),
                 params: vec![DwarfParamInfo {
+                    byte_size: None,
                     name: "debug_param".into(),
                     type_name: "int".into(),
                     location: DwarfLocation::Unknown,

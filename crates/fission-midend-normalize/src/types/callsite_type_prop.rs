@@ -45,7 +45,9 @@ mod call_target_surface;
 mod direct_callee_pointer;
 mod format_inference;
 
-pub use super::api_signature::{api_signature, is_known_api_signature, win_type_name_to_nir};
+pub use super::api_signature::{
+    api_param_string_literal_width, api_signature, is_known_api_signature, win_type_name_to_nir,
+};
 use super::api_signature::{api_signature_via_import_aliases, resolve_return_ty};
 use call_arity::{
     drop_unused_call_receivers, drop_void_call_receivers, prune_known_api_call_args_stmts,
@@ -123,6 +125,63 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
     }
 }
 
+/// A string literal passed where a known API's prototype reads characters of
+/// the other width is spelled the way that callee reads it.
+///
+/// The same bytes can be two strings. `3b 00 00 00` is `";"` and `L";"`, and
+/// `41 00 42 00 00 00` is `L"AB"` and the byte string `"A"` followed by
+/// `"B"`. The builder spells one from the bytes and records the other beside
+/// it ([`crate::pipeline::GlobalSymbolContext::string_literal_alternates`]),
+/// only when the bytes at the literal's one address really are a string of
+/// that width. A `LPCWSTR` / `wchar_t *` parameter says the callee reads
+/// UTF-16, a `LPCSTR` / `char *` one that it reads bytes. Any other
+/// parameter, an unknown callee, or a literal with no alternate leaves it as
+/// it is.
+fn spell_string_literal_args_as_the_callee_reads_them(func: &mut PreHirFunction) -> bool {
+    use fission_midend_core::ir::string_literal_width;
+    use fission_midend_prehir::action_pipeline::{Rule, apply_rules_to_stmts};
+
+    struct StringLiteralArgs(HashMap<String, String>);
+    impl Rule for StringLiteralArgs {
+        fn name(&self) -> &'static str {
+            "string_literal_args"
+        }
+        fn apply_expr(&self, expr: &mut PreHirExpr) -> bool {
+            let PreHirExpr::Call { target, args, .. } = expr else {
+                return false;
+            };
+            let mut changed = false;
+            for (index, arg) in args.iter_mut().enumerate() {
+                let PreHirExpr::AddressOfGlobal(name) = arg else {
+                    continue;
+                };
+                let Some(alternate) = self.0.get(name.as_str()) else {
+                    continue;
+                };
+                let Some(read) = api_param_string_literal_width(target, index) else {
+                    continue;
+                };
+                if string_literal_width(name) == Some(read)
+                    || string_literal_width(alternate) != Some(read)
+                {
+                    continue;
+                }
+                *name = alternate.clone();
+                changed = true;
+            }
+            changed
+        }
+    }
+
+    let alternates: HashMap<String, String> = crate::pipeline::string_literal_alternates()
+        .into_iter()
+        .collect();
+    if alternates.is_empty() {
+        return false;
+    }
+    apply_rules_to_stmts(&mut func.body, &[Box::new(StringLiteralArgs(alternates))])
+}
+
 /// Apply call-site type propagation to a function.
 ///
 /// Collects all `Call` expressions, looks up each target in the API type provider, and
@@ -131,7 +190,7 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
 /// Returns `true` if any binding type was updated.
 pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
     // Build a lookup map from binding name to index in func.locals / func.params.
-    let mut changed = false;
+    let mut changed = spell_string_literal_args_as_the_callee_reads_them(func);
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
     let void_receivers = drop_void_call_receivers(&mut func.body, &func.callee_summaries);
     let unused_receivers = drop_unused_call_receivers(func);

@@ -1,6 +1,7 @@
 use crate::core::Emulator;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::os::windows::crt_data::CrtGlobals;
+use crate::os::windows::files;
 use crate::os::windows::heap::DummyHeap;
 use crate::os::windows::imports::{ImportTable, SharedImportTable};
 use crate::os::windows::legacy_api::{self, LegacyState};
@@ -335,9 +336,20 @@ impl OsEnvironment for WindowsEnv {
                 emu.write_return_val(1)?;
             }
             "WriteConsoleA" => handle_write_console_a(emu)?,
-            "WriteFile" => handle_write_file(emu)?,
+            "WriteFile" => match files::file_argument(emu)? {
+                Some(fd) => files::write_file(emu, fd)?,
+                None => handle_write_file(emu)?,
+            },
             "WriteConsoleW" => handle_write_console_w(emu)?,
-            "ReadConsoleA" | "ReadFile" => handle_read_console_a(emu)?,
+            "ReadConsoleA" => handle_read_console_a(emu)?,
+            "ReadFile" => {
+                let handle = emu.read_arg(0)?;
+                match files::descriptor_for_handle(emu, handle) {
+                    Some(fd) => files::read_file(emu, fd)?,
+                    None if is_console_or_stdout_handle(handle) => handle_read_console_a(emu)?,
+                    None => files::bad_handle(emu)?,
+                }
+            }
             "ReadConsoleW" => handle_read_console_w(emu)?,
             "AllocConsole" | "AttachConsole" | "FreeConsole" => {
                 emu.write_return_val(1)?;
@@ -347,9 +359,22 @@ impl OsEnvironment for WindowsEnv {
             }
             "CreateFileA" => handle_create_file_a(emu)?,
             "CreateFileW" => handle_create_file_w(emu)?,
-            "GetFileSize" | "GetFileSizeEx" => {
-                emu.write_return_val(0)?;
-            }
+            "GetFileSize" => match files::file_argument(emu)? {
+                Some(fd) => files::get_file_size(emu, fd)?,
+                None => emu.write_return_val(0)?,
+            },
+            "GetFileSizeEx" => match files::file_argument(emu)? {
+                Some(fd) => files::get_file_size_ex(emu, fd)?,
+                None => emu.write_return_val(0)?,
+            },
+            "SetFilePointer" => match files::file_argument(emu)? {
+                Some(fd) => files::set_file_pointer(emu, fd)?,
+                None => files::set_file_pointer_bad_handle(emu, false)?,
+            },
+            "SetFilePointerEx" => match files::file_argument(emu)? {
+                Some(fd) => files::set_file_pointer_ex(emu, fd)?,
+                None => files::set_file_pointer_bad_handle(emu, true)?,
+            },
             "GetStartupInfoA" => handle_get_startup_info_a(emu)?,
             "GetStartupInfoW" => handle_get_startup_info_w(emu)?,
             "GetACP" | "GetOEMCP" => {
@@ -583,9 +608,10 @@ impl OsEnvironment for WindowsEnv {
                     .lock_threads()
                     .wait(emu, func_name, vec![handle], false, timeout);
             }
-            "CloseHandle" => {
-                emu.write_return_val(1)?;
-            }
+            "CloseHandle" => match files::file_argument(emu)? {
+                Some(fd) => files::close_file(emu, fd)?,
+                None => emu.write_return_val(1)?,
+            },
             "GetCurrentProcess" => {
                 emu.write_return_val(!0u64)?;
             } // pseudo -1
@@ -1214,7 +1240,7 @@ fn handle_write_file(emu: &mut Emulator) -> Result<()> {
     let p_written = emu.read_arg(3)?;
     let _overlapped = emu.read_arg(4).unwrap_or(0);
 
-    if !is_console_or_stdout_handle(h) && h != 0x50000000 && h != 0x50000001 {
+    if !is_console_or_stdout_handle(h) {
         // Unknown disk handle — still attempt a best-effort write to host for debugging.
         tracing::debug!(
             "WriteFile: non-std handle 0x{:X}, treating as console-like",
@@ -1429,11 +1455,7 @@ fn handle_create_file_a(emu: &mut Emulator) -> Result<()> {
     } else {
         read_string(emu, name_ptr)?
     };
-    tracing::info!("CreateFileA(\"{}\")", name);
-    // Return a pseudo handle
-    emu.win_last_error = 0;
-    emu.write_return_val(0x50000000)?;
-    Ok(())
+    files::create_file(emu, &name, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE)
 }
 
 fn handle_create_file_w(emu: &mut Emulator) -> Result<()> {
@@ -1443,10 +1465,7 @@ fn handle_create_file_w(emu: &mut Emulator) -> Result<()> {
     } else {
         read_wide_string(emu, name_ptr)?
     };
-    tracing::info!("CreateFileW(\"{}\")", name);
-    emu.win_last_error = 0;
-    emu.write_return_val(0x50000001)?;
-    Ok(())
+    files::create_file(emu, &name, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE)
 }
 
 fn handle_rtl_zero_memory(emu: &mut Emulator) -> Result<()> {
