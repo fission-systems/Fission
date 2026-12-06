@@ -94,17 +94,23 @@ fn provenance_records(text: &str) -> BTreeMap<String, Record> {
 
 #[test]
 fn every_imported_processor_has_a_provenance_record() {
-    let text = std::fs::read_to_string(licence_dir().join("PROVENANCE.md"))
-        .expect("read PROVENANCE.md");
+    let text =
+        std::fs::read_to_string(licence_dir().join("PROVENANCE.md")).expect("read PROVENANCE.md");
     let records = provenance_records(&text);
     let imported = imported_processors();
-    assert!(!imported.is_empty(), "no Unlace source_path in the manifest");
+    assert!(
+        !imported.is_empty(),
+        "no Unlace source_path in the manifest"
+    );
 
     let recorded: BTreeSet<_> = records.keys().cloned().collect();
     let missing: Vec<_> = imported.difference(&recorded).collect();
     let stale: Vec<_> = recorded.difference(&imported).collect();
     assert!(missing.is_empty(), "imported without a record: {missing:?}");
-    assert!(stale.is_empty(), "records for processors not imported: {stale:?}");
+    assert!(
+        stale.is_empty(),
+        "records for processors not imported: {stale:?}"
+    );
 
     let compile_only = compile_only_processors();
     for (name, record) in &records {
