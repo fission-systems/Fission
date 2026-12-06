@@ -147,7 +147,8 @@ Production reads only (test-only variables omitted).
   time with "Debugger support is not compiled into this build";
   `script run --emulator` has no `machine`. `sandbox`, `verify`, `call`,
   `quotient` and `evidence` do not depend on a feature.
-- `softfloat` is never enabled by the CLI. `windows_native_debugger` is a CLI
+- Guest floating point is always the pure-Rust softfloat (#1930); the
+  `softfloat` feature of `fission-emulator` is a no-op kept for CI. `windows_native_debugger` is a CLI
   default since the 1.0 Windows debugger work (it compiles nothing off Windows).
 
 ## Docs drift

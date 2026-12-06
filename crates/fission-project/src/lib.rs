@@ -47,6 +47,8 @@
 //! is equal only for byte-identical files, so a stale commit that is accepted
 //! never discards state. See `docs/CLI.md` ("Storage and compatibility").
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 

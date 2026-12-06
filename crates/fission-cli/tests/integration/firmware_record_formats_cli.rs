@@ -311,3 +311,50 @@ fn a_multibyte_srecord_line_is_an_error_not_a_crash() {
         "{out:?}"
     );
 }
+
+/// A record file is a flat image like a raw one: `call` and `verify` map its
+/// sections as `decomp` reads them and run them in the emulator under the
+/// language the caller gave, with no per-architecture path (#1933).
+#[test]
+fn call_and_verify_run_an_intel_hex_image_under_its_language() {
+    let file = x86_hex("call_and_verify_run_an_intel_hex_image_under_its_language");
+    let path = file.to_str().unwrap();
+
+    // `mov eax, [esp+4] ; add eax, eax ; ret` on the 32-bit stack ABI.
+    let call = run(&[
+        "--language",
+        "x86:LE:32:default",
+        "call",
+        path,
+        "--addr",
+        "0x1000",
+        "--arg",
+        "21",
+        "--json",
+    ]);
+    assert!(call.status.success(), "{call:?}");
+    let report: Value = serde_json::from_slice(&call.stdout).expect("json");
+    assert_eq!(report["outcome"], "returned", "{report}");
+    assert_eq!(report["return_value"], "0x2a", "{report}");
+
+    let verify = run(&[
+        "--language",
+        "x86:LE:32:default",
+        "--no-db",
+        "verify",
+        path,
+        "--addr",
+        "0x1000",
+        "--tier",
+        "ground-truth",
+        "--json",
+    ]);
+    assert!(verify.status.success(), "{verify:?}");
+    let verdict: Value = serde_json::from_slice(&verify.stdout).expect("json");
+    let ground_truth = &verdict["tiers"]["ground_truth"];
+    assert_eq!(ground_truth["category"], "equivalent", "{verdict}");
+    assert!(
+        ground_truth["checked"].as_u64().unwrap_or(0) > 0,
+        "{verdict}"
+    );
+}

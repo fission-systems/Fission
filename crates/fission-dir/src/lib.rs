@@ -31,6 +31,8 @@
 //! `crates/fission-dir`'s design note in `PROJECT.md` for the full
 //! rationale and phasing.
 
+#![forbid(unsafe_code)]
+
 pub mod call_sites;
 pub mod decompile;
 pub mod diff;
@@ -60,8 +62,8 @@ pub use diff::{
 };
 pub use emu_driver::{
     CallOutcome, CallStub, EmulatorHarness, EscapedFramePointer, FrameExclusionAudit,
-    FrameExclusionJustification, FrameExclusionSpec, MemoryAccessAudit, ObservedCall, StubbedEnd,
-    StubbedRun,
+    FrameExclusionJustification, FrameExclusionSpec, MemoryAccessAudit, ObservedCall, ReturnPair,
+    StubbedEnd, StubbedRun,
 };
 pub use eval::{
     hir_free_names, interpret_hir, interpret_hir_with_memory, interpret_hir_with_state,
