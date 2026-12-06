@@ -161,6 +161,9 @@ pub struct Emulator {
     /// Index into the recorder's external input journal while replaying.
     external_input_cursor: usize,
     replaying_external_inputs: bool,
+    /// When true, an input absent from the retained journal is a replay error
+    /// instead of a fork that reads the live host source.
+    strict_external_input_replay: bool,
 
     /// Unexplored conditional branches (used for TTD-based concolic exploration).
     pub sym_events: Vec<SymBranch>,
@@ -560,6 +563,7 @@ impl Emulator {
             tsc_reads: 0,
             external_input_cursor: 0,
             replaying_external_inputs: false,
+            strict_external_input_replay: false,
             sym_events: Vec::new(),
             sym_stop_requested: false,
             concolic_stop_on_branch: false,
@@ -1966,7 +1970,7 @@ impl Emulator {
     /// Read host stdin, recording the returned bytes or failure while TTD is
     /// active and consuming the journal during a replayed execution.
     pub(crate) fn read_host_stdin(&mut self, buf: &mut [u8]) -> Result<usize, HostStdinError> {
-        if self.replaying_external_inputs {
+        if self.replaying_external_inputs || self.strict_external_input_replay {
             while let Some(event) = self
                 .ttd
                 .external_inputs()
@@ -1974,6 +1978,14 @@ impl Emulator {
                 .cloned()
             {
                 if event.step_index < self.inst_count {
+                    if self.strict_external_input_replay {
+                        tracing::error!(
+                            recorded_step = event.step_index,
+                            current_step = self.inst_count,
+                            "external input replay skipped a recorded event"
+                        );
+                        return Err(HostStdinError::ReplayMismatch);
+                    }
                     self.external_input_cursor += 1;
                     continue;
                 }
@@ -2003,11 +2015,26 @@ impl Emulator {
 
                 // The new execution reached an input operation absent from
                 // the retained future. Continue live and replace that future.
+                if self.strict_external_input_replay {
+                    tracing::error!(
+                        requested_step = self.inst_count,
+                        next_recorded_step = event.step_index,
+                        "external input replay diverged"
+                    );
+                    return Err(HostStdinError::ReplayMismatch);
+                }
                 self.replaying_external_inputs = false;
                 self.ttd.truncate_external_inputs_after(self.inst_count);
                 break;
             }
             if self.external_input_cursor >= self.ttd.external_inputs().len() {
+                if self.strict_external_input_replay {
+                    tracing::error!(
+                        requested_step = self.inst_count,
+                        "external input replay exhausted"
+                    );
+                    return Err(HostStdinError::ReplayMismatch);
+                }
                 self.replaying_external_inputs = false;
             }
         }
@@ -2143,10 +2170,10 @@ impl Emulator {
 
     /// Capture an in-memory checkpoint at the current instruction boundary.
     pub fn ttd_checkpoint(&self) -> EmulatorCheckpoint {
-        let external_input_cursor = self
-            .ttd
-            .external_inputs()
-            .partition_point(|event| event.step_index < self.inst_count);
+        // Capture the exact point in the input journal. Several input events
+        // may share one instruction position, so a step-based partition would
+        // replay already-consumed inputs when checkpointed between them.
+        let external_input_cursor = self.ttd.external_inputs().len();
         EmulatorCheckpoint {
             step_index: self.inst_count,
             pc: self.pc,
@@ -2173,6 +2200,7 @@ impl Emulator {
         self.external_input_cursor = checkpoint.external_input_cursor;
         self.replaying_external_inputs =
             self.external_input_cursor < self.ttd.external_inputs().len();
+        self.strict_external_input_replay = false;
         self.block_cache.flush_all();
         self.sym_events.clear();
         self.sym_stop_requested = false;
@@ -2195,7 +2223,23 @@ impl Emulator {
         self.ttd_restore_checkpoint(checkpoint);
         let saved_interval = self.ttd_snapshot_interval;
         self.ttd_snapshot_interval = 0;
-        let result = self.ttd_run_forward_to(target_step);
+        self.strict_external_input_replay = true;
+        let result = self.ttd_run_forward_to(target_step).and_then(|()| {
+            if self
+                .ttd
+                .external_inputs()
+                .get(self.external_input_cursor)
+                .is_some_and(|event| event.step_index < target_step)
+            {
+                anyhow::bail!(
+                    "Replay reached step {} without consuming the recorded external input at step {}",
+                    self.inst_count,
+                    self.ttd.external_inputs()[self.external_input_cursor].step_index
+                );
+            }
+            Ok(())
+        });
+        self.strict_external_input_replay = false;
         self.ttd_snapshot_interval = saved_interval;
         result
     }
@@ -4015,6 +4059,66 @@ mod tests {
         assert_eq!(emulator.read_host_stdin(&mut replayed), Ok(3));
         assert_eq!(&replayed[..3], b"abc");
         assert_eq!(emulator.ttd.external_inputs().len(), 1);
+    }
+
+    #[test]
+    fn checkpoint_after_input_does_not_replay_an_already_consumed_event() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.host_stdin = true;
+        emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"first".to_vec())));
+
+        let mut first = [0; 5];
+        assert_eq!(emulator.read_host_stdin(&mut first), Ok(5));
+        assert_eq!(&first, b"first");
+        let checkpoint = emulator.ttd_checkpoint();
+
+        emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"later".to_vec())));
+        emulator.ttd_restore_checkpoint(&checkpoint);
+        let mut next = [0; 5];
+        assert_eq!(emulator.read_host_stdin(&mut next), Ok(5));
+        assert_eq!(&next, b"later");
+        assert_eq!(emulator.ttd.external_inputs().len(), 2);
+    }
+
+    #[test]
+    fn strict_replay_fails_instead_of_reading_an_unrecorded_host_input() {
+        let mut emulator = fixture_emulator();
+        emulator.host_stdin = true;
+        emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"live".to_vec())));
+        emulator.strict_external_input_replay = true;
+
+        let mut input = [0; 4];
+        assert_eq!(
+            emulator.read_host_stdin(&mut input),
+            Err(HostStdinError::ReplayMismatch)
+        );
+        assert!(emulator.ttd.external_inputs().is_empty());
+
+        emulator.strict_external_input_replay = false;
+        assert_eq!(emulator.read_host_stdin(&mut input), Ok(4));
+        assert_eq!(&input, b"live");
+    }
+
+    #[test]
+    fn strict_replay_rejects_a_recorded_input_the_execution_skipped() {
+        let mut emulator = fixture_emulator();
+        let checkpoint = emulator.ttd_checkpoint();
+        emulator.ttd.start_recording();
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 0,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        }));
+
+        let result = emulator.ttd_replay_from_checkpoint(&checkpoint, 1);
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("without consuming the recorded external input")
+        );
     }
 
     /// Counts translation-block entries, so a test can tell how far a run got.
