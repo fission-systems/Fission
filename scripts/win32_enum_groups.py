@@ -37,7 +37,7 @@ extractors do.
 Usage:
     python3 scripts/win32_enum_groups.py \
         --constants <flat-constants.json> \
-        --output utils/signatures/typeinfo/win32/enum_groups.json
+        --output crates/fission-resources/data/signatures/typeinfo/win32/enum_groups.json
 """
 from __future__ import annotations
 

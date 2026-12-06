@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 use fission_loader::LoadedBinary;
 use fission_sleigh::runtime::{DecodedFlowKind, PackedContextOverride, RuntimeSleighFrontend};
 
-use super::coverage_decode::{CoverageDecodes, SweptInstruction};
-use super::targets::{is_target_no_return, normalize_target};
+use super::coverage_decode::DecodeCache;
+use super::targets::normalize_target;
 use super::thumb::decode_context_for_address;
 
 #[derive(Clone, Copy, Debug)]
@@ -25,7 +25,7 @@ pub(super) fn validate_subroutine_candidate(
     known_functions: &HashSet<u64>,
     cache: &mut HashMap<u64, CandidateValidation>,
     global_references: Option<&HashSet<u64>>,
-    swept: Option<&CoverageDecodes>,
+    decodes: &DecodeCache,
 ) -> (bool, CandidateValidation) {
     let decode_context = decode_context_for_address(binary, frontend, addr, None);
     validate_subroutine_candidate_in_context(
@@ -39,7 +39,7 @@ pub(super) fn validate_subroutine_candidate(
         cache,
         global_references,
         decode_context,
-        swept,
+        decodes,
     )
 }
 
@@ -55,7 +55,7 @@ pub(super) fn validate_subroutine_candidate_in_context(
     cache: &mut HashMap<u64, CandidateValidation>,
     global_references: Option<&HashSet<u64>>,
     decode_context: Option<PackedContextOverride>,
-    swept: Option<&CoverageDecodes>,
+    decodes: &DecodeCache,
 ) -> (bool, CandidateValidation) {
     let res = if let Some(&cached) = cache.get(&addr) {
         cached
@@ -117,19 +117,9 @@ pub(super) fn validate_subroutine_candidate_in_context(
                 // (ghidra-patterns, tail-call recovery, dynamic prologues).
                 // The linear sweep has usually decoded these very bytes in
                 // this context already.
-                let inst = match swept.and_then(|swept| swept.get(ip, bytes, decode_context)) {
-                    Some(swept) => *swept,
-                    None => match frontend
-                        .decode_single_no_pcode(bytes, ip, decode_context)
-                        .ok()
-                        .and_then(|inst| SweptInstruction::from_decoded(&inst))
-                    {
-                        Some(inst) => inst,
-                        None => {
-                            invalid = true;
-                            break;
-                        }
-                    },
+                let Some(inst) = decodes.instruction(frontend, ip, bytes, decode_context) else {
+                    invalid = true;
+                    break;
                 };
                 let inst = &inst;
 
@@ -169,7 +159,7 @@ pub(super) fn validate_subroutine_candidate_in_context(
                     let call_target = inst.call_target();
                     if let Some(target) = call_target {
                         let norm_target = normalize_target(binary, target);
-                        if is_target_no_return(binary, norm_target) {
+                        if decodes.is_no_return_target(binary, norm_target) {
                             did_terminate = true;
                             break;
                         }
@@ -257,6 +247,7 @@ pub(super) fn validate_contiguous_instructions_in_context(
     min_instructions: usize,
     executable_ranges: &[(u64, u64)],
     decode_context: Option<PackedContextOverride>,
+    decodes: &DecodeCache,
 ) -> bool {
     let mut ip = addr;
     for _ in 0..min_instructions {
@@ -266,16 +257,13 @@ pub(super) fn validate_contiguous_instructions_in_context(
         let Some(bytes) = binary.view_bytes(ip, 15) else {
             return false;
         };
-        let Ok(inst) = frontend.decode_single_no_pcode(bytes, ip, decode_context) else {
+        let Some(inst) = decodes.instruction(frontend, ip, bytes, decode_context) else {
             return false;
         };
-        if inst.length == 0
-            || inst.mnemonic.is_empty()
-            || inst.mnemonic.eq_ignore_ascii_case("invalid")
-        {
+        if inst.length == 0 || inst.mnemonic_rejected {
             return false;
         }
-        ip = ip.saturating_add(inst.length as u64);
+        ip = ip.saturating_add(u64::from(inst.length));
     }
     true
 }

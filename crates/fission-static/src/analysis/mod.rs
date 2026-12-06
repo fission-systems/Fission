@@ -3,6 +3,7 @@
 //! Decompilation semantics and orchestration live in `fission-pcode` / `fission-decompiler`; this
 //! crate supplies facts under `decomp` and analyzer utilities loaded binaries can use without owning IR policy.
 
+pub mod call_leads;
 pub mod callgraph;
 pub mod control_flow_facts;
 pub mod decomp;
@@ -25,7 +26,8 @@ pub use fission_loader::{
     detect,
 };
 
-pub use callgraph::{CallEdge, CallGraph, NamedCallGraphView};
+pub use call_leads::{LeadsError, LeadsQuery, LeadsReport, analyze_call_leads};
+pub use callgraph::{CallEdge, CallGraph, CallSiteRef, NamedCallGraphView};
 pub use control_flow_facts::{
     ControlFlowFacts, FunctionControlFlowFacts, control_flow_facts_for, decode_memory_context_for,
     function_max_bytes,
@@ -35,8 +37,8 @@ pub use external_symbol::{
     normalize_library_key, parse_external_identity_from_loader_string,
 };
 pub use function_discovery::{
-    FunctionDiscoveryReport, decode_context_for_address, discover_functions_with_runtime,
-    image_executes_thumb,
+    FunctionDiscoveryReport, decided_low_bit_mode, decode_context_for_address,
+    discover_functions_with_runtime,
 };
 pub use function_provenance::{
     FunctionProvenanceIndex, FunctionProvenanceKind, FunctionProvenanceRecord,

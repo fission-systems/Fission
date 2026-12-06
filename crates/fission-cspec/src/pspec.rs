@@ -15,7 +15,7 @@
 //! # Fission Design
 //!
 //! We parse the same information and expose it via [`PspecDocument`].  Callers in
-//! `fission-decompiler` inject this into [`NirRenderOptions`] fields so that:
+//! `fission-decompiler` inject this into [`NirRenderOptions`](crate::NirRenderOptions) fields so that:
 //! - `pspec_hidden_registers`: names to filter from NIR output (e.g. `bit64`, `segover`)
 //! - `pspec_tracked_context`: `(name, value)` pairs → constant-fold in dataflow
 //! - `pspec_programcounter`: authoritative PC register name for PC-rel patterns
@@ -92,7 +92,7 @@ impl PspecDocument {
     /// Returns `None` if the file cannot be read.  Parse errors on individual
     /// elements are silently skipped — partial data is better than no data.
     pub fn parse_file(path: &Path) -> Option<Self> {
-        let content = std::fs::read_to_string(path).ok()?;
+        let content = fission_core::resource_fs::read_to_string(path).ok()?;
         Some(Self::parse_str(&content))
     }
 
@@ -278,7 +278,7 @@ pub fn load_pspec_path(path: &Path) -> Option<PspecDocument> {
     doc
 }
 
-/// Load a `.pspec` using the pre-resolved path from a [`LdefsEntry`].
+/// Load a `.pspec` using the pre-resolved path from a [`LdefsEntry`](crate::ldefs::LdefsEntry).
 ///
 /// Convenience wrapper — returns `None` when the entry has no `pspec_filename`.
 pub fn load_pspec_for_entry(entry: &super::ldefs::LdefsEntry) -> Option<PspecDocument> {
@@ -476,10 +476,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let pspec_path = repo_root.join("utils/sleigh-specs/languages/x86/x86-64.pspec");
+        let pspec_path = repo_root.join("crates/fission-sleigh/specs/languages/x86/x86-64.pspec");
         assert!(
             pspec_path.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             pspec_path.display()
         );
 
@@ -515,10 +515,11 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let pspec_path = repo_root.join("utils/sleigh-specs/languages/AARCH64/AARCH64.pspec");
+        let pspec_path =
+            repo_root.join("crates/fission-sleigh/specs/languages/AARCH64/AARCH64.pspec");
         assert!(
             pspec_path.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             pspec_path.display()
         );
 
@@ -541,10 +542,10 @@ mod tests {
             .nth(2)
             .unwrap()
             .to_path_buf();
-        let languages_root = repo_root.join("utils/sleigh-specs/languages");
+        let languages_root = repo_root.join("crates/fission-sleigh/specs/languages");
         assert!(
             languages_root.exists(),
-            "{} is committed under utils/; a missing copy is a broken checkout",
+            "{} is committed under crates/fission-sleigh/specs; a missing copy is a broken checkout",
             languages_root.display()
         );
         let index = super::super::ldefs::build_ldefs_index(&languages_root);

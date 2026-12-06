@@ -296,7 +296,9 @@ fn eliminate_pure_dead_in_stmts(
             && !stack_backed.contains(name.as_str())
             && !globals.contains(name.as_str())
             && use_counts.get(name.as_str()).copied().unwrap_or(0) == 0
-            && expr_is_presentation_pure(rhs) =>
+            && expr_is_presentation_pure(rhs)
+            // An unused read of a global is still a load the program does.
+            && !expr_reads_global(rhs, globals) =>
         {
             // Includes flag (zf/sf/…) and pure-intrinsic temps once unused.
             changed = true;

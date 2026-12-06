@@ -4,18 +4,19 @@ use fission_pcode_ir::PcodeOp;
 use crate::compiler::{CompiledFrontend, EntrySpec};
 use crate::runtime::spine::compiled_table;
 use crate::runtime::{
-    registry, DecodedInstruction, ExecutionEngineKey, PackedContextOverride,
-    RuntimeExecutionDetails, RuntimeSleighError,
+    DecodedInstruction, ExecutionEngineKey, PackedContextOverride, RuntimeExecutionDetails,
+    RuntimeSleighError,
 };
 
 pub(crate) fn decode_and_lift_with_details(
     entry: &EntrySpec,
+    engine: Option<ExecutionEngineKey>,
     compiled: &CompiledFrontend,
     bytes: &[u8],
     address: u64,
     context_override: Option<PackedContextOverride>,
 ) -> Result<(Vec<PcodeOp>, u64, RuntimeExecutionDetails)> {
-    match registry::executable_engine_key_for_entry(entry) {
+    match engine {
         Some(ExecutionEngineKey::CompiledTable) => {
             compiled_table::decode_and_lift_with_context_override(
                 compiled,
@@ -37,6 +38,7 @@ pub(crate) fn decode_and_lift_with_details(
 
 pub(crate) fn decode_instruction_and_lift_with_details(
     entry: &EntrySpec,
+    engine: Option<ExecutionEngineKey>,
     compiled: &CompiledFrontend,
     bytes: &[u8],
     address: u64,
@@ -47,7 +49,7 @@ pub(crate) fn decode_instruction_and_lift_with_details(
     u64,
     RuntimeExecutionDetails,
 )> {
-    match registry::executable_engine_key_for_entry(entry) {
+    match engine {
         Some(ExecutionEngineKey::CompiledTable) => {
             compiled_table::decode_instruction_and_lift_with_context_override(
                 compiled,
@@ -71,6 +73,7 @@ pub(crate) fn decode_instruction_and_lift_with_details(
 /// the lift read.
 pub(crate) fn decode_instruction_and_lift_tracked<'a>(
     entry: &EntrySpec,
+    engine: Option<ExecutionEngineKey>,
     compiled: &CompiledFrontend,
     bytes: &'a [u8],
     address: u64,
@@ -82,7 +85,7 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
     u64,
     RuntimeExecutionDetails,
 )> {
-    match registry::executable_engine_key_for_entry(entry) {
+    match engine {
         Some(ExecutionEngineKey::CompiledTable) => {
             compiled_table::decode_instruction_and_lift_tracked(
                 compiled,
@@ -105,11 +108,12 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
 
 pub(crate) fn decode_instruction(
     entry: &EntrySpec,
+    engine: Option<ExecutionEngineKey>,
     compiled: &CompiledFrontend,
     bytes: &[u8],
     address: u64,
 ) -> Result<DecodedInstruction> {
-    match registry::executable_engine_key_for_entry(entry) {
+    match engine {
         Some(ExecutionEngineKey::CompiledTable) => {
             compiled_table::decode_instruction(compiled, bytes, address)
         }
@@ -126,12 +130,13 @@ pub(crate) fn decode_instruction(
 
 pub(crate) fn decode_instruction_with_context(
     entry: &EntrySpec,
+    engine: Option<ExecutionEngineKey>,
     compiled: &CompiledFrontend,
     bytes: &[u8],
     address: u64,
     context_override: Option<PackedContextOverride>,
 ) -> Result<DecodedInstruction> {
-    match registry::executable_engine_key_for_entry(entry) {
+    match engine {
         Some(ExecutionEngineKey::CompiledTable) => compiled_table::decode_instruction_with_context(
             compiled,
             bytes,
@@ -154,13 +159,14 @@ pub(crate) fn decode_instruction_with_context(
 /// decode-only caller wants this instead.
 pub(crate) fn decode_instruction_no_pcode(
     entry: &EntrySpec,
+    engine: Option<ExecutionEngineKey>,
     compiled: &CompiledFrontend,
     bytes: &[u8],
     address: u64,
     context_override: Option<PackedContextOverride>,
     read_end: Option<&std::cell::Cell<usize>>,
 ) -> Result<DecodedInstruction> {
-    match registry::executable_engine_key_for_entry(entry) {
+    match engine {
         Some(ExecutionEngineKey::CompiledTable) => compiled_table::decode_instruction_no_pcode(
             compiled,
             bytes,

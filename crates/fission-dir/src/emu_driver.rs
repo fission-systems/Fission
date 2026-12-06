@@ -473,6 +473,71 @@ fn read_written_spans(
 /// Writes there are its locals, which the decompiled body keeps in variables.
 const FRAME_BELOW: u64 = 1 << 20;
 
+/// The guest-visible state a run can change that lives on the [`Emulator`]
+/// rather than in its [`MachineState`], as it stood when the harness was
+/// built. [`fission_emulator::sym::state::ConcolicPathState`] is the complete
+/// checkpoint; the harness keeps its own machine-state baseline (it re-bases
+/// it for scratch buffers and register blocks) and its own block-cache
+/// policy, so it restores only these alongside.
+#[derive(Clone)]
+struct ProcessBaseline {
+    tick_count: u64,
+    tsc_reads: u64,
+    heap_cursor: u64,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    win_last_error: u32,
+    callother_result: u64,
+    pc_override: Option<u64>,
+    stdin_buffer: Option<Vec<u8>>,
+    signals: fission_emulator::os::linux::signal::SignalState,
+    vfs: fission_emulator::os::vfs::SimVFS,
+    cortex_m: fission_emulator::arch::cortex_m::CortexMState,
+    last_fault: Option<fission_emulator::core::GuestFault>,
+}
+
+impl ProcessBaseline {
+    fn capture(emu: &Emulator) -> Self {
+        Self {
+            tick_count: emu.tick_count,
+            tsc_reads: emu.tsc_reads,
+            heap_cursor: emu.heap_cursor,
+            fs_base: emu.fs_base,
+            gs_base: emu.gs_base,
+            clear_child_tid: emu.clear_child_tid,
+            current_tid: emu.current_tid,
+            win_last_error: emu.win_last_error,
+            callother_result: emu.callother_result,
+            pc_override: emu.pc_override,
+            stdin_buffer: emu.stdin_buffer.clone(),
+            signals: emu.signals.clone(),
+            vfs: emu.vfs.clone(),
+            cortex_m: emu.cortex_m,
+            last_fault: emu.last_fault,
+        }
+    }
+
+    fn restore(&self, emu: &mut Emulator) {
+        emu.tick_count = self.tick_count;
+        emu.tsc_reads = self.tsc_reads;
+        emu.heap_cursor = self.heap_cursor;
+        emu.fs_base = self.fs_base;
+        emu.gs_base = self.gs_base;
+        emu.clear_child_tid = self.clear_child_tid;
+        emu.current_tid = self.current_tid;
+        emu.win_last_error = self.win_last_error;
+        emu.callother_result = self.callother_result;
+        emu.pc_override = self.pc_override;
+        emu.stdin_buffer.clone_from(&self.stdin_buffer);
+        emu.signals.clone_from(&self.signals);
+        emu.vfs.restore_from(&self.vfs);
+        emu.cortex_m = self.cortex_m;
+        emu.last_fault = self.last_fault;
+    }
+}
+
 /// A real emulator with a real, loaded process image, reusable across many
 /// concrete calls into the same binary. Restores to the post-image-setup
 /// baseline before every call (see [`Self::call`]) so one call's global/heap
@@ -481,6 +546,7 @@ pub struct EmulatorHarness {
     emu: Emulator,
     baseline_state: MachineState,
     baseline_pc: u64,
+    baseline_process: ProcessBaseline,
     /// Address and byte length of the scratch buffer, once installed.
     scratch: Option<(u64, usize)>,
     lazy_memory_active: bool,
@@ -724,7 +790,13 @@ impl EmulatorHarness {
     pub fn build(binary_path: &Path, max_inst: Option<u64>) -> Result<Self> {
         let binary = LoadedBinary::from_file(binary_path)
             .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
+        Self::from_binary(binary, max_inst)
+    }
 
+    /// [`EmulatorHarness::build`] for a binary already in memory: an
+    /// embedder with no file path (the wasm module) loads the same image the
+    /// same way.
+    pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
@@ -778,10 +850,12 @@ impl EmulatorHarness {
 
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
+        let baseline_process = ProcessBaseline::capture(&emu);
         Ok(Self {
             emu,
             baseline_state,
             baseline_pc,
+            baseline_process,
             scratch: None,
             lazy_memory_active: false,
             last_call_args: Vec::new(),
@@ -1100,6 +1174,55 @@ impl EmulatorHarness {
             self.emu.arch.cc.arg_regs().len(),
             &self.last_call_args,
         ))
+    }
+
+    /// The whole register file as it stands now: every byte of the register
+    /// space from offset 0 to the end of the last register the language
+    /// names. Flags, segment bases and vector registers included -- what an
+    /// independent interpreter needs to start from exactly this state.
+    pub fn register_file(&mut self) -> Result<Vec<u8>> {
+        let space = self.emu.state.register_space();
+        let end = self
+            .emu
+            .register_map
+            .values()
+            .filter(|(s, _, _)| *s == space)
+            .map(|(_, offset, size)| offset + u64::from(*size))
+            .max()
+            .unwrap_or(0);
+        self.emu.state.read_space_readonly(space, 0, end as usize)
+    }
+
+    /// Where register `name` sits in [`Self::register_file`]: its offset and
+    /// size in bytes. `None` for a name the language does not define.
+    pub fn register_location(&self, name: &str) -> Option<(u64, u32)> {
+        let space = self.emu.state.register_space();
+        self.emu
+            .register_map
+            .iter()
+            .find(|(k, (s, _, _))| k.eq_ignore_ascii_case(name) && *s == space)
+            .map(|(_, (_, offset, size))| (*offset, *size))
+    }
+
+    /// The target's general-purpose registers, in the order
+    /// [`crate::initial_state::InitialState::register_word`] indexes them.
+    pub fn general_registers(&self) -> Vec<&'static str> {
+        self.emu.arch.gp_regs.to_vec()
+    }
+
+    /// The calling convention's return-value register.
+    pub fn return_register(&self) -> &'static str {
+        self.emu.arch.cc.return_reg()
+    }
+
+    /// The stack pointer and program counter registers.
+    pub fn stack_and_pc_registers(&self) -> (&'static str, &'static str) {
+        (self.emu.arch.sp_reg, self.emu.arch.pc_reg)
+    }
+
+    /// How many integer argument registers the calling convention has.
+    pub fn argument_register_count(&self) -> usize {
+        self.emu.arch.cc.arg_regs().len()
     }
 
     /// Registers as they stand now -- after [`Self::begin_run`], what the
@@ -1488,6 +1611,11 @@ impl EmulatorHarness {
         self.emu.exit_code = None;
         self.emu.exit_signal = None;
         self.emu.halt_requested = false;
+        // What a run changed outside the machine state: the time-stamp
+        // counter's read count, the heap cursor, the TLS bases, signals, the
+        // file system... Kept, a second call of a function that reads any of
+        // them saw what the first left.
+        self.baseline_process.restore(&mut self.emu);
         self.lazy_memory_active = false;
         self.last_call_args.clear();
     }
@@ -1562,10 +1690,10 @@ impl EmulatorHarness {
 #[cfg(test)]
 mod tests {
     use super::{
-        EmulatorHarness, EscapedFramePointer, FrameExclusionJustification, FrameExclusionSpec,
-        MAX_AUDIT_SAMPLES, ObservedCall, call_frame_sp, collect_escaped_frame_pointers,
-        encode_word, justify_frame_exclusion, link_reg_call_frame_sp, read_pointer,
-        read_written_spans,
+        CallOutcome, EmulatorHarness, EscapedFramePointer, FrameExclusionJustification,
+        FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, call_frame_sp,
+        collect_escaped_frame_pointers, encode_word, justify_frame_exclusion,
+        link_reg_call_frame_sp, read_pointer, read_written_spans,
     };
     use fission_emulator::arch::Endianness;
     use std::collections::BTreeMap;
@@ -1673,6 +1801,40 @@ mod tests {
             encode_word(0x0102_0304_0506_0708, 8, Endianness::Big),
             vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]
         );
+    }
+
+    /// The time-stamp counter is the emulator's own state, not the machine
+    /// state's: `rdtsc` reads `instructions * 4 + reads so far`. Each call
+    /// starts from the baseline, so two calls of `rdtsc; ret` return the
+    /// same count; a read count kept from the first call made the second
+    /// one return one more.
+    #[test]
+    fn a_call_does_not_see_the_time_stamp_reads_of_the_call_before() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/ground_truth_fixture.elf"
+        );
+        let mut harness = EmulatorHarness::build(std::path::Path::new(path), Some(1000))
+            .expect("build harness from fixture");
+        // sum_bytes, rewritten in the baseline as `rdtsc; ret` (its page
+        // made writable for the patch, then read/execute again).
+        use fission_emulator::pcode::page_map::prot;
+        let function = 0x201470;
+        let page = function & !0xfff;
+        let map = &mut harness.baseline_state.page_map;
+        map.mprotect(page, 0x1000, prot::READ | prot::WRITE | prot::EXEC);
+        harness
+            .write_baseline(function, &[0x0f, 0x31, 0xc3])
+            .expect("patch the baseline");
+        let map = &mut harness.baseline_state.page_map;
+        map.mprotect(page, 0x1000, prot::READ | prot::EXEC);
+        let first = harness.call(function, &[]).expect("first call");
+        let second = harness.call(function, &[]).expect("second call");
+        let (CallOutcome::Returned(first), CallOutcome::Returned(second)) = (&first, &second)
+        else {
+            panic!("both calls return: {first:?}, {second:?}");
+        };
+        assert_eq!(first, second);
     }
 
     #[test]

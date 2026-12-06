@@ -1,5 +1,5 @@
 use fission_loader::loader::{DataBuffer, FunctionCandidateInfo, LoadedBinaryBuilder, SectionInfo};
-use fission_sleigh::runtime::{DecodedInstruction, DecodedReference};
+use fission_sleigh::runtime::{DecodedInstruction, DecodedReference, RuntimeSleighFrontend};
 use std::sync::{Mutex, OnceLock};
 
 use super::discover_functions_with_runtime;
@@ -292,6 +292,99 @@ fn function_discovery_promotes_only_sleigh_validated_symbol_seeds() {
     assert_eq!(thunk.external_library.as_deref(), Some("example.dll"));
 }
 
+/// A 32-bit image whose code calls two linker import thunks
+/// (`jmp dword ptr [slot]`, six bytes, one instruction) and one function that
+/// merely *starts* with an indirect jump through memory that is no import slot.
+///
+/// ```text
+/// 0x401000  call 0x401100 ; call 0x401106 ; call 0x401200 ; ret
+/// 0x401100  jmp [0x402000]      ; slot is the import `example.dll!ReadThing`
+/// 0x401106  jmp [0x402004]      ; slot is the import `example.dll!WriteThing`
+/// 0x401200  jmp [0x403000]      ; 0x403000 is no import slot
+/// ```
+fn pe32_import_thunk_shell() -> fission_loader::LoadedBinary {
+    let mut bytes = vec![0xcc; 0x1000];
+    bytes[0x000..0x00f].copy_from_slice(&[
+        0xe8, 0xfb, 0x00, 0x00, 0x00, // call 0x401100
+        0xe8, 0xfc, 0x00, 0x00, 0x00, // call 0x401106
+        0xe8, 0xf1, 0x01, 0x00, 0x00, // call 0x401200
+    ]);
+    bytes[0x00f] = 0xc3;
+    bytes[0x100..0x106].copy_from_slice(&[0xff, 0x25, 0x00, 0x20, 0x40, 0x00]);
+    bytes[0x106..0x10c].copy_from_slice(&[0xff, 0x25, 0x04, 0x20, 0x40, 0x00]);
+    bytes[0x200..0x206].copy_from_slice(&[0xff, 0x25, 0x00, 0x30, 0x40, 0x00]);
+
+    LoadedBinaryBuilder::new("import-thunks32.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("PE")
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .arch_spec("x86:LE:32:default")
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x401000,
+            virtual_size: 0x1000,
+            file_offset: 0,
+            file_size: 0x1000,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x402000, "example.dll!ReadThing".to_string())
+        .add_iat_symbol(0x402004, "example.dll!WriteThing".to_string())
+        .build()
+        .expect("synthetic binary")
+}
+
+/// A call target that is one `jmp [import slot]` is a function, named for the
+/// import and linked to its slot. It is one instruction, so the routine
+/// validator (three instructions minimum) never admits it; the loader's own
+/// fact -- the slot is an import -- is what does.
+#[test]
+fn discovery_recognizes_an_import_thunk_called_from_code() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = pe32_import_thunk_shell();
+
+    let report = discover_functions_with_runtime(&mut binary);
+
+    assert!(!report.unsupported_runtime);
+    for (address, name, slot) in [
+        (0x401100, "ReadThing", 0x402000),
+        (0x401106, "WriteThing", 0x402004),
+    ] {
+        let thunk = binary
+            .function_at_exact(address)
+            .unwrap_or_else(|| panic!("thunk at {address:#x} was not recognized"));
+        assert!(thunk.is_thunk_like, "{address:#x}");
+        assert_eq!(thunk.name, name);
+        assert_eq!(thunk.kind.as_deref(), Some("import_thunk"));
+        assert_eq!(thunk.thunk_target, Some(slot));
+        assert_eq!(thunk.external_library.as_deref(), Some("example.dll"));
+        assert!(!thunk.is_import, "a thunk is code, not the import entry");
+    }
+}
+
+/// Negative control: a function that starts with `jmp [mem]` to an address no
+/// import owns is not a thunk -- and, being one instruction, not a function.
+#[test]
+fn discovery_does_not_treat_a_jump_through_a_non_import_slot_as_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = pe32_import_thunk_shell();
+
+    let report = discover_functions_with_runtime(&mut binary);
+
+    // The sweep did reach the non-import jump as a call target, so its absence
+    // below is a decision and not a function nobody looked at.
+    assert_eq!(report.call_target_count, 3);
+    assert!(
+        binary
+            .function_at_exact(0x401200)
+            .is_none_or(|function| !function.is_thunk_like && function.thunk_target.is_none()),
+        "{:?}",
+        binary.function_at_exact(0x401200)
+    );
+}
+
 #[test]
 fn discovery_keeps_known_call_targets_and_still_promotes_unknown_targets() {
     let _guard = sleigh_runtime_discovery_lock();
@@ -552,16 +645,11 @@ fn walk_function_boundaries_stops_at_tail_call_to_known_function() {
         0x401000,
         &known_functions,
         &executable_ranges(&binary),
-        None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     let sweep = super::control_flow_scan::scan_executable_sections(&binary, &frontend);
     let entry_bytes = binary.view_bytes(0x401000, 15).unwrap();
-    assert!(
-        sweep
-            .coverage_decodes
-            .get(0x401000, entry_bytes, None)
-            .is_some()
-    );
+    assert!(sweep.decodes.get(0x401000, entry_bytes, None).is_some());
     assert_eq!(
         walk_function_boundaries(
             &binary,
@@ -569,7 +657,7 @@ fn walk_function_boundaries_stops_at_tail_call_to_known_function() {
             0x401000,
             &known_functions,
             &executable_ranges(&binary),
-            Some(&sweep.coverage_decodes),
+            &sweep.decodes,
         ),
         boundaries
     );
@@ -605,7 +693,7 @@ fn walk_function_boundaries_coalesces_fallthrough_without_covering_a_branch_gap(
         start,
         &HashSet::from([start]),
         &executable_ranges(&binary),
-        None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     assert_eq!(intervals, [(start, start + 5), (start + 12, start + 13)]);
 }
@@ -664,7 +752,7 @@ fn walk_function_boundaries_terminates_on_noreturn_call() {
         0x401000,
         &known_functions,
         &executable_ranges(&binary),
-        None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
 
     assert!(
@@ -782,6 +870,7 @@ fn a_code_pointer_with_the_mode_bit_set_is_a_thumb_function_start() {
         &executable_ranges,
         &known,
         None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     let thumb_d = found
         .iter()
@@ -896,6 +985,7 @@ fn scan_data_references_decodes_big_endian_pointers() {
         &executable_ranges,
         &known,
         None,
+        &super::coverage_decode::DecodeCache::empty(),
     );
     assert!(
         found.iter().any(|s| s.address == 0x1004),
@@ -994,10 +1084,8 @@ fn the_executable_sweep_finds_the_same_targets_at_every_rayon_pool_size() {
 #[test]
 fn candidate_validation_reuses_a_swept_instruction_only_in_the_sweeps_context() {
     use super::candidate_validation::validate_subroutine_candidate_in_context;
-    use super::coverage_decode::{
-        CoverageDecodes, CoverageFlow, CoverageInstruction, SweptInstruction,
-    };
-    use fission_sleigh::runtime::{DecodedFlowKind, PackedContextOverride, RuntimeSleighFrontend};
+    use super::coverage_decode::{DecodeCache, SweptInstruction, SweptRun};
+    use fission_sleigh::runtime::{PackedContextOverride, RuntimeSleighFrontend};
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
 
@@ -1014,8 +1102,12 @@ fn candidate_validation_reuses_a_swept_instruction_only_in_the_sweeps_context() 
         .decode_single_no_pcode(&[0xc3], entry, None)
         .unwrap();
     let sentinel = SweptInstruction::from_decoded(&ret).unwrap();
-    let row = ((entry, window.as_ptr() as usize), (1, sentinel));
-    let validate = |swept: Option<&CoverageDecodes>| {
+    let run = || {
+        let mut run = SweptRun::new(entry, window);
+        run.push(entry, window.as_ptr() as usize, 1, &sentinel);
+        vec![run]
+    };
+    let validate = |decodes: &DecodeCache| {
         validate_subroutine_candidate_in_context(
             &binary,
             &frontend,
@@ -1027,19 +1119,24 @@ fn candidate_validation_reuses_a_swept_instruction_only_in_the_sweeps_context() 
             &mut HashMap::new(),
             None,
             None,
-            swept,
+            decodes,
         )
         .0
     };
 
-    assert!(!validate(None), "the jmp out of the image is invalid");
-    let same_context = CoverageDecodes::new(None, [row]);
-    assert!(validate(Some(&same_context)), "the swept return is used");
-    let other_context = CoverageDecodes::new(Some(PackedContextOverride::default()), [row]);
     assert!(
-        !validate(Some(&other_context)),
+        !validate(&DecodeCache::empty()),
+        "the jmp out of the image is invalid"
+    );
+    let same_context = DecodeCache::new(None, run(), 0);
+    assert!(validate(&same_context), "the swept return is used");
+    assert_eq!(same_context.decode_count(), 0, "and nothing is decoded");
+    let other_context = DecodeCache::new(Some(PackedContextOverride::default()), run(), 0);
+    assert!(
+        !validate(&other_context),
         "a sweep in another context is not used"
     );
+    assert_eq!(other_context.decode_count(), 1);
 }
 
 /// The swept record keeps only what its two readers use; both views it gives
@@ -1090,4 +1187,654 @@ fn a_swept_instruction_gives_validation_and_coverage_the_same_view_as_the_decode
             inst.mnemonic.is_empty() || inst.mnemonic.to_lowercase() == "invalid"
         );
     }
+}
+
+/// A swept row comes back as the instruction it packed, targets included, and
+/// only to a decode at the same address reading the same bytes in place.
+#[test]
+fn a_swept_run_gives_back_each_instruction_it_packed_and_only_from_its_own_bytes() {
+    use super::coverage_decode::{DecodeCache, SweptInstruction, SweptRun};
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    let _guard = sleigh_runtime_discovery_lock();
+    let frontend = RuntimeSleighFrontend::new_for_language("x86-64").unwrap();
+    // call rel32; call [rip+x]; jne rel8; mov rax,[rip+x]; jmp rel8; nop; ret
+    let bytes = [
+        0xe8, 0x10, 0x00, 0x00, 0x00, 0xff, 0x15, 0x20, 0x00, 0x00, 0x00, 0x75, 0x02, 0x48, 0x8b,
+        0x05, 0x30, 0x00, 0x00, 0x00, 0xeb, 0x00, 0x90, 0xc3,
+    ];
+    let decoded = frontend
+        .decode_window_no_pcode_with_read_prefixes(&bytes, 0x401000, usize::MAX, None, true)
+        .unwrap();
+    assert_eq!(decoded.len(), 7);
+    let mut run = SweptRun::new(0x401000, &bytes);
+    let mut offset = 0;
+    for (inst, prefix) in &decoded {
+        let swept = SweptInstruction::from_decoded(inst).unwrap();
+        run.push(
+            inst.address,
+            bytes.as_ptr() as usize + offset,
+            prefix.unwrap(),
+            &swept,
+        );
+        offset += inst.length;
+    }
+    let cache = DecodeCache::new(None, vec![run], 0);
+    assert_eq!(cache.len(), 7);
+    let mut offset = 0;
+    for (inst, prefix) in &decoded {
+        let window = &bytes[offset..];
+        assert_eq!(
+            cache.get(inst.address, window, None),
+            SweptInstruction::from_decoded(inst),
+            "{inst:?}"
+        );
+        let short = &window[..prefix.unwrap() - 1];
+        assert_eq!(cache.get(inst.address, short, None), None, "read past it");
+        let copy = window.to_vec();
+        assert_eq!(cache.get(inst.address, &copy, None), None, "other bytes");
+        offset += inst.length;
+    }
+    assert_eq!(
+        cache.get(0x401001, &bytes[1..], None),
+        None,
+        "mid-instruction"
+    );
+    assert_eq!(cache.decode_count(), 0);
+}
+
+/// Function discovery decodes each instruction about once.
+///
+/// The sweep decodes the executable bytes, and every later pass -- candidate
+/// validation for each scanner, the coverage walk, the boundary and
+/// contiguity checks -- reads the sweep's instructions instead of decoding
+/// them again. Before they shared one cache, this Go binary took 138,722
+/// decodes for 125,564 swept instructions (the data-pointer validation and the
+/// later coverage walks decoded on their own), and a large x86-64 image 5.8
+/// decodes per swept instruction.
+#[test]
+fn function_discovery_decodes_each_instruction_about_once() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-loader/testdata/go_hello_linux_amd64.elf");
+    let mut binary = fission_loader::LoadedBinary::from_file(&path).unwrap();
+    let report = super::discover_functions_with_runtime(&mut binary);
+    let swept = report.decoded_instruction_count;
+    assert!(swept > 100_000, "{report:?}");
+    assert!(report.accepted_function_count > 0, "{report:?}");
+    assert!(
+        report.decode_count <= swept + swept / 50,
+        "{} decodes for {swept} swept instructions",
+        report.decode_count
+    );
+}
+
+/// Outside the sweep, which fills it, every decode in function discovery asks
+/// [`DecodeCache`](super::coverage_decode::DecodeCache): a pass that called the
+/// frontend itself would decode the image again, unseen by the decode count.
+#[test]
+fn every_discovery_decode_after_the_sweep_goes_through_the_decode_cache() {
+    let sources = [
+        (
+            "candidate_validation.rs",
+            include_str!("candidate_validation.rs"),
+        ),
+        ("data_references.rs", include_str!("data_references.rs")),
+        ("ghidra_patterns.rs", include_str!("ghidra_patterns.rs")),
+        (
+            "instruction_boundaries.rs",
+            include_str!("instruction_boundaries.rs"),
+        ),
+        ("load_config.rs", include_str!("load_config.rs")),
+        ("msvc_eh.rs", include_str!("msvc_eh.rs")),
+        ("pipeline.rs", include_str!("pipeline.rs")),
+        ("ranges.rs", include_str!("ranges.rs")),
+        ("tail_calls.rs", include_str!("tail_calls.rs")),
+        ("targets.rs", include_str!("targets.rs")),
+        ("thumb.rs", include_str!("thumb.rs")),
+    ];
+    let mut offenders = Vec::new();
+    for (name, source) in sources {
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        // Join method chains split across lines, and drop comments.
+        let code: String = code
+            .lines()
+            .map(|line| line.split("//").next().unwrap().trim())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("\n.", ".");
+        for (at, _) in code.match_indices(".decode_") {
+            let method = code[at + 1..]
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap();
+            if !code[at + 1 + method.len()..].starts_with('(') {
+                continue; // a field, such as `decode_count`
+            }
+            let receiver = code[..at]
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .next()
+                .unwrap();
+            if receiver != "decodes" {
+                offenders.push(format!("{name}: {receiver}.{method}("));
+            }
+        }
+    }
+    assert!(offenders.is_empty(), "{offenders:#?}");
+}
+
+/// ARM words, little-endian, for the synthetic PLT below.
+fn arm_words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// `add ip, pc, #0; add ip, ip, #0x1000; ldr pc, [ip, #4]!` -- GNU ld's ARM
+/// PLT entry. At `stub` it jumps through the slot `stub + 8 + 0x1004`.
+const ARM_PLT_STUB: [u32; 3] = [0xe28f_c600, 0xe28c_ca01, 0xe5bc_f004];
+const ARM_MOV_R0_5: u32 = 0xe3a0_0005;
+
+/// A synthetic ARM ELF image with four runs in `.plt` at 0x10000:
+/// a PLT stub for `puts`; a wrapper that sets `r0` and then jumps through
+/// `system`'s slot; a stub whose slot carries no import relocation; and a
+/// Thumb entry into a stub for `free`.
+fn arm_plt_shell(entry_point: u64) -> fission_loader::LoadedBinary {
+    let mut words = Vec::new();
+    words.extend(ARM_PLT_STUB); // 0x10000 -> slot 0x1100c
+    words.push(0); // 0x1000c
+    words.push(ARM_MOV_R0_5); // 0x10010
+    words.extend(ARM_PLT_STUB); // 0x10014 -> slot 0x11020
+    words.extend([0, 0, 0, 0]); // 0x10020..0x10030
+    words.extend(ARM_PLT_STUB); // 0x10030 -> slot 0x1103c (no relocation)
+    words.push(0); // 0x1003c
+    words.push(0x46c0_4778); // 0x10040: Thumb `bx pc; nop`, into ARM at 0x10044
+    words.extend(ARM_PLT_STUB); // 0x10044 -> slot 0x11050
+    let mut bytes = arm_words(&words);
+    bytes.resize(0x100, 0);
+    LoadedBinaryBuilder::new("arm-plt.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .image_base(0x10000)
+        .entry_point(entry_point)
+        .arch_spec("ARM:LE:32:v8")
+        .architecture(fission_core::architecture::ArchitectureDescriptor {
+            processor: "ARM".into(),
+            endian: "little".into(),
+            bitness: 32,
+            variant: "v8".into(),
+            abi: None,
+            raw_machine: "ARM".into(),
+        })
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".plt".to_string(),
+            virtual_address: 0x10000,
+            virtual_size: 0x100,
+            file_offset: 0,
+            file_size: 0x100,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x1100c, "puts".to_string())
+        .add_iat_symbol(0x11020, "system".to_string())
+        .add_iat_symbol(0x11050, "free".to_string())
+        .build()
+        .expect("synthetic ARM binary")
+}
+
+fn import_thunk_slot_at(binary: &fission_loader::LoadedBinary, address: u64) -> Option<u64> {
+    use super::targets::{ThunkAbi, import_thunk_slot};
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("frontend");
+    let abi = ThunkAbi::for_binary(binary);
+    import_thunk_slot(
+        binary,
+        &frontend,
+        &abi,
+        address,
+        &super::coverage_decode::DecodeCache::empty(),
+    )
+    .map(|(slot, _)| slot)
+}
+
+/// The slot comes out of the lifted p-code of all three instructions: the
+/// first reads the program counter, the last loads through the sum.
+#[test]
+fn an_arm_plt_stub_is_a_thunk_through_its_jump_slot() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10000);
+    assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
+}
+
+/// Setting `r0` passes an argument: the run is `system(5)`, not `system`.
+/// The same three stub instructions without it are a thunk.
+#[test]
+fn a_run_that_sets_an_argument_register_before_the_jump_is_not_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10000);
+    assert!(super::targets::ThunkAbi::for_binary(&binary).knows_convention());
+    assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
+    assert_eq!(import_thunk_slot_at(&binary, 0x10014), Some(0x11020));
+}
+
+#[test]
+fn a_jump_through_a_slot_without_an_import_relocation_is_not_an_import_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10000);
+    assert_eq!(import_thunk_slot_at(&binary, 0x10030), None);
+}
+
+/// An odd entry point makes the whole image decode as Thumb, but the PLT is
+/// ARM code that a Thumb `blx` enters. The stub is still found, in ARM mode.
+#[test]
+fn an_arm_plt_stub_in_a_thumb_image_is_found_in_arm_mode() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let binary = arm_plt_shell(0x10001);
+    assert!(binary.executes_thumb());
+    assert_eq!(import_thunk_slot_at(&binary, 0x10000), Some(0x1100c));
+    assert_eq!(import_thunk_slot_at(&binary, 0x10010), None);
+}
+
+/// A Thumb tail call cannot change mode, so a Thumb-2 image's PLT puts
+/// `bx pc; nop` before an ARM stub. The constant jump is followed into the
+/// stub, in either image mode.
+#[test]
+fn a_thumb_entry_into_an_arm_plt_stub_is_a_thunk_through_its_slot() {
+    let _guard = sleigh_runtime_discovery_lock();
+    for entry_point in [0x10000, 0x10001] {
+        let binary = arm_plt_shell(entry_point);
+        assert_eq!(
+            import_thunk_slot_at(&binary, 0x10040),
+            Some(0x11050),
+            "entry {entry_point:#x}"
+        );
+    }
+}
+
+/// `-fno-plt` code calls through the GOT directly, so a function can end in
+/// the same `jmp [rip+slot]` a thunk is: with `mov edi, 5` before it, it is
+/// a wrapper that passes its own argument.
+#[test]
+fn an_x86_64_jump_through_a_slot_after_setting_an_argument_is_not_a_thunk() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut bytes = vec![0xcc; 0x1000];
+    // 0x401140: jmp [rip+0x1ba] -> slot 0x401300
+    bytes[0x140..0x146].copy_from_slice(&[0xff, 0x25, 0xba, 0x01, 0x00, 0x00]);
+    // 0x401150: mov edi, 5; jmp [rip+0x1a5] -> slot 0x401300
+    bytes[0x150..0x155].copy_from_slice(&[0xbf, 0x05, 0x00, 0x00, 0x00]);
+    bytes[0x155..0x15b].copy_from_slice(&[0xff, 0x25, 0xa5, 0x01, 0x00, 0x00]);
+    let binary = LoadedBinaryBuilder::new("x64-thunk.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .load_spec(fission_core::architecture::BinaryLoadSpec::new(
+            "ELF",
+            0x400000,
+            "x86:LE:64:default",
+            "gcc",
+            "unit-test",
+        ))
+        .image_base(0x400000)
+        .entry_point(0x401000)
+        .is_64bit(true)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: 0x401000,
+            virtual_size: 0x1000,
+            file_offset: 0,
+            file_size: 0x1000,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_iat_symbol(0x401300, "target".to_string())
+        .build()
+        .expect("synthetic binary");
+    // The System V convention is what rejects the wrapper, not a missing one.
+    assert!(super::targets::ThunkAbi::for_binary(&binary).knows_convention());
+    assert_eq!(import_thunk_slot_at(&binary, 0x401140), Some(0x401300));
+    assert_eq!(import_thunk_slot_at(&binary, 0x401150), None);
+}
+
+/// `fission-loader/testdata/arm_dyn_plt.c`, built ARM and Thumb. Every stub a
+/// call or tail call enters is named after the import its slot's
+/// `R_ARM_JUMP_SLOT` binds, at the stub's own address. Addresses and names
+/// are `llvm-objdump -d`'s `<name@plt>` labels on the call instructions.
+/// The Thumb build's calls are `blx` from Thumb functions the ARM-mode sweep
+/// cannot read; the coverage walk that decodes them in Thumb sees the calls.
+#[test]
+fn every_called_arm_plt_stub_is_named_after_its_import() {
+    let _guard = sleigh_runtime_discovery_lock();
+    let called = [
+        (0x458, "strcpy"),
+        (0x464, "puts"),
+        (0x470, "__cxa_finalize"),
+        (0x47c, "system"),
+        (0x488, "__stack_chk_fail"),
+        (0x494, "__deregister_frame_info"),
+        (0x4a0, "__libc_start_main"),
+        (0x4ac, "strlen"),
+    ];
+    for fixture in ["arm_dyn_plt_arm.elf", "arm_dyn_plt_thumb.elf"] {
+        let mut binary = arm_mixed_mode_fixture(fixture);
+        discover_functions_with_runtime(&mut binary);
+        for (address, name) in called {
+            let function = binary.function_at(address);
+            assert_eq!(
+                function.map(|function| function.name.as_str()),
+                Some(name),
+                "{fixture} {address:#x}"
+            );
+            let function = function.expect("named above");
+            assert!(function.is_thunk_like, "{fixture} {address:#x}");
+            assert_eq!(function.kind.as_deref(), Some("import_thunk"));
+        }
+        // Named, the stub is the no-return import, so a call to it ends its
+        // block instead of falling into the literal pool after it.
+        let no_return = crate::analysis::noreturn::no_return_functions_for(&binary);
+        assert!(no_return.contains(&0x488), "{fixture}: {no_return:?}");
+    }
+}
+
+/// What the `.data` word of [`a32_pool_image`] points at, and how the code
+/// before `h` reads.
+#[derive(Clone, Copy)]
+struct PoolImage {
+    /// `f` loads its pool word PC-relatively; else the word is only bytes.
+    load_literal: bool,
+    /// The import `f`'s fail block calls through the PLT.
+    fail_import: &'static str,
+    /// The address the `.data` word holds.
+    pointer: u64,
+    /// The loop in `h`'s body, if any.
+    h_loop: HLoop,
+}
+
+/// The loop [`a32_pool_image`] puts in `h`.
+#[derive(Clone, Copy)]
+enum HLoop {
+    None,
+    /// A conditional branch back to `h`'s own entry.
+    ToEntry,
+    /// A rotated loop: `h` jumps to the condition, which branches back to the
+    /// loop head at [`POOL_IMAGE_H_LOOP_HEAD`].
+    Rotated,
+}
+
+const POOL_IMAGE_H: u64 = 0x1_002c;
+const POOL_IMAGE_SLOT_WORD: u64 = 0x1_0028;
+const POOL_IMAGE_FAIL_BLOCK: u64 = 0x1_0024;
+const POOL_IMAGE_H_LOOP_HEAD: u64 = 0x1_0034;
+const POOL_IMAGE_G: u64 = 0x1_0040;
+
+/// An A32 image laid out the way GCC lays out stack-protected functions:
+///
+/// ```text
+/// 0x10000 stub: GNU ld PLT entry -> slot 0x1100c (`fail_import`)
+/// 0x1000c f:    push {r4, lr}
+/// 0x10010       ldr r0, [pc, #0x10]   ; the pool word at 0x10028 (or mov r0, #0)
+/// 0x10014       cmp r0, #0
+/// 0x10018       bne fail
+/// 0x1001c       bl g
+/// 0x10020       pop {r4, pc}
+/// 0x10024 fail: bl stub               ; f's stack-check failure block
+/// 0x10028       .word 0x440           ; f's literal pool: decodes as `andeq`
+/// 0x1002c h:    push {r4, lr}         ; named only by the .data word
+/// 0x10030       nop                   ; Rotated: b 0x10038
+/// 0x10034       bl g                  ; Rotated: the loop head
+/// 0x10038       nop                   ; ToEntry: bne h; Rotated: bne 0x10034
+/// 0x1003c       pop {r4, pc}
+/// 0x10040 g:    mov r0, #0; mov r1, r0; bx lr
+/// ```
+fn a32_pool_image(image: PoolImage) -> fission_loader::LoadedBinary {
+    use fission_loader::loader::types::ArchitectureDescriptor;
+
+    const NOP: u32 = 0xe1a0_0000; // mov r0, r0
+    const TEXT: u64 = 0x1_0000;
+    const DATA: u64 = 0x2_0000;
+    let mut words: Vec<u32> = ARM_PLT_STUB.to_vec(); // 0x10000 -> slot 0x1100c
+    words.extend([
+        0xe92d_4010, // 0x1000c f: push {r4, lr}
+        if image.load_literal {
+            0xe59f_0010 // 0x10010 ldr r0, [pc, #0x10]
+        } else {
+            0xe3a0_0000 // 0x10010 mov r0, #0
+        },
+        0xe350_0000, // 0x10014 cmp r0, #0
+        0x1a00_0001, // 0x10018 bne 0x10024
+        0xeb00_0007, // 0x1001c bl g
+        0xe8bd_8010, // 0x10020 pop {r4, pc}
+        0xebff_fff5, // 0x10024 bl stub
+        0x0000_0440, // 0x10028 pool word
+        0xe92d_4010, // 0x1002c h: push {r4, lr}
+        match image.h_loop {
+            HLoop::Rotated => 0xea00_0000, // 0x10030 b 0x10038
+            _ => NOP,                      // 0x10030
+        },
+        0xeb00_0001, // 0x10034 bl g
+        match image.h_loop {
+            HLoop::None => NOP,            // 0x10038
+            HLoop::ToEntry => 0x1aff_fffb, // 0x10038 bne h
+            HLoop::Rotated => 0x1aff_fffd, // 0x10038 bne 0x10034
+        },
+        0xe8bd_8010, // 0x1003c pop {r4, pc}
+        0xe3a0_0000, // 0x10040 g: mov r0, #0
+        0xe1a0_1000, // 0x10044 mov r1, r0
+        0xe12f_ff1e, // 0x10048 bx lr
+    ]);
+    let text = arm_words(&words);
+    let text_size = text.len() as u64;
+    let mut bytes = text;
+    bytes.resize(0x100, 0);
+    bytes.extend((image.pointer as u32).to_le_bytes());
+    LoadedBinaryBuilder::new("a32-literal-pool.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .entry_point(TEXT)
+        .arch_spec("ARM:LE:32:v8")
+        .architecture(ArchitectureDescriptor {
+            processor: "ARM".to_string(),
+            endian: "little".to_string(),
+            bitness: 32,
+            variant: "v8".to_string(),
+            abi: None,
+            raw_machine: "EM_ARM".to_string(),
+        })
+        .is_64bit(false)
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: TEXT,
+            virtual_size: text_size,
+            file_offset: 0,
+            file_size: text_size,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .add_section(SectionInfo {
+            name: ".data".to_string(),
+            virtual_address: DATA,
+            virtual_size: 4,
+            file_offset: 0x100,
+            file_size: 4,
+            is_executable: false,
+            is_readable: true,
+            is_writable: true,
+        })
+        .add_iat_symbol(0x1100c, image.fail_import.to_string())
+        .build()
+        .expect("A32 image")
+}
+
+fn discovered_starts(image: PoolImage) -> Vec<u64> {
+    let _guard = sleigh_runtime_discovery_lock();
+    let mut binary = a32_pool_image(image);
+    discover_functions_with_runtime(&mut binary);
+    binary
+        .functions
+        .iter()
+        .map(|function| function.address)
+        .collect()
+}
+
+const POOL_IMAGE: PoolImage = PoolImage {
+    load_literal: true,
+    fail_import: "__stack_chk_fail",
+    pointer: POOL_IMAGE_H,
+    h_loop: HLoop::None,
+};
+
+/// A function placed after another's literal pool starts after data, not
+/// after a return: the word before `h` is a pool slot that decodes as an
+/// ordinary instruction, and the code before the pool ends in a call through
+/// the PLT to `__stack_chk_fail`, which does not return. The sweep saw `f`
+/// load the word PC-relatively, and the PLT stub's slot names the import, so
+/// the boundary check steps over the pool to the call and the `.data` pointer
+/// to `h` becomes a function. Stripped ARM firmware put most of its
+/// handler-table functions behind exactly this shape, and none were found.
+#[test]
+fn a_code_pointer_target_after_a_literal_pool_is_a_function_start() {
+    let starts = discovered_starts(POOL_IMAGE);
+    assert!(starts.contains(&POOL_IMAGE_H), "h not among {starts:x?}");
+}
+
+/// Without the PC-relative load, nothing says the word before `h` is data
+/// rather than the last instruction of code running into `h`.
+#[test]
+fn a_word_no_instruction_loads_is_not_taken_for_a_literal_pool() {
+    let starts = discovered_starts(PoolImage {
+        load_literal: false,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_H), "{starts:x?}");
+    // The image itself decodes: g is still found from its calls.
+    assert!(starts.contains(&POOL_IMAGE_G), "{starts:x?}");
+}
+
+/// A call to an import that returns falls through, so the pool after it does
+/// not follow the end of `f`'s code and `h` is not proven to start anywhere.
+#[test]
+fn a_pool_after_a_call_that_returns_does_not_end_the_code_before_it() {
+    let starts = discovered_starts(PoolImage {
+        fail_import: "puts",
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_H), "{starts:x?}");
+}
+
+/// A word an instruction loads as data is data, whatever it decodes as, and
+/// even right after code that does not fall through.
+#[test]
+fn a_code_pointer_to_a_literal_slot_is_not_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        pointer: POOL_IMAGE_SLOT_WORD,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_SLOT_WORD), "{starts:x?}");
+}
+
+/// `f`'s fail block follows `f`'s return, so it sits where a function could
+/// start, but `f` branches to it conditionally: it is a block of `f`. A data
+/// word that happens to hold its address does not make it a function.
+#[test]
+fn a_code_pointer_to_a_conditional_branch_target_is_not_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        pointer: POOL_IMAGE_FAIL_BLOCK,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_FAIL_BLOCK), "{starts:x?}");
+}
+
+/// A conditional branch back to a function's own entry (a loop, or a tail
+/// call to itself) goes to a real start: only a forward branch makes its
+/// destination a block of the code before it.
+#[test]
+fn a_code_pointer_to_an_entry_a_loop_branches_back_to_is_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        h_loop: HLoop::ToEntry,
+        ..POOL_IMAGE
+    });
+    assert!(starts.contains(&POOL_IMAGE_H), "h not among {starts:x?}");
+}
+
+/// A rotated loop's head follows a jump, so it sits where a function could
+/// start, and a branch comes back to it from below. But the jump before it
+/// goes to that branch's condition: the code before the head enters the loop,
+/// so the head is a block of that code, not a start a data word can name.
+#[test]
+fn a_code_pointer_to_a_rotated_loop_head_is_not_a_function_start() {
+    let starts = discovered_starts(PoolImage {
+        h_loop: HLoop::Rotated,
+        pointer: POOL_IMAGE_H_LOOP_HEAD,
+        ..POOL_IMAGE
+    });
+    assert!(!starts.contains(&POOL_IMAGE_H_LOOP_HEAD), "{starts:x?}");
+    // The loop calls g; the image decodes.
+    assert!(starts.contains(&POOL_IMAGE_G), "{starts:x?}");
+}
+
+/// An A32 literal-pool word the decoder rejects must not make the sweep
+/// decode from the middle of words. With a one-byte resync, the pool word
+/// `0x0004e2b8` followed by a word whose low byte is `0xeb` reads, one byte
+/// on, as `bl` (`0xeb0004e2`) to an address that is not 4-aligned: a branch
+/// target in the middle of a real instruction, which candidate validation's
+/// offcut check then holds against real functions (NETGEAR RAX50 `upnpd`:
+/// 28 of 691 call targets validated). Resyncing on the stream's 4-byte grain
+/// finds the real call after the pool and nothing else.
+#[test]
+fn the_executable_sweep_resyncs_on_the_a32_grain_past_a_literal_pool() {
+    use fission_loader::loader::types::ArchitectureDescriptor;
+    use fission_sleigh::runtime::RuntimeSleighFrontend;
+
+    const TEXT: u64 = 0x1_0000;
+    let mut words: Vec<u32> = vec![
+        0xe92d_4010, // 0x10000 push {r4, lr}
+        0xeb00_0002, // 0x10004 bl 0x10014
+        0xe8bd_8010, // 0x10008 pop {r4, pc}
+        0x0004_e2b8, // 0x1000c literal pool: no A32 constructor matches
+        0x0000_00eb, // 0x10010 literal pool: decodes (andeq), low byte 0xeb
+        0xe92d_4010, // 0x10014 push {r4, lr}
+        0xe3a0_0000, // 0x10018 mov r0, #0
+        0xe8bd_8010, // 0x1001c pop {r4, pc}
+    ];
+    // Keep the misaligned `bl` target (0x1139d) inside the section, so only
+    // its alignment can exclude it.
+    words.resize(0x1400 / 4, 0xe1a0_0000); // mov r0, r0
+    let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+    let size = bytes.len() as u64;
+    let binary = LoadedBinaryBuilder::new("a32-pool.bin".to_string(), DataBuffer::Heap(bytes))
+        .format("ELF")
+        .entry_point(TEXT)
+        .arch_spec("ARM:LE:32:v8")
+        .architecture(ArchitectureDescriptor {
+            processor: "ARM".to_string(),
+            endian: "little".to_string(),
+            bitness: 32,
+            variant: "v8".to_string(),
+            abi: None,
+            raw_machine: "EM_ARM".to_string(),
+        })
+        .add_section(SectionInfo {
+            name: ".text".to_string(),
+            virtual_address: TEXT,
+            virtual_size: size,
+            file_offset: 0,
+            file_size: size,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        })
+        .build()
+        .expect("A32 image");
+
+    let _guard = sleigh_runtime_discovery_lock();
+    let frontend = RuntimeSleighFrontend::new_for_load_spec(binary.load_spec().expect("load spec"))
+        .expect("ARM runtime");
+    let found = super::control_flow_scan::scan_executable_sections(&binary, &frontend);
+    assert_eq!(found.call_targets, vec![0x1_0014]);
+    let misaligned: Vec<_> = found
+        .jump_targets
+        .iter()
+        .filter(|target| *target % 4 != 0)
+        .collect();
+    assert!(
+        misaligned.is_empty(),
+        "misaligned jump targets {misaligned:x?}"
+    );
 }

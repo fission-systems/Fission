@@ -111,6 +111,16 @@ pub struct ResourceLimits {
     /// Varnode-lowering steps within one call trace before lowering stops
     /// following definitions.
     pub varnode_lowering_work: u64,
+    // The three stage budgets below fail the whole function closed (typed
+    // `budget_exhausted`, assembly fallback) instead of degrading one region:
+    // they bound stages that had only the wall-clock timeout before.
+    /// P-code to NIR: lowering-site visits plus varnode-lowering steps,
+    /// counted across the whole function (every trial and retry).
+    pub nir_build_work: u64,
+    /// Normalization: statements visited, summed over every pass run.
+    pub normalize_work: u64,
+    /// Printing: bytes of rendered pseudocode.
+    pub render_work: u64,
 }
 
 impl ResourceLimits {
@@ -119,8 +129,28 @@ impl ResourceLimits {
         condition_recovery_subcalls: 512,
         sese_region_proof_calls: 20_000,
         varnode_lowering_work: 20_000,
+        nir_build_work: DEFAULT_NIR_BUILD_WORK,
+        normalize_work: DEFAULT_NORMALIZE_WORK,
+        render_work: DEFAULT_RENDER_WORK,
     };
+
+    /// The stage budgets, in the form the work meter takes.
+    pub fn stage_limits(&self) -> fission_core::work_budget::StageWorkLimits {
+        fission_core::work_budget::StageWorkLimits {
+            nir_build: self.nir_build_work,
+            normalize: self.normalize_work,
+            render: self.render_work,
+        }
+    }
 }
+
+// About ten times the largest use measured over the 13,276 functions of the
+// FreshBench sample corpus (27 binaries, x86/x86-64/ARM/AArch64, O0-O3):
+// nir_build 983,735, normalize 849,911, render 201,384. With these values no
+// function there changes outcome; they stop only inputs far past that.
+const DEFAULT_NIR_BUILD_WORK: u64 = 10_000_000;
+const DEFAULT_NORMALIZE_WORK: u64 = 10_000_000;
+const DEFAULT_RENDER_WORK: u64 = 2_000_000;
 
 impl Default for ResourceLimits {
     fn default() -> Self {
@@ -145,6 +175,9 @@ impl ResourceLimits {
             varnode_lowering_work: overrides
                 .varnode_lowering_work
                 .unwrap_or(self.varnode_lowering_work),
+            nir_build_work: overrides.nir_build_work.unwrap_or(self.nir_build_work),
+            normalize_work: overrides.normalize_work.unwrap_or(self.normalize_work),
+            render_work: overrides.render_work.unwrap_or(self.render_work),
         }
     }
 }
@@ -462,6 +495,13 @@ pub struct NirTypeContext {
     /// keeps a staged argument live across such a call).
     #[serde(default)]
     pub callee_argument_register_writes: HashMap<u64, Vec<usize>>,
+    /// For direct callees, the stack facts their own bodies prove, keyed by
+    /// entry address: what a call does to the stack pointer and how much of
+    /// the caller's stack the callee can reach. Keyed by address because a
+    /// stripped callee has no symbol, and a prototype summary for it would
+    /// claim an arity no one proved.
+    #[serde(default)]
+    pub callee_stack_frames: HashMap<u64, NirCalleeStackFrame>,
     #[serde(default)]
     pub call_prototype_summaries: HashMap<String, NirCallPrototypeSummary>,
     /// Whether a callee's ABI result storage carries a source-language value.
@@ -1010,9 +1050,22 @@ pub enum MlilPreviewError {
     UnsupportedExprMemoryBackedVarnode,
     #[error("IR structural invariant violation")]
     IrInvariantViolation,
+    /// A stage ran past its deterministic work budget; the function fails
+    /// closed. The stage and limit are on the bound work meter.
+    #[error("{0}")]
+    BudgetExhausted(fission_core::work_budget::BudgetExhausted),
 }
 
 impl MlilPreviewError {
+    /// `Err(BudgetExhausted)` once a stage budget of the bound work meter has
+    /// run out: the abort point every stage boundary checks.
+    pub fn work_budget_checkpoint() -> Result<(), Self> {
+        match fission_core::work_budget::current_exhaustion() {
+            Some(exhausted) => Err(Self::BudgetExhausted(exhausted)),
+            None => Ok(()),
+        }
+    }
+
     pub const fn structuring_failure_kind(self) -> Option<StructuringFailureKind> {
         match self {
             MlilPreviewError::UnsupportedCfgRegionShape => {
@@ -1448,6 +1501,33 @@ mod resource_limits_tests {
             ResourceLimits::DEFAULT.with_overrides(&fission_core::WorkLimitOverrides::default()),
             ResourceLimits::DEFAULT
         );
+    }
+
+    #[test]
+    fn stage_budgets_take_their_overrides_and_feed_the_work_meter() {
+        let overrides = fission_core::WorkLimitOverrides {
+            nir_build_work: Some(5),
+            normalize_work: Some(6),
+            render_work: Some(7),
+            ..Default::default()
+        };
+        let limits = ResourceLimits::DEFAULT.with_overrides(&overrides);
+        assert_eq!(
+            limits.stage_limits(),
+            fission_core::work_budget::StageWorkLimits {
+                nir_build: 5,
+                normalize: 6,
+                render: 7,
+            }
+        );
+        assert_eq!(
+            limits.structuring_total_work,
+            ResourceLimits::DEFAULT.structuring_total_work
+        );
+        let defaults = ResourceLimits::DEFAULT.stage_limits();
+        assert_eq!(defaults.nir_build, ResourceLimits::DEFAULT.nir_build_work);
+        assert_eq!(defaults.normalize, ResourceLimits::DEFAULT.normalize_work);
+        assert_eq!(defaults.render, ResourceLimits::DEFAULT.render_work);
     }
 
     #[test]
