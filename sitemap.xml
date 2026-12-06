@@ -1509,6 +1509,22 @@
          <lastmod>2026-12-06</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-a-stack-observation/</loc>
+         <lastmod>2026-12-06</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-b-dynamic-byte-addresses/</loc>
+         <lastmod>2026-12-06</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-b-loop-entry-address/</loc>
+         <lastmod>2026-12-06</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-04-family-b-noreturn-stubs/</loc>
+         <lastmod>2026-12-06</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-04-fission-fuzz/</loc>
          <lastmod>2026-12-06</lastmod>
     </url>
@@ -1526,6 +1542,10 @@
     </url>
     <url>
          <loc>https://docs.fission-systems.dev/proposals/2026-12-05-register-named-variable-webs/</loc>
+         <lastmod>2026-12-06</lastmod>
+    </url>
+    <url>
+         <loc>https://docs.fission-systems.dev/proposals/2026-12-06-family-b-value-carriers/</loc>
          <lastmod>2026-12-06</lastmod>
     </url>
     <url>
