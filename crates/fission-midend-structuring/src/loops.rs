@@ -725,7 +725,25 @@ fn var_read_before_write_walk(
             LoweredTerminator::Cond { cond: e, .. }
             | LoweredTerminator::Switch { expr: e, .. }
             | LoweredTerminator::Return(Some(e), _) => Some(e),
-            LoweredTerminator::Unsupported { .. } => return Ok(true),
+            LoweredTerminator::Unsupported {
+                evidence,
+                target_expr,
+            } => {
+                if target_expr
+                    .as_ref()
+                    .is_some_and(|e| unwritten.iter().any(|name| count_var_refs(e, name) > 0))
+                {
+                    return Ok(true);
+                }
+                if is_recovered_tail_call(evidence, target_expr.as_ref()) {
+                    // Control leaves the function into the callee, and the
+                    // call's arguments are the only values it carries.
+                    continue;
+                }
+                // An indirect jump whose targets are unknown may land on a
+                // block that reads the variable.
+                return Ok(true);
+            }
             LoweredTerminator::Return(None, _)
             | LoweredTerminator::Goto(_)
             | LoweredTerminator::Fallthrough(_) => None,
@@ -746,6 +764,21 @@ fn var_read_before_write_walk(
         }
     }
     Ok(false)
+}
+
+/// Whether an unsupported transfer is a recovered tail call: an indirect or
+/// direct jump that permanently leaves the function into a callee whose
+/// arguments `target_expr` spells out. This is the shape the builder renders
+/// as `return callee(args)` (`emit_unsupported_control_surface`).
+fn is_recovered_tail_call(
+    evidence: &fission_midend_core::ir::UnsupportedControlEvidence,
+    target_expr: Option<&PreHirExpr>,
+) -> bool {
+    use fission_midend_core::ir::IndirectControlSurface;
+    matches!(
+        evidence.surface,
+        IndirectControlSurface::BranchInd | IndirectControlSurface::SwitchLike
+    ) && matches!(target_expr, Some(PreHirExpr::Call { .. }))
 }
 
 /// Every block outside the natural loop headed at `head` that some loop
@@ -4383,5 +4416,71 @@ pub(crate) mod tests {
         // Init is not laid out right before the head.
         let mut init_apart = for_host_with_init_pred([0, 1, 2, 4, 5, 3]);
         assert!(try_lower_for(&mut init_apart, 4).unwrap().is_none());
+    }
+
+    fn unsupported_exit(
+        surface: fission_midend_core::ir::IndirectControlSurface,
+        target_expr: Option<PreHirExpr>,
+    ) -> LoweredTerminator {
+        LoweredTerminator::Unsupported {
+            evidence: fission_midend_core::ir::UnsupportedControlEvidence {
+                opcode: "BranchInd".to_string(),
+                source_block: Some(0x4030),
+                target_expr: None,
+                successor_targets: Vec::new(),
+                failure_family: fission_midend_core::ir::UnsupportedControlFamily::ExternalTarget,
+                surface,
+                confidence: 0,
+            },
+            target_expr,
+        }
+    }
+
+    #[test]
+    fn cond_prefix_fold_reads_only_tail_call_arguments_past_an_unsupported_exit() {
+        use fission_midend_core::ir::IndirectControlSurface;
+        // The side exit (block 2) no longer reads `eax`; the head's exit
+        // (block 3) ends in an unsupported transfer.
+        let folds = |exit: LoweredTerminator| {
+            let mut host = side_exit_reads_prefix_host();
+            host.terminators[2] = LoweredTerminator::Return(Some(u32_const(1)), Default::default());
+            host.terminators[3] = exit;
+            let (stmt, _) = try_lower_while(&mut host, 0)
+                .expect("lowering succeeds")
+                .expect("while lowered");
+            let PreHirStmt::While { cond, .. } = stmt else {
+                panic!("expected While, got {stmt:?}");
+            };
+            cond != PreHirExpr::Const(1, NirType::Bool)
+        };
+        let tail_call = |args| PreHirExpr::Call {
+            origin: None,
+            target: "callee".to_string(),
+            args,
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        // A recovered tail call leaves the function; its arguments are all
+        // it carries, and they do not read `eax`.
+        assert!(folds(unsupported_exit(
+            IndirectControlSurface::BranchInd,
+            Some(tail_call(vec![var("edi")])),
+        )));
+        // ... unless an argument is `eax`.
+        assert!(!folds(unsupported_exit(
+            IndirectControlSurface::BranchInd,
+            Some(tail_call(vec![var("eax")])),
+        )));
+        // An indirect jump with unknown targets may land anywhere.
+        assert!(!folds(unsupported_exit(
+            IndirectControlSurface::BranchInd,
+            Some(var("rcx")),
+        )));
+        assert!(!folds(unsupported_exit(
+            IndirectControlSurface::DispatcherLike,
+            Some(tail_call(Vec::new())),
+        )));
     }
 }
