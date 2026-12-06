@@ -1333,4 +1333,10 @@ fn int_sext_folds_negative_const_and_casts_wide_source_signed() {
         code.contains("-11") || code.contains("- 11"),
         "expected folded -11 term in output:\n{code}"
     );
+    // A 32-bit value sign-extended to 64 bits reads as signed: printing only
+    // `(long long)` of the unsigned 32-bit register would zero-extend it.
+    assert!(
+        code.contains("(long long)(int)"),
+        "expected the 32-bit source to be cast signed before widening:\n{code}"
+    );
 }

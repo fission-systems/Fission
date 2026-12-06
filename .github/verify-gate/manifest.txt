@@ -33,6 +33,9 @@ crates/fission-sleigh/testdata/a64_csel_select.so aarch64
 crates/fission-sleigh/testdata/x64_pie_relative_switch.elf x86_64
 crates/fission-sleigh/testdata/x64_dense_switch_300.so x86_64
 crates/fission-sleigh/testdata/riscv64_llvm_local_labels.elf riscv64
+crates/fission-sleigh/testdata/i686_cmov_default.elf x86
+crates/fission-sleigh/testdata/loongarch32_select.elf loongarch32
+crates/fission-sleigh/testdata/loongarch64_bitops.elf loongarch64
 
 # Indirect dispatch (sources in crates/fission-emulator/testdata/src/)
 crates/fission-emulator/testdata/indirect_dispatch_x64.elf x86_64

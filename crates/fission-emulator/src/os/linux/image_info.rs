@@ -414,13 +414,14 @@ fn create_elf_tables(
 /// Apply ImageInfo stack pointer into guest registers (RSP/ESP).
 pub fn apply_stack_pointer(emu: &mut crate::core::Emulator, info: &ImageInfo) -> Result<()> {
     let sp_reg = emu.arch.sp_reg;
-    // SPARC V9 64-bit ABI biases %sp by -2047 (0x7ff) relative to the 16B-aligned frame base;
-    // keep %sp + 0x7ff well below the unmapped ceiling past stack_top.
-    let sp = if emu.arch.name == "sparc:BE:64:default" {
-        (info.start_stack & !0xf).saturating_sub(0x1000 + 0x7ff)
-    } else {
-        info.start_stack
-    };
+    // `start_stack` holds argc. A register-window ABI puts it past the
+    // window save area above the (biased) %sp: glibc's sparc64 `_start` reads
+    // `ldx [%sp+STACK_BIAS+22*8]` after `sub %sp, 6*8, %sp`, i.e. argc at
+    // `%sp + 0x7ff + 128` on entry. Everyone else starts with sp at argc.
+    let sp = info
+        .start_stack
+        .saturating_sub(emu.arch.cc.register_window_save_bytes())
+        .saturating_sub(emu.arch.cc.stack_bias());
     emu.write_register_u64(sp_reg, sp)?;
     // ABI: entry expects argc at [RSP]; we already placed it.
     Ok(())

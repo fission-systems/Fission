@@ -129,6 +129,14 @@ impl<'a> Evaluator<'a> {
         })
     }
 
+    /// Every byte of a varnode, however wide.
+    ///
+    /// `read_varnode_u64` stops at eight, which is right for arithmetic and
+    /// wrong for anything that just moves data: an XMM register is sixteen
+    /// bytes and a YMM is thirty-two, so a 16-byte `COPY` truncated to 8 left
+    /// the top half of the destination holding whatever was there before.
+    /// SSE `strlen` is where that shows up -- `pcmpeqb` compares all sixteen,
+    /// and half of them were stale.
     pub(crate) fn read_varnode_bytes(&mut self, vn: &Varnode) -> Result<Vec<u8>> {
         let size = vn.size as usize;
         if vn.is_constant {

@@ -1642,11 +1642,8 @@ impl EmulatorHarness {
 
         self.emu.pc = address;
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
-            let lr_val = if lr.eq_ignore_ascii_case("o7") {
-                SENTINEL_RET.wrapping_sub(8)
-            } else {
-                SENTINEL_RET
-            };
+            // SPARC returns to `%o7 + 8`.
+            let lr_val = SENTINEL_RET.wrapping_sub(self.emu.arch.cc.return_addr_offset());
             self.emu.write_register_u64(lr, lr_val)?;
             let base_offset = self.emu.arch.cc.stack_arg_offset(0);
             let new_sp = link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args);

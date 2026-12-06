@@ -2237,8 +2237,13 @@ fn arm32_address_in_r1_does_not_force_u64_return() {
     );
 }
 
+/// `add r1, r1, r0; add r0, r1, #1; bx lr` is what clang -O2 emits for
+/// `uint64_t f(uint32_t a, uint32_t b) { uint32_t t = a + b; return
+/// ((uint64_t)t << 32) | (t + 1); }`, so a read of r1 after its definition is
+/// no proof that r1 is scratch. The same bytes may be a 32-bit function whose
+/// r1 is dead; only a caller can tell. Printing the pair keeps both halves.
 #[test]
-fn arm32_scratch_r1_consumed_after_def_does_not_force_u64_return() {
+fn arm32_r1_read_after_def_keeps_u64_return_pair() {
     let mut options = preview_options_for(CallingConvention::Arm32);
     options.format = "ELF32".to_string();
     options.pe_x64_only = false;
@@ -2273,7 +2278,7 @@ fn arm32_scratch_r1_consumed_after_def_does_not_force_u64_return() {
             start_address: 0x100040,
             successors: vec![],
             ops: vec![
-                // r1 = param_2 + param_1 (scratch intermediate consumed by r0).
+                // r1 = param_2 + param_1: the high half, also read below.
                 PcodeOp {
                     seq_num: 0,
                     opcode: PcodeOpcode::IntAdd,
@@ -2320,9 +2325,9 @@ fn arm32_scratch_r1_consumed_after_def_does_not_force_u64_return() {
     };
 
     let code =
-        render_mlil_preview(&func, "scratch_r1", 0x100040, &options).expect("preview render");
-    assert!(!code.contains("unsigned long long"), "{code}");
-    assert!(!code.contains("<< 32"), "{code}");
+        render_mlil_preview(&func, "hi_then_lo", 0x100040, &options).expect("preview render");
+    assert!(code.contains("unsigned long long hi_then_lo"), "{code}");
+    assert!(code.contains("<< 32"), "{code}");
 }
 
 #[test]

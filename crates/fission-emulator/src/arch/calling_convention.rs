@@ -29,6 +29,28 @@ pub trait CallingConvention: Send + Sync {
         &[]
     }
 
+    /// Constant the ABI subtracts from the stack pointer: the frame lives at
+    /// `sp + stack_bias()`. SPARC V9 uses 2047 (0x7ff); every other ABI 0.
+    fn stack_bias(&self) -> u64 {
+        0
+    }
+
+    /// The callee returns to `return_addr_reg() + return_addr_offset()`.
+    /// SPARC `call` leaves the call's own address in `%o7` and `ret`/`retl`
+    /// jump to `%o7 + 8` (past the delay slot); link-register ABIs that hold
+    /// the return address itself use 0.
+    fn return_addr_offset(&self) -> u64 {
+        0
+    }
+
+    /// Bytes above the (biased) stack pointer that the ABI reserves for
+    /// the register-window save area, which the process entry's argument
+    /// block starts past: glibc's sparc64 `_start` reads argc at
+    /// `%sp + STACK_BIAS + 16*8`. Zero for ABIs without register windows.
+    fn register_window_save_bytes(&self) -> u64 {
+        0
+    }
+
     /// Extra stack bytes popped by the callee on return (e.g. x86-32 `stdcall` `ret N`).
     /// Defaults to 0 for caller-cleanup conventions (`cdecl`, `SysV64`, `Win64`, RISC ABIs).
     fn callee_pop_bytes(&self, _func_name: &str) -> u64 {
@@ -543,8 +565,21 @@ impl CallingConvention for Sparc64Cc {
     fn return_addr_reg(&self) -> Option<&'static str> {
         Some("O7")
     }
+    /// SPARC V9 (SCD 2.4.1 / Linux): above the biased `%sp` sit the 16-word
+    /// register-window save area (128 B) and six 8-byte home slots for the
+    /// register arguments (48 B), so the 7th argument is at
+    /// `%sp + 0x7ff + 0xb0` (clang emits `ldx [%sp+0x8af]`).
     fn stack_arg_offset(&self, n: usize) -> u64 {
-        0x5c + (n as u64) * 8
+        self.stack_bias() + 0xb0 + (n as u64) * 8
+    }
+    fn stack_bias(&self) -> u64 {
+        0x7ff
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
+    fn register_window_save_bytes(&self) -> u64 {
+        16 * 8
     }
 }
 
@@ -567,6 +602,9 @@ impl CallingConvention for Sparc32Cc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         0x5c + (n as u64) * 4
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
     }
 }
 

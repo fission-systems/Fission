@@ -548,20 +548,7 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
         }
-        let low = low?;
-        let high = high?;
-        if block.ops[(high.0 + 1)..term_idx].iter().any(|op| {
-            !matches!(
-                op.opcode,
-                PcodeOpcode::Store | PcodeOpcode::Return | PcodeOpcode::Call | PcodeOpcode::CallInd
-            ) && op
-                .inputs
-                .iter()
-                .any(|input| self.varnode_aliases_value(input, &high.1))
-        }) {
-            return None;
-        }
-        Some((low, high))
+        Some((low?, high?))
     }
 
     fn arm32_return_pair_def_materializes_address(&self, op: &PcodeOp) -> bool {

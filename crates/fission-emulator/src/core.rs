@@ -578,12 +578,11 @@ impl Emulator {
         // stack `loader::map_binary_to_state` maps, which is also where the OS
         // images put theirs.
         let sp_base = crate::loader::default_stack_top(emu.arch.pointer_size == 8);
-        // SPARC V9 64-bit ABI biases %sp by -2047 (0x7ff) relative to the 16B-aligned CFA.
-        let sp_init = if emu.arch.name == "sparc:BE:64:default" {
-            (sp_base & !0xf).saturating_sub(0x1000 + 0x7ff)
-        } else {
-            sp_base
-        };
+        // A biased ABI (SPARC V9) keeps its frame at `sp + bias`; leave the
+        // register-window save area there below the top of the stack.
+        let sp_init = sp_base
+            .saturating_sub(emu.arch.cc.register_window_save_bytes())
+            .saturating_sub(emu.arch.cc.stack_bias());
         let _ = emu.write_register_u64(emu.arch.sp_reg, sp_init);
 
         if emu.arch.name.starts_with("AARCH64") {
@@ -2967,11 +2966,7 @@ impl Emulator {
         match self.arch.cc.return_addr_reg() {
             Some(reg) => {
                 // SPARC `retl` jumps to `%o7 + 8`, so store `return_to - 8`.
-                let lr_val = if reg.eq_ignore_ascii_case("o7") {
-                    return_to.wrapping_sub(8)
-                } else {
-                    return_to
-                };
+                let lr_val = return_to.wrapping_sub(self.arch.cc.return_addr_offset());
                 self.write_register_u64(reg, lr_val)?;
             }
             None => {
@@ -3000,11 +2995,7 @@ impl Emulator {
         let ptr_size = self.arch.pointer_size as usize;
         if let Some(lr) = self.arch.cc.return_addr_reg() {
             let ret_addr = self.read_register_u64(lr)?;
-            self.pc = if lr.eq_ignore_ascii_case("o7") {
-                ret_addr.wrapping_add(8)
-            } else {
-                ret_addr
-            };
+            self.pc = ret_addr.wrapping_add(self.arch.cc.return_addr_offset());
         } else {
             let sp_reg = self.arch.sp_reg;
             let sp = self.read_register_u64(sp_reg)?;

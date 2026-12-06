@@ -404,9 +404,16 @@ impl<'a> PreviewBuilder<'a> {
             // Cover positively proves the two definitions' live ranges
             // interfere, and keep searching further back for one that
             // doesn't. Inside a same-block forward cmov body, SSA lacks an
-            // intra-block phi so the default write's cover overlaps the
-            // guarded override; joining them is the whole point.
-            if !is_cmov_body
+            // intra-block phi so the default write's cover always overlaps
+            // the guarded override, and the check would refuse the one join
+            // the shape needs. It is skipped only when nothing computed from
+            // the default value before the override can be read after it:
+            // the joined name then holds exactly what the register holds on
+            // both paths, and no other expression still refers to the
+            // default under that name.
+            let cover_check_needed = !is_cmov_body
+                || self.cmov_default_value_escapes(block, prior_idx, op_idx, prior_out);
+            if cover_check_needed
                 && self.cover_proves_distinct_and_interfering(
                     block_idx, op_idx, output, prior_idx, prior_out,
                 )
@@ -423,6 +430,65 @@ impl<'a> PreviewBuilder<'a> {
             });
         }
         None
+    }
+
+    /// True when a value computed from the default write at `prior_idx`
+    /// (directly or through ops between it and the guarded override at
+    /// `override_idx`) may be read at or after the override: by a later op in
+    /// this block, or -- for a register the block leaves holding it -- by a
+    /// successor. A use lowered as an expression of the default's binding
+    /// would then read the override once the two definitions share a name.
+    /// A derived value stops counting once something overwrites it (flags
+    /// recomputed by the next compare, a reused unique).
+    fn cmov_default_value_escapes(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        prior_idx: usize,
+        override_idx: usize,
+        default: &Varnode,
+    ) -> bool {
+        let mut derived: Vec<&Varnode> = Vec::new();
+        for op in &block.ops[(prior_idx + 1)..override_idx] {
+            let reads_default = op.inputs.iter().any(|input| {
+                self.varnode_aliases_value(input, default)
+                    || derived
+                        .iter()
+                        .any(|value| self.varnode_aliases_value(input, value))
+            });
+            match op.output.as_ref() {
+                Some(output) => {
+                    derived.retain(|value| !Self::varnode_covers(output, value));
+                    if reads_default && !self.varnode_aliases_value(output, default) {
+                        derived.push(output);
+                    }
+                }
+                // A store or call consuming the default: its effect is in
+                // memory or in the callee, out of reach of this proof.
+                None if reads_default && !matches!(op.opcode, PcodeOpcode::CBranch) => {
+                    return true;
+                }
+                None => {}
+            }
+        }
+        for op in &block.ops[override_idx..] {
+            if derived.is_empty() {
+                return false;
+            }
+            if op.inputs.iter().any(|input| {
+                derived
+                    .iter()
+                    .any(|value| self.varnode_aliases_value(input, value))
+            }) {
+                return true;
+            }
+            if let Some(output) = op.output.as_ref() {
+                derived.retain(|value| !Self::varnode_covers(output, value));
+            }
+        }
+        !block.successors.is_empty()
+            && derived
+                .iter()
+                .any(|value| !is_unique_space_id(value.space_id))
     }
 
     /// The binding of the default half when `op_idx` is the guarded half of

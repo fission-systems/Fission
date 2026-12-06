@@ -48,7 +48,9 @@ pub(crate) fn apply_spec_overrides(binary: &LoadedBinary, options: &mut NirRende
     // `crates/fission-sleigh/specs/languages`. We deliberately do NOT read Ghidra's packaged `.sla`
     // (`vendor/`): `vendor/` is a reference-only corpus and must not be a production
     // dependency. `crate::seed_nir_render_options` via `seed_nir_render_options` seeds `sla_register_map`
-    // from the same model via `ensure_sla_register_map()`; we keep that map when present.
+    // from a model via `ensure_sla_register_map()`, but that model may be a default chosen
+    // before the binary's language was known (an x86 map leaked `rax` onto 6502 and RISC-V),
+    // so the map of the binary's own language replaces it here unconditionally.
     let Some(model) = fission_pcode::midend::cspec::register_model_for_language(language_id) else {
         return;
     };
