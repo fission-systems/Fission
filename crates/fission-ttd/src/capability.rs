@@ -88,6 +88,10 @@ pub struct TraceCompleteness {
     /// Number of snapshots evicted from the front of a bounded history.
     /// `None` means the backend does not report this value.
     pub evicted_snapshots: Option<u64>,
+    /// Number of currently retained external input events, when known.
+    pub retained_external_inputs: Option<u64>,
+    /// Number of external input events evicted from a bounded history.
+    pub evicted_external_inputs: Option<u64>,
 }
 
 impl TraceCompleteness {
@@ -97,6 +101,8 @@ impl TraceCompleteness {
             retained_range: None,
             retained_snapshots: None,
             evicted_snapshots: None,
+            retained_external_inputs: None,
+            evicted_external_inputs: None,
         }
     }
 
@@ -105,6 +111,14 @@ impl TraceCompleteness {
     /// never captured.
     pub const fn emitted_snapshot_history_retained(&self) -> Option<bool> {
         match self.evicted_snapshots {
+            Some(count) => Some(count == 0),
+            None => None,
+        }
+    }
+
+    /// Whether all externally supplied inputs emitted to this history remain.
+    pub const fn emitted_external_input_history_retained(&self) -> Option<bool> {
+        match self.evicted_external_inputs {
             Some(count) => Some(count == 0),
             None => None,
         }

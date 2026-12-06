@@ -3,6 +3,30 @@
 use crate::RegisterState;
 use std::time::Instant;
 
+/// Result of an interaction with an input source outside the recorded machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExternalInputResult {
+    /// The source transferred these bytes.
+    Bytes(Vec<u8>),
+    /// The source reported end of input.
+    Eof,
+    /// The source failed with a backend-neutral error code.
+    Error(i32),
+}
+
+/// One externally supplied input observed at a timeline position.
+///
+/// `source` is a stable backend-defined name such as `host_stdin` or
+/// `network_socket:3`; the request length allows replay to detect divergence
+/// before handing recorded bytes to the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalInputEvent {
+    pub step_index: u64,
+    pub source: String,
+    pub request_len: usize,
+    pub result: ExternalInputResult,
+}
+
 /// Memory change record for delta compression
 #[derive(Debug, Clone)]
 pub struct MemoryDelta {
