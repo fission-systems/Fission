@@ -94,9 +94,10 @@ fn sink_in_place(
 
 fn statement_terminates(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
-            true
-        }
+        PreHirStmt::Return(_, _)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => true,
         PreHirStmt::If {
             then_body,
             else_body,
@@ -157,10 +158,11 @@ fn sink_into(stmt: &mut PreHirStmt, span: Vec<PreHirStmt>) {
     };
     let then_mut = std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body);
     let last = then_mut.len() - 1;
-    let PreHirStmt::If { cond, .. } = &then_mut[last] else {
+    let PreHirStmt::If { cond, origin, .. } = &then_mut[last] else {
         return;
     };
     then_mut[last] = PreHirStmt::If {
+        origin: *origin,
         cond: negate_expr(cond.clone()),
         then_body: std::rc::Rc::new(span.clone()),
         else_body: std::rc::Rc::new(Vec::new()),
@@ -205,7 +207,7 @@ fn no_rebinding_control(stmt: &PreHirStmt) -> bool {
         | PreHirStmt::Break
         | PreHirStmt::Continue
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_) => false,
+        | PreHirStmt::Return(_, _) => false,
         PreHirStmt::If {
             then_body,
             else_body,
@@ -295,12 +297,14 @@ mod tests {
     }
     fn assign(name: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(1, NirType::Bool),
         }
     }
     fn guard(label: &str) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("b"),
             then_body: Rc::new(vec![PreHirStmt::Goto(label.to_string())]),
             else_body: Rc::new(Vec::new()),
@@ -308,6 +312,7 @@ mod tests {
     }
     fn outer(then: Vec<PreHirStmt>, els: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: var("c"),
             then_body: Rc::new(then),
             else_body: Rc::new(els),
@@ -407,7 +412,10 @@ mod tests {
     #[test]
     fn terminating_else_arm_does_not_receive_span() {
         let body = vec![
-            outer(vec![guard("L")], vec![PreHirStmt::Return(None)]),
+            outer(
+                vec![guard("L")],
+                vec![PreHirStmt::Return(None, Default::default())],
+            ),
             assign("span"),
             PreHirStmt::Label("L".into()),
         ];
@@ -418,7 +426,7 @@ mod tests {
         };
         // The terminating else arm must NOT receive span
         assert_eq!(else_body.len(), 1);
-        assert!(matches!(else_body[0], PreHirStmt::Return(None)));
+        assert!(matches!(else_body[0], PreHirStmt::Return(None, _)));
     }
 
     #[test]
@@ -436,7 +444,7 @@ mod tests {
     fn return_in_span_is_refused() {
         let body = vec![
             outer(vec![guard("L")], Vec::new()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Label("L".into()),
         ];
         let (_, n) = sink_spans_into_if_arms(body, &HashSet::default());
@@ -446,7 +454,10 @@ mod tests {
     #[test]
     fn then_body_with_prior_terminator_does_not_sink() {
         let body = vec![
-            outer(vec![PreHirStmt::Return(None), guard("L")], Vec::new()),
+            outer(
+                vec![PreHirStmt::Return(None, Default::default()), guard("L")],
+                Vec::new(),
+            ),
             assign("span"),
             PreHirStmt::Label("L".into()),
         ];

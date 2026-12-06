@@ -459,19 +459,31 @@ mod native {
             init_with_options(LoggingOptions::new("info"));
         }
 
+        fn assert_capture_span_trace_in_info_span() {
+            let subscriber = Registry::default().with(EnvFilter::new("info"));
+            tracing::subscriber::with_default(subscriber, || {
+                let span = tracing::info_span!("logging_test_span");
+                {
+                    let _entered = span.enter();
+                    let trace = capture_span_trace();
+                    assert!(trace.contains("logging_test_span"), "{trace}");
+                    assert!(span_trace_context().is_some());
+                }
+                // Outside the span there is nothing to report.
+                assert_eq!(capture_span_trace(), "");
+                assert_eq!(span_trace_context(), None);
+            });
+        }
+
         #[test]
         fn capture_span_trace_is_available() {
-            init_with_options(LoggingOptions::new("info"));
-            let span = tracing::info_span!("logging_test_span");
-            {
-                let _entered = span.enter();
-                let trace = capture_span_trace();
-                assert!(trace.contains("logging_test_span"), "{trace}");
-                assert!(span_trace_context().is_some());
-            }
-            // Outside the span there is nothing to report.
-            assert_eq!(capture_span_trace(), "");
-            assert_eq!(span_trace_context(), None);
+            assert_capture_span_trace_in_info_span();
+        }
+
+        #[test]
+        fn capture_span_trace_is_available_after_warn_global_init() {
+            init_with_options(LoggingOptions::new("warn"));
+            assert_capture_span_trace_in_info_span();
         }
 
         #[test]
@@ -517,6 +529,8 @@ pub enum LoggingMode {
 #[derive(Debug, Clone)]
 pub struct LoggingOptions {
     pub level: String,
+    /// Kept so callers set it as on native; there is no subscriber to honour it.
+    pub include_span_events: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -524,6 +538,7 @@ impl LoggingOptions {
     pub fn new(level: impl Into<String>) -> Self {
         Self {
             level: level.into(),
+            include_span_events: false,
         }
     }
     pub fn with_mode(self, _mode: LoggingMode) -> Self {
@@ -531,6 +546,11 @@ impl LoggingOptions {
     }
     pub fn with_file(self, _path: impl Into<std::path::PathBuf>) -> Self {
         self
+    }
+    /// The native options read the level, sinks and file from the config;
+    /// a wasm build has no sink to choose, so only the level carries over.
+    pub fn from_config(config: &crate::core::config::LogConfig) -> Self {
+        Self::new(config.level.to_string())
     }
 }
 
@@ -551,6 +571,12 @@ pub fn set_error_callsite_hook(_hook: ErrorCallsiteHook) -> bool {
 
 #[cfg(target_arch = "wasm32")]
 pub fn capture_span_trace() -> Option<String> {
+    None
+}
+
+/// See the native `span_trace_context`; WASM builds record no spans.
+#[cfg(target_arch = "wasm32")]
+pub fn span_trace_context() -> Option<String> {
     None
 }
 

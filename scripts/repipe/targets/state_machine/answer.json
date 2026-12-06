@@ -1,0 +1,13 @@
+{
+  "accepts": [
+    "cadacadca"
+  ],
+  "rejects": [
+    "cadacadc",
+    "cadacadcaa",
+    "",
+    "zzz"
+  ],
+  "success_text": "door opens",
+  "note": "end in state 7 having entered state 3 exactly twice; the witness is a shortest path"
+}

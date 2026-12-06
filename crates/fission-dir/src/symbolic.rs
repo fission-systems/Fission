@@ -13,6 +13,7 @@
 //! there.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use fission_midend_core::ir::{HirFunction, NirBindingOrigin, NirType};
 use fission_midend_prehir::PreHirFunction;
@@ -22,8 +23,8 @@ use fission_solver::solver::SatResult;
 
 use crate::eval::{interpret_hir, interpret_prehir};
 use crate::lower_sym::{
-    self, LowerSymError, LoweredFunctionPaths, PATH_EXPLORE_BUDGET, SymbolicExitKind,
-    checked_scalar_type,
+    self, CallValues, LowerSymError, LoweredFunctionPaths, MemoryRead, PATH_EXPLORE_BUDGET,
+    SharedMemory, SymbolicCall, SymbolicExitKind, checked_scalar_type,
 };
 use crate::product::{
     AssumptionKind, AssuranceBand, AssuranceClassification, AssuranceContractError,
@@ -34,8 +35,11 @@ use crate::product::{
 use crate::report::UnsupportedReason;
 
 /// Explicit observation scope for the symbolic PreHIR/HIR tier: checks AST
-/// scalar return values for pure loop-free bodies only, never whole-machine
-/// state, memory side effects, external calls, or traps.
+/// scalar return values for loop-free bodies only, never whole-machine state,
+/// memory side effects, or traps. A body that calls out is proved only once
+/// both sides make the same calls (see [`check_call_sequences_agree`]), but
+/// that is a precondition of the proof, not an observation it reports, so
+/// calls stay [`CallObservation::Ignored`] here.
 #[must_use]
 pub fn symbolic_ast_return_scope() -> ObservationScope {
     ObservationScope {
@@ -237,6 +241,17 @@ pub struct SymbolicVerificationOptions {
     pub check_leaf_reachability: bool,
     /// Budget cap for opt-in per-leaf reachability checks.
     pub max_leaf_reachability_checks: usize,
+    /// The target's pointer width in bits (16, 32 or 64), which turns on
+    /// pointer-typed values and read-only memory (`Load`, `PtrOffset`,
+    /// `Index`, `FieldAccess` through a pointer; see
+    /// [`crate::lower_sym::SharedMemory`]). `None` refuses both, as the tier
+    /// did before: a pointer lowered at a width the machine does not compute
+    /// addresses in would prove wrap-around it does not do.
+    ///
+    /// Applies to the AST-lowered checks (`check_symbolic_equivalence_with_*`).
+    /// [`check_lowered_paths_equivalence`] takes caller-built paths, which
+    /// carry no record of the reads they make, and ignores it.
+    pub pointer_bits: Option<u32>,
 }
 
 impl Default for SymbolicVerificationOptions {
@@ -248,6 +263,7 @@ impl Default for SymbolicVerificationOptions {
             max_solver_checked_leaves: 256,
             check_leaf_reachability: false,
             max_leaf_reachability_checks: 64,
+            pointer_bits: None,
         }
     }
 }
@@ -389,8 +405,11 @@ pub(crate) fn classify_solver_result(result: SatResult) -> SolverVerdict {
     }
 }
 
-fn validate_scalar_type(ty: &NirType) -> Result<(u32, bool), &'static str> {
-    checked_scalar_type(ty)
+fn validate_scalar_type(
+    ty: &NirType,
+    pointer_bits: Option<u32>,
+) -> Result<(u32, bool), &'static str> {
+    checked_scalar_type(ty, pointer_bits)
 }
 
 fn is_valid_param_origin(origin: NirBindingOrigin) -> bool {
@@ -439,6 +458,13 @@ struct PreparedSymbolicQuery {
     domain_predicate: Option<SymExpr>,
     explored_paths: u64,
     path_obligations: SymbolicPathObligationReport,
+    /// Either side reads memory: a `Sat` model then picks memory contents the
+    /// looser-than-machine model allows (see `SharedMemory`), which is not a
+    /// counterexample.
+    reads_memory: bool,
+    /// Either side calls out: a `Sat` model then picks return values no
+    /// callee may produce, which is not a counterexample either.
+    makes_calls: bool,
 }
 
 fn format_failure_evidence(detail: impl Into<String>) -> ValidationEvidence {
@@ -693,6 +719,7 @@ struct PreparedInputDomain {
 fn prepare_input_domain(
     prehir: &PreHirFunction,
     hir: &HirFunction,
+    pointer_bits: Option<u32>,
 ) -> Result<PreparedInputDomain, Box<SymbolicEquivalenceReport>> {
     validate_abi_signature(prehir, hir)?;
 
@@ -726,17 +753,18 @@ fn prepare_input_domain(
             .map(|(i, p)| (i, p.name.clone(), p.origin, p.initializer.is_some())),
     )?;
 
-    let (pre_ret_bits, pre_ret_signed) =
-        validate_scalar_type(&prehir.return_type).map_err(|msg| {
+    let (pre_ret_bits, pre_ret_signed) = validate_scalar_type(&prehir.return_type, pointer_bits)
+        .map_err(|msg| {
             let reason = UnsupportedReason::UnsupportedType(msg);
             let detail = reason.to_string();
             unsupported_err(None, Vec::new(), reason, detail)
         })?;
-    let (hir_ret_bits, hir_ret_signed) = validate_scalar_type(&hir.return_type).map_err(|msg| {
-        let reason = UnsupportedReason::UnsupportedType(msg);
-        let detail = reason.to_string();
-        unsupported_err(None, Vec::new(), reason, detail)
-    })?;
+    let (hir_ret_bits, hir_ret_signed) = validate_scalar_type(&hir.return_type, pointer_bits)
+        .map_err(|msg| {
+            let reason = UnsupportedReason::UnsupportedType(msg);
+            let detail = reason.to_string();
+            unsupported_err(None, Vec::new(), reason, detail)
+        })?;
 
     let mut assumptions = Vec::new();
     let mut param_correspondences = Vec::with_capacity(hir.params.len());
@@ -744,16 +772,18 @@ fn prepare_input_domain(
     let mut param_vars = Vec::with_capacity(hir.params.len());
 
     for (idx, (pre_p, hir_p)) in prehir.params.iter().zip(&hir.params).enumerate() {
-        let (pre_bits, pre_signed) = validate_scalar_type(&pre_p.ty).map_err(|msg| {
-            let reason = UnsupportedReason::UnsupportedType(msg);
-            let detail = reason.to_string();
-            unsupported_err(None, Vec::new(), reason, detail)
-        })?;
-        let (hir_bits, hir_signed) = validate_scalar_type(&hir_p.ty).map_err(|msg| {
-            let reason = UnsupportedReason::UnsupportedType(msg);
-            let detail = reason.to_string();
-            unsupported_err(None, Vec::new(), reason, detail)
-        })?;
+        let (pre_bits, pre_signed) =
+            validate_scalar_type(&pre_p.ty, pointer_bits).map_err(|msg| {
+                let reason = UnsupportedReason::UnsupportedType(msg);
+                let detail = reason.to_string();
+                unsupported_err(None, Vec::new(), reason, detail)
+            })?;
+        let (hir_bits, hir_signed) =
+            validate_scalar_type(&hir_p.ty, pointer_bits).map_err(|msg| {
+                let reason = UnsupportedReason::UnsupportedType(msg);
+                let detail = reason.to_string();
+                unsupported_err(None, Vec::new(), reason, detail)
+            })?;
 
         let basis = match (pre_p.origin, hir_p.origin) {
             (Some(pre_origin), Some(hir_origin)) => {
@@ -984,6 +1014,171 @@ fn bool_or(a: &SymExpr, b: &SymExpr) -> SymExpr {
             t: Box::new(bool_const(true)),
             f: Box::new(b.clone()),
         },
+    }
+}
+
+/// Every read HIR makes must be one PreHIR makes on the same input: the same
+/// width at the same address, on an input where PreHIR's read happens too.
+///
+/// Return values alone cannot see a read HIR adds. `if (p == 0) return 0;
+/// return *p;` and `t = *p; if (p == 0) return 0; return t;` return the same
+/// value on every input, but the second reads through a null pointer the
+/// first never touches, so the machine faults where PreHIR does not. A read
+/// HIR drops is no such problem: it can only make HIR fault less.
+///
+/// `Err` carries the reason the obligation is not discharged; a solver
+/// `Unknown` or error is not discharged either.
+fn check_reads_contained<F>(
+    reads: &SideReads,
+    domain: Option<&SymExpr>,
+    run_sat: &mut F,
+) -> Result<(), String>
+where
+    F: FnMut(&SymExpr) -> Result<SatResult, String>,
+{
+    let domain = domain.cloned().unwrap_or_else(|| bool_const(true));
+    for (n, read) in reads.hir.iter().enumerate() {
+        // The same read, guard and all, needs no solver.
+        if reads.prehir.contains(read) {
+            continue;
+        }
+        let mut made_by_prehir = bool_const(false);
+        // A read after a different number of calls reads another epoch of
+        // memory, so it is never the same read.
+        for pre in reads
+            .prehir
+            .iter()
+            .filter(|pre| pre.bits == read.bits && pre.epoch == read.epoch)
+        {
+            let same_place = SymExpr::new_eq(pre.address.clone(), read.address.clone());
+            made_by_prehir = bool_or(&made_by_prehir, &bool_and(&pre.guard, &same_place));
+        }
+        let uncovered = bool_and(&bool_and(&domain, &read.guard), &bool_not(&made_by_prehir));
+        let query = SymExpr::new_eq(uncovered, bool_const(true));
+        let bits = read.bits;
+        match run_sat(&query) {
+            Ok(SatResult::Unsat) => {}
+            Ok(SatResult::Sat) => {
+                return Err(format!(
+                    "HIR read {n} ({bits}-bit) happens on inputs where PreHIR makes no {bits}-bit \
+                     read at that address -- HIR may read memory the machine code does not"
+                ));
+            }
+            Ok(SatResult::Unknown) => {
+                return Err(format!(
+                    "solver returned Unknown checking that HIR read {n} ({bits}-bit) is one \
+                     PreHIR makes"
+                ));
+            }
+            Err(err) => {
+                return Err(format!(
+                    "solver failed checking that HIR read {n} ({bits}-bit) is one PreHIR makes: \
+                     {err}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Path pairs the call-sequence check compares, at most: one disjunct each
+/// in a single query.
+const MAX_CALL_SEQUENCE_PAIRS: usize = 4096;
+
+/// Where two call sequences can differ: `true` when their shapes differ
+/// (length, a target, an argument count or width), otherwise the disjunction
+/// of their argument inequalities -- `None` when that is empty, i.e. the
+/// sequences are the same terms.
+fn call_sequence_mismatch(pre: &[SymbolicCall], hir: &[SymbolicCall]) -> Option<SymExpr> {
+    if pre.len() != hir.len() {
+        return Some(bool_const(true));
+    }
+    let mut mismatch: Option<SymExpr> = None;
+    for (a, b) in pre.iter().zip(hir) {
+        if a.target != b.target || a.args.len() != b.args.len() {
+            return Some(bool_const(true));
+        }
+        for (x, y) in a.args.iter().zip(&b.args) {
+            if x == y {
+                continue;
+            }
+            // An argument passed at another width is another call: what
+            // the callee sees of the wider register is not written in the IR.
+            if x.get_bit_width() != y.get_bit_width() {
+                return Some(bool_const(true));
+            }
+            let differs = SymExpr::new_neq(x.clone(), y.clone());
+            mismatch = Some(match mismatch {
+                Some(m) => bool_or(&m, &differs),
+                None => differs,
+            });
+        }
+    }
+    mismatch
+}
+
+/// Prove that on every input both sides make the same calls, in the same
+/// order, with the same arguments: no pair of a PreHIR path and an HIR path
+/// both taken on one input differs in its call sequence.
+///
+/// This is what lets the `k`th call's value be one variable both sides share
+/// ([`crate::lower_sym::CallValues`]). By induction on `k`: on a real
+/// input, the two executions agree up to their `k`th call, which is then the
+/// same call made in the same state, so it returns the same value to both --
+/// a value the query ranges over, as it ranges over every value.
+///
+/// `Ok` is the number of calls the longest path makes; `Err` the reason the
+/// obligation is not discharged.
+fn check_call_sequences_agree<F>(
+    prehir: &LoweredFunctionPaths,
+    hir: &LoweredFunctionPaths,
+    domain: Option<&SymExpr>,
+    run_sat: &mut F,
+) -> Result<usize, String>
+where
+    F: FnMut(&SymExpr) -> Result<SatResult, String>,
+{
+    let longest = prehir
+        .leaves
+        .iter()
+        .chain(&hir.leaves)
+        .map(|leaf| leaf.calls.len())
+        .max()
+        .unwrap_or(0);
+    if longest == 0 {
+        return Ok(0);
+    }
+    let pairs = prehir.leaves.len() * hir.leaves.len();
+    if pairs > MAX_CALL_SEQUENCE_PAIRS {
+        return Err(format!(
+            "{pairs} PreHIR/HIR path pairs to compare call sequences over, more than \
+             {MAX_CALL_SEQUENCE_PAIRS}"
+        ));
+    }
+    let mut differs = bool_const(false);
+    for pre in &prehir.leaves {
+        for post in &hir.leaves {
+            if let Some(mismatch) = call_sequence_mismatch(&pre.calls, &post.calls) {
+                let both = bool_and(&pre.path_cond, &post.path_cond);
+                differs = bool_or(&differs, &bool_and(&both, &mismatch));
+            }
+        }
+    }
+    let domain = domain.cloned().unwrap_or_else(|| bool_const(true));
+    let query = SymExpr::new_eq(bool_and(&domain, &differs), bool_const(true));
+    match run_sat(&query) {
+        Ok(SatResult::Unsat) => Ok(longest),
+        Ok(SatResult::Sat) => Err(
+            "PreHIR and HIR may make different calls (a target, the order, or an argument) on \
+             some input"
+                .to_string(),
+        ),
+        Ok(SatResult::Unknown) => {
+            Err("solver returned Unknown comparing the two sides' calls".to_string())
+        }
+        Err(err) => Err(format!(
+            "solver failed comparing the two sides' calls: {err}"
+        )),
     }
 }
 
@@ -1547,12 +1742,14 @@ enum PathProvenance {
     Unverified(String),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_lowered_paths_with_runner<F>(
     prehir: &PreHirFunction,
     hir: &HirFunction,
     mut domain_info: PreparedInputDomain,
     prehir_paths: &LoweredFunctionPaths,
     hir_paths: &LoweredFunctionPaths,
+    reads: &SideReads,
     options: SymbolicVerificationOptions,
     domain: Option<SymbolicDomainAssumption>,
     provenance: PathProvenance,
@@ -1724,6 +1921,62 @@ where
         );
     }
 
+    if let Err(reason) = check_reads_contained(reads, valid_domain_expr, run_sat) {
+        return inconclusive_report(
+            None,
+            Some(obligations),
+            domain_info.assumptions,
+            vec![UnresolvedEffect {
+                kind: UnresolvedEffectKind::MemoryAlias,
+                description: reason.clone(),
+            }],
+            explored_paths,
+            max_paths,
+            reason,
+        );
+    }
+    let longest_calls =
+        match check_call_sequences_agree(prehir_paths, hir_paths, valid_domain_expr, run_sat) {
+            Ok(calls) => calls,
+            Err(reason) => {
+                return inconclusive_report(
+                    None,
+                    Some(obligations),
+                    domain_info.assumptions,
+                    vec![UnresolvedEffect {
+                        kind: UnresolvedEffectKind::ExternalCall,
+                        description: reason.clone(),
+                    }],
+                    explored_paths,
+                    max_paths,
+                    reason,
+                );
+            }
+        };
+    if reads.any() {
+        domain_info.assumptions.push(ValidationAssumption {
+            kind: AssumptionKind::Memory,
+            description: format!(
+                "memory is changed by nothing but the calls the function makes; neither side \
+                 stores (checked), and each of HIR's {} read(s) is one PreHIR makes on the same \
+                 input after the same calls (checked against PreHIR's {})",
+                reads.hir.len(),
+                reads.prehir.len()
+            ),
+        });
+    }
+    if longest_calls > 0 {
+        domain_info.assumptions.push(ValidationAssumption {
+            kind: AssumptionKind::ExternalCall,
+            description: format!(
+                "a call returns the same value to either side when it is made with the same \
+                 arguments after the same calls; both sides make the same calls, in the same \
+                 order, with the same arguments, on every input (checked; at most \
+                 {longest_calls} per path), and a call's value is otherwise unconstrained"
+            ),
+        });
+    }
+
     let prehir_result = match prehir_paths.fold_return_ite() {
         Ok(expr) => expr,
         Err(err) => {
@@ -1810,6 +2063,8 @@ where
         domain_predicate: domain.map(|d| d.predicate.clone()),
         explored_paths,
         path_obligations: obligations,
+        reads_memory: reads.any(),
+        makes_calls: longest_calls > 0,
     };
 
     solve_prepared_symbolic_query(prehir, hir, query)
@@ -1913,6 +2168,29 @@ fn solve_prepared_symbolic_query(
                 },
             }
         }
+        SolverVerdict::Counterexample if query.makes_calls => inconclusive_report(
+            Some(query.correspondence),
+            Some(query.path_obligations),
+            query.assumptions,
+            Vec::new(),
+            query.explored_paths,
+            Some(PATH_EXPLORE_BUDGET as u64),
+            "solver found inputs and call return values on which the return values differ, but \
+             nothing is known of what the callees return, so this is not a confirmed divergence"
+                .to_string(),
+        ),
+        SolverVerdict::Counterexample if query.reads_memory => inconclusive_report(
+            Some(query.correspondence),
+            Some(query.path_obligations),
+            query.assumptions,
+            Vec::new(),
+            query.explored_paths,
+            Some(PATH_EXPLORE_BUDGET as u64),
+            "solver found inputs and memory contents on which the return values differ, but \
+             the memory model is looser than the machine (reads of different widths are \
+             independent), so this is not a confirmed divergence"
+                .to_string(),
+        ),
         SolverVerdict::Counterexample => {
             validate_solver_witness_report(prehir, hir, &query, &param_node_ids, |id| {
                 solver.get_value(id)
@@ -1925,9 +2203,7 @@ fn solve_prepared_symbolic_query(
             Vec::new(),
             query.explored_paths,
             Some(PATH_EXPLORE_BUDGET as u64),
-            UnsupportedReason::Construct(
-                "solver returned Unknown -- should be rare/never with no memory theory engaged",
-            ),
+            UnsupportedReason::Construct("solver returned Unknown"),
             "solver returned Unknown",
         ),
     }
@@ -1998,15 +2274,22 @@ where
         return unsupported_report(None, None, Vec::new(), Vec::new(), 0, None, reason, detail);
     }
 
-    let domain_info = match prepare_input_domain(prehir, hir) {
+    let domain_info = match prepare_input_domain(prehir, hir, options.pointer_bits) {
         Ok(info) => info,
         Err(report) => return *report,
     };
 
     let domain = build_domain(&domain_info.param_vars);
 
-    let (prehir_paths, hir_paths) = match lower_both_sides(prehir, hir, &domain_info) {
-        Ok(paths) => paths,
+    // One memory for both sides: the same arrays, so a read of the same
+    // width at the same address is the same value on either side.
+    let memory = options
+        .pointer_bits
+        .and_then(SharedMemory::new)
+        .map(Rc::new);
+    let (prehir_paths, hir_paths, reads) = match lower_both_sides(prehir, hir, &domain_info, memory)
+    {
+        Ok(lowered) => lowered,
         Err(report) => return *report,
     };
 
@@ -2017,6 +2300,7 @@ where
         domain_info,
         &prehir_paths,
         &hir_paths,
+        &reads,
         options,
         domain,
         PathProvenance::AstLowered,
@@ -2024,17 +2308,38 @@ where
     )
 }
 
-/// Lower both bodies over the shared parameter variables in `domain_info`.
+/// The memory reads each side makes (see [`crate::lower_sym::SharedMemory`]);
+/// both empty when the check runs without memory.
+#[derive(Debug, Clone, Default)]
+struct SideReads {
+    prehir: Vec<MemoryRead>,
+    hir: Vec<MemoryRead>,
+}
+
+impl SideReads {
+    fn any(&self) -> bool {
+        !self.prehir.is_empty() || !self.hir.is_empty()
+    }
+}
+
+/// Lower both bodies over the shared parameter variables in `domain_info`,
+/// reading `memory` when given.
 fn lower_both_sides(
     prehir: &PreHirFunction,
     hir: &HirFunction,
     domain_info: &PreparedInputDomain,
-) -> Result<(LoweredFunctionPaths, LoweredFunctionPaths), Box<SymbolicEquivalenceReport>> {
-    let prehir_paths = lower_sym::prehir::lower_paths_checked(
+    memory: Option<Rc<SharedMemory>>,
+) -> Result<(LoweredFunctionPaths, LoweredFunctionPaths, SideReads), Box<SymbolicEquivalenceReport>>
+{
+    // One set of call values for both sides, as for memory.
+    let call_values = Rc::new(CallValues::default());
+    let (prehir_paths, prehir_reads) = lower_sym::prehir::lower_paths_with_memory(
         &prehir.body,
         &prehir.params,
         &prehir.locals,
         &domain_info.param_vars,
+        memory.clone(),
+        Rc::clone(&call_values),
     )
     .map_err(|err| {
         Box::new(map_lowering_error(
@@ -2045,11 +2350,13 @@ fn lower_both_sides(
             0,
         ))
     })?;
-    let hir_paths = lower_sym::hir::lower_paths_checked(
+    let (hir_paths, hir_reads) = lower_sym::hir::lower_paths_with_memory(
         &hir.body,
         &hir.params,
         &hir.locals,
         &domain_info.param_vars,
+        memory,
+        call_values,
     )
     .map_err(|err| {
         Box::new(map_lowering_error(
@@ -2060,7 +2367,11 @@ fn lower_both_sides(
             prehir_paths.leaves.len() as u64,
         ))
     })?;
-    Ok((prehir_paths, hir_paths))
+    let reads = SideReads {
+        prehir: prehir_reads,
+        hir: hir_reads,
+    };
+    Ok((prehir_paths, hir_paths, reads))
 }
 
 /// Verify equivalence from pre-lowered [`LoweredFunctionPaths`] built over the
@@ -2085,7 +2396,9 @@ pub fn check_lowered_paths_equivalence(
     options: SymbolicVerificationOptions,
     domain: Option<SymbolicDomainAssumption>,
 ) -> SymbolicEquivalenceReport {
-    let mut domain_info = match prepare_input_domain(prehir, hir) {
+    // Caller-built paths carry no record of the reads they make, so this
+    // check runs without memory, whatever `options.pointer_bits` says.
+    let mut domain_info = match prepare_input_domain(prehir, hir, None) {
         Ok(info) => info,
         Err(report) => return *report,
     };
@@ -2172,10 +2485,11 @@ pub fn check_lowered_paths_equivalence(
         let detail = reason.to_string();
         return unsupported_report(None, None, Vec::new(), Vec::new(), 0, None, reason, detail);
     }
-    let (relowered_pre, relowered_hir) = match lower_both_sides(prehir, hir, &domain_info) {
-        Ok(paths) => paths,
-        Err(report) => return *report,
-    };
+    let (relowered_pre, relowered_hir, no_reads) =
+        match lower_both_sides(prehir, hir, &domain_info, None) {
+            Ok(lowered) => lowered,
+            Err(report) => return *report,
+        };
     let provenance = if &relowered_pre == prehir_paths && &relowered_hir == hir_paths {
         PathProvenance::AstLowered
     } else {
@@ -2193,6 +2507,7 @@ pub fn check_lowered_paths_equivalence(
         domain_info,
         prehir_paths,
         hir_paths,
+        &no_reads,
         options,
         domain,
         provenance,
@@ -2877,10 +3192,10 @@ mod tests {
         use fission_midend_prehir::{PreHirExpr, PreHirStmt};
         fission_midend_prehir::PreHirFunction {
             return_type: int(bits, true),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                value,
-                int(bits, true),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(value, int(bits, true))),
+                Default::default(),
+            )],
             ..Default::default()
         }
     }
@@ -2889,10 +3204,10 @@ mod tests {
         use fission_midend_core::ir::{HirExpr, HirStmt};
         fission_midend_core::ir::HirFunction {
             return_type: int(bits, true),
-            body: vec![HirStmt::Return(Some(HirExpr::Const(
-                value,
-                int(bits, true),
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(value, int(bits, true))),
+                Default::default(),
+            )],
             ..Default::default()
         }
     }
@@ -2972,16 +3287,17 @@ mod tests {
         // 1. Single guarded return with fallthrough must be rejected rather than
         // discarding `(x > 0)` and claiming constant return 42 on all inputs.
         let incomplete_body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Binary {
                 op: PreHirBinaryOp::SGt,
                 lhs: Box::new(PreHirExpr::Var("x".to_string())),
                 rhs: Box::new(PreHirExpr::Const(0, i32_ty.clone())),
                 ty: NirType::Bool,
             },
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                42,
-                i32_ty.clone(),
-            )))]
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(42, i32_ty.clone())),
+                Default::default(),
+            )]
             .into(),
             else_body: Vec::new().into(),
         }];
@@ -2997,9 +3313,10 @@ mod tests {
             origin: None,
             initializer: None,
         }];
-        let uninit_body = vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-            "uninit".to_string(),
-        )))];
+        let uninit_body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("uninit".to_string())),
+            Default::default(),
+        )];
         let err = lower_sym::prehir::lower(&uninit_body, &params, &locals, &param_vars)
             .expect_err("uninitialized local read should be rejected");
         assert!(err.to_string().contains("undeclared variable 'uninit'"));
@@ -3023,10 +3340,13 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i64_ty.clone(),
-                expr: Box::new(PreHirExpr::Var("x".to_string())),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i64_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir = HirFunction {
@@ -3039,25 +3359,32 @@ mod tests {
                 initializer: None,
             }],
             body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: fission_midend_core::ir::HirBinaryOp::SLt,
                     lhs: Box::new(HirExpr::Var("x".to_string())),
                     rhs: Box::new(HirExpr::Const(0, i32_ty)),
                     ty: fission_midend_core::ir::NirType::Bool,
                 },
-                then_body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op: fission_midend_core::ir::HirBinaryOp::Or,
-                    lhs: Box::new(HirExpr::Cast {
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op: fission_midend_core::ir::HirBinaryOp::Or,
+                        lhs: Box::new(HirExpr::Cast {
+                            ty: i64_ty.clone(),
+                            expr: Box::new(HirExpr::Var("x".to_string())),
+                        }),
+                        rhs: Box::new(HirExpr::Const(-0x1_0000_0000_i64, i64_ty.clone())),
+                        ty: i64_ty.clone(),
+                    }),
+                    Default::default(),
+                )],
+                else_body: vec![HirStmt::Return(
+                    Some(HirExpr::Cast {
                         ty: i64_ty.clone(),
                         expr: Box::new(HirExpr::Var("x".to_string())),
                     }),
-                    rhs: Box::new(HirExpr::Const(-0x1_0000_0000_i64, i64_ty.clone())),
-                    ty: i64_ty.clone(),
-                }))],
-                else_body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                    ty: i64_ty.clone(),
-                    expr: Box::new(HirExpr::Var("x".to_string())),
-                }))],
+                    Default::default(),
+                )],
             }],
             ..Default::default()
         };
@@ -3090,20 +3417,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(7, i32_ty.clone())),
                         ty: fission_midend_core::ir::NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3116,7 +3447,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty)))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -3132,7 +3466,7 @@ mod tests {
         hir: &fission_midend_core::ir::HirFunction,
         return_mode: super::ReturnComparisonMode,
     ) -> Result<super::PreparedSymbolicQuery, Box<super::SymbolicEquivalenceReport>> {
-        let mut domain_info = super::prepare_input_domain(prehir, hir)?;
+        let mut domain_info = super::prepare_input_domain(prehir, hir, None)?;
         let pre_paths = crate::lower_sym::prehir::lower_paths_checked(
             &prehir.body,
             &prehir.params,
@@ -3220,6 +3554,8 @@ mod tests {
             param_specs: domain_info.param_specs,
             domain_predicate: None,
             explored_paths,
+            reads_memory: false,
+            makes_calls: false,
             path_obligations: super::SymbolicPathObligationReport {
                 domain_non_vacuity: super::ObligationStatus::DischargedByConstruction,
                 domain_kind: super::DomainNonVacuityStatus::UnconstrainedNonEmpty,
@@ -3266,27 +3602,34 @@ mod tests {
                 params: vec![pre_param("x", &u8_ty), pre_param("unused", &i32_ty)],
                 body: vec![
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Eq,
                             lhs: Box::new(PreHirExpr::Var("x".to_string())),
                             rhs: Box::new(PreHirExpr::Const(target, u8_ty.clone())),
                             ty: fission_midend_core::ir::NirType::Bool,
                         },
-                        then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                            1,
-                            i32_ty.clone(),
-                        )))]
+                        then_body: vec![PreHirStmt::Return(
+                            Some(PreHirExpr::Const(1, i32_ty.clone())),
+                            Default::default(),
+                        )]
                         .into(),
                         else_body: Vec::new().into(),
                     },
-                    PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                    PreHirStmt::Return(
+                        Some(PreHirExpr::Const(0, i32_ty.clone())),
+                        Default::default(),
+                    ),
                 ],
                 ..Default::default()
             };
             let hir = HirFunction {
                 return_type: i32_ty.clone(),
                 params: vec![hir_param("x", &u8_ty), hir_param("unused", &i32_ty)],
-                body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             (prehir, hir)
@@ -3393,20 +3736,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(-1, i8_ty.clone())),
                         ty: NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3419,7 +3766,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert_eq!(
@@ -3442,20 +3792,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(-1_i64, u64_ty.clone())),
                         ty: NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3468,7 +3822,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert_eq!(
@@ -3492,20 +3849,24 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Eq,
                         lhs: Box::new(PreHirExpr::Var("x".to_string())),
                         rhs: Box::new(PreHirExpr::Const(300, u32_ty)),
                         ty: NirType::Bool,
                     },
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Const(0, i32_ty.clone()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -3518,7 +3879,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty)))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, i32_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert_eq!(
@@ -3534,15 +3898,18 @@ mod tests {
             let bad_ty = int(bad_bits, false);
             let pre_bad = PreHirFunction {
                 return_type: bad_ty.clone(),
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    bad_ty.clone(),
-                )))],
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, bad_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let hir_bad = HirFunction {
                 return_type: bad_ty.clone(),
-                body: vec![HirStmt::Return(Some(HirExpr::Const(0, bad_ty)))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(0, bad_ty)),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             assert!(
@@ -3602,12 +3969,15 @@ mod tests {
                 pre_bind("a", i32_ty.clone(), p0_orig),
                 pre_bind("b", i32_ty.clone(), p1_orig),
             ],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                lhs: Box::new(PreHirExpr::Var("a".to_string())),
-                rhs: Box::new(PreHirExpr::Var("b".to_string())),
-                ty: i32_ty.clone(),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("a".to_string())),
+                    rhs: Box::new(PreHirExpr::Var("b".to_string())),
+                    ty: i32_ty.clone(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let base_hir_add = |p0_orig, p1_orig| HirFunction {
@@ -3616,12 +3986,15 @@ mod tests {
                 hir_bind("a", i32_ty.clone(), p0_orig),
                 hir_bind("b", i32_ty.clone(), p1_orig),
             ],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("a".to_string())),
-                rhs: Box::new(HirExpr::Var("b".to_string())),
-                ty: i32_ty.clone(),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("a".to_string())),
+                    rhs: Box::new(HirExpr::Var("b".to_string())),
+                    ty: i32_ty.clone(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -3675,12 +4048,16 @@ mod tests {
         let mut hir_hint = base_hir_add(None, None);
         pre_hint.params[0].name = "param_1".to_string();
         pre_hint.params[1].name = "param_2".to_string();
-        pre_hint.body = vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-            "param_1".to_string(),
-        )))];
+        pre_hint.body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )];
         hir_hint.params[0].name = "param_2".to_string();
         hir_hint.params[1].name = "param_1".to_string();
-        hir_hint.body = vec![HirStmt::Return(Some(HirExpr::Var("param_2".to_string())))];
+        hir_hint.body = vec![HirStmt::Return(
+            Some(HirExpr::Var("param_2".to_string())),
+            Default::default(),
+        )];
         let hint_report = check_symbolic_equivalence_report(&pre_hint, &hir_hint);
         assert!(matches!(
             hint_report.outcome,
@@ -3690,7 +4067,10 @@ mod tests {
         // 4. Different parameter counts are rejected as Inconclusive.
         let mut one_param = base_hir_add(Some(NirBindingOrigin::ParamIndex(0)), None);
         one_param.params.pop();
-        one_param.body = vec![HirStmt::Return(Some(HirExpr::Var("a".to_string())))];
+        one_param.body = vec![HirStmt::Return(
+            Some(HirExpr::Var("a".to_string())),
+            Default::default(),
+        )];
         let arity_report = check_symbolic_equivalence_report(
             &base_pre_add(
                 Some(NirBindingOrigin::ParamIndex(0)),
@@ -3766,7 +4146,10 @@ mod tests {
                 pre_bind("x", i32_ty.clone(), o0),
                 pre_bind("x", i32_ty.clone(), o1),
             ],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_ok_two = HirFunction {
@@ -3775,7 +4158,10 @@ mod tests {
                 hir_bind("x", i32_ty.clone(), o0),
                 hir_bind("y", i32_ty.clone(), o1),
             ],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert!(matches!(
@@ -3805,14 +4191,20 @@ mod tests {
         let pre_one = PreHirFunction {
             return_type: i32_ty.clone(),
             params: vec![pre_bind("x", i32_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let mut hir_shadow = HirFunction {
             return_type: i32_ty.clone(),
             params: vec![hir_bind("x", i32_ty.clone(), o0)],
             locals: vec![hir_bind("x", i32_ty.clone(), None)],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         hir_shadow.locals[0].initializer = Some(HirExpr::Const(0, i32_ty.clone()));
@@ -3835,16 +4227,18 @@ mod tests {
         // 6. Undeclared live-in variable read in body must fail rather than proving equivalent.
         let pre_livein = PreHirFunction {
             return_type: i32_ty.clone(),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "global_or_uninit_reg".to_string(),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("global_or_uninit_reg".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_livein = HirFunction {
             return_type: i32_ty.clone(),
-            body: vec![HirStmt::Return(Some(HirExpr::Var(
-                "global_or_uninit_reg".to_string(),
-            )))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("global_or_uninit_reg".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let livein_report = check_symbolic_equivalence_report(&pre_livein, &hir_livein);
@@ -3883,13 +4277,19 @@ mod tests {
             let pre_param = PreHirFunction {
                 return_type: bad_ty.clone(),
                 params: vec![pre_bind("x", bad_ty.clone(), o0)],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Var("x".to_string())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let hir_param = HirFunction {
                 return_type: bad_ty.clone(),
                 params: vec![hir_bind("x", bad_ty.clone(), o0)],
-                body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Var("x".to_string())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let param_report = check_symbolic_equivalence_report(&pre_param, &hir_param);
@@ -3907,25 +4307,31 @@ mod tests {
             let pre_cast = PreHirFunction {
                 return_type: i32_ty.clone(),
                 params: vec![pre_bind("x", i32_ty.clone(), o0)],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                    ty: i32_ty.clone(),
-                    expr: Box::new(PreHirExpr::Cast {
-                        ty: bad_ty.clone(),
-                        expr: Box::new(PreHirExpr::Var("x".to_string())),
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Cast {
+                        ty: i32_ty.clone(),
+                        expr: Box::new(PreHirExpr::Cast {
+                            ty: bad_ty.clone(),
+                            expr: Box::new(PreHirExpr::Var("x".to_string())),
+                        }),
                     }),
-                }))],
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let hir_cast = HirFunction {
                 return_type: i32_ty.clone(),
                 params: vec![hir_bind("x", i32_ty.clone(), o0)],
-                body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                    ty: i32_ty.clone(),
-                    expr: Box::new(HirExpr::Cast {
-                        ty: bad_ty.clone(),
-                        expr: Box::new(HirExpr::Var("x".to_string())),
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Cast {
+                        ty: i32_ty.clone(),
+                        expr: Box::new(HirExpr::Cast {
+                            ty: bad_ty.clone(),
+                            expr: Box::new(HirExpr::Var("x".to_string())),
+                        }),
                     }),
-                }))],
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let cast_report = check_symbolic_equivalence_report(&pre_cast, &hir_cast);
@@ -3944,10 +4350,10 @@ mod tests {
             let pre_local = PreHirFunction {
                 return_type: i32_ty.clone(),
                 locals: vec![bad_local],
-                body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    i32_ty.clone(),
-                )))],
+                body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let mut bad_hir_local = hir_bind("loc", bad_ty.clone(), None);
@@ -3955,7 +4361,10 @@ mod tests {
             let hir_local = HirFunction {
                 return_type: i32_ty.clone(),
                 locals: vec![bad_hir_local],
-                body: vec![HirStmt::Return(Some(HirExpr::Const(0, i32_ty.clone())))],
+                body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(0, i32_ty.clone())),
+                    Default::default(),
+                )],
                 ..Default::default()
             };
             let local_report = check_symbolic_equivalence_report(&pre_local, &hir_local);
@@ -3989,21 +4398,27 @@ mod tests {
         let pre_masked = PreHirFunction {
             return_type: u8_ty.clone(),
             params: vec![pre_bind("x", u32_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: u8_ty.clone(),
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(0xff, u32_ty.clone())),
-                    ty: u32_ty.clone(),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: u8_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(0xff, u32_ty.clone())),
+                        ty: u32_ty.clone(),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_narrow = HirFunction {
             return_type: u8_ty.clone(),
             params: vec![hir_bind("x", u8_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let masked_report = check_symbolic_equivalence_report(&pre_masked, &hir_narrow);
@@ -4028,26 +4443,32 @@ mod tests {
         let pre_signed_add = PreHirFunction {
             return_type: u32_ty.clone(),
             params: vec![pre_bind("x", i32_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: u32_ty.clone(),
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(1, i32_ty.clone())),
-                    ty: i32_ty.clone(),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: u32_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(1, i32_ty.clone())),
+                        ty: i32_ty.clone(),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_unsigned_add = HirFunction {
             return_type: u32_ty.clone(),
             params: vec![hir_bind("x", u32_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: fission_midend_core::ir::HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("x".to_string())),
-                rhs: Box::new(HirExpr::Const(1, u32_ty.clone())),
-                ty: u32_ty.clone(),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: fission_midend_core::ir::HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("x".to_string())),
+                    rhs: Box::new(HirExpr::Const(1, u32_ty.clone())),
+                    ty: u32_ty.clone(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let signedness_report =
@@ -4062,19 +4483,25 @@ mod tests {
         let pre_widen = PreHirFunction {
             return_type: i64_ty.clone(),
             params: vec![pre_bind("x", i32_ty, o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i64_ty.clone(),
-                expr: Box::new(PreHirExpr::Var("x".to_string())),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i64_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_widen = HirFunction {
             return_type: i64_ty.clone(),
             params: vec![hir_bind("x", u32_ty, o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                ty: i64_ty,
-                expr: Box::new(HirExpr::Var("x".to_string())),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: i64_ty,
+                    expr: Box::new(HirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let widen_report = check_symbolic_equivalence_report(&pre_widen, &hir_widen);
@@ -4108,15 +4535,18 @@ mod tests {
         // 1. i8(-1) vs u8(255): identical raw 0xff bits, but mathematical integer -1 != 255.
         let pre_i8_neg1 = PreHirFunction {
             return_type: i8_ty.clone(),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                -1,
-                i8_ty.clone(),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(-1, i8_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_u8_255 = HirFunction {
             return_type: u8_ty.clone(),
-            body: vec![HirStmt::Return(Some(HirExpr::Const(255, u8_ty.clone())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(255, u8_ty.clone())),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -4161,12 +4591,18 @@ mod tests {
         // 2. 64-bit boundary: i64(-1) vs u64(u64::MAX) MUST diverge under LanguageValue.
         let pre_i64_neg1 = PreHirFunction {
             return_type: i64_ty.clone(),
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(-1, i64_ty)))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(-1, i64_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_u64_max = HirFunction {
             return_type: u64_ty.clone(),
-            body: vec![HirStmt::Return(Some(HirExpr::Const(-1_i64, u64_ty)))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(-1_i64, u64_ty)),
+                Default::default(),
+            )],
             ..Default::default()
         };
         assert!(matches!(
@@ -4179,29 +4615,35 @@ mod tests {
         let pre_nonneg = PreHirFunction {
             return_type: i8_ty.clone(),
             params: vec![pre_bind("x", u8_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i8_ty.clone(),
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::And,
-                    lhs: Box::new(PreHirExpr::Var("x".to_string())),
-                    rhs: Box::new(PreHirExpr::Const(0x7f, u8_ty.clone())),
-                    ty: u8_ty.clone(),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i8_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::And,
+                        lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                        rhs: Box::new(PreHirExpr::Const(0x7f, u8_ty.clone())),
+                        ty: u8_ty.clone(),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_nonneg = HirFunction {
             return_type: u32_ty.clone(),
             params: vec![hir_bind("x", u8_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Cast {
-                ty: u32_ty.clone(),
-                expr: Box::new(HirExpr::Binary {
-                    op: fission_midend_core::ir::HirBinaryOp::And,
-                    lhs: Box::new(HirExpr::Var("x".to_string())),
-                    rhs: Box::new(HirExpr::Const(0x7f, u8_ty)),
-                    ty: int(8, false),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Cast {
+                    ty: u32_ty.clone(),
+                    expr: Box::new(HirExpr::Binary {
+                        op: fission_midend_core::ir::HirBinaryOp::And,
+                        lhs: Box::new(HirExpr::Var("x".to_string())),
+                        rhs: Box::new(HirExpr::Const(0x7f, u8_ty)),
+                        ty: int(8, false),
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let nonneg_report = check_symbolic_equivalence_report(&pre_nonneg, &hir_nonneg);
@@ -4282,17 +4724,20 @@ mod tests {
                 pre_bind("a", i4_ty.clone(), o0),
                 pre_bind("b", i4_ty.clone(), o1),
             ],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Sub,
-                lhs: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(PreHirExpr::Var("a".to_string())),
-                    rhs: Box::new(PreHirExpr::Var("b".to_string())),
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("a".to_string())),
+                        rhs: Box::new(PreHirExpr::Var("b".to_string())),
+                        ty: i4_ty.clone(),
+                    }),
+                    rhs: Box::new(PreHirExpr::Const(1, i4_ty.clone())),
                     ty: i4_ty.clone(),
                 }),
-                rhs: Box::new(PreHirExpr::Const(1, i4_ty.clone())),
-                ty: i4_ty.clone(),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_i4 = HirFunction {
@@ -4301,17 +4746,20 @@ mod tests {
                 hir_bind("a", i4_ty.clone(), o0),
                 hir_bind("b", i4_ty.clone(), o1),
             ],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Binary {
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
                     op: HirBinaryOp::Add,
-                    lhs: Box::new(HirExpr::Var("b".to_string())),
-                    rhs: Box::new(HirExpr::Var("a".to_string())),
+                    lhs: Box::new(HirExpr::Binary {
+                        op: HirBinaryOp::Add,
+                        lhs: Box::new(HirExpr::Var("b".to_string())),
+                        rhs: Box::new(HirExpr::Var("a".to_string())),
+                        ty: i4_ty.clone(),
+                    }),
+                    rhs: Box::new(HirExpr::Const(-1, i4_ty.clone())),
                     ty: i4_ty.clone(),
                 }),
-                rhs: Box::new(HirExpr::Const(-1, i4_ty.clone())),
-                ty: i4_ty.clone(),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -4386,16 +4834,22 @@ mod tests {
         let pre_div_i4 = PreHirFunction {
             return_type: i4_ty.clone(),
             params: vec![pre_bind("x", u4_ty.clone(), o0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: i4_ty,
-                expr: Box::new(PreHirExpr::Var("x".to_string())),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: i4_ty,
+                    expr: Box::new(PreHirExpr::Var("x".to_string())),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir_div_u4 = HirFunction {
             return_type: u4_ty.clone(),
             params: vec![hir_bind("x", u4_ty.clone(), o0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -4432,7 +4886,10 @@ mod tests {
         // Case D: Inconclusive and Unsupported reports also satisfy `AssuranceReport` invariants.
         let mut mismatch_hir = hir_i4;
         mismatch_hir.params.pop();
-        mismatch_hir.body = vec![HirStmt::Return(Some(HirExpr::Var("a".to_string())))];
+        mismatch_hir.body = vec![HirStmt::Return(
+            Some(HirExpr::Var("a".to_string())),
+            Default::default(),
+        )];
         let inc_report = check_symbolic_equivalence_report(&pre_i4, &mismatch_hir);
         assert_eq!(inc_report.verdict, ValidationVerdict::Inconclusive);
         assert_eq!(
@@ -4489,7 +4946,10 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir = HirFunction {
@@ -4501,18 +4961,22 @@ mod tests {
                 origin: None,
                 initializer: None,
             }],
-            body: vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Var("x".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
         // Call index 0 = domain non-vacuity, 1 = prehir coverage, 2 = prehir exclusivity,
         // 3 = prehir overlap consistency. Inject `SatResult::Unknown` at each step in turn.
         for unknown_call in [0usize, 1, 2, 3] {
-            let domain_info = prepare_input_domain(&pre, &hir).expect("input domain");
+            let domain_info = prepare_input_domain(&pre, &hir, None).expect("input domain");
             let x = domain_info.param_vars[0].clone();
             let cond_true = SymExpr::Const { val: 1, size: 1 };
             let mut paths = LoweredFunctionPaths {
                 leaves: vec![SymbolicPathLeaf {
+                    calls: Vec::new(),
                     path_cond: cond_true.clone(),
                     exit: SymbolicExitKind::ReturnValue(x.clone()),
                 }],
@@ -4523,6 +4987,7 @@ mod tests {
             if unknown_call == 3 {
                 // Force `overlap` SAT on query 2 so query 3 (overlap consistency) runs.
                 paths.leaves.push(SymbolicPathLeaf {
+                    calls: Vec::new(),
                     path_cond: cond_true.clone(),
                     exit: SymbolicExitKind::ReturnValue(x.clone()),
                 });
@@ -4553,6 +5018,7 @@ mod tests {
                 domain_info,
                 &paths,
                 &paths,
+                &super::SideReads::default(),
                 options,
                 Some(dom),
                 super::PathProvenance::Unverified("hand-built test paths".to_string()),

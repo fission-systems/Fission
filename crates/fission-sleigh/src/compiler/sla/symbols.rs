@@ -59,6 +59,8 @@ pub struct CompiledSlaTemplateLibrary {
     pub register_space_index: u64,
     pub uniqbase: u64,
     pub uniqmask: u64,
+    /// Instruction alignment in bytes (`define alignment=N;`, `ATTR_ALIGN`).
+    pub alignment: u64,
     pub userops: BTreeMap<u32, String>,
     pub constructors_by_source: BTreeMap<String, Vec<CompiledSlaConstructorTemplate>>,
     pub subtables: BTreeMap<String, CompiledSlaSubtable>,
@@ -217,7 +219,7 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
     spaces.insert(
         0,
         CompiledSpaceRef {
-            name: "const".to_string(),
+            name: "const".into(),
             index: 0,
             word_size: 0,
             addr_size: 0,
@@ -253,7 +255,7 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
         spaces.insert(
             index,
             CompiledSpaceRef {
-                name: name.to_string(),
+                name: name.into(),
                 index,
                 word_size,
                 addr_size,
@@ -278,7 +280,7 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
         spaces.insert(
             index,
             CompiledSpaceRef {
-                name: name.to_string(),
+                name: name.into(),
                 index,
                 word_size: 0,
                 addr_size,

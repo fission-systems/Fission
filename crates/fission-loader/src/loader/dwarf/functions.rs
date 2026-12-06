@@ -79,165 +79,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             // Build type cache for this compilation unit
             let mut type_cache: HashMap<UnitOffset<usize>, String> = HashMap::new();
             self.collect_type_names(&unit, &dwarf, &mut type_cache)?;
-
-            // Use flat DFS iteration with depth tracking to avoid ownership issues
-            // with EntriesTreeNode::children() consuming self
-            let mut entries = unit.entries();
-            let mut current_func: Option<FuncBuilder> = None;
-            let mut func_depth: isize = 0;
-            // Stack of enclosing `DW_TAG_lexical_block` PC ranges, each tagged
-            // with the `func_depth` value *at that block's own DIE* (mirrors
-            // how `func_depth == 1` marks the subprogram's own depth below).
-            // A variable's scope is the top of this stack at the moment it's
-            // visited -- the innermost block it's nested in, or `None` when
-            // the stack is empty (declared directly under the function).
-            let mut scope_stack: Vec<(isize, u64, u64)> = Vec::new();
-
-            while let Some((delta_depth, entry)) = entries.next_dfs()? {
-                if current_func.is_some() {
-                    // We're inside a subprogram — track depth relative to the function DIE.
-                    // `func_depth` was set to 1 *at* the subprogram's own tag (see below), so
-                    // a direct child reports delta=+1 and lands at 2; staying at 1 means this
-                    // entry is back at the subprogram's *own* depth -- a sibling, not a child
-                    // (e.g. a trailing type DIE GCC places after a function's last real child,
-                    // immediately followed by the next DW_TAG_subprogram). The threshold must
-                    // be `<= 1`, not `<= 0`: with `<= 0`, a sibling at func_depth==1 was
-                    // wrongly treated as still "inside" the current subprogram, silently
-                    // folding the next function's own tag (unmatched by any case in the
-                    // children match below) and all of its params/locals into the current one.
-                    func_depth += delta_depth;
-
-                    if func_depth <= 1 {
-                        // We've exited the subprogram — finalize it
-                        if let Some(func) = current_func.take() {
-                            if let Some(fi) = func.build() {
-                                functions.push(fi);
-                            }
-                        }
-                        scope_stack.clear();
-                        // Fall through to check if this entry is another subprogram
-                    } else {
-                        // Pop any lexical_block scopes whose own depth is at or
-                        // past the depth we've DFS'd back to -- we've exited them.
-                        while scope_stack.last().is_some_and(|&(d, _, _)| d >= func_depth) {
-                            scope_stack.pop();
-                        }
-
-                        // Process children of the current subprogram
-                        // Note: func_depth > 1 guarantees current_func is Some
-                        let Some(func) = current_func.as_mut() else {
-                            // This should never happen if func_depth tracking is correct
-                            tracing::warn!("Inconsistent DWARF function depth tracking");
-                            continue;
-                        };
-                        match entry.tag() {
-                            // DW_TAG_formal_parameter. Only a *direct* child of the
-                            // subprogram is one of its parameters. The same tag also
-                            // appears under DW_TAG_inlined_subroutine, where it is a
-                            // parameter of the function that was inlined here.
-                            DwTag(0x05) if func_depth == 2 => {
-                                if let Some(param) =
-                                    self.extract_param_info(entry, &unit, &dwarf, &type_cache)?
-                                {
-                                    func.params.push(param);
-                                }
-                            }
-                            DwTag(0x18) => {
-                                // DW_TAG_unspecified_parameters marks the
-                                // ellipsis in a variadic function prototype.
-                                func.variadic = true;
-                            }
-                            DwTag(0x34) => {
-                                // DW_TAG_variable (top-level or in lexical block)
-                                if let Some(mut var) =
-                                    self.extract_local_var_info(entry, &unit, &dwarf, &type_cache)?
-                                {
-                                    var.scope = scope_stack.last().map(|&(_, lo, hi)| (lo, hi));
-                                    func.local_vars.push(var);
-                                }
-                            }
-                            DwTag(0x0b) => {
-                                // DW_TAG_lexical_block
-                                if let Some((lo, hi)) =
-                                    self.lexical_block_range(entry, &unit, &dwarf)?
-                                {
-                                    scope_stack.push((func_depth, lo, hi));
-                                }
-                            }
-                            _ => {}
-                        }
-                        continue;
-                    }
-                }
-
-                // Look for DW_TAG_subprogram at any level
-                if entry.tag() == DwTag(0x2e) {
-                    // DW_TAG_subprogram — start collecting
-                    let Some(address) = self.get_attr_address(entry, DwAt(0x11), &unit, &dwarf)?
-                    else {
-                        continue; // Declaration-only / inlined
-                    };
-
-                    // An out-of-line member function (and a template
-                    // instance) is a declaration inside its class plus a
-                    // definition that carries the code range and parameters
-                    // and reaches the declaration through DW_AT_specification
-                    // (or DW_AT_abstract_origin). The definition has neither a
-                    // name nor a return type of its own, so both come from the
-                    // first DIE of the chain that has one.
-                    let chain = self.origin_chain(entry, &unit)?;
-                    let mut raw_name = String::new();
-                    let mut return_type = None;
-                    let mut return_type_found = false;
-                    for &offset in &chain {
-                        let Ok(link) = unit.entry(offset) else {
-                            continue;
-                        };
-                        if raw_name.is_empty() {
-                            raw_name = self
-                                .get_attr_string(&link, DwAt(0x6e), &unit, &dwarf)?
-                                .or(self.get_attr_string(&link, DwAt(0x03), &unit, &dwarf)?)
-                                .unwrap_or_default();
-                        }
-                        if !return_type_found && link.attr_value(DwAt(0x49))?.is_some() {
-                            return_type =
-                                self.resolve_return_type_ref(&link, &unit, &type_cache)?;
-                            return_type_found = true;
-                        }
-                    }
-                    if raw_name.is_empty() {
-                        continue;
-                    }
-                    if !return_type_found {
-                        // No DIE in the chain has a DW_AT_type: the function
-                        // returns void.
-                        return_type = self.resolve_return_type_ref(entry, &unit, &type_cache)?;
-                    }
-
-                    let name = crate::loader::demangle::demangle(&raw_name);
-                    let frame_base = self.extract_frame_base(entry, &unit)?;
-                    let size = self.subprogram_size(entry, address, &unit, &dwarf)?;
-
-                    current_func = Some(FuncBuilder {
-                        address,
-                        name,
-                        return_type,
-                        params: Vec::new(),
-                        variadic: false,
-                        local_vars: Vec::new(),
-                        frame_base,
-                        size,
-                    });
-                    func_depth = 1; // We're at depth 1 relative to this subprogram
-                }
-            }
-
-            // Finalize any remaining function at end of unit
-            if let Some(func) = current_func {
-                if let Some(fi) = func.build() {
-                    functions.push(fi);
-                }
-            }
+            self.functions_in_unit(&unit, &dwarf, &type_cache, &mut functions)?;
         }
 
         Ok(functions)
@@ -384,6 +226,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         // DW_AT_abstract_origin; the location stays on the concrete DIE.
         let mut name = String::new();
         let mut resolved_type = None;
+        let mut byte_size = None;
         for offset in self.origin_chain(entry, unit)? {
             let Ok(link) = unit.entry(offset) else {
                 continue;
@@ -395,6 +238,9 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             }
             if resolved_type.is_none() {
                 resolved_type = self.resolve_type_ref(&link, unit, type_cache)?;
+            }
+            if byte_size.is_none() {
+                byte_size = self.resolve_type_byte_size(&link, unit)?;
             }
         }
         if name.is_empty() {
@@ -409,6 +255,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             name,
             type_name,
             location,
+            byte_size,
         }))
     }
 
@@ -808,6 +655,46 @@ mod specification_tests {
         assert_eq!(k.type_name, "int", "{sum:?}");
     }
 
+    /// A parameter's by-value size is read off its type, through `const`
+    /// qualifiers and through the abstract origin of an -O2 definition. A
+    /// caller placing stack arguments needs it: a `double` or `long` takes
+    /// two 32-bit slots, and the name alone does not say so for a typedef or a
+    /// struct named by its bare tag.
+    #[test]
+    fn parameters_carry_the_byte_size_of_their_type() {
+        let b = dwarf_functions("testdata/x64_cpp_methods_b.elf");
+        let mut seen = std::collections::BTreeSet::new();
+        for function in &b {
+            for param in &function.params {
+                let expected = if param.type_name.contains('*') {
+                    8
+                } else {
+                    match param.type_name.as_str() {
+                        "int" => 4,
+                        "double" | "long" | "long int" => 8,
+                        _ => continue,
+                    }
+                };
+                assert_eq!(
+                    param.byte_size,
+                    Some(expected),
+                    "{param:?} in {}",
+                    function.name
+                );
+                seen.insert(expected);
+            }
+        }
+        assert_eq!(
+            seen.into_iter().collect::<Vec<_>>(),
+            [4, 8],
+            "both widths checked"
+        );
+        let a = dwarf_functions("testdata/x64_cpp_methods_a_o2.elf");
+        let sum = find(&a, "Derived::sum");
+        let k = sum.params.iter().find(|p| p.name == "k").expect("k");
+        assert_eq!(k.byte_size, Some(4), "{sum:?}");
+    }
+
     /// The control: a plain function carries its own name and was always found.
     #[test]
     fn a_plain_function_is_unaffected() {
@@ -815,5 +702,176 @@ mod specification_tests {
         let helper = find(&a, "helper");
         let params: Vec<&str> = helper.params.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(params, ["x", "y"], "{helper:?}");
+    }
+}
+
+/// Per-unit bodies of the passes above, so one walk over the units can run
+/// them all with one type-name map per unit (`DwarfAnalyzer::analyze_all`).
+impl<'a> super::analyzer::DwarfAnalyzer<'a> {
+    /// One unit of [`Self::analyze_functions_inner`].
+    pub(super) fn functions_in_unit(
+        &self,
+        unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+        dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
+        type_cache: &HashMap<UnitOffset<usize>, String>,
+        functions: &mut Vec<DwarfFunctionInfo>,
+    ) -> Result<(), gimli::Error> {
+        // Use flat DFS iteration with depth tracking to avoid ownership issues
+        // with EntriesTreeNode::children() consuming self
+        let mut entries = unit.entries();
+        let mut current_func: Option<FuncBuilder> = None;
+        let mut func_depth: isize = 0;
+        // Stack of enclosing `DW_TAG_lexical_block` PC ranges, each tagged
+        // with the `func_depth` value *at that block's own DIE* (mirrors
+        // how `func_depth == 1` marks the subprogram's own depth below).
+        // A variable's scope is the top of this stack at the moment it's
+        // visited -- the innermost block it's nested in, or `None` when
+        // the stack is empty (declared directly under the function).
+        let mut scope_stack: Vec<(isize, u64, u64)> = Vec::new();
+
+        while let Some((delta_depth, entry)) = entries.next_dfs()? {
+            if current_func.is_some() {
+                // We're inside a subprogram — track depth relative to the function DIE.
+                // `func_depth` was set to 1 *at* the subprogram's own tag (see below), so
+                // a direct child reports delta=+1 and lands at 2; staying at 1 means this
+                // entry is back at the subprogram's *own* depth -- a sibling, not a child
+                // (e.g. a trailing type DIE GCC places after a function's last real child,
+                // immediately followed by the next DW_TAG_subprogram). The threshold must
+                // be `<= 1`, not `<= 0`: with `<= 0`, a sibling at func_depth==1 was
+                // wrongly treated as still "inside" the current subprogram, silently
+                // folding the next function's own tag (unmatched by any case in the
+                // children match below) and all of its params/locals into the current one.
+                func_depth += delta_depth;
+
+                if func_depth <= 1 {
+                    // We've exited the subprogram — finalize it
+                    if let Some(func) = current_func.take() {
+                        if let Some(fi) = func.build() {
+                            functions.push(fi);
+                        }
+                    }
+                    scope_stack.clear();
+                    // Fall through to check if this entry is another subprogram
+                } else {
+                    // Pop any lexical_block scopes whose own depth is at or
+                    // past the depth we've DFS'd back to -- we've exited them.
+                    while scope_stack.last().is_some_and(|&(d, _, _)| d >= func_depth) {
+                        scope_stack.pop();
+                    }
+
+                    // Process children of the current subprogram
+                    // Note: func_depth > 1 guarantees current_func is Some
+                    let Some(func) = current_func.as_mut() else {
+                        // This should never happen if func_depth tracking is correct
+                        tracing::warn!("Inconsistent DWARF function depth tracking");
+                        continue;
+                    };
+                    match entry.tag() {
+                        // DW_TAG_formal_parameter. Only a *direct* child of the
+                        // subprogram is one of its parameters. The same tag also
+                        // appears under DW_TAG_inlined_subroutine, where it is a
+                        // parameter of the function that was inlined here.
+                        DwTag(0x05) if func_depth == 2 => {
+                            if let Some(param) =
+                                self.extract_param_info(entry, &unit, &dwarf, &type_cache)?
+                            {
+                                func.params.push(param);
+                            }
+                        }
+                        DwTag(0x18) => {
+                            // DW_TAG_unspecified_parameters marks the
+                            // ellipsis in a variadic function prototype.
+                            func.variadic = true;
+                        }
+                        DwTag(0x34) => {
+                            // DW_TAG_variable (top-level or in lexical block)
+                            if let Some(mut var) =
+                                self.extract_local_var_info(entry, &unit, &dwarf, &type_cache)?
+                            {
+                                var.scope = scope_stack.last().map(|&(_, lo, hi)| (lo, hi));
+                                func.local_vars.push(var);
+                            }
+                        }
+                        DwTag(0x0b) => {
+                            // DW_TAG_lexical_block
+                            if let Some((lo, hi)) =
+                                self.lexical_block_range(entry, &unit, &dwarf)?
+                            {
+                                scope_stack.push((func_depth, lo, hi));
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+            }
+
+            // Look for DW_TAG_subprogram at any level
+            if entry.tag() == DwTag(0x2e) {
+                // DW_TAG_subprogram — start collecting
+                let Some(address) = self.get_attr_address(entry, DwAt(0x11), &unit, &dwarf)? else {
+                    continue; // Declaration-only / inlined
+                };
+
+                // An out-of-line member function (and a template
+                // instance) is a declaration inside its class plus a
+                // definition that carries the code range and parameters
+                // and reaches the declaration through DW_AT_specification
+                // (or DW_AT_abstract_origin). The definition has neither a
+                // name nor a return type of its own, so both come from the
+                // first DIE of the chain that has one.
+                let chain = self.origin_chain(entry, &unit)?;
+                let mut raw_name = String::new();
+                let mut return_type = None;
+                let mut return_type_found = false;
+                for &offset in &chain {
+                    let Ok(link) = unit.entry(offset) else {
+                        continue;
+                    };
+                    if raw_name.is_empty() {
+                        raw_name = self
+                            .get_attr_string(&link, DwAt(0x6e), &unit, &dwarf)?
+                            .or(self.get_attr_string(&link, DwAt(0x03), &unit, &dwarf)?)
+                            .unwrap_or_default();
+                    }
+                    if !return_type_found && link.attr_value(DwAt(0x49))?.is_some() {
+                        return_type = self.resolve_return_type_ref(&link, &unit, &type_cache)?;
+                        return_type_found = true;
+                    }
+                }
+                if raw_name.is_empty() {
+                    continue;
+                }
+                if !return_type_found {
+                    // No DIE in the chain has a DW_AT_type: the function
+                    // returns void.
+                    return_type = self.resolve_return_type_ref(entry, &unit, &type_cache)?;
+                }
+
+                let name = crate::loader::demangle::demangle(&raw_name);
+                let frame_base = self.extract_frame_base(entry, &unit)?;
+                let size = self.subprogram_size(entry, address, &unit, &dwarf)?;
+
+                current_func = Some(FuncBuilder {
+                    address,
+                    name,
+                    return_type,
+                    params: Vec::new(),
+                    variadic: false,
+                    local_vars: Vec::new(),
+                    frame_base,
+                    size,
+                });
+                func_depth = 1; // We're at depth 1 relative to this subprogram
+            }
+        }
+
+        // Finalize any remaining function at end of unit
+        if let Some(func) = current_func {
+            if let Some(fi) = func.build() {
+                functions.push(fi);
+            }
+        }
+        Ok(())
     }
 }

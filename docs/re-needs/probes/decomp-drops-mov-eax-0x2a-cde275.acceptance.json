@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "decomp",
+    "{{BIN}}",
+    "--addr",
+    "0x10015cc",
+    "--json"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stdout": "matches",
+      "value": "(0x2a|= 42|= 42;)"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "dispatch_table.Os.x86_64",
+  "timeout_s": 120
+}

@@ -53,6 +53,8 @@ pub fn apply_for_loop_folding(stmts: &mut Vec<PreHirStmt>) -> bool {
             }
 
             new_stmts.push(PreHirStmt::For {
+                // The `while` whose test this `for` keeps.
+                origin: stmts[i].origin(),
                 init: inits.pop(),
                 cond: Some(cond),
                 update: update.map(Box::new),
@@ -81,7 +83,7 @@ fn try_collapse_while_to_for_algorithmic(
     let stmt = &stmts[idx];
 
     let (cond, mut body) = match stmt {
-        PreHirStmt::While { cond, body } => (cond.clone(), (**body).clone()),
+        PreHirStmt::While { cond, body, .. } => (cond.clone(), (**body).clone()),
         _ => return None,
     };
 
@@ -330,11 +332,13 @@ mod tests {
             body: vec![
                 // n = 10; (loop invariant bound)
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("n".to_string()),
                     rhs: PreHirExpr::Const(10, int_ty()),
                 },
                 // while (i < n) { i = i + 1; }
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::SLt,
                         lhs: Box::new(PreHirExpr::Var("i".to_string())),
@@ -342,6 +346,7 @@ mod tests {
                         ty: NirType::Bool,
                     },
                     body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -393,11 +398,13 @@ mod tests {
             body: vec![
                 // i = 0;
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("i".to_string()),
                     rhs: PreHirExpr::Const(0, int_ty()),
                 },
                 // while (i < 10) { i = i + 1; }
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::SLt,
                         lhs: Box::new(PreHirExpr::Var("i".to_string())),
@@ -405,6 +412,7 @@ mod tests {
                         ty: NirType::Bool,
                     },
                     body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -451,10 +459,12 @@ mod tests {
             return_type: int_ty(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("limit".to_string()),
                     rhs: PreHirExpr::Const(10, int_ty()),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::SLt,
                         lhs: Box::new(PreHirExpr::Index {
@@ -466,6 +476,7 @@ mod tests {
                         ty: NirType::Bool,
                     },
                     body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,

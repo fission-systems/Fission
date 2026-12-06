@@ -28,14 +28,24 @@ pub(crate) struct CoverViolation {
 /// `pcode`. `MaterializedVarnodeKey` identifies a definition this way (not by
 /// `(block_idx, op_idx)`), so this is required to correlate it back to the
 /// SSA side, which is dense-block/op indexed.
-fn build_addr_seq_index(pcode: &PcodeFunction) -> HashMap<(u64, u32), LoweringSite> {
+fn build_addr_seq_index_with_duplicates(
+    pcode: &PcodeFunction,
+) -> (HashMap<(u64, u32), LoweringSite>, HashSet<(u64, u32)>) {
     let mut index = HashMap::default();
+    let mut duplicates = HashSet::default();
     for (block_idx, block) in pcode.blocks.iter().enumerate() {
         for (op_idx, op) in block.ops.iter().enumerate() {
-            index.insert((op.address, op.seq_num), LoweringSite { block_idx, op_idx });
+            let site = LoweringSite { block_idx, op_idx };
+            if index.insert((op.address, op.seq_num), site).is_some() {
+                duplicates.insert((op.address, op.seq_num));
+            }
         }
     }
-    index
+    (index, duplicates)
+}
+
+fn build_addr_seq_index(pcode: &PcodeFunction) -> HashMap<(u64, u32), LoweringSite> {
+    build_addr_seq_index_with_duplicates(pcode).0
 }
 
 /// Resolve the `SsaHighVariableId` for the value an op defines at `site`,
@@ -204,12 +214,13 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return false;
         };
-        let addr_seq_index = build_addr_seq_index(self.pcode);
+        let mut addr_seq_index: Option<HashMap<(u64, u32), LoweringSite>> = None;
         for (key, name) in &self.materialized_vns {
             if name != candidate {
                 continue;
             }
-            let Some(&other_site) = addr_seq_index.get(&(key.def_addr, key.def_seq)) else {
+            let index = addr_seq_index.get_or_insert_with(|| build_addr_seq_index(self.pcode));
+            let Some(&other_site) = index.get(&(key.def_addr, key.def_seq)) else {
                 continue;
             };
             if other_site == site {
@@ -296,6 +307,27 @@ fn pcode_instruction_address(pcode: &PcodeFunction, block: u32, op: u32) -> Opti
         .map(|operation| operation.address)
 }
 
+#[derive(Clone, Copy)]
+enum SingleHigh {
+    One(SsaHighVariableId),
+    Multiple,
+}
+
+fn record_single_high<'a>(
+    map: &mut HashMap<&'a str, SingleHigh>,
+    name: &'a str,
+    high: SsaHighVariableId,
+) {
+    if let Some(entry) = map.get_mut(name) {
+        match entry {
+            SingleHigh::One(prev) if *prev != high => *entry = SingleHigh::Multiple,
+            SingleHigh::One(_) | SingleHigh::Multiple => {}
+        }
+    } else {
+        map.insert(name, SingleHigh::One(high));
+    }
+}
+
 fn instruction_addresses_by_materialized_name(
     pcode: &PcodeFunction,
     scalar_ssa: &NirScalarSsa,
@@ -303,7 +335,23 @@ fn instruction_addresses_by_materialized_name(
     explicit_merge_bindings: &HashMap<(usize, VarnodeKey), String>,
 ) -> HashMap<String, Vec<u64>> {
     let addr_seq_index = build_addr_seq_index(pcode);
-    let mut high_variables_by_name = HashMap::<String, std::collections::BTreeSet<_>>::default();
+    instruction_addresses_by_materialized_name_with_index(
+        pcode,
+        scalar_ssa,
+        materialized_vns,
+        explicit_merge_bindings,
+        &addr_seq_index,
+    )
+}
+
+fn instruction_addresses_by_materialized_name_with_index(
+    pcode: &PcodeFunction,
+    scalar_ssa: &NirScalarSsa,
+    materialized_vns: &HashMap<MaterializedVarnodeKey, String>,
+    explicit_merge_bindings: &HashMap<(usize, VarnodeKey), String>,
+    addr_seq_index: &HashMap<(u64, u32), LoweringSite>,
+) -> HashMap<String, Vec<u64>> {
+    let mut high_variables_by_name = HashMap::<&str, SingleHigh>::default();
 
     for (key, name) in materialized_vns {
         let Some(&site) = addr_seq_index.get(&(key.def_addr, key.def_seq)) else {
@@ -312,10 +360,7 @@ fn instruction_addresses_by_materialized_name(
         let Some(high) = high_variable_at_output(scalar_ssa, site, &key.varnode) else {
             continue;
         };
-        high_variables_by_name
-            .entry(name.clone())
-            .or_default()
-            .insert(high);
+        record_single_high(&mut high_variables_by_name, name.as_str(), high);
     }
 
     for ((block_idx, key), name) in explicit_merge_bindings {
@@ -325,21 +370,26 @@ fn instruction_addresses_by_materialized_name(
         let Some(high) = high_variable_at_block_entry(scalar_ssa, block_idx, key) else {
             continue;
         };
-        high_variables_by_name
-            .entry(name.clone())
-            .or_default()
-            .insert(high);
+        record_single_high(&mut high_variables_by_name, name.as_str(), high);
     }
 
-    let candidate_high_variables = high_variables_by_name
-        .values()
-        .filter(|high_variables| high_variables.len() == 1)
-        .filter_map(|high_variables| high_variables.iter().next().copied())
-        .filter(|high| high_variable_has_register_storage(scalar_ssa, *high))
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut addresses_by_high_variable =
-        HashMap::<SsaHighVariableId, std::collections::BTreeSet<u64>>::default();
+    let num_highs = scalar_ssa.high_variables.len();
+    let mut candidate_high = vec![false; num_highs];
+    let mut any_candidate = false;
+    for state in high_variables_by_name.values() {
+        if let SingleHigh::One(high) = *state
+            && (high.0 as usize) < num_highs
+            && high_variable_has_register_storage(scalar_ssa, high)
+        {
+            candidate_high[high.0 as usize] = true;
+            any_candidate = true;
+        }
+    }
+    if !any_candidate {
+        return HashMap::default();
+    }
 
+    let mut addresses_by_high: Vec<Vec<u64>> = vec![Vec::new(); num_highs];
     for (site, pieces) in &scalar_ssa.operation_outputs {
         let Some(address) = pcode_instruction_address(pcode, site.block, site.op) else {
             continue;
@@ -352,11 +402,12 @@ fn instruction_addresses_by_materialized_name(
             else {
                 continue;
             };
-            if candidate_high_variables.contains(&high) {
-                addresses_by_high_variable
-                    .entry(high)
-                    .or_default()
-                    .insert(address);
+            let idx = high.0 as usize;
+            if idx < num_highs && candidate_high[idx] {
+                let list = &mut addresses_by_high[idx];
+                if list.last() != Some(&address) {
+                    list.push(address);
+                }
             }
         }
     }
@@ -373,24 +424,35 @@ fn instruction_addresses_by_materialized_name(
             else {
                 continue;
             };
-            if candidate_high_variables.contains(&high) {
-                addresses_by_high_variable
-                    .entry(high)
-                    .or_default()
-                    .insert(address);
+            let idx = high.0 as usize;
+            if idx < num_highs && candidate_high[idx] {
+                let list = &mut addresses_by_high[idx];
+                if list.last() != Some(&address) {
+                    list.push(address);
+                }
             }
+        }
+    }
+
+    for (idx, list) in addresses_by_high.iter_mut().enumerate() {
+        if candidate_high[idx] && list.len() > 1 {
+            list.sort_unstable();
+            list.dedup();
         }
     }
 
     high_variables_by_name
         .into_iter()
-        .filter_map(|(name, high_variables)| {
-            if high_variables.len() != 1 {
+        .filter_map(|(name, state)| {
+            let SingleHigh::One(high) = state else {
+                return None;
+            };
+            let idx = high.0 as usize;
+            if idx >= num_highs || !candidate_high[idx] {
                 return None;
             }
-            let high = *high_variables.iter().next()?;
-            let addresses = addresses_by_high_variable.get(&high)?;
-            (!addresses.is_empty()).then(|| (name, addresses.iter().copied().collect()))
+            let addresses = &addresses_by_high[idx];
+            (!addresses.is_empty()).then(|| (name.to_owned(), addresses.clone()))
         })
         .collect()
 }
@@ -403,38 +465,34 @@ fn single_definition_addresses(
     explicit_merge_bindings: &HashMap<(usize, VarnodeKey), String>,
 ) -> HashMap<String, u64> {
     use fission_midend_core::ir::SsaValueDefinition;
-    let admitted = instruction_addresses_by_materialized_name(
+    let (sites, duplicate_sites) = build_addr_seq_index_with_duplicates(pcode);
+    let admitted = instruction_addresses_by_materialized_name_with_index(
         pcode,
         scalar_ssa,
         materialized_vns,
         explicit_merge_bindings,
+        &sites,
     );
-    let joins = explicit_merge_bindings
+    let joins: HashSet<&str> = explicit_merge_bindings
         .values()
-        .collect::<std::collections::BTreeSet<_>>();
-    let mut sites = HashMap::default();
-    for (block_idx, block) in pcode.blocks.iter().enumerate() {
-        for (op_idx, op) in block.ops.iter().enumerate() {
-            let key = (op.address, op.seq_num);
-            let site = LoweringSite { block_idx, op_idx };
-            sites
-                .entry(key)
-                .and_modify(|value| *value = None)
-                .or_insert(Some(site));
-        }
-    }
+        .map(String::as_str)
+        .collect();
     let mut output = HashMap::default();
-    let mut rejected = std::collections::BTreeSet::new();
+    let mut rejected: HashSet<&str> = HashSet::default();
     for (key, name) in materialized_vns {
-        if !admitted.contains_key(name) || joins.contains(name) {
+        if !admitted.contains_key(name.as_str()) || joins.contains(name.as_str()) {
             continue;
         }
-        let Some(Some(site)) = sites.get(&(key.def_addr, key.def_seq)) else {
-            rejected.insert(name.clone());
+        let addr_seq = (key.def_addr, key.def_seq);
+        let Some(site) = (!duplicate_sites.contains(&addr_seq))
+            .then(|| sites.get(&addr_seq))
+            .flatten()
+        else {
+            rejected.insert(name.as_str());
             continue;
         };
         let Some(high_id) = high_variable_at_output(scalar_ssa, *site, &key.varnode) else {
-            rejected.insert(name.clone());
+            rejected.insert(name.as_str());
             continue;
         };
         let Some(high) = scalar_ssa.high_variables.get(high_id.0 as usize) else {
@@ -456,12 +514,12 @@ fn single_definition_addresses(
                 .get(name)
                 .is_some_and(|address| *address != key.def_addr)
         {
-            rejected.insert(name.clone());
+            rejected.insert(name.as_str());
         } else {
             output.insert(name.clone(), key.def_addr);
         }
     }
-    output.retain(|name, _| !rejected.contains(name));
+    output.retain(|name, _| !rejected.contains(name.as_str()));
     output
 }
 
@@ -983,5 +1041,43 @@ mod tests {
         );
         let violations = scan_cover_violations(&ssa, &pcode, &materialized, &HashMap::default());
         assert!(violations.is_empty());
+    }
+
+    #[test]
+    fn dense_address_collection_and_lazy_name_claim_handle_matches_and_misses() {
+        let ssa = sample_ssa_with_two_high_variables(true);
+        let pcode = sample_pcode_two_defs(4, 0x10, 4);
+        let vn = Varnode {
+            space_id: 4,
+            offset: 0x10,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mut materialized = HashMap::default();
+        materialized.insert(
+            MaterializedVarnodeKey {
+                varnode: VarnodeKey::from(&vn),
+                def_addr: 0x1000,
+                def_seq: 0,
+            },
+            "claimed_name".to_string(),
+        );
+        let addrs = instruction_addresses_by_materialized_name(
+            &pcode,
+            &ssa,
+            &materialized,
+            &HashMap::default(),
+        );
+        assert_eq!(addrs.get("claimed_name"), Some(&vec![0x1000, 0x1004]));
+
+        let mut options = MlilPreviewOptions::default();
+        options.is_64bit = true;
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        builder.scalar_ssa = std::rc::Rc::new(ssa);
+        builder.materialized_vns = materialized;
+
+        assert!(!builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "unclaimed"));
+        assert!(builder.cover_proves_existing_name_claim_interferes(0, 1, &vn, "claimed_name"));
     }
 }

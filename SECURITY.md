@@ -6,7 +6,12 @@ Security fixes land on **`main`** first and ride the next tagged release ([`docs
 
 ## Reporting a vulnerability
 
-Please **email the repository maintainer** (GitHub profile contact) rather than filing a public issue for exploit-ready bugs.
+Report it privately through GitHub: **Security → Report a vulnerability**
+([new advisory](https://github.com/fission-systems/Fission/security/advisories/new)).
+The report is visible only to the maintainers, and the fix and advisory are
+coordinated in the same place. If you cannot use GitHub, email the repository
+maintainer (GitHub profile contact). Do not file a public issue for an
+exploit-ready bug.
 
 Include:
 
@@ -21,9 +26,9 @@ Allow a reasonable coordination window before public disclosure.
 Fission parses untrusted binaries **locally**. Not every crash or rejection counts as a security vulnerability:
 
 - **File as a normal bug** (public GitHub issue is fine): deterministic failures on **benign or synthetic** fixtures; incorrect lifted output or benchmark deltas with **no plausible sandbox escape**; detector misclassification when impact stays analytical-only.
-- **Use coordinated disclosure first** (email, not a public issue): suspected memory corruption exploitable beyond fail-fast abort; confidentiality or integrity breaks outside “CLI user analyzes local file”; anything that looks like a viable sandbox/container escape.
+- **Use coordinated disclosure first** (a private report, not a public issue): suspected memory corruption exploitable beyond fail-fast abort; confidentiality or integrity breaks outside “CLI user analyzes local file”; anything that looks like a viable sandbox/container escape.
 
-If you are unsure, email first—we can triage quickly.
+If you are unsure, report privately first—we can triage quickly.
 
 ## Samples and attachments
 

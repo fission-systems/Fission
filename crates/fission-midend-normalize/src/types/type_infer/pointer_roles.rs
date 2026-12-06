@@ -93,6 +93,7 @@ pub(crate) fn scalar_induction_evidence(func: &PreHirFunction) -> ScalarInductio
                 PreHirStmt::Assign {
                     lhs: PreHirLValue::Var(name),
                     rhs,
+                    ..
                 } => {
                     if negated_integer(rhs) {
                         negated.insert(name.clone());
@@ -386,7 +387,7 @@ fn collect_pointer_compare_peer_promotions(
             PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
                 collect_pointer_compare_peer_promotions(body, types, out);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_pointer_compare_peer_promotions(body, types, out);
                 collect_pointer_compare_peer_promotions_expr(cond, types, out);
             }
@@ -394,6 +395,7 @@ fn collect_pointer_compare_peer_promotions(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_pointer_compare_peer_promotions_expr(cond, types, out);
                 collect_pointer_compare_peer_promotions(then_body, types, out);
@@ -404,6 +406,7 @@ fn collect_pointer_compare_peer_promotions(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_pointer_compare_peer_promotions(std::slice::from_ref(init), types, out);
@@ -424,6 +427,7 @@ fn collect_pointer_compare_peer_promotions(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_pointer_compare_peer_promotions_expr(expr, types, out);
                 for case in cases {
@@ -434,7 +438,7 @@ fn collect_pointer_compare_peer_promotions(
             PreHirStmt::Assign { rhs, .. } => {
                 collect_pointer_compare_peer_promotions_expr(rhs, types, out);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 collect_pointer_compare_peer_promotions_expr(expr, types, out);
             }
             _ => {}
@@ -514,7 +518,7 @@ fn zero_initializer_aliases(func: &PreHirFunction) -> HashSet<String> {
         .iter()
         .chain(func.params.iter())
         .filter_map(|binding| binding.initializer.clone())
-        .map(PreHirStmt::Expr)
+        .map(|expr| PreHirStmt::Expr(expr, Default::default()))
         .collect::<Vec<_>>();
     address_taken.extend(collect_address_taken_locals(&initializers));
 
@@ -565,6 +569,7 @@ fn rewrite_scalar_zero_alias_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs,
+            ..
         } => {
             let PreHirExpr::Var(src) = rhs else {
                 return false;
@@ -685,8 +690,8 @@ fn collect_strong_scalar_param_roots_stmts(
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { rhs, .. }
-            | PreHirStmt::Expr(rhs)
-            | PreHirStmt::Return(Some(rhs)) => {
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::Return(Some(rhs), _) => {
                 collect_strong_scalar_param_roots_expr(
                     rhs,
                     dependencies,
@@ -704,7 +709,7 @@ fn collect_strong_scalar_param_roots_stmts(
                     out,
                 );
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_strong_scalar_param_roots_stmts(
                     body,
                     dependencies,
@@ -724,6 +729,7 @@ fn collect_strong_scalar_param_roots_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_strong_scalar_param_roots_expr(
                     cond,
@@ -752,6 +758,7 @@ fn collect_strong_scalar_param_roots_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_strong_scalar_param_roots_stmts(
@@ -792,6 +799,7 @@ fn collect_strong_scalar_param_roots_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_strong_scalar_param_roots_expr(
                     expr,
@@ -826,7 +834,7 @@ fn collect_strong_scalar_param_roots_stmts(
                     out,
                 );
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -1019,14 +1027,14 @@ fn collect_param_pointer_offset_params_stmts(
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { rhs, .. }
-            | PreHirStmt::Expr(rhs)
-            | PreHirStmt::Return(Some(rhs)) => {
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::Return(Some(rhs), _) => {
                 collect_param_pointer_offset_params_expr(rhs, context, out);
             }
             PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
                 collect_param_pointer_offset_params_stmts(body, context, out);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_param_pointer_offset_params_stmts(body, context, out);
                 collect_param_pointer_offset_params_expr(cond, context, out);
             }
@@ -1034,6 +1042,7 @@ fn collect_param_pointer_offset_params_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_param_pointer_offset_params_expr(cond, context, out);
                 collect_param_pointer_offset_params_stmts(then_body, context, out);
@@ -1044,6 +1053,7 @@ fn collect_param_pointer_offset_params_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_param_pointer_offset_params_stmts(
@@ -1068,6 +1078,7 @@ fn collect_param_pointer_offset_params_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_param_pointer_offset_params_expr(expr, context, out);
                 for case in cases {
@@ -1582,11 +1593,11 @@ fn collect_param_pointer_candidates_stmt(
     out: &mut HashMap<String, NirType>,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             param_pointer_candidates_from_lvalue(lhs, context, out);
             param_pointer_candidates_from_expr(rhs, context, out);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             param_pointer_candidates_from_expr(expr, context, out);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -1595,7 +1606,7 @@ fn collect_param_pointer_candidates_stmt(
         PreHirStmt::Block(stmts) | PreHirStmt::While { body: stmts, .. } => {
             collect_param_pointer_candidates_stmts(stmts, context, out);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             collect_param_pointer_candidates_stmts(body, context, out);
             param_pointer_candidates_from_expr(cond, context, out);
         }
@@ -1604,6 +1615,7 @@ fn collect_param_pointer_candidates_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_param_pointer_candidates_stmt(init, context, out);
@@ -1620,6 +1632,7 @@ fn collect_param_pointer_candidates_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             param_pointer_candidates_from_expr(cond, context, out);
             collect_param_pointer_candidates_stmts(then_body, context, out);
@@ -1629,6 +1642,7 @@ fn collect_param_pointer_candidates_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             param_pointer_candidates_from_expr(expr, context, out);
             for case in cases {
@@ -1636,7 +1650,7 @@ fn collect_param_pointer_candidates_stmt(
             }
             collect_param_pointer_candidates_stmts(default, context, out);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -1855,14 +1869,14 @@ fn collect_signed_neutral_load_contexts_stmts(
     for stmt in stmts {
         match stmt {
             PreHirStmt::Assign { rhs, .. }
-            | PreHirStmt::Expr(rhs)
-            | PreHirStmt::Return(Some(rhs)) => {
+            | PreHirStmt::Expr(rhs, _)
+            | PreHirStmt::Return(Some(rhs), _) => {
                 collect_signed_neutral_load_contexts_expr(rhs, candidates, blockers);
             }
             PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => {
                 collect_signed_neutral_load_contexts_stmts(body, candidates, blockers);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 collect_signed_neutral_load_contexts_stmts(body, candidates, blockers);
                 collect_signed_neutral_load_contexts_expr(cond, candidates, blockers);
             }
@@ -1870,6 +1884,7 @@ fn collect_signed_neutral_load_contexts_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_signed_neutral_load_contexts_expr(cond, candidates, blockers);
                 collect_signed_neutral_load_contexts_stmts(then_body, candidates, blockers);
@@ -1880,6 +1895,7 @@ fn collect_signed_neutral_load_contexts_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     collect_signed_neutral_load_contexts_stmts(
@@ -1904,6 +1920,7 @@ fn collect_signed_neutral_load_contexts_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 collect_signed_neutral_load_contexts_expr(expr, candidates, blockers);
                 for case in cases {
@@ -1914,7 +1931,7 @@ fn collect_signed_neutral_load_contexts_stmts(
             PreHirStmt::VaStart { va_list, .. } => {
                 collect_signed_neutral_load_contexts_expr(va_list, candidates, blockers);
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break
@@ -2160,6 +2177,7 @@ fn collect_constant_stepped_names(stmts: &[PreHirStmt], out: &mut HashSet<String
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 if offset_temp_base(rhs) == Some(name.as_str()) {
                     out.insert(name.clone());
@@ -2204,6 +2222,7 @@ fn collect_offset_temp_bases_raw(stmts: &[PreHirStmt], out: &mut Vec<(String, St
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(temp),
                 rhs,
+                ..
             } => {
                 if let Some(base) = offset_temp_base(rhs)
                     && base != temp
@@ -2258,6 +2277,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, roles: &mut HashMap<String,
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs: PreHirExpr::PtrOffset { base, offset },
+            ..
         } if *offset < 0
             && matches!(base.as_ref(), PreHirExpr::Var(base_name) if base_name == lhs) =>
         {
@@ -2265,11 +2285,11 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, roles: &mut HashMap<String,
             // register is a pointer base. Its other uses establish whether it
             // is an address or a scalar induction value.
         }
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             collect_binding_use_roles_lvalue(lhs, roles);
             collect_binding_use_roles_expr(rhs, roles);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             collect_binding_use_roles_expr(expr, roles);
         }
         PreHirStmt::VaStart { va_list, .. } => collect_binding_use_roles_expr(va_list, roles),
@@ -2278,16 +2298,17 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, roles: &mut HashMap<String,
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_binding_use_roles_expr(cond, roles);
             collect_binding_use_roles_stmts(then_body, roles);
             collect_binding_use_roles_stmts(else_body, roles);
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             collect_binding_use_roles_expr(cond, roles);
             collect_binding_use_roles_stmts(body, roles);
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             collect_binding_use_roles_stmts(body, roles);
             collect_binding_use_roles_expr(cond, roles);
         }
@@ -2296,6 +2317,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, roles: &mut HashMap<String,
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 collect_binding_use_roles_stmt(init, roles);
@@ -2312,6 +2334,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, roles: &mut HashMap<String,
             expr,
             cases,
             default,
+            ..
         } => {
             collect_binding_use_roles_expr(expr, roles);
             for case in cases {
@@ -2319,7 +2342,7 @@ fn collect_binding_use_roles_stmt(stmt: &PreHirStmt, roles: &mut HashMap<String,
             }
             collect_binding_use_roles_stmts(default, roles);
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -2436,10 +2459,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rbx".to_owned()),
                     rhs: PreHirExpr::Var("param_1".to_owned()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("p".to_owned()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Cast {
@@ -2455,6 +2480,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("q".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Div,
@@ -2512,6 +2538,7 @@ mod tests {
                 binding("y", NirType::Unknown, NirBindingOrigin::Temp),
             ],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("y".to_owned()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Div,
@@ -2559,6 +2586,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v1".to_owned()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("begin".to_owned())),
@@ -2566,6 +2594,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("v2".to_owned()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("end".to_owned())),
@@ -2573,6 +2602,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("count".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Div,
@@ -2633,6 +2663,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("a".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Div,
@@ -2642,6 +2673,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("b".to_owned()),
                     rhs: field(24),
                 },
@@ -2673,6 +2705,7 @@ mod tests {
         };
         let u8_ptr = NirType::Ptr(Box::new(u8_ty.clone()));
         let step = |name: &str| PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_owned()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Sub,
@@ -2693,15 +2726,18 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("cur".to_owned()),
                     rhs: PreHirExpr::Const(4096, u64_ty.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("end".to_owned()),
                     rhs: PreHirExpr::Const(4100, u64_ty.clone()),
                 },
                 step("t"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Cast {
                             ty: u8_ptr.clone(),
@@ -2713,6 +2749,7 @@ mod tests {
                 },
                 step("cur"),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("len".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Sub,
@@ -2722,6 +2759,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("misalign".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,
@@ -2769,10 +2807,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("idx".to_owned()),
                     rhs: PreHirExpr::Const(4096, u64_ty.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("t".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Sub,
@@ -2782,6 +2822,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(PreHirExpr::Cast {
                             ty: NirType::Ptr(Box::new(u8_ty.clone())),
@@ -2792,6 +2833,7 @@ mod tests {
                     rhs: PreHirExpr::Const(48, u8_ty),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("m".to_owned()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::And,

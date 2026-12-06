@@ -29,18 +29,21 @@ fn preview_type_hints_surface_known_pointer_alias_on_param() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "GetClientRect".to_string(),
-            args: vec![
-                HirExpr::Var("param_1".to_string()),
-                HirExpr::Var("param_2".to_string()),
-            ],
-            ty: NirType::Int {
-                bits: 32,
-                signed: true,
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "GetClientRect".to_string(),
+                args: vec![
+                    HirExpr::Var("param_1".to_string()),
+                    HirExpr::Var("param_2".to_string()),
+                ],
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
             },
-        })],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -98,27 +101,30 @@ fn preview_type_hints_surface_known_pointer_alias_through_wrapper_cast() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "GetClientRect".to_string(),
-            args: vec![
-                HirExpr::Var("param_1".to_string()),
-                HirExpr::Cast {
-                    ty: NirType::Ptr(Box::new(NirType::Aggregate {
-                        size: 16,
-                        fields: vec![],
-                    })),
-                    expr: Box::new(HirExpr::PtrOffset {
-                        base: Box::new(HirExpr::Var("param_2".to_string())),
-                        offset: 0,
-                    }),
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "GetClientRect".to_string(),
+                args: vec![
+                    HirExpr::Var("param_1".to_string()),
+                    HirExpr::Cast {
+                        ty: NirType::Ptr(Box::new(NirType::Aggregate {
+                            size: 16,
+                            fields: vec![],
+                        })),
+                        expr: Box::new(HirExpr::PtrOffset {
+                            base: Box::new(HirExpr::Var("param_2".to_string())),
+                            offset: 0,
+                        }),
+                    },
+                ],
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
                 },
-            ],
-            ty: NirType::Int {
-                bits: 32,
-                signed: true,
             },
-        })],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -195,10 +201,12 @@ fn preview_type_hints_propagate_pointer_surface_through_safe_aliases_only() {
         ],
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("cursor".to_string()),
                 rhs: HirExpr::Var("arr".to_string()),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("cursor".to_string()),
                 rhs: HirExpr::PtrOffset {
                     base: Box::new(HirExpr::Var("cursor".to_string())),
@@ -206,6 +214,7 @@ fn preview_type_hints_propagate_pointer_surface_through_safe_aliases_only() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("end".to_string()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -221,6 +230,7 @@ fn preview_type_hints_propagate_pointer_surface_through_safe_aliases_only() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("loaded".to_string()),
                 rhs: HirExpr::Load {
                     ptr: Box::new(HirExpr::Var("arr".to_string())),
@@ -228,6 +238,7 @@ fn preview_type_hints_propagate_pointer_surface_through_safe_aliases_only() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("ambiguous".to_string()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -307,6 +318,7 @@ fn preview_type_hints_preserve_byte_scale_for_unresolved_surface_pointer_add() {
         ],
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("end".to_string()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,
@@ -316,6 +328,7 @@ fn preview_type_hints_preserve_byte_scale_for_unresolved_surface_pointer_add() {
                 },
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("unscaled".to_string()),
                 rhs: HirExpr::Binary {
                     op: HirBinaryOp::Add,

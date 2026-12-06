@@ -30,6 +30,7 @@ fn call(target: &str) -> HirExpr {
 
 fn assign(name: &str, rhs: HirExpr) -> HirStmt {
     HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Var(name.into()),
         rhs,
     }
@@ -62,6 +63,7 @@ fn sample_function() -> HirFunction {
     function.body = vec![
         assign("acc", konst(0)),
         HirStmt::While {
+            origin: Default::default(),
             cond: HirExpr::Binary {
                 op: HirBinaryOp::SLt,
                 lhs: Box::new(var("acc")),
@@ -70,7 +72,7 @@ fn sample_function() -> HirFunction {
             },
             body: vec![assign("acc", call("step"))],
         },
-        HirStmt::Return(Some(var("acc"))),
+        HirStmt::Return(Some(var("acc")), Default::default()),
     ];
     function
 }
@@ -146,9 +148,11 @@ fn a_language_this_build_cannot_print_is_an_error_not_c() {
 fn break_and_continue_name_the_scope_they_leave() {
     // while (a) { switch (x) { case 1: break; } if (b) continue; for (;;) { break; } }
     let body = vec![HirStmt::While {
+        origin: Default::default(),
         cond: var("a"),
         body: vec![
             HirStmt::Switch {
+                origin: Default::default(),
                 expr: var("x"),
                 cases: vec![HirSwitchCase {
                     values: vec![1],
@@ -157,11 +161,13 @@ fn break_and_continue_name_the_scope_they_leave() {
                 default: vec![],
             },
             HirStmt::If {
+                origin: Default::default(),
                 cond: var("b"),
                 then_body: vec![HirStmt::Continue],
                 else_body: vec![],
             },
             HirStmt::For {
+                origin: Default::default(),
                 init: None,
                 cond: None,
                 update: None,
@@ -204,7 +210,9 @@ fn break_and_continue_name_the_scope_they_leave() {
 #[test]
 fn continue_inside_a_switch_names_the_enclosing_loop() {
     let body = vec![HirStmt::DoWhile {
+        origin: Default::default(),
         body: vec![HirStmt::Switch {
+            origin: Default::default(),
             expr: var("x"),
             cases: vec![HirSwitchCase {
                 values: vec![0],
@@ -244,18 +252,25 @@ fn continue_inside_a_switch_names_the_enclosing_loop() {
 fn a_case_ending_in_a_goto_to_the_next_case_falls_through() {
     // case 1: f(); goto L2;   case 2: L2: g();   default: h();
     let body = vec![HirStmt::Switch {
+        origin: Default::default(),
         expr: var("x"),
         cases: vec![
             HirSwitchCase {
                 values: vec![1],
-                body: vec![HirStmt::Expr(call("f")), HirStmt::Goto("L2".into())],
+                body: vec![
+                    HirStmt::Expr(call("f"), Default::default()),
+                    HirStmt::Goto("L2".into()),
+                ],
             },
             HirSwitchCase {
                 values: vec![2],
-                body: vec![HirStmt::Label("L2".into()), HirStmt::Expr(call("g"))],
+                body: vec![
+                    HirStmt::Label("L2".into()),
+                    HirStmt::Expr(call("g"), Default::default()),
+                ],
             },
         ],
-        default: vec![HirStmt::Expr(call("h"))],
+        default: vec![HirStmt::Expr(call("h"), Default::default())],
     }];
     let lowered = lower(&body);
     let [Stmt::Switch { cases, default, .. }] = lowered.body.as_slice() else {
@@ -285,15 +300,16 @@ fn a_case_ending_in_a_goto_to_the_next_case_falls_through() {
 fn the_fall_through_sentinel_falls_only_when_a_clause_follows() {
     let sentinel = || HirStmt::Goto(SWITCH_FALLTHROUGH_SENTINEL.into());
     let body = vec![HirStmt::Switch {
+        origin: Default::default(),
         expr: var("x"),
         cases: vec![
             HirSwitchCase {
                 values: vec![1],
-                body: vec![HirStmt::Expr(call("f")), sentinel()],
+                body: vec![HirStmt::Expr(call("f"), Default::default()), sentinel()],
             },
             HirSwitchCase {
                 values: vec![2],
-                body: vec![HirStmt::Expr(call("g")), sentinel()],
+                body: vec![HirStmt::Expr(call("g"), Default::default()), sentinel()],
             },
         ],
         default: vec![],
@@ -314,13 +330,14 @@ fn a_goto_to_another_label_is_kept_and_so_is_its_label() {
     let body = vec![
         HirStmt::Label("unused".into()),
         HirStmt::If {
+            origin: Default::default(),
             cond: var("c"),
             then_body: vec![HirStmt::Goto("out".into())],
             else_body: vec![],
         },
-        HirStmt::Expr(call("f")),
+        HirStmt::Expr(call("f"), Default::default()),
         HirStmt::Label("out".into()),
-        HirStmt::Return(None),
+        HirStmt::Return(None, Default::default()),
     ];
     let lowered = lower(&body);
     assert_eq!(
@@ -343,10 +360,14 @@ fn lowering_keeps_every_statement_once_and_in_order() {
     // A for loop's init runs before its scope opens and its update inside it.
     let body = vec![
         HirStmt::For {
+            origin: Default::default(),
             init: Some(Box::new(assign("i", konst(0)))),
             cond: Some(var("c")),
-            update: Some(Box::new(HirStmt::Expr(call("next")))),
-            body: vec![HirStmt::Expr(call("work")), HirStmt::Continue],
+            update: Some(Box::new(HirStmt::Expr(call("next"), Default::default()))),
+            body: vec![
+                HirStmt::Expr(call("work"), Default::default()),
+                HirStmt::Continue,
+            ],
         },
         HirStmt::Break,
     ];

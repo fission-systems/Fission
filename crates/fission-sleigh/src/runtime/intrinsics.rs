@@ -25,6 +25,23 @@ pub const AARCH64_CRC32_POLY: u32 = 0x04C1_1DB7;
 /// `AARCH64base.sinc` `crcpoly: "c" is b_12=1`.
 pub const AARCH64_CRC32C_POLY: u32 = 0x1EDC_6F41;
 
+/// Does this `CALLOTHER` enter the kernel?
+///
+/// Every architecture's SLEIGH spec names its own: x86 has `syscall` and
+/// `sysenter`, aarch64's `svc` lifts to `CallSupervisor`, and ARM32's to
+/// `software_interrupt`. A supervisor call reads its arguments from registers
+/// the p-code never names as inputs, so anything that asks which registers an
+/// op consumes -- the emulator's syscall router, the decompiler's parameter
+/// count -- must read this one list.
+#[must_use]
+pub fn is_supervisor_call_userop(name: &str) -> bool {
+    name == "sysenter"
+        || name == "CallSupervisor"
+        || name == "software_interrupt"
+        || name.eq_ignore_ascii_case("syscall")
+        || name.contains("syscall")
+}
+
 fn promote_with_backend(
     language_id: &str,
     name: &str,

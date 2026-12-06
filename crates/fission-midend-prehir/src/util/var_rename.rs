@@ -5,7 +5,7 @@ use crate::ir::{PreHirExpr, PreHirLValue, PreHirStmt};
 pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)]) {
     for stmt in body {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 rename_var_in_lvalue(lhs, renames);
                 rename_var_in_expr(rhs, renames);
             }
@@ -16,17 +16,17 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
                 rename_var_in_expr(va_list, renames);
                 rename_var_name(last_named_param, renames);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 rename_var_in_expr(expr, renames)
             }
             PreHirStmt::Block(stmts) => {
                 rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts), renames)
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 rename_var_in_expr(cond, renames);
                 rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body), renames);
                 rename_var_in_expr(cond, renames);
             }
@@ -35,6 +35,7 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init_stmt) = init {
                     rename_vars_in_stmts(std::slice::from_mut(init_stmt.as_mut()), renames);
@@ -51,6 +52,7 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 rename_var_in_expr(expr, renames);
                 for case in cases {
@@ -65,6 +67,7 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 rename_var_in_expr(cond, renames);
                 rename_vars_in_stmts(std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body), renames);
@@ -72,7 +75,7 @@ pub fn rename_vars_in_stmts(body: &mut [PreHirStmt], renames: &[(String, String)
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -186,28 +189,28 @@ pub fn rewrite_field_access_names_in_stmts(
     }
     for stmt in body {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 rewrite_field_access_names_in_lvalue(lhs, renames);
                 rewrite_field_access_names_in_expr(rhs, renames);
             }
             PreHirStmt::VaStart { va_list, .. } => {
                 rewrite_field_access_names_in_expr(va_list, renames)
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 rewrite_field_access_names_in_expr(expr, renames)
             }
             PreHirStmt::Block(stmts) => rewrite_field_access_names_in_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts),
                 renames,
             ),
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 rewrite_field_access_names_in_expr(cond, renames);
                 rewrite_field_access_names_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     renames,
                 );
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 rewrite_field_access_names_in_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     renames,
@@ -219,6 +222,7 @@ pub fn rewrite_field_access_names_in_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init_stmt) = init {
                     rewrite_field_access_names_in_stmts(
@@ -244,6 +248,7 @@ pub fn rewrite_field_access_names_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 rewrite_field_access_names_in_expr(expr, renames);
                 for case in cases {
@@ -261,6 +266,7 @@ pub fn rewrite_field_access_names_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 rewrite_field_access_names_in_expr(cond, renames);
                 rewrite_field_access_names_in_stmts(
@@ -274,7 +280,7 @@ pub fn rewrite_field_access_names_in_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -447,9 +453,10 @@ mod tests {
                     offset: 1,
                 }),
             }],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "param_1".to_string(),
-            )))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("param_1".to_string())),
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -459,9 +466,10 @@ mod tests {
         );
         assert_eq!(
             func.body,
-            vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                "p_renamed".to_string()
-            )))]
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("p_renamed".to_string())),
+                Default::default()
+            )]
         );
         assert_eq!(
             func.locals[0].initializer,

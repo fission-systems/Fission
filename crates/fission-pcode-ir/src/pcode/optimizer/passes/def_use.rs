@@ -5,6 +5,7 @@
 //! - Computing non-zero masks (NZMask) for values
 //! - Enabling advanced optimizations like CSE
 
+use super::dead_code::{ranges_overlap, resolve_live_out_ranges};
 use super::{function_unique_space_id, space_has_observable_storage};
 use crate::pcode::{PcodeFunction, PcodeOp, PcodeOpcode, Varnode, truncate_to_varnode_width};
 use std::collections::HashMap;
@@ -121,6 +122,12 @@ impl DefUseTracker {
 
     /// Build def-use chains for a function
     pub fn build(&mut self, func: &PcodeFunction) {
+        self.build_with_live_outs(func, &[]);
+    }
+
+    /// Build def-use chains for a function while seeding `live_out_varnodes`
+    /// as fully consumed on function exit.
+    pub fn build_with_live_outs(&mut self, func: &PcodeFunction, live_out_varnodes: &[Varnode]) {
         self.def_use.clear();
         self.def_counts.clear();
         self.nz_untracked.clear();
@@ -177,7 +184,7 @@ impl DefUseTracker {
         self.compute_nz_masks(func);
 
         // Pass 4: Compute consume masks
-        self.compute_consume_masks(func);
+        self.compute_consume_masks(func, live_out_varnodes);
     }
 
     /// Get def-use info for a varnode
@@ -418,7 +425,7 @@ impl DefUseTracker {
     }
 
     /// Compute consume masks (which bits are actually used)
-    fn compute_consume_masks(&mut self, func: &PcodeFunction) {
+    fn compute_consume_masks(&mut self, func: &PcodeFunction, live_out_varnodes: &[Varnode]) {
         // Initialize all consume masks to 0 (not consumed)
         // Except for return values or side-effect operations which we assume consume everything
         // For now, we'll start with 0 and propagate from "sinks"
@@ -444,15 +451,20 @@ impl DefUseTracker {
         let mut changed;
         let max_iterations = 10;
 
+        let live_out_ranges =
+            resolve_live_out_ranges(func, live_out_varnodes, function_unique_space_id(func));
+
         // Initialize:
         // - If a varnode is an output of an op, set consume to 0.
         // - Varnodes that overlap a sub/super-register or distinct alias in the
-        //   same space are seeded as fully consumed so backward bit-liveness and
-        //   dead-bit elimination do not drop partially-read writes.
+        //   same space, or an ABI live-out storage slot, are seeded as fully consumed
+        //   so backward bit-liveness and dead-bit elimination do not drop return bits
+        //   or partially-read writes.
         let unique_space_id = function_unique_space_id(func);
         for (id, info) in &mut self.def_use {
             // Writing to memory consumes every bit even with no local reload.
             info.consume_mask = if self.overlapping_storage.contains(id)
+                || ranges_overlap(&live_out_ranges, id.space_id, id.offset, id.size)
                 || (info.def.is_some()
                     && space_has_observable_storage(id.space_id, unique_space_id))
             {

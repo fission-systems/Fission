@@ -44,6 +44,7 @@ pub(crate) fn try_structuring_recovery(
     error: &str,
 ) -> Result<Option<NirSelection>, String> {
     if fission_core::cancellation::is_current_cancelled()
+        || fission_core::work_budget::is_exhausted()
         || classify_nir_failure_refined(error) != "nir_structuring_failure"
     {
         return Ok(None);
@@ -153,6 +154,7 @@ pub(crate) fn try_structuring_recovery_from_pcode<'bin>(
     error: &str,
 ) -> Result<Option<(NirSelection, Option<FactStore>)>, String> {
     if fission_core::cancellation::is_current_cancelled()
+        || fission_core::work_budget::is_exhausted()
         || classify_nir_failure_refined(error) != "nir_structuring_failure"
     {
         return Ok(None);

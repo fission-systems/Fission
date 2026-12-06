@@ -15,6 +15,7 @@
       "bytes": "string",
       "file_offset": "string",
       "length": "number",
+      "requested": "number",
       "section": "string"
     }
   }

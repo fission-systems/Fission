@@ -1,6 +1,6 @@
 # ADR 0014: Dual reconstruction paths — product DIR vs pre-structure substrate
 
-**Status:** Accepted  
+**Status:** Accepted; the DIR-product parts are superseded by [ADR 0021](0021-dir-is-a-verification-tool.md) (DIR is a verification tool, not an output surface)
 **Last verified:** 2026-07-26
 
 ## Context
@@ -179,8 +179,8 @@ The mechanical rename landed on 2026-07-26:
 
 - `Dir*` → `PreHir*`
 - `fission-midend-dir` → `fission-midend-prehir`
-- `decomp --prehir` and JSON `code_prehir` are canonical; `--dir` remains a
-  compatibility CLI alias
+- `decomp --prehir` and JSON `code_prehir` are canonical; `--dir` remained a
+  compatibility CLI alias until it was removed before 1.0 (2026-12-05)
 - `fission-verify` → `fission-dir`, reserving DIR for the validated product
 
 The rename changes ownership vocabulary, not static decompiler semantics.

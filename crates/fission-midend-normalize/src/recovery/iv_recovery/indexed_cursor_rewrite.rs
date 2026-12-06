@@ -68,20 +68,20 @@ fn rewrite_cursor_lvalue_to_index(lhs: &mut PreHirLValue, cursor: &str, index_na
 
 fn rewrite_cursor_stmt_to_index(stmt: &mut PreHirStmt, cursor: &str, index_name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             rewrite_cursor_lvalue_to_index(lhs, cursor, index_name)
                 && rewrite_cursor_expr_to_index(rhs, cursor, index_name)
         }
-        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list) => {
+        PreHirStmt::VaStart { va_list, .. } | PreHirStmt::Expr(va_list, _) => {
             rewrite_cursor_expr_to_index(va_list, cursor, index_name)
         }
-        PreHirStmt::Return(Some(expr)) => rewrite_cursor_expr_to_index(expr, cursor, index_name),
+        PreHirStmt::Return(Some(expr), _) => rewrite_cursor_expr_to_index(expr, cursor, index_name),
         PreHirStmt::Block(body) | PreHirStmt::While { body, .. } => rewrite_cursor_body_to_index(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             cursor,
             index_name,
         ),
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             rewrite_cursor_body_to_index(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 cursor,
@@ -93,6 +93,7 @@ fn rewrite_cursor_stmt_to_index(stmt: &mut PreHirStmt, cursor: &str, index_name:
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref_mut()
                 .is_none_or(|stmt| rewrite_cursor_stmt_to_index(stmt, cursor, index_name))
@@ -112,6 +113,7 @@ fn rewrite_cursor_stmt_to_index(stmt: &mut PreHirStmt, cursor: &str, index_name:
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rewrite_cursor_expr_to_index(cond, cursor, index_name)
                 && rewrite_cursor_body_to_index(
@@ -129,6 +131,7 @@ fn rewrite_cursor_stmt_to_index(stmt: &mut PreHirStmt, cursor: &str, index_name:
             expr,
             cases,
             default,
+            ..
         } => {
             rewrite_cursor_expr_to_index(expr, cursor, index_name)
                 && cases.iter_mut().all(|case| {
@@ -144,7 +147,7 @@ fn rewrite_cursor_stmt_to_index(stmt: &mut PreHirStmt, cursor: &str, index_name:
                     index_name,
                 )
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break

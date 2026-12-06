@@ -125,7 +125,7 @@ pub(crate) fn select_function_address_by_name(
 ) -> Result<u64, NameLookupError> {
     let mut addresses: Vec<u64> = canonical_functions_sorted(binary)
         .into_iter()
-        .filter(|func| func.name == name)
+        .filter(|func| func.display_name() == name)
         .map(|func| func.address)
         .collect();
     addresses.sort_unstable();
@@ -198,7 +198,7 @@ pub(crate) fn select_functions_from_addresses_file(
         {
             Some(func) => selected.push(func.clone()),
             None => selected.push(FunctionInfo {
-                name: format!("sub_{address:x}"),
+                name: FunctionInfo::generic_name(address),
                 address,
                 size: 0,
                 is_export: false,

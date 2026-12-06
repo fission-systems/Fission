@@ -27,15 +27,15 @@ fn simplify_casts_in_stmts(stmts: &mut [HirStmt], var_types: &HashMap<String, Ni
 
 fn simplify_casts_in_stmt(stmt: &mut HirStmt, var_types: &HashMap<String, NirType>) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             simplify_casts_in_lvalue(lhs, var_types);
             simplify_casts_in_expr(rhs, var_types);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) | HirStmt::VaStart { va_list: e, .. } => {
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) | HirStmt::VaStart { va_list: e, .. } => {
             simplify_casts_in_expr(e, var_types)
         }
         HirStmt::Block(b) => simplify_casts_in_stmts(b, var_types),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
             simplify_casts_in_expr(cond, var_types);
             simplify_casts_in_stmts(body, var_types);
         }
@@ -43,6 +43,7 @@ fn simplify_casts_in_stmt(stmt: &mut HirStmt, var_types: &HashMap<String, NirTyp
             cond,
             then_body,
             else_body,
+            ..
         } => {
             simplify_casts_in_expr(cond, var_types);
             simplify_casts_in_stmts(then_body, var_types);
@@ -53,6 +54,7 @@ fn simplify_casts_in_stmt(stmt: &mut HirStmt, var_types: &HashMap<String, NirTyp
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 simplify_casts_in_stmt(i, var_types);
@@ -69,6 +71,7 @@ fn simplify_casts_in_stmt(stmt: &mut HirStmt, var_types: &HashMap<String, NirTyp
             expr,
             cases,
             default,
+            ..
         } => {
             simplify_casts_in_expr(expr, var_types);
             for case in cases {
@@ -288,11 +291,14 @@ fn eliminate_pure_dead_in_stmts(
         HirStmt::Assign {
             lhs: HirLValue::Var(name),
             rhs,
+            ..
         } if !formal.contains(name.as_str())
             && !stack_backed.contains(name.as_str())
             && !globals.contains(name.as_str())
             && use_counts.get(name.as_str()).copied().unwrap_or(0) == 0
-            && expr_is_presentation_pure(rhs) =>
+            && expr_is_presentation_pure(rhs)
+            // An unused read of a global is still a load the program does.
+            && !expr_reads_global(rhs, globals) =>
         {
             // Includes flag (zf/sf/…) and pure-intrinsic temps once unused.
             changed = true;
@@ -401,14 +407,14 @@ fn collect_used_names_stmts(stmts: &[HirStmt], out: &mut HashSet<String>) {
 
 fn collect_used_names_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             collect_used_names_lvalue(lhs, out);
             collect_used_names_expr(rhs, out);
         }
-        HirStmt::Expr(e) | HirStmt::Return(Some(e)) => collect_used_names_expr(e, out),
-        HirStmt::Return(None) => {}
+        HirStmt::Expr(e, _) | HirStmt::Return(Some(e), _) => collect_used_names_expr(e, out),
+        HirStmt::Return(None, _) => {}
         HirStmt::Block(body) => collect_used_names_stmts(body, out),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
             collect_used_names_expr(cond, out);
             collect_used_names_stmts(body, out);
         }
@@ -416,6 +422,7 @@ fn collect_used_names_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_used_names_expr(cond, out);
             collect_used_names_stmts(then_body, out);
@@ -426,6 +433,7 @@ fn collect_used_names_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 collect_used_names_stmt(i, out);
@@ -442,6 +450,7 @@ fn collect_used_names_stmt(stmt: &HirStmt, out: &mut HashSet<String>) {
             expr,
             cases,
             default,
+            ..
         } => {
             collect_used_names_expr(expr, out);
             for case in cases {

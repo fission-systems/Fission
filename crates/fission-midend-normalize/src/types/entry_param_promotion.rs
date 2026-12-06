@@ -67,9 +67,9 @@ fn collect_entry_linear_prefix<'a>(stmts: &'a [PreHirStmt], out: &mut Vec<&'a Pr
 
 fn stmt_contains_rhs_var(stmt: &PreHirStmt, target: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { rhs, .. } | PreHirStmt::Expr(rhs) | PreHirStmt::Return(Some(rhs)) => {
-            expr_contains_var(rhs, target)
-        }
+        PreHirStmt::Assign { rhs, .. }
+        | PreHirStmt::Expr(rhs, _)
+        | PreHirStmt::Return(Some(rhs), _) => expr_contains_var(rhs, target),
         PreHirStmt::VaStart { va_list, .. } => expr_contains_var(va_list, target),
         PreHirStmt::Block(stmts)
         | PreHirStmt::While { body: stmts, .. }
@@ -81,6 +81,7 @@ fn stmt_contains_rhs_var(stmt: &PreHirStmt, target: &str) -> bool {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_contains_var(cond, target)
                 || then_body
@@ -94,6 +95,7 @@ fn stmt_contains_rhs_var(stmt: &PreHirStmt, target: &str) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_contains_var(expr, target)
                 || cases.iter().any(|case| {
@@ -107,7 +109,7 @@ fn stmt_contains_rhs_var(stmt: &PreHirStmt, target: &str) -> bool {
         }
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }
@@ -167,16 +169,57 @@ fn stored_through_param_pointer(func: &PreHirFunction, target: &str) -> bool {
     }
     let abi = abi_state_for_func(func);
     spilled_to.iter().all(|addr| {
-        let mut names = HashSet::default();
-        collect_var_names_in_expr(addr, &mut names);
-        !names.is_empty()
-            && names.iter().all(|name| {
-                abi.param_slot_for_name(name).is_some()
-                    || abi.float_param_slot_for_name(name).is_some()
-                    || func.params.iter().any(|p| &p.name == name)
-                    || name.starts_with("param_")
-            })
+        let mut saw_var = false;
+        let ok = expr_all_vars_are_params(addr, &mut saw_var, &abi, func);
+        saw_var && ok
     })
+}
+
+fn expr_all_vars_are_params(
+    expr: &PreHirExpr,
+    saw_var: &mut bool,
+    abi: &AbiState,
+    func: &PreHirFunction,
+) -> bool {
+    match expr {
+        PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
+            *saw_var = true;
+            abi.param_slot_for_name(name).is_some()
+                || abi.float_param_slot_for_name(name).is_some()
+                || func.params.iter().any(|p| &p.name == name)
+                || name.starts_with("param_")
+        }
+        PreHirExpr::Cast { expr: inner, .. }
+        | PreHirExpr::Unary { expr: inner, .. }
+        | PreHirExpr::Load { ptr: inner, .. }
+        | PreHirExpr::PtrOffset { base: inner, .. }
+        | PreHirExpr::AggregateCopy { src: inner, .. }
+        | PreHirExpr::FieldAccess { base: inner, .. } => {
+            expr_all_vars_are_params(inner, saw_var, abi, func)
+        }
+        PreHirExpr::Binary { lhs, rhs, .. } => {
+            expr_all_vars_are_params(lhs, saw_var, abi, func)
+                && expr_all_vars_are_params(rhs, saw_var, abi, func)
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            expr_all_vars_are_params(cond, saw_var, abi, func)
+                && expr_all_vars_are_params(then_expr, saw_var, abi, func)
+                && expr_all_vars_are_params(else_expr, saw_var, abi, func)
+        }
+        PreHirExpr::Call { args, .. } => args
+            .iter()
+            .all(|arg| expr_all_vars_are_params(arg, saw_var, abi, func)),
+        PreHirExpr::Index { base, index, .. } => {
+            expr_all_vars_are_params(base, saw_var, abi, func)
+                && expr_all_vars_are_params(index, saw_var, abi, func)
+        }
+        PreHirExpr::Const(_, _) | PreHirExpr::AddressOfGlobal(_) => true,
+    }
 }
 
 /// Addresses `target` was stored to as a bare value (`*addr = target;`).
@@ -190,6 +233,7 @@ fn collect_spill_addresses<'a>(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Deref { ptr, .. },
                 rhs: PreHirExpr::Var(name),
+                ..
             } if name == target => out.push(ptr.as_ref()),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
@@ -242,7 +286,7 @@ fn stmts_read_through_address(stmts: &[PreHirStmt], addr: &PreHirExpr) -> bool {
     fn in_stmts(stmts: &[PreHirStmt], addr: &PreHirExpr) -> bool {
         stmts.iter().any(|stmt| match stmt {
             PreHirStmt::Assign { rhs, .. } => in_expr(rhs, addr),
-            PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => in_expr(e, addr),
+            PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => in_expr(e, addr),
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
@@ -251,11 +295,13 @@ fn stmts_read_through_address(stmts: &[PreHirStmt], addr: &PreHirExpr) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => in_expr(cond, addr) || in_stmts(then_body, addr) || in_stmts(else_body, addr),
             PreHirStmt::Switch {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 in_expr(expr, addr)
                     || cases.iter().any(|c| in_stmts(&c.body, addr))
@@ -275,7 +321,7 @@ fn walk_rhs_var_uses(
 ) {
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 if lvalue_address_contains_var(lhs, target) {
                     *found_other = true;
                 }
@@ -287,7 +333,7 @@ fn walk_rhs_var_uses(
                     *found_other = true;
                 }
             }
-            PreHirStmt::Expr(e) | PreHirStmt::Return(Some(e)) => {
+            PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => {
                 if expr_contains_var(e, target) {
                     *found_other = true;
                 }
@@ -307,6 +353,7 @@ fn walk_rhs_var_uses(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 if expr_contains_var(cond, target) {
                     *found_other = true;
@@ -318,6 +365,7 @@ fn walk_rhs_var_uses(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 if expr_contains_var(expr, target) {
                     *found_other = true;
@@ -329,7 +377,7 @@ fn walk_rhs_var_uses(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -457,7 +505,7 @@ fn detect_variadic_register_save(func: &PreHirFunction) -> bool {
                 rhs: PreHirExpr::Call { args, .. },
                 ..
             }
-            | PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => args.len() > 4,
+            | PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => args.len() > 4,
             PreHirStmt::VaStart { .. } => true,
             PreHirStmt::Block(stmts)
             | PreHirStmt::While { body: stmts, .. }
@@ -663,24 +711,25 @@ fn hardware_names_for_slot(func: &PreHirFunction, slot: usize) -> Vec<String> {
         collect_var_names_in_stmt(stmt, &mut body_vars);
     }
     for name in body_vars {
-        if abi.param_slot_for_name(&name) == Some(slot)
-            || abi.float_param_slot_for_name(&name) == Some(slot)
+        if abi.param_slot_for_name(name) == Some(slot)
+            || abi.float_param_slot_for_name(name) == Some(slot)
         {
-            names.insert(name);
+            names.insert(name.to_string());
         }
     }
     names.into_iter().collect()
 }
 
-fn collect_var_names_in_stmt(stmt: &PreHirStmt, vars: &mut HashSet<String>) {
+fn collect_var_names_in_stmt<'a>(stmt: &'a PreHirStmt, vars: &mut HashSet<&'a str>) {
     match stmt {
         PreHirStmt::Assign { rhs, .. } => collect_var_names_in_expr(rhs, vars),
-        PreHirStmt::Return(Some(expr)) => collect_var_names_in_expr(expr, vars),
-        PreHirStmt::Expr(expr) => collect_var_names_in_expr(expr, vars),
+        PreHirStmt::Return(Some(expr), _) => collect_var_names_in_expr(expr, vars),
+        PreHirStmt::Expr(expr, _) => collect_var_names_in_expr(expr, vars),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_var_names_in_expr(cond, vars);
             for s in then_body.iter() {
@@ -699,10 +748,10 @@ fn collect_var_names_in_stmt(stmt: &PreHirStmt, vars: &mut HashSet<String>) {
     }
 }
 
-fn collect_var_names_in_expr(expr: &PreHirExpr, vars: &mut HashSet<String>) {
+fn collect_var_names_in_expr<'a>(expr: &'a PreHirExpr, vars: &mut HashSet<&'a str>) {
     match expr {
         PreHirExpr::Var(name) | PreHirExpr::AddressOfLocal(name) => {
-            vars.insert(name.clone());
+            vars.insert(name.as_str());
         }
         PreHirExpr::Cast { expr: inner, .. }
         | PreHirExpr::Unary { expr: inner, .. }
@@ -747,6 +796,7 @@ fn remove_redundant_param_hw_copies(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs_name),
             rhs,
+            ..
         } => {
             if let Some(slot) = lhs_name
                 .strip_prefix("param_")
@@ -847,7 +897,7 @@ pub fn apply_entry_param_promotion_pass(func: &mut PreHirFunction) -> bool {
     let abi_state = abi_state_for_func(func);
 
     for stmt in &prefix {
-        let PreHirStmt::Assign { lhs, rhs } = stmt else {
+        let PreHirStmt::Assign { lhs, rhs, .. } = stmt else {
             continue;
         };
         if expr_contains_call(rhs) || lvalue_contains_call(lhs) {
@@ -945,6 +995,7 @@ mod tests {
 
     fn spill(name: &str, register: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Var(register.to_string()),
         }
@@ -1019,6 +1070,7 @@ mod tests {
     fn redefined_entry_snapshot_keeps_its_local_lifetime() {
         let mut func = register_save_function(None);
         func.body.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("home_28".into()),
             rhs: PreHirExpr::Const(
                 0x1234_5678_9abc_def0,
@@ -1028,22 +1080,26 @@ mod tests {
                 },
             ),
         });
-        func.body
-            .push(PreHirStmt::Return(Some(PreHirExpr::Var("home_28".into()))));
+        func.body.push(PreHirStmt::Return(
+            Some(PreHirExpr::Var("home_28".into())),
+            Default::default(),
+        ));
         apply_entry_param_promotion_pass(&mut func);
         assert!(func.locals.iter().any(|binding| binding.name == "home_28"));
         assert!(
-            matches!(func.body.last(), Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)))) if name == "home_28")
+            matches!(func.body.last(), Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _)) if name == "home_28")
         );
-        assert!(!func.body.iter().any(|stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), rhs: PreHirExpr::Const(_, _) } if name == "param_1")));
+        assert!(!func.body.iter().any(|stmt| matches!(stmt, PreHirStmt::Assign { lhs: PreHirLValue::Var(name), rhs: PreHirExpr::Const(_, _), .. } if name == "param_1")));
     }
 
     #[test]
     fn conditionally_redefined_entry_snapshot_is_not_a_formal() {
         let mut func = register_save_function(None);
         func.body.push(PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("condition".into()),
             then_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("home_28".into()),
                 rhs: PreHirExpr::Const(
                     17,
@@ -1110,11 +1166,15 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rcx".to_string()),
                     rhs: PreHirExpr::Const(0, i64_ty),
                 },
                 spill("uVar1", "rcx"),
-                PreHirStmt::Return(Some(PreHirExpr::Var("uVar1".to_string()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("uVar1".to_string())),
+                    Default::default(),
+                ),
             ],
             calling_convention: CallingConvention::WindowsX64,
             is_64bit: true,
@@ -1145,13 +1205,16 @@ mod tests {
                     offset: 8,
                 }),
             }],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Load {
-                ptr: Box::new(PreHirExpr::Var("slot_8".to_string())),
-                ty: NirType::Int {
-                    bits: 8,
-                    signed: false,
-                },
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var("slot_8".to_string())),
+                    ty: NirType::Int {
+                        bits: 8,
+                        signed: false,
+                    },
+                }),
+                Default::default(),
+            )],
             calling_convention: CallingConvention::WindowsX64,
             is_64bit: true,
             int_param_offsets: vec![0x08],
@@ -1169,6 +1232,7 @@ mod tests {
         promoted.body.insert(
             0,
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("uVar1".to_string()),
                 rhs: PreHirExpr::Var("rcx".to_string()),
             },

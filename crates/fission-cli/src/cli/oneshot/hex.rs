@@ -6,8 +6,15 @@
 //! checking a struct's layout, confirming what a data reference points at: all
 //! of it meant leaving the tool.
 
+use crate::cli::contract::AddressUnmapped;
 use fission_loader::loader::LoadedBinary;
 use std::io::{self, Write};
+
+/// The error a read at an address with no stored bytes returns; the contract
+/// reports it as `address_unmapped`.
+fn unmapped(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, AddressUnmapped(message))
+}
 
 fn stored_size(section: &fission_core::common::types::SectionInfo) -> u64 {
     match section.virtual_size {
@@ -42,7 +49,7 @@ pub(super) fn print_hex(
         if json {
             writeln!(stdout, "{}", serde_json::json!({ "error": message }))?;
         }
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        return Err(unmapped(message));
     };
 
     let offset_in_section = address - section.virtual_address;
@@ -55,7 +62,7 @@ pub(super) fn print_hex(
         if json {
             writeln!(stdout, "{}", serde_json::json!({ "error": message }))?;
         }
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+        return Err(unmapped(message));
     };
     let mapped_end = section
         .file_offset
@@ -73,13 +80,7 @@ pub(super) fn print_hex(
         writeln!(
             stdout,
             "{}",
-            serde_json::json!({
-                "address": format!("0x{address:x}"),
-                "section": section.name,
-                "file_offset": format!("0x{file_offset:x}"),
-                "length": bytes.len(),
-                "bytes": bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(""),
-            })
+            hex_json(address, &section.name, file_offset, count, bytes)
         )?;
         return Ok(());
     }
@@ -105,6 +106,37 @@ pub(super) fn print_hex(
         )?;
     }
     Ok(())
+}
+
+/// The `--json` payload. A read stops at the end of the section the address
+/// is in, so `length` can be less than `requested`; that is said in
+/// `warnings` (the contract envelope lifts it into its own `warnings`), so a
+/// reader that wanted the whole range does not take a short read for it.
+fn hex_json(
+    address: u64,
+    section: &str,
+    file_offset: usize,
+    requested: usize,
+    bytes: &[u8],
+) -> serde_json::Value {
+    let mut payload = serde_json::json!({
+        "address": format!("0x{address:x}"),
+        "section": section,
+        "file_offset": format!("0x{file_offset:x}"),
+        "requested": requested,
+        "length": bytes.len(),
+        "bytes": bytes.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(""),
+    });
+    if bytes.len() < requested {
+        payload["warnings"] = serde_json::json!([{
+            "code": "truncated_at_section_end",
+            "message": format!(
+                "stopped at the end of {section}: {} of {requested} requested bytes read",
+                bytes.len()
+            ),
+        }]);
+    }
+    payload
 }
 
 /// One `ADDRESS  hex…  ascii` line.
@@ -159,6 +191,47 @@ mod tests {
             column(&full),
             column(&short),
             "full:\n{full}\nshort:\n{short}"
+        );
+    }
+
+    #[test]
+    fn a_short_read_says_so_and_a_full_read_does_not() {
+        let full = super::hex_json(0x1000, ".text", 0x10, 2, &[0x90, 0xc3]);
+        assert_eq!(full["requested"], 2);
+        assert_eq!(full["length"], 2);
+        assert_eq!(full["bytes"], "90c3");
+        assert!(full.get("warnings").is_none(), "{full}");
+
+        let short = super::hex_json(0x1000, ".text", 0x10, 16, &[0x90, 0xc3]);
+        assert_eq!(short["requested"], 16);
+        assert_eq!(short["length"], 2);
+        assert_eq!(short["warnings"][0]["code"], "truncated_at_section_end");
+    }
+
+    #[test]
+    fn an_unmapped_address_carries_the_unmapped_error() {
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+        let binary = LoadedBinaryBuilder::new("test.bin".into(), DataBuffer::Heap(vec![0x42; 64]))
+            .format("TEST")
+            .image_base(0x1000)
+            .add_section(SectionInfo {
+                name: ".data".into(),
+                virtual_address: 0x1000,
+                virtual_size: 0x20,
+                file_offset: 0,
+                file_size: 0x20,
+                is_readable: true,
+                is_writable: true,
+                is_executable: false,
+            })
+            .build()
+            .expect("build fixture");
+
+        let err = super::print_hex(&binary, 0x9000, 16, false).unwrap_err();
+        let error = anyhow::Error::new(err);
+        assert_eq!(
+            crate::cli::contract::classify_error(&error),
+            "address_unmapped"
         );
     }
 

@@ -4,6 +4,7 @@ use super::*;
 fn recursive_empty_if_cleanup_prunes_nested_pure_empty_guard() {
     let mut stmts = vec![PreHirStmt::Block(
         vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("xVar12".to_string()),
             then_body: Vec::new().into(),
             else_body: Vec::new().into(),
@@ -18,6 +19,7 @@ fn recursive_empty_if_cleanup_prunes_nested_pure_empty_guard() {
 #[test]
 fn recursive_empty_if_cleanup_preserves_side_effectful_empty_guard() {
     let mut stmts = vec![PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Call {
             origin: None,
             target: "unknown_predicate".to_string(),
@@ -31,7 +33,7 @@ fn recursive_empty_if_cleanup_preserves_side_effectful_empty_guard() {
     assert!(simplify_empty_and_constant_ifs_recursive(&mut stmts, None));
     assert!(matches!(
         &stmts[..],
-        [PreHirStmt::Expr(PreHirExpr::Call { target, .. })] if target == "unknown_predicate"
+        [PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _)] if target == "unknown_predicate"
     ));
 }
 
@@ -41,6 +43,7 @@ fn iblock_phi_elimination_rejects_side_effecting_condition() {
 
     let mut stmts = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Call {
                 origin: None,
                 target: "has_flag".to_string(),
@@ -48,17 +51,19 @@ fn iblock_phi_elimination_rejects_side_effecting_condition() {
                 ty: NirType::Bool,
             },
             then_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(1, int(32)),
             }]
             .into(),
             else_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(2, int(32)),
             }]
             .into(),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
     ];
 
     // Side-effecting condition must not be duplicated into select phi
@@ -73,27 +78,32 @@ fn iblock_phi_elimination_stops_substitution_at_reassignment() {
 
     let mut stmts = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(1, int(32)),
             }]
             .into(),
             else_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(2, int(32)),
             }]
             .into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("y".to_string()),
             rhs: PreHirExpr::Var("x".to_string()),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs: PreHirExpr::Const(100, int(32)),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
     ];
 
     assert!(apply_iblock_phi_elimination(&mut stmts));
@@ -104,21 +114,19 @@ fn iblock_phi_elimination_stops_substitution_at_reassignment() {
         &stmts[0],
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(y),
-            rhs: PreHirExpr::Select { .. },
-        } if y == "y"
+            rhs: PreHirExpr::Select { .. }, .. } if y == "y"
     ));
     // x = 100 remains
     assert!(matches!(
         &stmts[1],
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(x),
-            rhs: PreHirExpr::Const(100, _),
-        } if x == "x"
+            rhs: PreHirExpr::Const(100, _), .. } if x == "x"
     ));
     // return x must NOT be corrupted with the select expression!
     assert!(matches!(
         &stmts[2],
-        PreHirStmt::Return(Some(PreHirExpr::Var(x))) if x == "x"
+        PreHirStmt::Return(Some(PreHirExpr::Var(x)), _) if x == "x"
     ));
 }
 
@@ -171,8 +179,10 @@ fn condexe_folding_merges_sequential_siblings() {
         float_shares_int_slots: false,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("a".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(1, int(32)),
                 }]
@@ -180,8 +190,10 @@ fn condexe_folding_merges_sequential_siblings() {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("a".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("y".to_string()),
                     rhs: PreHirExpr::Const(2, int(32)),
                 }]
@@ -207,6 +219,7 @@ fn condexe_folding_merges_sequential_siblings() {
         cond,
         then_body,
         else_body,
+        ..
     } = &func.body[0]
     else {
         panic!();
@@ -225,10 +238,13 @@ fn condexe_folding_merges_nested_ifs() {
         float_param_offsets: Vec::new(),
         float_shares_int_slots: false,
         body: vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("a".to_string()),
             then_body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("a".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(1, int(32)),
                 }]
@@ -256,6 +272,7 @@ fn condexe_folding_merges_nested_ifs() {
         cond,
         then_body,
         else_body,
+        ..
     } = &func.body[0]
     else {
         panic!();
@@ -280,8 +297,10 @@ fn condexe_folding_preserves_safety_on_assignment() {
         float_shares_int_slots: false,
         body: vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("a".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("a".to_string()),
                     rhs: PreHirExpr::Const(0, int(32)),
                 }]
@@ -289,8 +308,10 @@ fn condexe_folding_preserves_safety_on_assignment() {
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("a".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(1, int(32)),
                 }]
@@ -317,6 +338,7 @@ fn condexe_folding_preserves_safety_on_assignment() {
 
 fn if_then(cond: PreHirExpr, then_body: Vec<PreHirStmt>) -> PreHirStmt {
     PreHirStmt::If {
+        origin: Default::default(),
         cond,
         then_body: then_body.into(),
         else_body: Vec::new().into(),
@@ -325,6 +347,7 @@ fn if_then(cond: PreHirExpr, then_body: Vec<PreHirStmt>) -> PreHirStmt {
 
 fn assign_var(name: &str, value: i64) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(name.to_string()),
         rhs: PreHirExpr::Const(value, int(32)),
     }
@@ -357,6 +380,7 @@ fn condexe_folding_keeps_a_condition_that_reads_memory_the_first_body_writes() {
         ty: int(32),
     };
     let store = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(PreHirExpr::Var("p".to_string())),
             ty: int(32),
@@ -378,6 +402,7 @@ fn condexe_folding_still_merges_a_pure_condition_with_an_unrelated_assignment() 
     // whose variable the first body never touches is still merged, so the
     // guard is not just "never fold".
     let unrelated_store = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var("x".to_string()),
         rhs: PreHirExpr::Const(1, int(32)),
     };
@@ -392,6 +417,7 @@ fn condexe_folding_still_merges_a_pure_condition_with_an_unrelated_assignment() 
 
 fn if_else(cond: PreHirExpr, then_body: Vec<PreHirStmt>, else_body: Vec<PreHirStmt>) -> PreHirStmt {
     PreHirStmt::If {
+        origin: Default::default(),
         cond,
         then_body: then_body.into(),
         else_body: else_body.into(),
@@ -407,6 +433,7 @@ fn load_through(pointer: &str) -> PreHirExpr {
 
 fn store_through(pointer: &str, value: i64) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Deref {
             ptr: Box::new(PreHirExpr::Var(pointer.to_string())),
             ty: int(32),
@@ -432,7 +459,10 @@ fn inner_test_survives(cond: impl Fn() -> PreHirExpr, between: Vec<PreHirStmt>) 
     else_body.push(if_then(cond(), vec![assign_var("y", 2)]));
     let mut body = vec![if_else(
         cond(),
-        vec![PreHirStmt::Expr(call_to("stop")), PreHirStmt::Return(None)],
+        vec![
+            PreHirStmt::Expr(call_to("stop"), Default::default()),
+            PreHirStmt::Return(None, Default::default()),
+        ],
         else_body,
     )];
     run_condexe(&mut body);
@@ -473,7 +503,7 @@ fn condexe_folding_keeps_a_test_of_memory_behind_a_call() {
     // The callee may have written what the condition reads.
     assert!(inner_test_survives(
         || load_through("p"),
-        vec![PreHirStmt::Expr(call_to("g"))]
+        vec![PreHirStmt::Expr(call_to("g"), Default::default())]
     ));
 }
 
@@ -513,6 +543,7 @@ fn condexe_folding_keeps_a_test_of_memory_the_loop_around_it_writes() {
         vec![if_then(
             load_through("p"),
             vec![PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 body: vec![
                     if_then(load_through("p"), vec![assign_var("y", 2)]),
@@ -570,6 +601,7 @@ fn condexe_sibling_merge_respects_field_access_and_base_overwrite() {
         if_then(
             field_cond(),
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("s".to_string()),
                 rhs: PreHirExpr::Var("other".to_string()),
             }],
@@ -584,6 +616,7 @@ fn condexe_sibling_merge_respects_field_access_and_base_overwrite() {
         if_then(
             field_cond(),
             vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::FieldAccess {
                     base: Box::new(PreHirExpr::Var("s".to_string())),
                     field_name: "f".to_string(),
@@ -612,12 +645,16 @@ fn condexe_folding_invalidates_address_taken_locals_for_headers_and_side_effecti
     // 1. Address-taken local `a` written through `*p = 0`: inner `if (a)` must stay.
     let mut body_addr_taken = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("p".to_string()),
             rhs: PreHirExpr::AddressOfLocal("a".to_string()),
         },
         if_else(
             PreHirExpr::Var("a".to_string()),
-            vec![PreHirStmt::Expr(call_to("stop")), PreHirStmt::Return(None)],
+            vec![
+                PreHirStmt::Expr(call_to("stop"), Default::default()),
+                PreHirStmt::Return(None, Default::default()),
+            ],
             vec![
                 store_through("p", 0),
                 if_then(PreHirExpr::Var("a".to_string()), vec![assign_var("y", 2)]),
@@ -630,6 +667,7 @@ fn condexe_folding_invalidates_address_taken_locals_for_headers_and_side_effecti
     let mut body_for_init = vec![if_then(
         PreHirExpr::Var("a".to_string()),
         vec![PreHirStmt::For {
+            origin: Default::default(),
             init: Some(Box::new(assign_var("a", 0))),
             cond: Some(PreHirExpr::Var("c".to_string())),
             update: None,
@@ -660,20 +698,23 @@ fn iblock_phi_elimination_blocks_clobber_memory_write_and_multi_use() {
     // 1. Intervening write to condition variable `cond` must block hoisting.
     let mut stmts_clobber_cond = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![assign_var("x", 1)].into(),
             else_body: vec![assign_var("x", 2)].into(),
         },
         assign_var("cond", 0),
-        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
     ];
     assert!(!apply_iblock_phi_elimination(&mut stmts_clobber_cond));
 
     // 2. Intervening store when branch RHS reads memory must block hoisting.
     let mut stmts_clobber_mem = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: load_through("p"),
             }]
@@ -681,23 +722,27 @@ fn iblock_phi_elimination_blocks_clobber_memory_write_and_multi_use() {
             else_body: vec![assign_var("x", 0)].into(),
         },
         store_through("p", 99),
-        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
     ];
     assert!(!apply_iblock_phi_elimination(&mut stmts_clobber_mem));
 
     // 3. Multiple uses (`x + x` in one statement and across two statements) must block hoisting.
     let mut stmts_same_stmt_multi_use = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![assign_var("x", 1)].into(),
             else_body: vec![assign_var("x", 2)].into(),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Var("x".to_string())),
-            rhs: Box::new(PreHirExpr::Var("x".to_string())),
-            ty: int(32),
-        })),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Var("x".to_string())),
+                rhs: Box::new(PreHirExpr::Var("x".to_string())),
+                ty: int(32),
+            }),
+            Default::default(),
+        ),
     ];
     assert!(!apply_iblock_phi_elimination(
         &mut stmts_same_stmt_multi_use
@@ -705,15 +750,17 @@ fn iblock_phi_elimination_blocks_clobber_memory_write_and_multi_use() {
 
     let mut stmts_two_stmt_multi_use = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![assign_var("x", 1)].into(),
             else_body: vec![assign_var("x", 2)].into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("y".to_string()),
             rhs: PreHirExpr::Var("x".to_string()),
         },
-        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+        PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
     ];
     assert!(!apply_iblock_phi_elimination(&mut stmts_two_stmt_multi_use));
 }
@@ -725,26 +772,30 @@ fn iblock_phi_elimination_tracks_lvalue_base_uses() {
     // Single use inside `Assign.lhs` (*x = 7) followed by return: must substitute into Deref ptr.
     let mut stmts = vec![
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("cond".to_string()),
             then_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Var("p1".to_string()),
             }]
             .into(),
             else_body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Var("p2".to_string()),
             }]
             .into(),
         },
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(PreHirExpr::Var("x".to_string())),
                 ty: int(32),
             },
             rhs: PreHirExpr::Const(7, int(32)),
         },
-        PreHirStmt::Return(None),
+        PreHirStmt::Return(None, Default::default()),
     ];
 
     assert!(apply_iblock_phi_elimination(&mut stmts));
@@ -767,19 +818,23 @@ fn iblock_phi_elimination_keeps_a_diamond_read_after_its_nested_list() {
     let nested = |inner_tail: Vec<PreHirStmt>| {
         let mut then_body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("c".to_string()),
                 then_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Var("a".to_string()),
                 }]
                 .into(),
                 else_body: vec![PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Var("b".to_string()),
                 }]
                 .into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("q".to_string())),
                     ty: int(32),
@@ -790,11 +845,12 @@ fn iblock_phi_elimination_keeps_a_diamond_read_after_its_nested_list() {
         then_body.extend(inner_tail);
         vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("p".to_string()),
                 then_body: then_body.into(),
                 else_body: vec![assign_var("x", 0)].into(),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
         ]
     };
     fn defines_x(stmts: &[PreHirStmt]) -> bool {
@@ -846,14 +902,18 @@ fn iblock_phi_elimination_does_not_fold_across_a_call_that_may_write_the_slot() 
     use crate::cleanup::apply_iblock_phi_elimination;
 
     let call = |arg: &str| {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "mktime".to_string(),
-            args: vec![PreHirExpr::Var(arg.to_string())],
-            ty: int(64),
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "mktime".to_string(),
+                args: vec![PreHirExpr::Var(arg.to_string())],
+                ty: int(64),
+            },
+            Default::default(),
+        )
     };
     let diamond = || PreHirStmt::If {
+        origin: Default::default(),
         cond: PreHirExpr::Var("cond".to_string()),
         then_body: vec![assign_var("slot", 1)].into(),
         else_body: vec![assign_var("slot", 2)].into(),
@@ -862,29 +922,36 @@ fn iblock_phi_elimination_does_not_fold_across_a_call_that_may_write_the_slot() 
     // Call between the diamond and the read.
     let mut between = vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("frame".to_string()),
             rhs: PreHirExpr::Var("sp".to_string()),
         },
         diamond(),
         call("frame"),
-        PreHirStmt::Return(Some(PreHirExpr::Var("slot".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("slot".to_string())),
+            Default::default(),
+        ),
     ];
     assert!(!apply_iblock_phi_elimination(&mut between), "{between:#?}");
 
     // Call in the statement that reads it: `y = mktime(frame) + slot`.
     let mut same_stmt = vec![
         diamond(),
-        PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Call {
-                origin: None,
-                target: "mktime".to_string(),
-                args: vec![PreHirExpr::Var("frame".to_string())],
+        PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Call {
+                    origin: None,
+                    target: "mktime".to_string(),
+                    args: vec![PreHirExpr::Var("frame".to_string())],
+                    ty: int(32),
+                }),
+                rhs: Box::new(PreHirExpr::Var("slot".to_string())),
                 ty: int(32),
             }),
-            rhs: Box::new(PreHirExpr::Var("slot".to_string())),
-            ty: int(32),
-        })),
+            Default::default(),
+        ),
     ];
     assert!(
         !apply_iblock_phi_elimination(&mut same_stmt),
@@ -894,7 +961,10 @@ fn iblock_phi_elimination_does_not_fold_across_a_call_that_may_write_the_slot() 
     // Control: no call, the diamond still folds.
     let mut plain = vec![
         diamond(),
-        PreHirStmt::Return(Some(PreHirExpr::Var("slot".to_string()))),
+        PreHirStmt::Return(
+            Some(PreHirExpr::Var("slot".to_string())),
+            Default::default(),
+        ),
     ];
     assert!(apply_iblock_phi_elimination(&mut plain));
 }
@@ -909,13 +979,13 @@ fn run_condexe(stmts: &mut Vec<PreHirStmt>) -> bool {
 }
 
 fn call_stmt(target: &str) -> PreHirStmt {
-    PreHirStmt::Expr(call_to(target))
+    PreHirStmt::Expr(call_to(target), Default::default())
 }
 
 fn stmt_calls(stmt: &PreHirStmt, target: &str) -> bool {
     let any = |body: &[PreHirStmt]| body.iter().any(|s| stmt_calls(s, target));
     match stmt {
-        PreHirStmt::Expr(PreHirExpr::Call { target: t, .. }) => t == target,
+        PreHirStmt::Expr(PreHirExpr::Call { target: t, .. }, _) => t == target,
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. }
@@ -982,10 +1052,12 @@ fn store_and_call_share_an_arm(stmts: &[PreHirStmt]) -> bool {
 fn address_taken_outside_loop_body() -> Vec<PreHirStmt> {
     vec![
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("p".to_string()),
             rhs: PreHirExpr::AddressOfLocal("a".to_string()),
         },
         PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             body: vec![
                 if_then(
@@ -1016,6 +1088,7 @@ fn condexe_sibling_merge_sees_aggregate_base_and_for_header_writes() {
     // the assigned-variable walk can tell the first body rewrites it.
     let s = || PreHirExpr::Var("s".to_string());
     let field_store = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::FieldAccess {
             base: Box::new(s()),
             field_name: "f".to_string(),
@@ -1025,6 +1098,7 @@ fn condexe_sibling_merge_sees_aggregate_base_and_for_header_writes() {
         rhs: PreHirExpr::Const(0, int(32)),
     };
     let index_store = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Index {
             base: Box::new(s()),
             index: Box::new(PreHirExpr::Const(0, int(32))),
@@ -1044,6 +1118,7 @@ fn condexe_sibling_merge_sees_aggregate_base_and_for_header_writes() {
     let a = || PreHirExpr::Var("a".to_string());
     let for_with =
         |init: Option<Box<PreHirStmt>>, update: Option<Box<PreHirStmt>>| PreHirStmt::For {
+            origin: Default::default(),
             init,
             cond: Some(PreHirExpr::Var("c".to_string())),
             update,
@@ -1079,20 +1154,24 @@ fn condexe_header_side_effects_forget_proven_memory_conditions() {
     let c = || PreHirExpr::Var("c".to_string());
     let shapes = vec![
         PreHirStmt::While {
+            origin: Default::default(),
             cond: mutate(),
             body: inner().into(),
         },
         PreHirStmt::DoWhile {
+            origin: Default::default(),
             cond: mutate(),
             body: inner().into(),
         },
         PreHirStmt::For {
+            origin: Default::default(),
             init: None,
             cond: Some(mutate()),
             update: None,
             body: inner().into(),
         },
         PreHirStmt::Switch {
+            origin: Default::default(),
             expr: mutate(),
             cases: vec![PreHirSwitchCase {
                 values: vec![0],
@@ -1110,6 +1189,7 @@ fn condexe_header_side_effects_forget_proven_memory_conditions() {
     let mut body = vec![if_then(
         load_through("p"),
         vec![PreHirStmt::Switch {
+            origin: Default::default(),
             expr: c(),
             cases: vec![PreHirSwitchCase {
                 values: vec![0],

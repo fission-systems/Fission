@@ -148,7 +148,7 @@ impl Collect<'_> {
 
     fn stmt(&mut self, stmt: &PreHirStmt) {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 self.root_lvalue_address(lhs);
                 match lhs {
                     // A scratch definition records a dependency edge instead of
@@ -169,20 +169,21 @@ impl Collect<'_> {
                     _ => self.root_expr(rhs),
                 }
             }
-            PreHirStmt::Expr(expr) => self.root_expr(expr),
-            PreHirStmt::Return(Some(expr)) => self.root_expr(expr),
-            PreHirStmt::Return(None) => {}
+            PreHirStmt::Expr(expr, _) => self.root_expr(expr),
+            PreHirStmt::Return(Some(expr), _) => self.root_expr(expr),
+            PreHirStmt::Return(None, _) => {}
             PreHirStmt::VaStart { va_list, .. } => self.root_expr(va_list),
             PreHirStmt::If {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 self.root_expr(cond);
                 self.body(then_body);
                 self.body(else_body);
             }
-            PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
                 self.root_expr(cond);
                 self.body(body);
             }
@@ -191,6 +192,7 @@ impl Collect<'_> {
                 cond,
                 update,
                 body,
+                ..
             } => {
                 // The header is a boxed statement this pass will not rewrite,
                 // so treat its whole dataflow as observable and prune only the
@@ -208,6 +210,7 @@ impl Collect<'_> {
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 self.root_expr(expr);
                 for case in cases {
@@ -225,7 +228,7 @@ impl Collect<'_> {
 
     /// A `for` header statement: both what it reads and what it writes stay.
     fn root_header(&mut self, stmt: &PreHirStmt) {
-        if let PreHirStmt::Assign { lhs, rhs } = stmt {
+        if let PreHirStmt::Assign { lhs, rhs, .. } = stmt {
             if let PreHirLValue::Var(name) = lhs {
                 self.roots.insert(name.clone());
             }
@@ -395,6 +398,7 @@ mod tests {
 
     fn set(dst: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.to_string()),
             rhs,
         }
@@ -442,7 +446,7 @@ mod tests {
                 set("xVar2", var("xVar1")),
                 set("xVar1", var("xVar2")),
                 set("local_4", konst(7)),
-                PreHirStmt::Return(Some(var("local_4"))),
+                PreHirStmt::Return(Some(var("local_4")), Default::default()),
             ],
         );
         assert!(prune_unobservable_scratch(&mut f));
@@ -480,7 +484,7 @@ mod tests {
                 set("xVar1", var("of")),
                 set("of", or(var("xVar1"), konst(0))),
                 set("local_4", konst(7)),
-                PreHirStmt::Return(Some(var("local_4"))),
+                PreHirStmt::Return(Some(var("local_4")), Default::default()),
             ],
         );
         assert!(prune_unobservable_scratch(&mut f));
@@ -498,11 +502,15 @@ mod tests {
                 set("xVar1", var("of")),
                 set("of", or(var("xVar1"), konst(0))),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("of"),
-                    then_body: Rc::new(vec![PreHirStmt::Return(Some(konst(1)))]),
+                    then_body: Rc::new(vec![PreHirStmt::Return(
+                        Some(konst(1)),
+                        Default::default(),
+                    )]),
                     else_body: Rc::new(vec![]),
                 },
-                PreHirStmt::Return(Some(konst(0))),
+                PreHirStmt::Return(Some(konst(0)), Default::default()),
             ],
         );
         assert!(!prune_unobservable_scratch(&mut f));
@@ -516,7 +524,7 @@ mod tests {
             vec![temp("xVar1")],
             vec![
                 set("xVar1", konst(3)),
-                PreHirStmt::Return(Some(var("xVar1"))),
+                PreHirStmt::Return(Some(var("xVar1")), Default::default()),
             ],
         );
         assert!(!prune_unobservable_scratch(&mut f));
@@ -531,6 +539,7 @@ mod tests {
             vec![
                 set("xVar1", konst(16)),
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Deref {
                         ptr: Box::new(var("xVar1")),
                         ty: u32_ty(),
@@ -558,7 +567,7 @@ mod tests {
                         ty: u32_ty(),
                     },
                 ),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ],
         );
         assert!(!prune_unobservable_scratch(&mut f));
@@ -571,6 +580,7 @@ mod tests {
         let mut f = func(
             vec![temp("xVar1")],
             vec![PreHirStmt::For {
+                origin: Default::default(),
                 init: Some(Box::new(set("xVar1", konst(0)))),
                 cond: Some(var("xVar1")),
                 update: Some(Box::new(set("xVar1", konst(1)))),
@@ -601,7 +611,7 @@ mod tests {
             vec![
                 set("xVar1", konst(9)),
                 set("local_4", konst(1)),
-                PreHirStmt::Return(Some(var("local_4"))),
+                PreHirStmt::Return(Some(var("local_4")), Default::default()),
             ],
         );
         assert!(prune_unobservable_scratch(&mut f));
@@ -618,7 +628,7 @@ mod tests {
             vec![
                 set("xVar0", konst(10)),
                 set("result_sink", var("xVar0")),
-                PreHirStmt::Return(Some(var("xVar0"))),
+                PreHirStmt::Return(Some(var("xVar0")), Default::default()),
             ],
         );
         assert!(!prune_unobservable_scratch(&mut f));
@@ -650,11 +660,12 @@ mod tests {
             vec![temp("xVar1"), local("local_4")],
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: var("local_4"),
                     then_body: Rc::new(vec![set("xVar1", konst(2))]),
                     else_body: Rc::new(Vec::new()),
                 },
-                PreHirStmt::Return(Some(var("local_4"))),
+                PreHirStmt::Return(Some(var("local_4")), Default::default()),
             ],
         );
         assert!(prune_unobservable_scratch(&mut f));

@@ -26,7 +26,7 @@ pub fn emit_orphan_target_block(
     let mut stmts = vec![PreHirStmt::Label(label)];
     stmts.extend(host.lower_block_stmts(block_idx)?);
     match host.lower_block_terminator(block_idx)? {
-        LoweredTerminator::Return(expr) => stmts.push(PreHirStmt::Return(expr)),
+        LoweredTerminator::Return(expr, origin) => stmts.push(PreHirStmt::Return(expr, origin)),
         LoweredTerminator::Goto(target) => {
             stmts.push(PreHirStmt::Goto(block_label(target)));
         }
@@ -35,7 +35,10 @@ pub fn emit_orphan_target_block(
                 && let Some(expr) =
                     host.lower_return_join_expr_for_predecessor(block_idx, target_idx)?
             {
-                stmts.push(PreHirStmt::Return(Some(expr)));
+                stmts.push(PreHirStmt::Return(
+                    Some(expr),
+                    host.block_terminator_origin(target_idx),
+                ));
             } else {
                 // Previously suppressed when `target` was the next block in
                 // raw address order (`host.next_block_address(block_idx) ==
@@ -58,12 +61,17 @@ pub fn emit_orphan_target_block(
             cond,
             true_target,
             false_target,
+            origin,
+            ..
         } => {
             let then_body = if let Some(true_idx) = host.find_block_index_by_address(true_target)
                 && let Some(expr) =
                     host.lower_return_join_expr_for_predecessor(block_idx, true_idx)?
             {
-                vec![PreHirStmt::Return(Some(expr))]
+                vec![PreHirStmt::Return(
+                    Some(expr),
+                    host.block_terminator_origin(true_idx),
+                )]
             } else {
                 vec![PreHirStmt::Goto(block_label(true_target))]
             };
@@ -72,7 +80,10 @@ pub fn emit_orphan_target_block(
                     && let Some(expr) =
                         host.lower_return_join_expr_for_predecessor(block_idx, false_idx)?
                 {
-                    vec![PreHirStmt::Return(Some(expr))]
+                    vec![PreHirStmt::Return(
+                        Some(expr),
+                        host.block_terminator_origin(false_idx),
+                    )]
                 } else {
                     vec![PreHirStmt::Goto(block_label(false_target))]
                 }
@@ -80,6 +91,7 @@ pub fn emit_orphan_target_block(
                 Vec::new()
             };
             stmts.push(PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(then_body),
                 else_body: std::rc::Rc::new(else_body),
@@ -98,6 +110,8 @@ pub fn emit_orphan_target_block(
             default_target,
             min_val,
             proof,
+            origin,
+            ..
         } => {
             let (case_values, _) =
                 recovered_switch_case_values(&targets, default_target, min_val, proof.as_ref());
@@ -114,6 +128,7 @@ pub fn emit_orphan_target_block(
                 .into_iter()
                 .collect();
             stmts.push(PreHirStmt::Switch {
+                origin,
                 expr,
                 cases,
                 default: std::rc::Rc::new(default_body),

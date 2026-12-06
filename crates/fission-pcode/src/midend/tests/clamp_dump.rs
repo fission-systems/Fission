@@ -41,6 +41,7 @@ fn param(name: &str, idx: usize) -> PreHirBinding {
 
 fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
     PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Var(lhs.into()),
         rhs,
     }
@@ -72,6 +73,7 @@ fn normalize_preserves_cmov_clamp_select_chain() {
             assign("uVar2", var("param_3")),
             assign("ecx", var("param_2")),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLe,
                     lhs: Box::new(var("edx")),
@@ -82,6 +84,7 @@ fn normalize_preserves_cmov_clamp_select_chain() {
                 else_body: vec![].into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLt,
                     lhs: Box::new(var("edx")),
@@ -91,7 +94,7 @@ fn normalize_preserves_cmov_clamp_select_chain() {
                 then_body: vec![assign("uVar2", var("ecx"))].into(),
                 else_body: vec![].into(),
             },
-            PreHirStmt::Return(Some(var("uVar2"))),
+            PreHirStmt::Return(Some(var("uVar2")), Default::default()),
         ],
         ..PreHirFunction::default()
     };
@@ -211,6 +214,7 @@ fn normalize_preserves_flag_temp_cmov_clamp_chain() {
                 },
             ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(var("xVar12")),
@@ -266,6 +270,7 @@ fn normalize_preserves_flag_temp_cmov_clamp_chain() {
                 },
             ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Unary {
                     op: PreHirUnaryOp::Not,
                     expr: Box::new(var("xVar19")),
@@ -274,7 +279,7 @@ fn normalize_preserves_flag_temp_cmov_clamp_chain() {
                 then_body: vec![assign("uVar2", var("ecx"))].into(),
                 else_body: vec![].into(),
             },
-            PreHirStmt::Return(Some(var("uVar2"))),
+            PreHirStmt::Return(Some(var("uVar2")), Default::default()),
         ],
         ..PreHirFunction::default()
     };
