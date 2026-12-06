@@ -625,8 +625,12 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
-                let report =
-                    fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
+                let report = fission_dir::diff_prehir_hir_declared(
+                    &pair.prehir,
+                    &pair.hir,
+                    &samples,
+                    pair.debug_info_declares_void,
+                );
                 tiers.push((
                     "concrete",
                     report.outcome.category().into(),
@@ -822,10 +826,15 @@ fn verify_mutation_matrix(
 
     let samples = fission_dir::default_samples(pair.hir.params.len());
     let mut concrete = |hir: &HirFunction| {
-        fission_dir::diff_prehir_hir_detailed(&pair.prehir, hir, &samples)
-            .outcome
-            .category()
-            .to_string()
+        fission_dir::diff_prehir_hir_declared(
+            &pair.prehir,
+            hir,
+            &samples,
+            pair.debug_info_declares_void,
+        )
+        .outcome
+        .category()
+        .to_string()
     };
 
     let plan = ground_truth_plan(args);

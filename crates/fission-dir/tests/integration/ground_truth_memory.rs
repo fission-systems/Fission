@@ -183,14 +183,84 @@ fn a_function_declared_void_has_no_return_value_to_compare() {
         ..Default::default()
     };
     let pair = decompile_one(&binary, &facts, &func).expect("decompile");
+    assert!(
+        pair.debug_info_declares_void,
+        "the fixture's DWARF declares `dispatch` void"
+    );
     let samples = fission_dir::default_samples(pair.hir.params.len());
-    let concrete = fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
+    let concrete = fission_dir::diff_prehir_hir_declared(
+        &pair.prehir,
+        &pair.hir,
+        &samples,
+        pair.debug_info_declares_void,
+    );
     assert_eq!(
         concrete.counts.asymmetric_errors, 0,
         "PreHIR and HIR err on different samples: {:?}",
         concrete.counts
     );
     assert!(!matches!(concrete.outcome, VerifyOutcome::Diverged(_)));
+}
+
+/// A `void` the binary does not declare is the decompiler's own claim.
+/// `dispatch` is `void` in the fixture's DWARF and the machine leaves a value
+/// in `rax` on `op > 299`; the same printed code with that provenance taken
+/// away (as for a `void` the decompiler inferred from bare returns, or took
+/// from a runtime signature) is a function that drops a return value, and the
+/// register is compared again. The control: with the provenance it is not.
+#[test]
+fn a_void_without_debug_info_does_not_turn_the_return_comparison_off() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-sleigh/testdata/x64_dense_switch_300.so");
+    let binary = LoadedBinary::from_file(&path).expect("load fixture");
+    let facts = FactStore::from_binary(&binary);
+    let address = {
+        let inner = binary.inner();
+        inner.functions[*inner.function_name_index.get("dispatch").expect("dispatch")].address
+    };
+    let func = FunctionInfo {
+        name: "dispatch".to_string(),
+        address,
+        ..Default::default()
+    };
+    let pair = decompile_one(&binary, &facts, &func).expect("decompile");
+    let declared = Grounding::for_function(&binary, address, &pair);
+    assert!(declared.debug_info_declares_void);
+    let inferred = Grounding {
+        debug_info_declares_void: false,
+        ..declared.clone()
+    };
+    let plan = RunPlan {
+        runs: RUNS,
+        ..RunPlan::default()
+    };
+    let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("harness");
+    let with_debug_info = check_ground_truth_report(
+        &mut harness,
+        address,
+        &pair.prehir,
+        &pair.hir,
+        &plan,
+        &declared,
+    );
+    assert!(
+        !matches!(with_debug_info.outcome, VerifyOutcome::Diverged(_)),
+        "{:?}",
+        with_debug_info.outcome
+    );
+    let without = check_ground_truth_report(
+        &mut harness,
+        address,
+        &pair.prehir,
+        &pair.hir,
+        &plan,
+        &inferred,
+    );
+    assert!(
+        matches!(without.outcome, VerifyOutcome::Diverged(_)),
+        "a `void` no debug info declares must not excuse the return register: {:?}",
+        without.outcome
+    );
 }
 
 /// An `-O0` frame (`testdata/ground_truth_fixture_o0.c`): the buffer passed

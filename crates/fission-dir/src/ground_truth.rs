@@ -94,6 +94,10 @@ pub struct Grounding {
     /// recovered: an argument that differs at a call to one is a difference,
     /// at any other a suspect.
     pub declared_callees: BTreeSet<String>,
+    /// The binary's debug info declares the function `void`; see
+    /// `PreHirHirPair::debug_info_declares_void`. Only then is the return
+    /// register left out of the comparison.
+    pub debug_info_declares_void: bool,
 }
 
 impl Grounding {
@@ -122,6 +126,7 @@ impl Grounding {
             flow_error,
             frame_offsets,
             declared_callees: pair.declared_callees.clone(),
+            debug_info_declares_void: pair.debug_info_declares_void,
             image: sections
                 .iter()
                 .filter(|s| s.virtual_size > 0)
@@ -822,13 +827,13 @@ fn run_ground_truth_suite(
         RunSuiteKind::NativeCase(_) => 1,
     };
     let return_bits = width_of(&hir.return_type).clamp(1, 64);
-    // A function printed `void` has no result: the machine's return register
-    // holds whatever the last instruction left, and PreHIR, built before the
-    // declaration applied, still returns it.
-    let declares_value = !crate::diff::declared_void(hir)
+    // A function the binary's debug info declares `void` has no result: the
+    // machine's return register holds whatever the last instruction left, and
+    // PreHIR, built before the declaration applied, still returns it.
+    let returns_nothing = crate::diff::declared_void(hir, grounding.debug_info_declares_void);
+    let declares_value = !returns_nothing
         && (!matches!(hir.return_type, NirType::Unknown)
             || !matches!(prehir.return_type, NirType::Unknown));
-    let returns_nothing = crate::diff::declared_void(hir);
     let observation_scope = ConcreteObservationScope::for_function(return_bits, declares_value);
     let assumptions = build_report_assumptions(&policy, grounding);
 
@@ -2761,9 +2766,6 @@ impl CallEffects<'_> {
     }
 }
 
-/// The offset from the canonical frame address of each local in
-/// `addressed`, as the decompiler placed its stack slot; or why one of them
-/// has no place in the frame.
 /// The locals of a tree that live in the machine's frame: those whose address
 /// it takes and, when a pointer derived from one can reach the slots beside it
 /// (`&local_18 + i * 4`), every declared local with a placed slot. A pointer
@@ -2796,6 +2798,9 @@ fn frame_slots_of(names: Vec<String>, slots: &BTreeMap<String, i64>) -> Vec<(Str
         .collect()
 }
 
+/// The offset from the canonical frame address of each local in
+/// `addressed`, as the decompiler placed its stack slot; or why one of them
+/// has no place in the frame.
 fn frame_offsets(
     addressed: &[String],
     slots: &BTreeMap<String, i64>,
