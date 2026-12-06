@@ -1069,10 +1069,13 @@ fn sla_context_field_names_shard(shard: usize) -> usize {
             with_fields += 1;
         }
     }
-    // The whole corpus has well over 500; each quarter well over 100.
+    // The unsharded test required more than 500 in the whole corpus. Shards
+    // run as separate processes and cannot add their counts up, so each must
+    // reach its share of that floor: four shards over 125 is over 500.
+    const CORPUS_FLOOR: usize = 500;
     assert!(
-        with_fields > 100,
-        "expected a quarter of the corpus in shard {shard}, got {with_fields}"
+        with_fields > CORPUS_FLOOR / CONTEXT_NAME_SHARDS,
+        "shard {shard} saw {with_fields} context fields, under its share of {CORPUS_FLOOR}"
     );
     with_fields
 }
