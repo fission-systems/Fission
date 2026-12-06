@@ -2630,6 +2630,14 @@ impl Emulator {
         checkpoint: &EmulatorCheckpoint,
         target_step: u64,
     ) -> Result<()> {
+        anyhow::ensure!(
+            checkpoint.recording_id.is_some() && checkpoint.recording_id == self.ttd.recording_id(),
+            "checkpoint and input journal do not identify the same recording"
+        );
+        anyhow::ensure!(
+            checkpoint.external_input_cursor <= self.ttd.external_inputs().len(),
+            "checkpoint input cursor exceeds the retained input journal"
+        );
         if target_step < checkpoint.step_index {
             anyhow::bail!(
                 "Replay target {} precedes checkpoint step {}",
@@ -4935,6 +4943,32 @@ mod tests {
     }
 
     #[test]
+    fn replay_rejects_a_checkpoint_without_its_matching_input_journal() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let checkpoint = emulator.ttd_checkpoint();
+
+        let mut other_recording = fixture_emulator();
+        other_recording.ttd.start_recording();
+        let foreign_checkpoint = other_recording.ttd_checkpoint();
+        let error = emulator
+            .ttd_replay_from_checkpoint(&foreign_checkpoint, 0)
+            .unwrap_err();
+        assert!(error.to_string().contains("same recording"));
+
+        let mut invalid_cursor = checkpoint;
+        invalid_cursor.external_input_cursor = 1;
+        let error = emulator
+            .ttd_replay_from_checkpoint(&invalid_cursor, 0)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("exceeds the retained input journal")
+        );
+    }
+
+    #[test]
     fn strict_replay_fails_instead_of_reading_an_unrecorded_host_input() {
         let mut emulator = fixture_emulator();
         emulator.host_stdin = true;
@@ -4956,8 +4990,8 @@ mod tests {
     #[test]
     fn strict_replay_rejects_a_recorded_input_the_execution_skipped() {
         let mut emulator = fixture_emulator();
-        let checkpoint = emulator.ttd_checkpoint();
         emulator.ttd.start_recording();
+        let checkpoint = emulator.ttd_checkpoint();
         assert!(emulator.ttd.record_external_input(ExternalInputEvent {
             step_index: 0,
             source: "host_stdin".to_string(),
