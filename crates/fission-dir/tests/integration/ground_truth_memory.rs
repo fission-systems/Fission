@@ -7,7 +7,10 @@
 //! read it from.
 
 use fission_dir::report::VerifyOutcome;
-use fission_dir::{EmulatorHarness, Grounding, RunPlan, check_ground_truth_with, decompile_one};
+use fission_dir::{
+    EmulatorHarness, GroundTruthReport, Grounding, RunPlan, check_ground_truth_report,
+    decompile_one,
+};
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
@@ -15,10 +18,10 @@ use std::path::PathBuf;
 const RUNS: usize = 64;
 
 fn check(name: &str) -> VerifyOutcome {
-    check_in("ground_truth_fixture.elf", name)
+    check_in("ground_truth_fixture.elf", name).outcome
 }
 
-fn check_in(fixture: &str, name: &str) -> VerifyOutcome {
+fn check_in(fixture: &str, name: &str) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -40,7 +43,7 @@ fn check_in(fixture: &str, name: &str) -> VerifyOutcome {
     let pair = decompile_one(&binary, &facts, &func).expect("decompile");
     let grounding = Grounding::for_function(&binary, address, &pair);
     let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("harness");
-    check_ground_truth_with(
+    check_ground_truth_report(
         &mut harness,
         address,
         &pair.prehir,
@@ -63,14 +66,7 @@ fn check_in(fixture: &str, name: &str) -> VerifyOutcome {
 /// test pins is that no run diverges.
 #[test]
 fn a_local_whose_address_a_call_receives_is_the_same_pointer_on_both_sides() {
-    match check("give_local") {
-        VerifyOutcome::Equivalent { checked } => assert!(checked <= RUNS),
-        VerifyOutcome::Inconclusive { reason } => assert!(
-            reason.contains("inferred extent"),
-            "give_local: unknown for an unexpected reason: {reason}"
-        ),
-        other => panic!("give_local: expected no divergence, got {other:?}"),
-    }
+    assert_frame_agreement(check_in("ground_truth_fixture.elf", "give_local"));
 }
 
 /// `"fixture text"[i & 7]`: the tree reads the literal's bytes where the
@@ -118,12 +114,20 @@ fn a_local_array_and_a_literal_argument_are_checked() {
 /// pins is that no run diverges, i.e. the call argument is the machine's.
 #[test]
 fn a_frame_with_two_bases_places_each_slot_by_its_own() {
-    match check_in("ground_truth_fixture_o0.elf", "frame_buffer") {
-        VerifyOutcome::Equivalent { checked } => assert!(checked <= RUNS),
-        VerifyOutcome::Inconclusive { reason } => assert!(
-            reason.contains("escaped frame object byte"),
-            "frame_buffer: unknown for an unexpected reason: {reason}"
-        ),
-        other => panic!("frame_buffer: expected no divergence, got {other:?}"),
+    assert_frame_agreement(check_in("ground_truth_fixture_o0.elf", "frame_buffer"));
+}
+
+fn assert_frame_agreement(report: GroundTruthReport) {
+    let counts = report.denominators;
+    assert_eq!(counts.planned_runs, RUNS, "{counts:?}");
+    assert_eq!(
+        counts.unknown_runs, counts.unjustified_frame_runs,
+        "{counts:?}"
+    );
+    assert_eq!(counts.agreed_runs + counts.unknown_runs, RUNS, "{counts:?}");
+    match report.outcome {
+        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
+        VerifyOutcome::Inconclusive { .. } => assert!(counts.unjustified_frame_runs > 0),
+        other => panic!("expected sampled frame agreement, got {other:?}"),
     }
 }
