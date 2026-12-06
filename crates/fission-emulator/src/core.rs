@@ -6,7 +6,10 @@ use crate::trace::{ExecutionTrace, TraceEntry};
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
-use fission_ttd::{RegisterState, TTDRecorder};
+use fission_ttd::{
+    CapabilitySupport, RegisterState, TTDRecorder, TimelinePositionKind, TraceCompleteness,
+    TtdBackend, TtdCapabilities,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
@@ -3698,6 +3701,29 @@ pub enum RunOutcome {
     HitWatchpoint(WatchHit),
 }
 
+impl TtdBackend for Emulator {
+    fn ttd_capabilities(&self) -> TtdCapabilities {
+        TtdCapabilities {
+            position_kind: TimelinePositionKind::InstructionCount,
+            recording: CapabilitySupport::Available,
+            seek: CapabilitySupport::Available,
+            reverse_step: CapabilitySupport::Partial,
+            reverse_continue: CapabilitySupport::Unsupported,
+            state_restore: CapabilitySupport::Partial,
+            // The emulator can recompute deterministic instructions, but it
+            // does not record arbitrary host/device inputs for exact replay.
+            deterministic_replay: CapabilitySupport::Partial,
+            memory_history: CapabilitySupport::Available,
+            shadow_history: CapabilitySupport::Available,
+            external_inputs: CapabilitySupport::Unsupported,
+        }
+    }
+
+    fn ttd_completeness(&self) -> TraceCompleteness {
+        self.ttd.ttd_completeness()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3733,6 +3759,24 @@ mod tests {
         .with_max_inst(Some(1000));
         emu.apply_linux_image(info).expect("image");
         emu
+    }
+
+    #[test]
+    fn emulator_reports_instruction_restore_without_external_input_replay() {
+        let emulator = fixture_emulator();
+        let capabilities = emulator.ttd_capabilities();
+        assert_eq!(
+            capabilities.position_kind,
+            TimelinePositionKind::InstructionCount
+        );
+        assert_eq!(capabilities.state_restore, CapabilitySupport::Partial);
+        assert_eq!(capabilities.memory_history, CapabilitySupport::Available);
+        assert_eq!(capabilities.shadow_history, CapabilitySupport::Available);
+        assert_eq!(
+            capabilities.deterministic_replay,
+            CapabilitySupport::Partial
+        );
+        assert_eq!(capabilities.external_inputs, CapabilitySupport::Unsupported);
     }
 
     /// Counts translation-block entries, so a test can tell how far a run got.

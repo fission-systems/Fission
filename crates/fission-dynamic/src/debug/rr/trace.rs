@@ -14,6 +14,9 @@ use crate::debug::timeline::ExecutionSnapshot;
 use crate::debug::traits::TimeTravelDebugger;
 use crate::debug::types::RegisterState;
 use fission_core::{FissionError, Result as FissionResult};
+use fission_ttd::{
+    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 
 /// One line of GDB/MI input: the token, then the command exactly as the caller
 /// wrote it. GDB/MI takes both MI commands (`-exec-continue`) and CLI commands
@@ -686,6 +689,31 @@ impl TimeTravelDebugger for RRDebugger {
     }
 }
 
+impl TtdBackend for RRDebugger {
+    fn ttd_capabilities(&self) -> TtdCapabilities {
+        TtdCapabilities {
+            position_kind: TimelinePositionKind::NativeTrace,
+            // rr creates traces through its external record command; this
+            // debugger instance is used to replay an already-created trace.
+            recording: CapabilitySupport::Partial,
+            seek: CapabilitySupport::Available,
+            reverse_step: CapabilitySupport::Available,
+            reverse_continue: CapabilitySupport::Available,
+            state_restore: CapabilitySupport::Available,
+            deterministic_replay: CapabilitySupport::Available,
+            // The current adapter exposes register snapshots, not indexed
+            // memory/shadow deltas or provenance queries.
+            memory_history: CapabilitySupport::Unsupported,
+            shadow_history: CapabilitySupport::Unsupported,
+            external_inputs: CapabilitySupport::Available,
+        }
+    }
+
+    fn ttd_completeness(&self) -> TraceCompleteness {
+        TraceCompleteness::unknown()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +730,26 @@ mod tests {
         let rr = RRDebugger::new();
         assert_eq!(rr.state(), RRState::Disconnected);
         assert_eq!(rr.arch(), RRArch::X86_64);
+    }
+
+    #[test]
+    fn rr_reports_native_replay_and_unknown_snapshot_retention() {
+        let rr = RRDebugger::new();
+        let capabilities = rr.ttd_capabilities();
+        assert_eq!(
+            capabilities.position_kind,
+            TimelinePositionKind::NativeTrace
+        );
+        assert_eq!(
+            capabilities.deterministic_replay,
+            CapabilitySupport::Available
+        );
+        assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
+        assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
+
+        let completeness = rr.ttd_completeness();
+        assert_eq!(completeness.evicted_snapshots, None);
+        assert_eq!(completeness.emitted_snapshot_history_retained(), None);
     }
 
     #[test]
