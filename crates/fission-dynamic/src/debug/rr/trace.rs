@@ -847,6 +847,7 @@ mod tests {
         );
         assert_eq!(capabilities.checkpoint, CapabilitySupport::Partial);
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
+        assert!(rr.ttd_external_inputs().is_none());
         assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
         assert!(rr.create_checkpoint().is_err());
 
