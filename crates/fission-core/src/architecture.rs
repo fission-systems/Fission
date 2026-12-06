@@ -19,6 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
 
+/// Whether a SLEIGH language belongs to a processor imported from Unlace and
+/// promoted out of compile-only. Derived from the spec tree's
+/// `MANIFEST.sha256.json`, `ghidra_language_manifest.json` and
+/// `compile-only-processors.txt`; see [`fission_sleigh_specs`].
+pub use fission_sleigh_specs::is_promoted_imported_language;
+
 const PE_LOADER_NAME: &str = "Portable Executable (PE)";
 const COFF_LOADER_NAME: &str = "Common Object File Format (COFF)";
 const MS_COFF_LOADER_NAME: &str = "MS Common Object File Format (COFF)";
@@ -1139,30 +1145,6 @@ pub fn known_language_ids() -> Result<HashSet<String>, String> {
         .collect())
 }
 
-/// Processor directories imported from Unlace and promoted to
-/// `executable_candidate`, whose `.opinion` lives only in the spec tree. The
-/// supplement below reads no other spec-tree opinion: `Hexagon.opinion` is in
-/// the spec tree too but missing from the Ghidra data, and selecting Hexagon
-/// for its ELF files changes their output, which nothing here has measured.
-const IMPORTED_EXECUTABLE_PROCESSORS: &[&str] = &[
-    "Allegrex",
-    "Alpha",
-    "EmotionEngine",
-    "M6800",
-    "MMIX",
-    "MicroBlaze",
-    "NiosII",
-    "PDP11",
-    "RX",
-    "SH",
-    "SH4ALDSP",
-    "SM83",
-    "STM8",
-    "TLCS90",
-    "eZ80",
-    "s390x",
-];
-
 fn collect_extra_executable_opinion_files(
     specs_root: &Path,
     languages_root: &Path,
@@ -1186,9 +1168,13 @@ fn collect_extra_executable_opinion_files(
             else {
                 return false;
             };
+            // Only imported, promoted processors: their `.opinion` lives only
+            // in the spec tree. `Hexagon.opinion` is in the spec tree too but
+            // missing from the Ghidra data, and selecting Hexagon for its ELF
+            // files changes their output, which nothing here has measured.
             allowed.contains(proc_name)
                 && !covered.contains(proc_name)
-                && IMPORTED_EXECUTABLE_PROCESSORS.contains(&proc_name)
+                && fission_sleigh_specs::is_promoted_imported_processor(proc_name)
         })
         .collect()
 }
@@ -1639,6 +1625,62 @@ mod tests {
         }
     }
 
+    /// The promoted imported set is data: `MANIFEST.sha256.json` says which
+    /// processors came from Unlace, `compile-only-processors.txt` which of
+    /// them stay out, and build.rs reads each language's processor from
+    /// `ghidra_language_manifest.json` line by line. That reading must agree
+    /// with a JSON parse of the same file, and the result is the eight
+    /// processors that have committed oracles.
+    #[test]
+    fn promoted_imported_languages_come_from_the_spec_manifests() {
+        let files = fission_sleigh_specs::files().expect("embedded spec archive");
+        let (_, text) = files
+            .iter()
+            .find(|(path, _)| path == "ghidra_language_manifest.json")
+            .expect("manifest in the archive");
+        let manifest: LanguageManifest = serde_json::from_slice(text).expect("manifest parses");
+        let mut parsed: Vec<(String, String)> = manifest
+            .entries
+            .iter()
+            .filter(|e| fission_sleigh_specs::IMPORTED_PROCESSORS.contains(&e.processor.as_str()))
+            .flat_map(|e| {
+                e.language_ids
+                    .iter()
+                    .map(|id| (id.clone(), e.processor.clone()))
+            })
+            .collect();
+        let mut generated: Vec<(String, String)> = fission_sleigh_specs::imported_languages()
+            .iter()
+            .map(|&(id, p)| (id.to_string(), p.to_string()))
+            .collect();
+        parsed.sort();
+        generated.sort();
+        assert_eq!(generated, parsed);
+        assert_eq!(fission_sleigh_specs::IMPORTED_PROCESSORS.len(), 138);
+
+        let promoted: Vec<&str> = fission_sleigh_specs::IMPORTED_PROCESSORS
+            .iter()
+            .copied()
+            .filter(|p| fission_sleigh_specs::is_promoted_imported_processor(p))
+            .collect();
+        assert_eq!(
+            promoted,
+            [
+                "Allegrex",
+                "Alpha",
+                "EmotionEngine",
+                "MicroBlaze",
+                "NiosII",
+                "RX",
+                "SH",
+                "s390x"
+            ]
+        );
+        assert!(is_promoted_imported_language("21264:LE:64:unix"));
+        assert!(!is_promoted_imported_language("MMIX:BE:64:default"));
+        assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
+    }
+
     #[test]
     fn selects_promoted_imported_elf_architectures_and_keeps_compile_only_excluded() {
         let _guard = init_test_resources();
@@ -1679,9 +1721,11 @@ mod tests {
         let (_, rx) = select_elf_load_spec(EM_RX, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("RX ELF");
         assert_eq!(rx.pair.language_id.as_str(), "RX:LE:32:RXv3");
 
-        let (_, mmix) =
-            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0).expect("MMIX ELF");
-        assert_eq!(mmix.pair.language_id.as_str(), "MMIX:BE:64:default");
+        // Imported but compile-only (no oracle yet): its opinion is not read.
+        assert!(matches!(
+            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
 
         let (_, sh4_default) =
             select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("SuperH4 default");
@@ -1694,9 +1738,13 @@ mod tests {
             select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 3, 0).expect("SH3 e_flags=3");
         assert_eq!(sh3.pair.language_id.as_str(), "sh3:LE:32:default");
 
-        let (_, sh4aldsp) =
-            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0).expect("SH4ALDSP e_flags=6");
-        assert_eq!(sh4aldsp.pair.language_id.as_str(), "SH4ALDSP:LE:32:default");
+        // SH4ALDSP is compile-only: its opinion (e_flags=6) is not read.
+        assert!(
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0).map_or(true, |(_, spec)| {
+                !spec.pair.language_id.as_str().starts_with("SH4ALDSP")
+            }),
+            "SH4ALDSP selected while compile-only"
+        );
 
         let (_, mips_generic) =
             select_elf_load_spec(EM_MIPS, ELFCLASS32, ELFDATA2LSB, 0x2000_0000, 0)

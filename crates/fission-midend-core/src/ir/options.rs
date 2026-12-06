@@ -678,42 +678,6 @@ pub struct NirStructTypeHint {
     pub fields: Vec<NirStructFieldHint>,
 }
 
-/// Language processors (the first field of a SLEIGH language id, upper-cased)
-/// that take [`CallingConvention::Generic`]: the imported processors promoted
-/// to `executable_candidate` (s390x, Alpha, MicroBlaze, Nios II, SuperH, RX,
-/// Allegrex, R5900, PDP-11, MMIX, STM8, M6800, SM83, TLCS-90, eZ80), which
-/// have no ABI table of their own here and rely on their `.cspec`. Every other
-/// language without a table above (RISC-V, SPARC, Hexagon, ...) keeps the
-/// format's x86-64 fallback it had before them; moving those needs a
-/// before/after `decomp`/`verify` measurement of its own.
-const GENERIC_CC_PROCESSORS: &[&str] = &[
-    "S390X",
-    "21064",
-    "21164",
-    "21264",
-    "21364",
-    "21464",
-    "MICROBLAZE",
-    "NIOS2",
-    "SH2E",
-    "SH3",
-    "SH3E",
-    "SH4ALDSP",
-    "RX",
-    "ALLEGREX",
-    "R5900",
-    "PDP-11",
-    "MMIX",
-    "STM8",
-    "MC6800",
-    "MC6801",
-    "HD6301",
-    "MC68HC11",
-    "SM83",
-    "TLCS90",
-    "EZ80",
-];
-
 impl NirRenderOptions {
     pub fn from_loaded_binary(binary: &LoadedBinary) -> Self {
         let inner = binary.inner();
@@ -828,10 +792,8 @@ impl NirRenderOptions {
             load_spec.map(|spec| spec.pair.compiler_spec_id.as_str().to_string());
 
         let fmt_upper = binary.format.to_ascii_uppercase();
-        let lang_upper = binary
-            .sleigh_language_id()
-            .unwrap_or(&binary.arch_spec)
-            .to_ascii_uppercase();
+        let language_id = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
+        let lang_upper = language_id.to_ascii_uppercase();
         let calling_convention = if lang_upper.starts_with("AARCH64:") {
             CallingConvention::AArch64
         } else if lang_upper.starts_with("ARM:") {
@@ -864,11 +826,13 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if lang_upper
-            .split(':')
-            .next()
-            .is_some_and(|processor| GENERIC_CC_PROCESSORS.contains(&processor))
-        {
+        } else if fission_core::architecture::is_promoted_imported_language(language_id) {
+            // The imported processors promoted out of compile-only have no
+            // ABI table of their own here and rely on their `.cspec`. Every
+            // other language without a table above (RISC-V, SPARC, Hexagon,
+            // ...) keeps the format's x86-64 fallback it had before them;
+            // moving those needs a before/after `decomp`/`verify` measurement
+            // of its own.
             CallingConvention::Generic
         } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
             CallingConvention::SystemVAmd64
@@ -1652,6 +1616,8 @@ mod resource_limits_tests {
             ("nios2:LE:32:R1", false, false),
             ("RX:LE:32:RXv3", false, false),
             ("Allegrex:LE:32:default", false, false),
+            ("sh3:LE:32:default", false, false),
+            ("r5900:LE:32:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1667,6 +1633,9 @@ mod resource_limits_tests {
             ("RISCV:LE:64:RV64GC", true, false),
             ("sparc:BE:64:default", true, true),
             ("Hexagon:LE:32:default", false, false),
+            // Imported but still compile-only: no oracle has checked them.
+            ("MMIX:BE:64:default", true, true),
+            ("PDP-11:LE:16:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(
