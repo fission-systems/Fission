@@ -1340,67 +1340,128 @@ fn ppc_fcti(language: &str, arch: ArchInfo, insn: u32, src: f64) -> u64 {
 }
 
 /// Power ISA `fctiw[z]`/`fctid[z]`: out of range saturates and a NaN gives the
-/// most negative value, in the constructor itself (the arch rule is `Saturate`,
-/// which would give a NaN 0).
+/// most negative value, in the constructor itself (the arch rule is the
+/// default `SaturateI64Mask`, which would give a NaN 0).
+///
+/// Rounding-sensitive rows (-2.9) are asserted for the round-toward-zero forms
+/// only: `fctiw`/`fctid` round per FPSCR[RN] (nearest, -3, by default on
+/// hardware) and the constructors truncate, a known deviation (README).
 #[test]
 fn ppc_fcti_saturates_and_a_nan_is_the_most_negative_value() {
     let d32 = "PowerPC:BE:32:default";
     let d64 = "PowerPC:BE:64:default";
     // fctiw f1,f2 ; fctiwz f1,f2 ; fctid f1,f2 ; fctidz f1,f2
     let (fctiw, fctiwz, fctid, fctidz) = (0xfc20_101cu32, 0xfc20_101e, 0xfc20_165c, 0xfc20_165e);
-    for (v, w, dword) in [
-        (3e9, 0x7fff_ffffu32, 3_000_000_000u64),
-        (-3e9, 0x8000_0000, (-3_000_000_000i64) as u64),
-        (f64::NAN, 0x8000_0000, 0x8000_0000_0000_0000),
-        (f64::INFINITY, 0x7fff_ffff, 0x7fff_ffff_ffff_ffff),
-        (f64::NEG_INFINITY, 0x8000_0000, 0x8000_0000_0000_0000),
-        (2147483648.0, 0x7fff_ffff, 2147483648),
-        (-2147483648.0, 0x8000_0000, (-2147483648i64) as u64),
-        (-2.9, 0xffff_fffe, (-2i64) as u64),
-        (9.3e18, 0x7fff_ffff, 0x7fff_ffff_ffff_ffff),
-        (-9.3e18, 0x8000_0000, 0x8000_0000_0000_0000),
+    for (v, w, dword, rounding_sensitive) in [
+        (3e9, 0x7fff_ffffu32, 3_000_000_000u64, false),
+        (-3e9, 0x8000_0000, (-3_000_000_000i64) as u64, false),
+        (f64::NAN, 0x8000_0000, 0x8000_0000_0000_0000, false),
+        (f64::INFINITY, 0x7fff_ffff, 0x7fff_ffff_ffff_ffff, false),
+        (f64::NEG_INFINITY, 0x8000_0000, 0x8000_0000_0000_0000, false),
+        (2147483648.0, 0x7fff_ffff, 2147483648, false),
+        (-2147483648.0, 0x8000_0000, (-2147483648i64) as u64, false),
+        (-2.9, 0xffff_fffe, (-2i64) as u64, true),
+        (9.3e18, 0x7fff_ffff, 0x7fff_ffff_ffff_ffff, false),
+        (-9.3e18, 0x8000_0000, 0x8000_0000_0000_0000, false),
     ] {
-        for (insn, name) in [(fctiw, "fctiw"), (fctiwz, "fctiwz")] {
+        for (insn, name, rounds) in [(fctiw, "fctiw", true), (fctiwz, "fctiwz", false)] {
+            if rounds && rounding_sensitive {
+                continue;
+            }
             let got = ppc_fcti(d32, ArchInfo::ppc32(), insn, v) as u32;
             assert_eq!(got, w, "{name} {v:e}");
         }
-        for (insn, name) in [(fctid, "fctid"), (fctidz, "fctidz")] {
+        for (insn, name, rounds) in [(fctid, "fctid", true), (fctidz, "fctidz", false)] {
+            if rounds && rounding_sensitive {
+                continue;
+            }
             let got = ppc_fcti(d64, ArchInfo::ppc64(), insn, v);
             assert_eq!(got, dword, "{name} {v:e}");
         }
     }
 }
 
+/// One little-endian e500 SPE instruction with `rB = b`; the result is `rD`.
+/// The big-endian language reads the wrong word of a wider unique
+/// (fission-systems/Fission#2010), so these run on `PowerPC:LE:32:e500`.
+fn e500_convert(insn: u32, b: u64) -> u64 {
+    let mut emu = one_insn_machine(
+        "PowerPC:LE:32:e500",
+        ArchInfo::ppc32(),
+        insn.to_le_bytes(),
+        0x6000_0000u32.to_le_bytes(),
+    );
+    // efdctsiz r5,r4 / efdctui r5,r4 (binutils e500.d) read r4, write r5;
+    // evfsctsiz r1,r2 reads r2, writes r1.
+    let (src, dst) = if insn == 0x1020_129a {
+        ("r2", "r1")
+    } else {
+        ("r4", "r5")
+    };
+    emu.write_register_u64(src, b).unwrap();
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 1);
+    emu.read_register_u64(dst).unwrap()
+}
+
 /// The e500 SPE conversion shares the raw `FLOAT_TRUNC` with the PowerPC
 /// ones above, and its constructor clips with an unsigned compare: a NaN comes
 /// out as 0 and an over-large value as 0x7FFFFFFF. A NaN-gives-minimum arch
-/// rule would turn the NaN into 0x7FFFFFFF. Little-endian language: the
-/// big-endian one reads the wrong word of a unique (fission-systems/Fission#2010).
-/// The NaN-is-0 behaviour is pinned as it was before the rule existed; it is
-/// not re-derived from the e500 SPE PEM.
+/// rule would turn the NaN into 0x7FFFFFFF. The NaN-is-0 behaviour is pinned
+/// as it was before the rule existed; it is not re-derived from the e500 SPE
+/// PEM.
 #[test]
 fn e500_efdctsiz_a_nan_is_zero() {
-    // efdctsiz r5,r4 (binutils e500.d)
-    let insn = 0x10a0_22fau32;
+    let insn = 0x10a0_22fau32; // efdctsiz r5,r4
     for (v, want) in [
         (f64::NAN, 0u64),
         (3e9, 0x7fff_ffff),
         (-3e9, 0x8000_0000),
         (2.9, 2),
     ] {
-        let mut emu = one_insn_machine(
-            "PowerPC:LE:32:e500",
-            ArchInfo::ppc32(),
-            insn.to_le_bytes(),
-            0x6000_0000u32.to_le_bytes(),
-        );
-        emu.write_register_u64("r4", v.to_bits()).unwrap();
-        emu.run().expect("run");
-        assert_eq!(emu.inst_count, 1);
         assert_eq!(
-            emu.read_register_u64("r5").unwrap() & 0xffff_ffff,
+            e500_convert(insn, v.to_bits()) & 0xffff_ffff,
             want,
             "efdctsiz {v:e}"
         );
+    }
+}
+
+/// The SPE unsigned and vector conversions clip a value into range and then a
+/// four-byte `trunc` has to keep its low bits: the value is already
+/// in `[0, 2^32 - 1]`, but not in `i32`. Clamping `FLOAT_TRUNC` at the output
+/// width gave `efdctui 3e9` 0x7FFFFFFF and `evfsctsiz -3e9` 0x80000001
+/// (the third arch rule to break an SPE lift). The expected values are what
+/// the evaluator produced before the per-arch rule; 3e9 and -3e9 are also what
+/// the integer conversion of those values is (3000000000 = 0xB2D05E00, and
+/// -3e9 saturates to the signed minimum), the NaN row is pinned, not derived
+/// from the PEM.
+#[test]
+fn e500_unsigned_and_vector_conversions_keep_their_own_clip() {
+    let efdctui = 0x10a0_22f4u32; // efdctui r5,r4
+    for (v, want) in [
+        (3e9, 0xb2d0_5e00u64),
+        (4294967295.0, 0xffff_ffff),
+        (5e9, 0xffff_ffff),
+        (f64::NAN, 0xffff_ffff),
+        (2.9, 3), // rounds first (`trunc(round(x))`)
+    ] {
+        assert_eq!(
+            e500_convert(efdctui, v.to_bits()) & 0xffff_ffff,
+            want,
+            "efdctui {v:e}"
+        );
+    }
+    // evfsctsiz r1,r2: two single-precision lanes, low word then high word.
+    let evfsctsiz = 0x1020_129au32;
+    let lanes = |lo: f32, hi: f32| u64::from(hi.to_bits()) << 32 | u64::from(lo.to_bits());
+    for (lo, hi, want_lo, want_hi) in [
+        (3e9f32, -1.5f32, 0x7fff_ffffu64, 0xffff_ffffu64),
+        (-3e9, 2.9, 0x8000_0000, 2),
+        (-1.5, 3e9, 0xffff_ffff, 0x7fff_ffff),
+    ] {
+        let got = e500_convert(evfsctsiz, lanes(lo, hi));
+        assert_eq!(got & 0xffff_ffff, want_lo, "evfsctsiz low {lo:e}");
+        assert_eq!(got >> 32, want_hi, "evfsctsiz high {hi:e}");
     }
 }

@@ -132,27 +132,27 @@ pub fn float_binop_bits(
 /// `out_size` bytes. A NaN, an infinity and a value outside that width's
 /// signed range become what the guest architecture's [`TruncOverflow`] says.
 pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) -> u64 {
-    if rule == TruncOverflow::Modulo {
-        return softfloat::float_to_int_modular(fmt, bits, out_size);
+    match rule {
+        TruncOverflow::Modulo => softfloat::float_to_int_modular(fmt, bits, out_size),
+        TruncOverflow::SaturateI64Mask => {
+            // Saturate at 64 bits whatever the output width, then keep the low bytes.
+            let v = match softfloat::float_to_int(fmt, bits, 8) {
+                Truncated::Value(v) => v as u64,
+                Truncated::Nan => 0,
+                Truncated::OutOfRange { negative: true } => i64::MIN as u64,
+                Truncated::OutOfRange { negative: false } => i64::MAX as u64,
+            };
+            mask_int(v, out_size)
+        }
+        TruncOverflow::Indefinite => {
+            let min = 1u64 << (out_size.clamp(1, 8) * 8 - 1);
+            let v = match softfloat::float_to_int(fmt, bits, out_size) {
+                Truncated::Value(v) => v as u64,
+                Truncated::Nan | Truncated::OutOfRange { .. } => min,
+            };
+            mask_int(v, out_size)
+        }
     }
-    let width = out_size.clamp(1, 8) * 8;
-    let min = 1u64 << (width - 1);
-    let max = min - 1;
-    let value = match softfloat::float_to_int(fmt, bits, out_size) {
-        Truncated::Value(v) => v as u64,
-        Truncated::Nan => match rule {
-            TruncOverflow::Saturate => 0,
-            TruncOverflow::Indefinite => min,
-            TruncOverflow::Modulo => unreachable!("handled above"),
-        },
-        Truncated::OutOfRange { negative } => match rule {
-            TruncOverflow::Indefinite => min,
-            TruncOverflow::Saturate if negative => min,
-            TruncOverflow::Saturate => max,
-            TruncOverflow::Modulo => unreachable!("handled above"),
-        },
-    };
-    mask_int(value, out_size)
 }
 
 /// A float unary op over raw operand bits.
@@ -560,32 +560,32 @@ mod tests {
         );
     }
 
-    /// `FLOAT_TRUNC` to four bytes used to saturate to `i64` and keep the low
-    /// 32 bits, so 3e9 became 0xB2D05E00. What an unrepresentable value
-    /// becomes is the guest's rule: the x86 integer indefinite, or Arm's
-    /// saturation. Boundaries follow Intel SDM Vol. 2A (CVTTSD2SI) and the
-    /// Arm ARM `FPToFixed`, not the host.
+    /// What an unrepresentable value becomes is the guest's rule: the x86
+    /// integer indefinite (Intel SDM Vol. 2A, CVTTSD2SI), AArch64 `FJCVTZS`'s
+    /// modulo, or, by default, what the evaluator did before the rule existed:
+    /// saturate to `i64`, keep the low bytes (3e9 is 0xB2D05E00), which the e500
+    /// SPE lifts rely on after their own clip.
     #[test]
     fn trunc_out_of_range_is_the_guest_rule_at_the_output_width() {
-        use TruncOverflow::{Indefinite, Modulo, Saturate};
+        use TruncOverflow::{Indefinite, Modulo, SaturateI64Mask as I64};
         let d =
             |v: f64, bytes, rule| float_trunc(Format::Double, u128::from(v.to_bits()), bytes, rule);
         let f =
             |v: f32, bytes, rule| float_trunc(Format::Single, u128::from(v.to_bits()), bytes, rule);
-        for (v, indef, sat) in [
-            (3e9, 0x8000_0000u64, 0x7fff_ffffu64),
-            (-3e9, 0x8000_0000, 0x8000_0000),
+        for (v, indef, i64mask) in [
+            (3e9, 0x8000_0000u64, 0xb2d0_5e00u64),
+            (-3e9, 0x8000_0000, 0x4d2f_a200),
             (f64::NAN, 0x8000_0000, 0),
-            (f64::INFINITY, 0x8000_0000, 0x7fff_ffff),
-            (f64::NEG_INFINITY, 0x8000_0000, 0x8000_0000),
-            (2147483648.0, 0x8000_0000, 0x7fff_ffff),
-            (-2147483649.0, 0x8000_0000, 0x8000_0000),
+            (f64::INFINITY, 0x8000_0000, 0xffff_ffff),
+            (f64::NEG_INFINITY, 0x8000_0000, 0),
+            (2147483648.0, 0x8000_0000, 0x8000_0000),
+            (-2147483649.0, 0x8000_0000, 0x7fff_ffff),
         ] {
             assert_eq!(d(v, 4, Indefinite), indef, "indefinite {v:e} -> 4 bytes");
-            assert_eq!(d(v, 4, Saturate), sat, "saturate {v:e} -> 4 bytes");
+            assert_eq!(d(v, 4, I64), i64mask, "i64 mask {v:e} -> 4 bytes");
         }
-        // In range is the same under both rules: truncation toward zero.
-        for rule in [Indefinite, Saturate] {
+        // In range is the same under every rule: truncation toward zero.
+        for rule in [Indefinite, I64] {
             assert_eq!(d(2147483647.9, 4, rule), 0x7fff_ffff);
             assert_eq!(d(-2147483648.9, 4, rule), 0x8000_0000);
             assert_eq!(d(-2.9, 4, rule), 0xffff_fffe);
@@ -595,16 +595,16 @@ mod tests {
         }
         // Single precision 2^31 is the first float past the 32-bit range.
         assert_eq!(f(2147483648.0, 4, Indefinite), 0x8000_0000);
-        assert_eq!(f(2147483648.0, 4, Saturate), 0x7fff_ffff);
-        // Eight bytes: the same rule at the 64-bit boundary.
+        assert_eq!(f(2147483648.0, 4, I64), 0x8000_0000);
+        // Eight bytes: the boundary is 2^63 under both.
         assert_eq!(d(9.3e18, 8, Indefinite), 0x8000_0000_0000_0000);
-        assert_eq!(d(9.3e18, 8, Saturate), 0x7fff_ffff_ffff_ffff);
-        assert_eq!(d(-9.3e18, 8, Saturate), 0x8000_0000_0000_0000);
+        assert_eq!(d(9.3e18, 8, I64), 0x7fff_ffff_ffff_ffff);
+        assert_eq!(d(-9.3e18, 8, I64), 0x8000_0000_0000_0000);
         assert_eq!(d(f64::NAN, 8, Indefinite), 0x8000_0000_0000_0000);
-        assert_eq!(d(f64::NAN, 8, Saturate), 0);
+        assert_eq!(d(f64::NAN, 8, I64), 0);
         // Two bytes (Arm half-precision conversions).
         assert_eq!(d(70000.0, 2, Indefinite), 0x8000);
-        assert_eq!(d(70000.0, 2, Saturate), 0x7fff);
+        assert_eq!(d(70000.0, 2, I64), 70000 & 0xffff);
         // Modulo (FJCVTZS / JavaScript ToInt32): the low 32 bits of the exact
         // truncated integer, a NaN and an infinity are 0.
         for (v, want) in [

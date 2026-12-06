@@ -78,7 +78,7 @@ impl<'a> Evaluator<'a> {
             unimplemented: None,
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
-            trunc_overflow: crate::arch::TruncOverflow::Indefinite,
+            trunc_overflow: crate::arch::TruncOverflow::default(),
             track_shadow: true,
         }
     }

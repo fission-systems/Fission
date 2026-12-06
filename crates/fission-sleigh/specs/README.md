@@ -384,7 +384,10 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   to integer; the section number 4.6.7 was cited from memory and is not confirmed against the
   PDF). Upstream wrote `trunc(fB)`, and an arch-wide `FLOAT_TRUNC` rule cannot serve both these
   and the e500 SPE conversions (`efdctsiz` clips with an unsigned compare, so a NaN must be 0
-  there). Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
+  there). Known deviation kept: `fctid` and `fctiw` truncate (round toward zero) like the `z` forms
+  and ignore FPSCR[RN], where hardware rounds per RN (to nearest by default: -2.9 gives -3); only
+  the NaN and out-of-range results are guarded, and the test asserts rounding-sensitive rows for
+  the `z` forms only. Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
   wrong (fission-systems/Fission#2009). Evidence: `float_varnodes::ppc_fcti_*` (emulator; the
   first fails with the upstream spec). Re-apply with `scripts/sleigh/apply_ppc_fcti_guards.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
