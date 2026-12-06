@@ -121,7 +121,7 @@ mod tests {
     /// tree: the subcommand exists, a nested subcommand exists, and each
     /// `--flag` belongs to a command on that path (or is global). Returns one
     /// message per problem. A line whose first word is a file (`app.exe`) is
-    /// the deprecated flat form and is not checked.
+    /// the removed flat form and is reported too.
     fn invocation_errors(doc: &str, markdown: &str) -> (usize, Vec<String>) {
         let mut root = crate::cli::args::command_tree();
         root.build();
@@ -176,7 +176,15 @@ mod tests {
                     allowed.extend(long_flags(&sub));
                     current = sub;
                 } else if current.has_subcommands() && current.get_name() == "fission_cli" {
-                    if token.contains('.') || token.starts_with('<') {
+                    // `fission_cli <command> --help`: a placeholder.
+                    if token.starts_with('<') {
+                        continue 'line;
+                    }
+                    if token.contains('.') {
+                        errors.push(format!(
+                            "{doc}: `{token}` is a file, not a subcommand; the flat form was \
+                             removed (fission_cli {shown})"
+                        ));
                         continue 'line;
                     }
                     errors.push(format!(
@@ -240,8 +248,8 @@ mod tests {
         assert!(errors.is_empty(), "{}", errors.join("\n"));
     }
 
-    /// The checker reports a missing command and a missing flag, and skips
-    /// the deprecated flat form.
+    /// The checker reports a missing command, a missing flag and the removed
+    /// flat form.
     #[test]
     fn the_doc_checker_catches_what_it_should() {
         let md = "```sh\nfission_cli nosuch a.out\nfission_cli info a.out --nosuchflag\n\
@@ -251,9 +259,10 @@ mod tests {
                   cli=${FISSION_CLI:-./target/release/fission_cli}\n```\n";
         let (count, errors) = invocation_errors("t", md);
         assert_eq!(count, 5, "{errors:?}");
-        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors.len(), 3, "{errors:?}");
         assert!(errors[0].contains("`nosuch`"), "{errors:?}");
         assert!(errors[1].contains("--nosuchflag"), "{errors:?}");
+        assert!(errors[2].contains("flat form"), "{errors:?}");
     }
 
     #[test]

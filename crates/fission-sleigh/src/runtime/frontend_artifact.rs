@@ -28,7 +28,7 @@
 //! that does not decode is an internal error reported as
 //! `RuntimeSleighError::CorruptRuntimeArtifact`, never a missing constructor.
 
-use std::fs;
+use fission_core::resource_fs as rfs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -90,7 +90,18 @@ pub(crate) fn load_or_build(entry_spec: &Path) -> Result<CompiledFrontend> {
 
 pub(crate) fn load_or_build_in(entry_spec: &Path, cache_root: &Path) -> Result<CompiledFrontend> {
     let sources = compiler::frontend_sources(entry_spec)?;
-    let path = artifact_path(cache_root, &sources);
+    load_or_build_from(entry_spec, &sources, cache_root)
+}
+
+/// [`load_or_build_in`] with the sources already read. A valid artifact is
+/// used without resolving the `.sla` image (`FrontendSources::sla`); only a
+/// build needs it.
+fn load_or_build_from(
+    entry_spec: &Path,
+    sources: &FrontendSources,
+    cache_root: &Path,
+) -> Result<CompiledFrontend> {
+    let path = artifact_path(cache_root, sources);
     match read(&path) {
         Ok((key, frontend)) => {
             let current = compiler::frontend_source_fingerprint(
@@ -115,7 +126,7 @@ pub(crate) fn load_or_build_in(entry_spec: &Path, cache_root: &Path) -> Result<C
         }
     }
 
-    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, &sources)?;
+    let mut compiled = compiler::compile_frontend_from_sources(entry_spec, sources)?;
     strip_compiler_only(&mut compiled);
     crate::runtime::spine::compiled_table::precompute_walk_facts(&compiled);
     match compiler::frontend_source_fingerprint(
@@ -198,16 +209,16 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
     out.extend_from_slice(&body);
 
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+        rfs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
     }
     // Beside the target and renamed into place, under a name unique per
     // write, so a concurrent reader sees the old complete file or the new one.
     static WRITE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = WRITE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("tmp{}-{seq}", std::process::id()));
-    fs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
-    fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = fs::remove_file(&tmp);
+    let tmp = path.with_extension(format!("tmp{}-{seq}", rfs::process_tag()));
+    rfs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
+    rfs::rename(&tmp, path).inspect_err(|_| {
+        let _ = rfs::remove_file(&tmp);
     })?;
     Ok(())
 }
@@ -216,7 +227,8 @@ fn write(path: &Path, key: u64, compiled: &CompiledFrontend) -> Result<()> {
 /// with lazily decoded tables. Any layout, digest or range problem refuses
 /// the file.
 fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
-    let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    // Shared, not copied: in memory the artifact stays where it was written.
+    let bytes = rfs::read_shared(path).with_context(|| format!("read {}", path.display()))?;
     ensure!(
         bytes.len() >= HEADER_LEN,
         "shorter than the artifact header"
@@ -306,7 +318,6 @@ fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
         lazy_tables.push((entries, table.consumes_sequential_bytes));
     }
 
-    let bytes = Arc::new(bytes);
     for (subtable, (entries, consumes)) in frontend.subtables.values_mut().zip(lazy_tables) {
         subtable.constructors = ExecutableConstructors::lazy(bytes.clone(), entries);
         if let Some(consumes) = consumes {
@@ -320,6 +331,7 @@ fn read(path: &Path) -> Result<(u64, CompiledFrontend)> {
 mod tests {
     use super::*;
     use crate::compiler::spec_root_for_arch;
+    use std::fs;
 
     fn scratch_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -363,6 +375,30 @@ mod tests {
 
         assert_eq!(lazy, built);
         assert!(built.construct_templates.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A valid artifact is loaded without the `.sla` image: the warm path
+    /// never resolves `FrontendSources::sla`, so a process whose artifact is
+    /// cached neither reads nor compiles the image. Negative control: with no
+    /// artifact, the build does resolve it.
+    #[test]
+    fn a_valid_artifact_loads_without_resolving_the_sla_image() {
+        let dir = scratch_dir("no-image");
+        let spec = x86_64_spec();
+
+        let cold = compiler::frontend_sources(&spec).unwrap();
+        assert!(!cold.image_resolved());
+        let built = load_or_build_from(&spec, &cold, &dir).unwrap();
+        assert!(cold.image_resolved(), "a build must resolve the image");
+
+        let warm = compiler::frontend_sources(&spec).unwrap();
+        let loaded = load_or_build_from(&spec, &warm, &dir).unwrap();
+        assert!(
+            !warm.image_resolved(),
+            "the warm path resolved the .sla image"
+        );
+        assert_eq!(loaded, built);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -534,20 +570,7 @@ mod tests {
     /// cannot fail on an artifact this build wrote.
     #[test]
     fn every_entry_reads_back_from_its_artifact_constructor_for_constructor() {
-        let compiled_root = compiler::sleigh_compiled_root();
-        let mut slas = Vec::new();
-        let mut stack = vec![compiled_root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "sla") {
-                    slas.push(path);
-                }
-            }
-        }
-        slas.sort();
+        let slas: Vec<(String, String)> = compiler::discovery::compiled_language_entries().unwrap();
         assert!(slas.len() > 100, "{} entries", slas.len());
         let dir = scratch_dir("every-entry");
         let next = std::sync::atomic::AtomicUsize::new(0);
@@ -558,11 +581,11 @@ mod tests {
             for _ in 0..threads {
                 scope.spawn(|| loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(sla) = slas.get(i) else { break };
-                    let relative = sla.strip_prefix(&compiled_root).unwrap();
+                    let Some((arch, id)) = slas.get(i) else { break };
+                    let relative = std::path::PathBuf::from(arch).join(id);
                     let spec = compiler::sleigh_languages_root()
-                        .join(relative)
-                        .with_extension("slaspec");
+                        .join(arch)
+                        .join(format!("{id}.slaspec"));
                     let outcome = (|| -> Result<()> {
                         let built = load_or_build_in(&spec, &dir)?;
                         let sources = compiler::frontend_sources(&spec)?;

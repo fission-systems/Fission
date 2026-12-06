@@ -28,6 +28,109 @@ pub(crate) struct DecodeRun {
     pub(crate) errors: Vec<(usize, Option<anyhow::Error>)>,
     /// The run stopped because it reached an offset in its `join` set.
     pub(crate) joined: bool,
+    /// Resyncing runs only: `[start, end)` window offsets nothing decoded
+    /// from, ascending. `end` is where the run went on (or stopped).
+    pub(crate) gaps: Vec<(usize, usize)>,
+    /// The resync state after this run, for the next one.
+    pub(crate) resync: Option<Resync>,
+}
+
+/// How a resyncing sweep steps over bytes nothing decodes from.
+///
+/// A linear sweep that meets bytes no constructor matches (an ARM literal
+/// pool, a jump table, padding) used to end there, losing the rest of the
+/// section. A resyncing sweep records the bytes as a gap and goes on.
+///
+/// It never steps by less than the language's instruction alignment, and,
+/// once it has decoded instructions, by the greatest common divisor of their
+/// lengths: every instruction start the stream has produced lies on that
+/// lattice, so a resync stays on it rather than decoding from the middle of
+/// what the stream's own grain says is one unit. That is 4 for a stream of
+/// A32 or A64 code, 2 for Thumb, 1 for x86, read from the instructions
+/// themselves rather than from a per-ISA table. Nothing is guessed: each
+/// probe is an ordinary decode, and a probe that matches nothing extends the
+/// gap.
+#[derive(Clone, Copy, Debug)]
+pub struct Resync {
+    alignment: usize,
+    /// GCD of the lengths decoded so far; 0 before the first instruction.
+    grain: usize,
+}
+
+impl Resync {
+    /// A sweep of a language with this instruction alignment (see
+    /// [`RuntimeSleighFrontend::instruction_alignment`]).
+    pub fn new(alignment: usize) -> Self {
+        Self {
+            alignment: alignment.max(1),
+            grain: 0,
+        }
+    }
+
+    /// Bytes to step past an offset nothing decodes from.
+    pub fn step(self) -> usize {
+        if self.grain == 0 {
+            self.alignment
+        } else {
+            self.grain / gcd(self.grain, self.alignment) * self.alignment
+        }
+    }
+
+    /// Record a decoded instruction of `length` bytes.
+    pub fn absorb(&mut self, length: usize) {
+        self.grain = gcd(self.grain, length);
+    }
+}
+
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Append `more` to `gaps`, joining a gap that continues the last one.
+fn extend_gaps(gaps: &mut Vec<(usize, usize)>, more: Vec<(usize, usize)>) {
+    for (start, end) in more {
+        match gaps.last_mut() {
+            Some(last) if last.1 >= start => last.1 = last.1.max(end),
+            _ => gaps.push((start, end)),
+        }
+    }
+}
+
+/// Bytes a resyncing sweep could not decode, as one address range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UndecodedRange {
+    pub address: u64,
+    pub length: u64,
+}
+
+/// The result of [`RuntimeSleighFrontend::decode_window_resyncing`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResyncSweep {
+    pub instructions: Vec<DecodedInstruction>,
+    /// Stretches no instruction was decoded from, ascending and disjoint.
+    pub undecoded: Vec<UndecodedRange>,
+}
+
+impl ResyncSweep {
+    fn from_offsets(
+        address: u64,
+        instructions: Vec<DecodedInstruction>,
+        gaps: Vec<(usize, usize)>,
+    ) -> Self {
+        Self {
+            instructions,
+            undecoded: gaps
+                .into_iter()
+                .map(|(start, end)| UndecodedRange {
+                    address: address.wrapping_add(start as u64),
+                    length: (end - start) as u64,
+                })
+                .collect(),
+        }
+    }
 }
 
 /// State of one speculative piece while workers and the merge overlap.
@@ -95,6 +198,8 @@ impl DecodeRun {
             saw_commits: false,
             errors: Vec::new(),
             joined: false,
+            gaps: Vec::new(),
+            resync: None,
         }
     }
 }
@@ -317,11 +422,109 @@ impl RuntimeSleighFrontend {
             false,
             None,
             reuse,
+            None,
         );
         match run.end {
             DecodeRunEnd::Failed(err) => Err(err),
             DecodeRunEnd::Reached | DecodeRunEnd::Stopped => Ok(run.instructions),
         }
+    }
+
+    /// Instruction alignment of this language in bytes (`define alignment`),
+    /// 1 when the frontend carries no compiled tables.
+    pub fn instruction_alignment(&self) -> usize {
+        self.compiled.as_ref().map_or(1, |compiled| {
+            usize::try_from(compiled.sla_alignment).unwrap_or(1).max(1)
+        })
+    }
+
+    /// Linear sweep of a whole executable window that does not end at the
+    /// first bytes nothing decodes from.
+    ///
+    /// [`Self::decode_window`] stops at the first undecodable instruction,
+    /// which in a section that interleaves code and data (an ARM literal pool
+    /// after nearly every function) means the first function. This sweep
+    /// records such bytes in [`ResyncSweep::undecoded`] and resumes, stepping
+    /// as [`Resync`] describes. Every instruction it returns is a real decode
+    /// of the bytes at its address; where a stretch is data that happens to
+    /// decode, it is an instruction here as in any linear sweep.
+    ///
+    /// With no `context_override` the sweep runs on threads like
+    /// [`Self::decode_window_parallel`]; the result is the same either way.
+    pub fn decode_window_resyncing(
+        &self,
+        bytes: &[u8],
+        address: u64,
+        context_override: Option<PackedContextOverride>,
+        reuse: Option<&InstructionReuse>,
+    ) -> Result<ResyncSweep> {
+        let resync = Resync::new(self.instruction_alignment());
+        let (instructions, gaps) = if context_override.is_some() {
+            self.decode_resyncing_sequential(bytes, address, context_override, reuse, resync)?
+        } else {
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .min(MAX_DECODE_THREADS);
+            let chunk_len = (bytes.len() / (threads * 4).max(1)).max(MIN_DECODE_CHUNK_BYTES);
+            self.decode_window_chunked_impl(
+                bytes,
+                address,
+                chunk_len,
+                threads,
+                reuse,
+                Some(resync),
+            )?
+        };
+        Ok(ResyncSweep::from_offsets(address, instructions, gaps))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn decode_resyncing_sequential(
+        &self,
+        bytes: &[u8],
+        address: u64,
+        context_override: Option<PackedContextOverride>,
+        reuse: Option<&InstructionReuse>,
+        resync: Resync,
+    ) -> Result<(Vec<DecodedInstruction>, Vec<(usize, usize)>)> {
+        let reuse = reuse.filter(|reuse| reuse.serves(self));
+        let run = self.decode_run(
+            bytes,
+            address,
+            0,
+            bytes.len(),
+            usize::MAX,
+            context_override,
+            std::collections::BTreeMap::new(),
+            true,
+            false,
+            None,
+            reuse,
+            Some(resync),
+        );
+        match run.end {
+            DecodeRunEnd::Failed(err) => Err(err),
+            DecodeRunEnd::Reached | DecodeRunEnd::Stopped => Ok((run.instructions, run.gaps)),
+        }
+    }
+
+    /// [`Self::decode_window_resyncing`] forced onto one thread, for tests
+    /// that compare it with the chunked sweep.
+    #[cfg(test)]
+    pub(crate) fn decode_window_resyncing_sequential(
+        &self,
+        bytes: &[u8],
+        address: u64,
+    ) -> Result<ResyncSweep> {
+        let (instructions, gaps) = self.decode_resyncing_sequential(
+            bytes,
+            address,
+            None,
+            None,
+            Resync::new(self.instruction_alignment()),
+        )?;
+        Ok(ResyncSweep::from_offsets(address, instructions, gaps))
     }
 
     /// One stretch of the linear decode loop: decode from `start_offset` while
@@ -336,9 +539,13 @@ impl RuntimeSleighFrontend {
     /// * `speculative`: the run starts at an offset nobody has shown to be an
     ///   instruction boundary. A failure there is not the end of the sweep, it
     ///   is a bad guess: the failure is recorded and decoding resumes one byte
-    ///   on, looking for the boundary the real stream will land on.
+    ///   on (one [`Resync`] step when resyncing), looking for the boundary the
+    ///   real stream will land on.
     /// * `join`: ascending offsets at which to stop (once past the start),
     ///   because another run already holds the stream from there.
+    /// * `resync`: on the real stream, bytes nothing decodes from (including a
+    ///   final instruction cut off by the window end) are recorded as a gap and
+    ///   stepped over instead of ending the sweep; see [`Resync`].
     #[allow(clippy::too_many_arguments)]
     fn decode_run(
         &self,
@@ -353,6 +560,7 @@ impl RuntimeSleighFrontend {
         speculative: bool,
         join: Option<&[usize]>,
         reuse: Option<&InstructionReuse>,
+        mut resync: Option<Resync>,
     ) -> DecodeRun {
         let mut run = DecodeRun {
             instructions: Vec::with_capacity(limit.min(64)),
@@ -363,7 +571,13 @@ impl RuntimeSleighFrontend {
             saw_commits: false,
             errors: Vec::new(),
             joined: false,
+            gaps: Vec::new(),
+            resync,
         };
+        // A speculative piece steps by a fixed amount: it is only ever used up
+        // to its first failure, so its stepping never reaches the result.
+        let speculative_step = resync.map_or(1, Resync::step);
+        let mut gap_start: Option<usize> = None;
         let mut offset = start_offset;
         let mut current = match checked_instruction_fallthrough(address, start_offset as u64) {
             Ok(current) => current,
@@ -382,10 +596,12 @@ impl RuntimeSleighFrontend {
             let remaining = &bytes[offset..];
 
             // Apply any pending ContextCommit overrides for this address.
-            let ctx_override = merge_base_and_pending_override(
-                initial_context_override,
-                pending_overrides.get(&current).copied(),
-            );
+            let pending = if pending_overrides.is_empty() {
+                None
+            } else {
+                pending_overrides.get(&current).copied()
+            };
+            let ctx_override = merge_base_and_pending_override(initial_context_override, pending);
 
             let lifted = match reuse.and_then(|reuse| reuse.get(current, ctx_override, remaining)) {
                 Some(instruction) => Ok(instruction),
@@ -399,18 +615,39 @@ impl RuntimeSleighFrontend {
                     current
                 ))),
                 Ok(instruction) if instruction.length > remaining.len() => {
-                    Err(DecodeStepError::Fail(anyhow!(
+                    let err = anyhow!(
                         "decoded length {} exceeds available bytes {} at 0x{:x}",
                         instruction.length,
                         remaining.len(),
                         current
-                    )))
+                    );
+                    // No instruction fits in what is left: to a resyncing
+                    // sweep that is undecodable bytes like any other.
+                    if resync.is_some() {
+                        Err(DecodeStepError::NoMatch(err))
+                    } else {
+                        Err(DecodeStepError::Fail(err))
+                    }
                 }
                 Ok(instruction) => Ok(instruction),
                 Err(err) => Err(DecodeStepError::NoMatch(err)),
             };
             let instruction = match decoded {
                 Ok(instruction) => instruction,
+                Err(DecodeStepError::NoMatch(_)) if speculative => {
+                    run.errors.push((offset, None));
+                    offset += speculative_step;
+                    current = current.wrapping_add(speculative_step as u64);
+                    continue;
+                }
+                Err(DecodeStepError::NoMatch(_)) if resync.is_some() => {
+                    let step = resync.map_or(1, Resync::step);
+                    gap_start.get_or_insert(offset);
+                    offset = offset.saturating_add(step);
+                    current = current.wrapping_add(step as u64);
+                    run.end_offset = offset;
+                    continue;
+                }
                 Err(DecodeStepError::NoMatch(err))
                     if window_start && run.instructions.is_empty() =>
                 {
@@ -418,12 +655,6 @@ impl RuntimeSleighFrontend {
                     break;
                 }
                 Err(DecodeStepError::NoMatch(err)) => {
-                    if speculative {
-                        run.errors.push((offset, None));
-                        offset += 1;
-                        current = current.wrapping_add(1);
-                        continue;
-                    }
                     drop(err);
                     run.end = DecodeRunEnd::Stopped;
                     break;
@@ -431,8 +662,8 @@ impl RuntimeSleighFrontend {
                 Err(DecodeStepError::Fail(err)) => {
                     if speculative {
                         run.errors.push((offset, Some(err)));
-                        offset += 1;
-                        current = current.wrapping_add(1);
+                        offset += speculative_step;
+                        current = current.wrapping_add(speculative_step as u64);
                         continue;
                     }
                     run.end = DecodeRunEnd::Failed(err);
@@ -440,7 +671,7 @@ impl RuntimeSleighFrontend {
                 }
             };
 
-            let step = instruction.length;
+            let length = instruction.length;
             match advance_after(
                 &mut pending_overrides,
                 &mut run.saw_commits,
@@ -449,6 +680,14 @@ impl RuntimeSleighFrontend {
                 offset,
             ) {
                 Ok((next_current, next_offset)) => {
+                    if let Some(start) = gap_start.take() {
+                        run.gaps.push((start, offset));
+                    }
+                    if !speculative {
+                        if let Some(state) = resync.as_mut() {
+                            state.absorb(length);
+                        }
+                    }
                     run.offsets.push(offset);
                     run.instructions.push(instruction);
                     current = next_current;
@@ -458,17 +697,20 @@ impl RuntimeSleighFrontend {
                 Err(err) => {
                     if speculative {
                         run.errors.push((offset, Some(err)));
-                        offset += 1;
-                        current = current.wrapping_add(1);
+                        offset += speculative_step;
+                        current = current.wrapping_add(speculative_step as u64);
                         continue;
                     }
-                    let _ = step;
                     run.end = DecodeRunEnd::Failed(err);
                     break;
                 }
             }
         }
+        if let Some(start) = gap_start {
+            run.gaps.push((start, offset.min(bytes.len())));
+        }
         run.pending = pending_overrides;
+        run.resync = resync;
         run
     }
 
@@ -518,6 +760,44 @@ impl RuntimeSleighFrontend {
         threads: usize,
         reuse: Option<&InstructionReuse>,
     ) -> Result<Vec<DecodedInstruction>> {
+        self.decode_window_chunked_impl(bytes, address, chunk_len, threads, reuse, None)
+            .map(|(instructions, _)| instructions)
+    }
+
+    /// [`Self::decode_window_resyncing`] cut into `chunk_len` pieces on
+    /// `threads`, for tests that put the seams in chosen places.
+    #[cfg(test)]
+    pub(crate) fn decode_window_resyncing_chunked(
+        &self,
+        bytes: &[u8],
+        address: u64,
+        chunk_len: usize,
+        threads: usize,
+    ) -> Result<ResyncSweep> {
+        let resync = Resync::new(self.instruction_alignment());
+        let (instructions, gaps) = self.decode_window_chunked_impl(
+            bytes,
+            address,
+            chunk_len,
+            threads,
+            None,
+            Some(resync),
+        )?;
+        Ok(ResyncSweep::from_offsets(address, instructions, gaps))
+    }
+
+    /// The chunked sweep, resyncing when `resync` is given. Returns the
+    /// instructions and, when resyncing, the gaps as window offsets.
+    #[allow(clippy::type_complexity)]
+    fn decode_window_chunked_impl(
+        &self,
+        bytes: &[u8],
+        address: u64,
+        chunk_len: usize,
+        threads: usize,
+        reuse: Option<&InstructionReuse>,
+        resync: Option<Resync>,
+    ) -> Result<(Vec<DecodedInstruction>, Vec<(usize, usize)>)> {
         let reuse = reuse.filter(|reuse| reuse.serves(self));
         let chunks = if chunk_len == 0 {
             1
@@ -526,7 +806,24 @@ impl RuntimeSleighFrontend {
         };
         let addresses_are_plain = address.checked_add(bytes.len() as u64).is_some();
         if threads < 2 || chunks < 2 || !addresses_are_plain {
-            return self.decode_window_reusing(bytes, address, usize::MAX, None, reuse);
+            let run = self.decode_run(
+                bytes,
+                address,
+                0,
+                bytes.len(),
+                usize::MAX,
+                None,
+                std::collections::BTreeMap::new(),
+                true,
+                false,
+                None,
+                reuse,
+                resync,
+            );
+            return match run.end {
+                DecodeRunEnd::Failed(err) => Err(err),
+                DecodeRunEnd::Reached | DecodeRunEnd::Stopped => Ok((run.instructions, run.gaps)),
+            };
         }
 
         let stop_of = |k: usize| ((k + 1) * chunk_len).min(bytes.len());
@@ -549,6 +846,7 @@ impl RuntimeSleighFrontend {
             false,
             None,
             reuse,
+            resync,
         );
         if let DecodeRunEnd::Failed(err) = first.end {
             return Err(err);
@@ -556,6 +854,7 @@ impl RuntimeSleighFrontend {
         let stopped = matches!(first.end, DecodeRunEnd::Stopped);
         if stopped || first.end_offset >= bytes.len() || first.saw_commits {
             let mut out = first.instructions;
+            let mut gaps = first.gaps;
             if !stopped && first.end_offset < bytes.len() {
                 let rest = self.decode_run(
                     bytes,
@@ -569,14 +868,19 @@ impl RuntimeSleighFrontend {
                     false,
                     None,
                     reuse,
+                    first.resync,
                 );
                 if let DecodeRunEnd::Failed(err) = rest.end {
                     return Err(err);
                 }
                 out.extend(rest.instructions);
+                extend_gaps(&mut gaps, rest.gaps);
             }
-            return Ok(out);
+            return Ok((out, gaps));
         }
+        // Speculative pieces step by the real stream's grain so far, which is
+        // usually the grain it keeps: their offsets then line up with it.
+        let speculative_resync = first.resync;
 
         let next = std::sync::atomic::AtomicUsize::new(1);
         // Set when the merge below no longer needs pieces (the sweep ended or
@@ -629,6 +933,7 @@ impl RuntimeSleighFrontend {
                     true,
                     None,
                     reuse,
+                    speculative_resync,
                 );
                 if run.saw_commits {
                     stop_work.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -681,11 +986,14 @@ impl RuntimeSleighFrontend {
                 work();
             }
 
-            let result = (|| -> Result<Vec<DecodedInstruction>> {
+            #[allow(clippy::type_complexity)]
+            let result = (|| -> Result<(Vec<DecodedInstruction>, Vec<(usize, usize)>)> {
                 let mut stopped = false;
                 let mut pos = first.end_offset;
                 let mut pending = first.pending;
                 let mut out = first.instructions;
+                let mut gaps = first.gaps;
+                let mut state = first.resync;
 
                 // Plain sums throughout: `address + bytes.len()` was checked not
                 // to overflow. No commit queued for an address at or after `pos`
@@ -709,41 +1017,18 @@ impl RuntimeSleighFrontend {
                     // decodes it.
                     let mut spec_run = take_piece(k).filter(|spec| !spec.saw_commits);
 
-                    // Put the real stream on an instruction start of this piece.
-                    if !(!future_commits(&pending, pos)
-                        && spec_run
-                            .as_ref()
-                            .is_some_and(|spec| spec.offsets.binary_search(&pos).is_ok()))
-                    {
-                        let join = spec_run.as_ref().map(|spec| spec.offsets.as_slice());
-                        let redo = self.decode_run(
-                            bytes,
-                            address,
-                            pos,
-                            stop,
-                            usize::MAX,
-                            None,
-                            std::mem::take(&mut pending),
-                            false,
-                            false,
-                            join,
-                            reuse,
-                        );
-                        if let DecodeRunEnd::Failed(err) = redo.end {
-                            return Err(err);
-                        }
-                        stopped = matches!(redo.end, DecodeRunEnd::Stopped);
-                        pos = redo.end_offset;
-                        pending = redo.pending;
-                        out.extend(redo.instructions);
-                        if stopped || !redo.joined {
-                            continue;
-                        }
-                        if future_commits(&pending, pos) {
-                            // A commit reaches past the join: the piece's own
-                            // decode did not see it, so finish this stretch
-                            // sequentially.
-                            let rest = self.decode_run(
+                    // Each pass puts the real stream on an instruction start of
+                    // this piece and takes the piece's stream from there. A
+                    // resyncing sweep comes back here at each failure in the
+                    // piece, where the real stream takes over again.
+                    while !stopped && pos < stop {
+                        if !(!future_commits(&pending, pos)
+                            && spec_run
+                                .as_ref()
+                                .is_some_and(|spec| spec.offsets.binary_search(&pos).is_ok()))
+                        {
+                            let join = spec_run.as_ref().map(|spec| spec.offsets.as_slice());
+                            let redo = self.decode_run(
                                 bytes,
                                 address,
                                 pos,
@@ -753,47 +1038,102 @@ impl RuntimeSleighFrontend {
                                 std::mem::take(&mut pending),
                                 false,
                                 false,
-                                None,
+                                join,
                                 reuse,
+                                state,
                             );
-                            if let DecodeRunEnd::Failed(err) = rest.end {
+                            if let DecodeRunEnd::Failed(err) = redo.end {
                                 return Err(err);
                             }
-                            stopped = matches!(rest.end, DecodeRunEnd::Stopped);
-                            pos = rest.end_offset;
-                            pending = rest.pending;
-                            out.extend(rest.instructions);
-                            continue;
+                            stopped = matches!(redo.end, DecodeRunEnd::Stopped);
+                            pos = redo.end_offset;
+                            pending = redo.pending;
+                            state = redo.resync;
+                            out.extend(redo.instructions);
+                            extend_gaps(&mut gaps, redo.gaps);
+                            if stopped || !redo.joined {
+                                break;
+                            }
+                            if future_commits(&pending, pos) {
+                                // A commit reaches past the join: the piece's own
+                                // decode did not see it, so finish this stretch
+                                // sequentially.
+                                let rest = self.decode_run(
+                                    bytes,
+                                    address,
+                                    pos,
+                                    stop,
+                                    usize::MAX,
+                                    None,
+                                    std::mem::take(&mut pending),
+                                    false,
+                                    false,
+                                    None,
+                                    reuse,
+                                    state,
+                                );
+                                if let DecodeRunEnd::Failed(err) = rest.end {
+                                    return Err(err);
+                                }
+                                stopped = matches!(rest.end, DecodeRunEnd::Stopped);
+                                pos = rest.end_offset;
+                                pending = rest.pending;
+                                state = rest.resync;
+                                out.extend(rest.instructions);
+                                extend_gaps(&mut gaps, rest.gaps);
+                                break;
+                            }
                         }
-                    }
 
-                    // `pos` is now an instruction start of the piece, with no
-                    // state in flight the piece did not see: take its stream
-                    // from there, up to the first place that stream fails.
-                    let spec = spec_run
-                        .as_mut()
-                        .expect("a piece is only joined when it was decoded");
-                    let j = spec
-                        .offsets
-                        .binary_search(&pos)
-                        .expect("pos is an instruction start of the piece");
-                    let first_error = spec.errors.partition_point(|(at, _)| *at < pos);
-                    if let Some((at, kind)) = spec.errors.get_mut(first_error) {
-                        let at = *at;
-                        if let Some(err) = kind.take() {
-                            return Err(err);
+                        // `pos` is now an instruction start of the piece, with no
+                        // state in flight the piece did not see: take its stream
+                        // from there, up to the first place that stream fails.
+                        let spec = spec_run
+                            .as_mut()
+                            .expect("a piece is only joined when it was decoded");
+                        let j = spec
+                            .offsets
+                            .binary_search(&pos)
+                            .expect("pos is an instruction start of the piece");
+                        let first_error = spec.errors.partition_point(|(at, _)| *at < pos);
+                        let failed_at = match spec.errors.get_mut(first_error) {
+                            Some((at, kind)) => {
+                                if let Some(err) = kind.take() {
+                                    return Err(err);
+                                }
+                                Some(*at)
+                            }
+                            None => None,
+                        };
+                        let end = failed_at.map_or(spec.offsets.len(), |at| {
+                            spec.offsets.partition_point(|offset| *offset < at)
+                        });
+                        // Everything before `end` is used or behind the stream.
+                        spec.offsets.drain(..end);
+                        for instruction in spec.instructions.drain(..end).skip(j) {
+                            if let Some(state) = state.as_mut() {
+                                state.absorb(instruction.length);
+                            }
+                            out.push(instruction);
                         }
-                        let take = spec.offsets.partition_point(|offset| *offset < at);
-                        out.extend(spec.instructions.drain(j..take));
-                        pos = at;
-                        stopped = true;
-                    } else {
-                        out.extend(spec.instructions.drain(j..));
-                        pos = spec.end_offset;
-                        pending = std::mem::take(&mut spec.pending);
+                        match failed_at {
+                            // Not resyncing: the sweep ends where the piece failed.
+                            Some(at) if state.is_none() => {
+                                pos = at;
+                                stopped = true;
+                            }
+                            // Resyncing: the real stream decodes from the failure,
+                            // with its own grain, until it meets the piece again.
+                            Some(at) => pos = at,
+                            None => {
+                                pos = spec.end_offset;
+                                pending = std::mem::take(&mut spec.pending);
+                                break;
+                            }
+                        }
                     }
                 }
-                Ok(out)
+                Ok((out, gaps))
             })();
             // The merge is done with pieces: let workers drop what they have
             // not started so the scope can end.
@@ -1002,7 +1342,11 @@ impl RuntimeSleighFrontend {
         while offset < bytes.len() && decoded.len() < limit {
             let remaining = &bytes[offset..];
 
-            let pending = pending_overrides.get(&current).copied();
+            let pending = if pending_overrides.is_empty() {
+                None
+            } else {
+                pending_overrides.get(&current).copied()
+            };
             let ctx_override = merge_base_and_pending_override(base_context, pending);
 
             // A prefix is reported only for a decode that started in

@@ -21,8 +21,11 @@ pub(super) struct FrameBuffers {
 pub(super) struct DecodePool {
     /// Buffers per constructor nesting depth.
     frames: Vec<FrameBuffers>,
-    /// The parser path to the walk in progress, read only when a bind fails.
+    /// The parser path to the walk in progress, populated lazily during error unwinding.
     walk_stack: Vec<WalkFrame>,
+    /// Set at the innermost failing `bind_instruction_with_inst_next` so enclosing
+    /// frames preserve their unwinding entries instead of clearing them.
+    error_unwinding: bool,
 }
 
 /// A [`DecodePool`] taken from the thread's pool, returned on drop.
@@ -48,6 +51,7 @@ impl Drop for PoolCheckout {
     fn drop(&mut self) {
         if let Some(mut pool) = self.0.take() {
             pool.walk_stack.clear();
+            pool.error_unwinding = false;
             DECODE_POOL.with(|pools| pools.borrow_mut().push(pool));
         }
     }
@@ -83,17 +87,11 @@ impl InstNextShared {
         ctx: &CompiledInstructionContext<'_>,
         constructor: &CompiledExecutableConstructor,
     ) -> Self {
-        let unbound_min = constructor
-            .constructor_template
-            .handles
-            .iter()
-            .map(|h| h.minimum_length as usize)
-            .sum();
         Self {
             inst_address: ctx.address,
             inst_buf_start: ctx.cursor,
             bound_end: Cell::new(ctx.cursor),
-            unbound_min: Cell::new(unbound_min),
+            unbound_min: Cell::new(constructor.cached_unbound_min_length()),
             root_min_length: Cell::new(constructor.minimum_length as usize),
             observed: Cell::new(false),
         }
@@ -187,16 +185,45 @@ thread_local! {
     static DECODE_POOL: RefCell<Vec<DecodePool>> = const { RefCell::new(Vec::new()) };
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BindMode {
+    Fast,
+    Full,
+}
+
 pub(super) fn bind_instruction<'a>(
     compiled: &'a CompiledFrontend,
     strategy: RuntimeDecodeStrategy,
     ctx: &CompiledInstructionContext<'_>,
     selection: RuntimeSelection<'a>,
 ) -> Result<RuntimeConstructState> {
-    let mut checkout = PoolCheckout::take();
-    bind_instruction_with_inst_next(compiled, strategy, ctx, selection, None, 0, checkout.pool())
+    bind_instruction_with_mode(compiled, strategy, ctx, selection, BindMode::Full)
 }
 
+pub(super) fn bind_instruction_fast<'a>(
+    compiled: &'a CompiledFrontend,
+    strategy: RuntimeDecodeStrategy,
+    ctx: &CompiledInstructionContext<'_>,
+    selection: RuntimeSelection<'a>,
+) -> Result<RuntimeConstructState> {
+    bind_instruction_with_mode(compiled, strategy, ctx, selection, BindMode::Fast)
+}
+
+fn bind_instruction_with_mode<'a>(
+    compiled: &'a CompiledFrontend,
+    strategy: RuntimeDecodeStrategy,
+    ctx: &CompiledInstructionContext<'_>,
+    selection: RuntimeSelection<'a>,
+    bind_mode: BindMode,
+) -> Result<RuntimeConstructState> {
+    let mut checkout = PoolCheckout::take();
+    let pool = checkout.pool();
+    pool.walk_stack.clear();
+    pool.error_unwinding = false;
+    bind_instruction_with_inst_next(compiled, strategy, ctx, selection, None, 0, bind_mode, pool)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn bind_instruction_with_inst_next<'a>(
     compiled: &'a CompiledFrontend,
     strategy: RuntimeDecodeStrategy,
@@ -204,6 +231,7 @@ fn bind_instruction_with_inst_next<'a>(
     selection: RuntimeSelection<'a>,
     parent_inst_next: Option<&InstNextShared>,
     depth: usize,
+    bind_mode: BindMode,
     pool: &mut DecodePool,
 ) -> Result<RuntimeConstructState> {
     let result = (|| {
@@ -211,7 +239,7 @@ fn bind_instruction_with_inst_next<'a>(
         // Root instruction: two-pass so `inst_next` sees the full length (Ghidra
         // resolveHandles-after-resolve). Nested walkers inherit the parent's shared
         // fallthrough from the second pass.
-        if parent_inst_next.is_none() && selection.trace.root_bucket.as_ref() == "instruction" {
+        if parent_inst_next.is_none() && selection.is_instruction_root {
             let estimate = InstNextShared::for_root(ctx, selection.constructor);
             let probe = CompiledParserWalker::new(
                 compiled,
@@ -221,6 +249,7 @@ fn bind_instruction_with_inst_next<'a>(
                 &estimate,
                 true,
                 depth,
+                bind_mode,
                 pool,
             )?
             .walk()?;
@@ -245,19 +274,19 @@ fn bind_instruction_with_inst_next<'a>(
             };
             // owns=false: root_min_length already set to full probe length.
             return CompiledParserWalker::new(
-                compiled, strategy, ctx, selection, &shared, false, depth, pool,
+                compiled, strategy, ctx, selection, &shared, false, depth, bind_mode, pool,
             )?
             .walk();
         }
         match parent_inst_next {
             Some(shared) => CompiledParserWalker::new(
-                compiled, strategy, ctx, selection, shared, false, depth, pool,
+                compiled, strategy, ctx, selection, shared, false, depth, bind_mode, pool,
             )?
             .walk(),
             None => {
                 let own = InstNextShared::for_root(ctx, selection.constructor);
                 CompiledParserWalker::new(
-                    compiled, strategy, ctx, selection, &own, true, depth, pool,
+                    compiled, strategy, ctx, selection, &own, true, depth, bind_mode, pool,
                 )?
                 .walk()
             }
@@ -265,17 +294,35 @@ fn bind_instruction_with_inst_next<'a>(
     })();
 
     match result {
-        Ok(state) => Ok(state),
+        Ok(state) => {
+            if depth == 0 {
+                pool.error_unwinding = false;
+            }
+            Ok(state)
+        }
         Err(err) => {
-            // A nested bind already attached the path (errors propagate
-            // through binds by `?` and `context`, so the marker survives).
             if err.downcast_ref::<SleighParserPath>().is_some() {
+                if depth == 0 {
+                    pool.error_unwinding = false;
+                }
                 return Err(err);
             }
-            let frames = pool.walk_stack.clone();
-            if frames.is_empty() {
+            // Discard frames from the innermost failing bind itself so `walk_stack`
+            // holds only the enclosing constructors/operands/subtables, matching the
+            // eager `framed()` stack semantics with zero work on success.
+            if !pool.error_unwinding {
+                pool.walk_stack.clear();
+                pool.error_unwinding = true;
+            }
+            if depth > 0 {
+                return Err(err);
+            }
+            pool.error_unwinding = false;
+            if pool.walk_stack.is_empty() {
                 Err(err)
             } else {
+                let mut frames = std::mem::take(&mut pool.walk_stack);
+                frames.reverse();
                 Err(err.context(SleighParserPath(frames)))
             }
         }
@@ -302,6 +349,7 @@ pub(super) struct CompiledParserWalker<'a, 'b, 'p> {
     owns_inst_next: bool,
     /// Constructor nesting depth of this walker; the root instruction is 0.
     depth: usize,
+    bind_mode: BindMode,
 }
 
 impl std::ops::Deref for CompiledParserWalker<'_, '_, '_> {
@@ -357,9 +405,7 @@ impl OperandBinding {
 
 fn instruction_terminal_pattern_len(selection: &RuntimeSelection<'_>) -> Result<usize> {
     let pattern = selection
-        .trace
         .matched_leaf_pattern
-        .as_ref()
         .ok_or_else(|| anyhow!("instruction selection missing terminal SLA pattern"))?;
     // Multi-phase context-only `:^instruction` wrappers (e.g., PA-RISC phase=0,
     // Hexagon phase=1) have 0 own instruction bytes while their child
@@ -594,19 +640,20 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         inst_next_shared: &'p InstNextShared,
         owns_inst_next: bool,
         depth: usize,
+        bind_mode: BindMode,
         pool: &'p mut DecodePool,
     ) -> Result<Self> {
-        let replace_current_wrapper = constructor_replaces_current(selection.constructor);
+        let replace_current_wrapper = selection.constructor.is_replace_current_wrapper();
         let opcode_len = if replace_current_wrapper {
             0
         } else if selection.constructor.constructor_template.template_source
             == CompiledTemplateSource::SpecDerived
         {
-            if selection.trace.root_bucket.as_ref() == "instruction"
+            if selection.is_instruction_root
                 && constructor_consumes_sequential_operand_bytes(compiled, selection.constructor)?
             {
                 instruction_terminal_pattern_len(&selection)?
-            } else if selection.trace.root_bucket.as_ref() == "instruction" {
+            } else if selection.is_instruction_root {
                 // Some instruction-level constructors encode address bytes directly in the
                 // terminal matcher instead of through a descendant operand subtable. If the
                 // matcher is context-only, the SLA-derived constructor minimum length is the
@@ -662,6 +709,12 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             }
         };
 
+        let walker = if bind_mode == BindMode::Full {
+            spine::RuntimeParserWalker::new(ctx.cursor, opcode_len, target_len)
+        } else {
+            spine::RuntimeParserWalker::empty()
+        };
+
         Ok(Self {
             compiled,
             strategy,
@@ -673,10 +726,11 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             cursor,
             pool,
             handle_references,
-            walker: spine::RuntimeParserWalker::new(ctx.cursor, opcode_len, target_len),
+            walker,
             inst_next_shared,
             owns_inst_next,
             depth,
+            bind_mode,
         })
     }
 
@@ -693,26 +747,35 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             .inst_next_addr(local_end, local_construct_end))
     }
 
-    /// Push `frame` onto the parser path for the duration of `body`.
-    fn framed<T>(
-        &mut self,
-        frame: WalkFrame,
-        body: impl FnOnce(&mut Self) -> Result<T>,
-    ) -> Result<T> {
-        self.pool.walk_stack.push(frame);
-        let result = body(self);
-        self.pool.walk_stack.pop();
-        result
-    }
-
     fn walk(mut self) -> Result<RuntimeConstructState> {
-        // The constructor's frame covers its context changes and operand
-        // steps: the binds under them are the only readers of the path.
-        let frame = WalkFrame::Constructor(std::sync::Arc::clone(self.selection.constructor));
-        if let Some(replaced) = self.framed(frame, Self::walk_steps)? {
+        // Record the constructor frame only if `walk_steps` or `finish` fails
+        // without an attached `SleighParserPath`, keeping the success path zero-alloc.
+        let constructor = self.selection.constructor;
+        let replaced = match self.walk_steps() {
+            Ok(replaced) => replaced,
+            Err(err) => {
+                if err.downcast_ref::<SleighParserPath>().is_none() {
+                    self.pool
+                        .walk_stack
+                        .push(WalkFrame::Constructor(std::sync::Arc::clone(constructor)));
+                }
+                return Err(err);
+            }
+        };
+        if let Some(replaced) = replaced {
             return Ok(replaced);
         }
-        self.finish()
+        match self.finish() {
+            Ok(state) => Ok(state),
+            Err(err) => {
+                if err.downcast_ref::<SleighParserPath>().is_none() {
+                    self.pool
+                        .walk_stack
+                        .push(WalkFrame::Constructor(std::sync::Arc::clone(constructor)));
+                }
+                Err(err)
+            }
+        }
     }
 
     /// The constructor's context changes and decode steps, or the state that
@@ -772,7 +835,9 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     // `instruction_pattern_mask`'s doc comment), so it can't just be
                     // dropped here even though the wrapper's identity otherwise is.
                     let wrapper_absolute_offset = self.ctx.cursor;
-                    let wrapper_pattern = self.selection.trace.matched_leaf_pattern.clone();
+                    let wrapper_pattern = (self.bind_mode == BindMode::Full && *replace_current)
+                        .then(|| self.selection.matched_leaf_pattern.cloned())
+                        .flatten();
                     let mut sub_state = self.decode_subtable(
                         table_name,
                         reloffset,
@@ -796,7 +861,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         Ok(None)
     }
 
-    fn finish(mut self) -> Result<RuntimeConstructState> {
+    fn finish(&mut self) -> Result<RuntimeConstructState> {
         let mut handles = Vec::with_capacity(self.handles.len());
         for opt in &mut self.handles {
             let handle = opt
@@ -804,12 +869,21 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                 .ok_or_else(|| anyhow!("incomplete handle decode"))?;
             handles.push(handle);
         }
-        handles.sort_by_key(|handle| handle.operand_index);
+        if !handles
+            .windows(2)
+            .all(|pair| pair[0].operand_index <= pair[1].operand_index)
+        {
+            handles.sort_by_key(|handle| handle.operand_index);
+        }
         let exported_handle = self.materialize_export_handle(&handles)?;
-        let operands = handles
-            .iter()
-            .filter_map(|handle| handle.debug_value.clone())
-            .collect::<Vec<_>>();
+        let operands = if self.bind_mode == BindMode::Full {
+            handles
+                .iter()
+                .filter_map(|handle| handle.debug_value.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
 
         let length = self
             .cursor
@@ -828,7 +902,11 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             constructor_id: self.selection.constructor_id,
             constructor_slot: self.selection.constructor_slot,
             constructor: std::sync::Arc::clone(self.selection.constructor),
-            construct_nodes: self.walker.into_nodes(),
+            construct_nodes: std::mem::replace(
+                &mut self.walker,
+                spine::RuntimeParserWalker::empty(),
+            )
+            .into_nodes(),
             handles,
             exported_handle,
             operands,
@@ -837,7 +915,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             absolute_offset,
             relative_length,
             length,
-            match_trace: self.selection.trace,
+            match_trace: self.selection.trace.take(),
             replaced_wrapper_patterns: Vec::new(),
         })
     }
@@ -846,21 +924,14 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         &mut self,
         handles: &[RuntimeHandle],
     ) -> Result<Option<RuntimeHandle>> {
-        // Clone the Arc (cheap: a refcount bump), not the `CompiledHandleTpl`
-        // it points to: borrowing `export_tpl` directly from `self` would
-        // conflict with the `&mut self` call below for the whole borrow's
-        // lifetime, which is exactly why this used to `.clone()` the
-        // pointee instead.
-        let constructor_template =
-            std::sync::Arc::clone(&self.selection.constructor.constructor_template);
-        let Some(export_tpl) = constructor_template.result.as_ref() else {
+        let constructor: &'a CompiledExecutableConstructor = self.selection.constructor;
+        let Some(export_tpl) = constructor.constructor_template.result.as_ref() else {
             return Ok(None);
         };
         let fixed = self.fixed_handle_from_handle_tpl(export_tpl, handles)?;
         let value = self
             .display_operand_from_exported_display_template(handles)
             .transpose()?;
-        let constructor = self.selection.constructor;
         let spec = constructor.export_handle_spec.get_or_init(|| {
             CompiledOperandSpec::SubtableEvaluation {
                 table_name: constructor.source.clone(),
@@ -973,8 +1044,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                 .ok_or_else(|| anyhow!("static HandleTpl missing target space"))?;
             let target_space = self
                 .compiled
-                .sla_spaces
-                .get(&space_ref.index)
+                .sla_space(space_ref.index)
                 .ok_or_else(|| anyhow!("static HandleTpl target space missing SLA metadata"))?;
             let addr_unit = if target_space.index == 0
                 || &*target_space.name == "const"
@@ -1025,13 +1095,13 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         &mut self,
         space: &CompiledSpaceTpl,
         handles: &[RuntimeHandle],
-    ) -> Result<CompiledSpaceRef> {
+    ) -> Result<RuntimeSpaceRef> {
         match space {
-            CompiledSpaceTpl::SpaceRef(space) => Ok(space.clone()),
+            CompiledSpaceTpl::SpaceRef(space) => Ok(RuntimeSpaceRef::from_compiled(space)),
             CompiledSpaceTpl::Const(value) => {
                 let index = self.resolve_export_const_tpl(value, handles)?;
-                if let Some(space_ref) = self.compiled.sla_spaces.get(&index) {
-                    return Ok(space_ref.clone());
+                if let Some(space_ref) = self.compiled.sla_space(index) {
+                    return Ok(RuntimeSpaceRef::from_compiled(space_ref));
                 }
                 bail!("export SpaceTpl references unknown SLA space id {index}")
             }
@@ -1094,23 +1164,26 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         {
             return Ok(());
         }
-        let template = self
+        let template: &'a crate::compiler::CompiledHandleTemplate = self
             .selection
             .constructor
             .constructor_template
             .handles
             .get(operand_index)
-            .ok_or_else(|| anyhow!("missing handle template {operand_index}"))?
-            .clone();
-        self.framed(WalkFrame::Operand(operand_index), |this| {
-            this.decode_operand_framed(operand_index, template)
-        })
+            .ok_or_else(|| anyhow!("missing handle template {operand_index}"))?;
+        if let Err(err) = self.decode_operand_framed(operand_index, template) {
+            if err.downcast_ref::<SleighParserPath>().is_none() {
+                self.pool.walk_stack.push(WalkFrame::Operand(operand_index));
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn decode_operand_framed(
         &mut self,
         operand_index: usize,
-        template: crate::compiler::CompiledHandleTemplate,
+        template: &'a crate::compiler::CompiledHandleTemplate,
     ) -> Result<()> {
         if self.owns_inst_next {
             // Active operand is counted via local construct/cursor progress; keep
@@ -1127,7 +1200,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                 .set(r.max(self.minimum_length));
         }
         let operand_absolute_offset = self.operand_absolute_offset(&template.spec)?;
-        let binding = self.bind_operand(&template, operand_absolute_offset)?;
+        let binding = self.bind_operand(template, operand_absolute_offset)?;
         let handle_index = operand_index;
         let operand_relative_length = match binding.subtable_state.as_ref() {
             Some(state) => state.relative_length,
@@ -1141,13 +1214,15 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                 .bound_end
                 .set(b.max(end).max(self.cursor));
         }
-        self.walker.record_operand_node(
-            operand_index,
-            0,
-            operand_absolute_offset,
-            operand_relative_length,
-            handle_index,
-        );
+        if self.bind_mode == BindMode::Full {
+            self.walker.record_operand_node(
+                operand_index,
+                0,
+                operand_absolute_offset,
+                operand_relative_length,
+                handle_index,
+            );
+        }
         self.operand_extents[operand_index] = Some(OperandExtent {
             absolute_offset: operand_absolute_offset,
             relative_length: operand_relative_length,
@@ -1161,7 +1236,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         };
         self.handles[operand_index] = Some(RuntimeHandle {
             operand_index,
-            spec: template.spec,
+            spec: std::sync::Arc::clone(&template.spec),
             fixed,
             debug_value: binding.debug_value,
             subtable_state: binding.subtable_state,
@@ -1909,18 +1984,22 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         operand_absolute_offset: Option<usize>,
     ) -> Result<RuntimeConstructState> {
         let subtable = self.compiled.subtables.get(table_name);
-        let frame = WalkFrame::Subtable(match subtable {
-            Some(subtable) => subtable_shared_name(subtable, table_name),
-            None => table_name.into(),
-        });
-        self.framed(frame, |this| {
-            this.decode_subtable_framed(
-                subtable,
-                table_name,
-                reloffset,
-                offsetbase,
-                operand_absolute_offset,
-            )
+        self.decode_subtable_framed(
+            subtable,
+            table_name,
+            reloffset,
+            offsetbase,
+            operand_absolute_offset,
+        )
+        .map_err(|err| {
+            if err.downcast_ref::<SleighParserPath>().is_none() {
+                let frame = WalkFrame::Subtable(match subtable {
+                    Some(subtable) => subtable_shared_name(subtable, table_name),
+                    None => table_name.into(),
+                });
+                self.pool.walk_stack.push(frame);
+            }
+            err
         })
     }
 
@@ -1948,14 +2027,9 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         } else if self.selection.constructor.context_changes.is_empty() {
             self.cursor
         } else {
-            let pattern = self
-                .selection
-                .trace
-                .matched_leaf_pattern
-                .as_ref()
-                .ok_or_else(|| {
-                    anyhow!("context-dependent subtable {table_name} missing terminal SLA pattern")
-                })?;
+            let pattern = self.selection.matched_leaf_pattern.ok_or_else(|| {
+                anyhow!("context-dependent subtable {table_name} missing terminal SLA pattern")
+            })?;
             let consumed_instruction_bytes = disjoint_pattern_instruction_byte_len(pattern)?;
             if consumed_instruction_bytes == 0 {
                 self.cursor
@@ -1981,10 +2055,15 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         }
 
         let decode_no_match_address = subtable_decode_address(&sub_ctx)?;
-        let selection =
-            select_constructor_in(subtable, table_name, &sub_ctx)?.ok_or_else(|| {
-                anyhow!("DecodeNoMatch in subtable {table_name} at 0x{decode_no_match_address:x}")
-            })?;
+        let selection = select_constructor_in_with_mode(
+            subtable,
+            table_name,
+            &sub_ctx,
+            self.bind_mode == BindMode::Full,
+        )?
+        .ok_or_else(|| {
+            anyhow!("DecodeNoMatch in subtable {table_name} at 0x{decode_no_match_address:x}")
+        })?;
         if crate::runtime::diagnostics::terminal_reselect_trace_enabled() {
             eprintln!(
                 "[decode-subtable selection] table={} ctor={} mnemonic={} source={}",
@@ -2002,6 +2081,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             selection,
             Some(self.inst_next_shared),
             depth,
+            self.bind_mode,
             self.pool,
         )
     }
@@ -2211,7 +2291,17 @@ impl<'a, 'b> CompiledParserWalker<'a, 'b, 'static> {
             ctx,
             selection.constructor,
         )));
-        Self::new(compiled, strategy, ctx, selection, estimate, true, 0, pool)
+        Self::new(
+            compiled,
+            strategy,
+            ctx,
+            selection,
+            estimate,
+            true,
+            0,
+            BindMode::Full,
+            pool,
+        )
     }
 }
 
@@ -2271,6 +2361,7 @@ mod sleigh_parity_gaps_tests {
             &estimate,
             true,
             0,
+            BindMode::Full,
             &mut pool,
         )
         .unwrap()
@@ -2296,6 +2387,7 @@ mod sleigh_parity_gaps_tests {
             &shared,
             false,
             0,
+            BindMode::Full,
             &mut pool,
         )
         .unwrap()
@@ -2755,6 +2847,8 @@ mod operand_expression_borrow_tests {
             consumes_sequential_operand_bytes: Default::default(),
             handle_references: Default::default(),
             export_handle_spec: Default::default(),
+            replace_current_wrapper: Default::default(),
+            unbound_min_length: Default::default(),
             constructor_id: 9999,
             sla_identity: None,
             sla_decode_status: CompiledSlaDecodeStatus::Decoded,
@@ -2812,27 +2906,29 @@ mod operand_expression_borrow_tests {
             runtime_ready: true,
             unsupported_template_kind: None,
         });
+        let leaf_pattern =
+            std::sync::Arc::new(crate::compiler::CompiledDisjointPattern::Instruction(
+                crate::compiler::CompiledPatternBlock {
+                    offset: 0,
+                    nonzero_size: 1,
+                    mask_words: vec![0xff],
+                    value_words: vec![0xaa],
+                },
+            ));
         let selection = RuntimeSelection {
             constructor: &constructor,
             constructor_index: 0,
             subtable_id: 0,
             constructor_id: 9999,
             constructor_slot: 0,
-            trace: RuntimeMatchTrace {
+            is_instruction_root: true,
+            matched_leaf_pattern: Some(&leaf_pattern),
+            trace: Some(RuntimeMatchTrace {
                 root_bucket: "instruction".into(),
                 probes: crate::runtime::spine::RuntimeMatchProbes::default(),
                 leaf_constructor_indexes: vec![0].into(),
-                matched_leaf_pattern: Some(std::sync::Arc::new(
-                    crate::compiler::CompiledDisjointPattern::Instruction(
-                        crate::compiler::CompiledPatternBlock {
-                            offset: 0,
-                            nonzero_size: 1,
-                            mask_words: vec![0xff],
-                            value_words: vec![0xaa],
-                        },
-                    ),
-                )),
-            },
+                matched_leaf_pattern: Some(leaf_pattern.clone()),
+            }),
         };
         // Byte 0 is opcode 0xaa (at ctx.cursor=0); byte 2 is 0x07; byte 3 is 0x02 (selector = 2 + 1 = 3).
         let bytes = [0xaa, 0x11, 0x07, 0x02];
