@@ -84,7 +84,9 @@ pub fn fold_prefix_into_cond(prefix: &[PreHirStmt], cond: &PreHirExpr) -> Option
     Some(folded)
 }
 
-fn expr_contains_call(e: &PreHirExpr) -> bool {
+/// Whether evaluating `e` may call out (and so have effects or read memory
+/// another expression writes).
+pub(crate) fn expr_contains_call(e: &PreHirExpr) -> bool {
     match e {
         PreHirExpr::Call { .. } => true,
         PreHirExpr::Var(_)

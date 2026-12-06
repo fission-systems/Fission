@@ -5,7 +5,8 @@
 
 use crate::HashSet;
 use crate::conditionals::{
-    is_trivial_structuring_stmt, try_lower_if, try_lower_if_else, try_lower_short_circuit_if,
+    expr_contains_call, is_trivial_structuring_stmt, try_lower_if, try_lower_if_else,
+    try_lower_short_circuit_if,
 };
 use crate::graph::capture_structuring_failure;
 use crate::helpers::{block_label, recovered_switch_case_values};
@@ -637,36 +638,6 @@ fn body_overwrites_before_any_read(body: &[PreHirStmt], name: &str) -> bool {
     false
 }
 
-fn expr_contains_call(expr: &PreHirExpr) -> bool {
-    match expr {
-        PreHirExpr::Call { .. } => true,
-        PreHirExpr::Var(_)
-        | PreHirExpr::AddressOfGlobal(_)
-        | PreHirExpr::AddressOfLocal(_)
-        | PreHirExpr::Const(..) => false,
-        PreHirExpr::Cast { expr, .. }
-        | PreHirExpr::Unary { expr, .. }
-        | PreHirExpr::Load { ptr: expr, .. }
-        | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. }
-        | PreHirExpr::AggregateCopy { src: expr, .. } => expr_contains_call(expr),
-        PreHirExpr::Binary { lhs, rhs, .. } => expr_contains_call(lhs) || expr_contains_call(rhs),
-        PreHirExpr::Index { base, index, .. } => {
-            expr_contains_call(base) || expr_contains_call(index)
-        }
-        PreHirExpr::Select {
-            cond,
-            then_expr,
-            else_expr,
-            ..
-        } => {
-            expr_contains_call(cond)
-                || expr_contains_call(then_expr)
-                || expr_contains_call(else_expr)
-        }
-    }
-}
-
 fn lvalue_reads_var(lv: &PreHirLValue, name: &str) -> bool {
     match lv {
         PreHirLValue::Var(_) => false,
@@ -680,7 +651,7 @@ fn lvalue_reads_var(lv: &PreHirLValue, name: &str) -> bool {
 
 fn stmt_reads_var(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_reads_var(lhs, name) || count_var_refs(rhs, name) > 0
         }
         _ => stmt_references_var(stmt, name),
@@ -689,14 +660,28 @@ fn stmt_reads_var(stmt: &PreHirStmt, name: &str) -> bool {
 
 const LOOP_LIVENESS_BLOCK_BUDGET: usize = 64;
 
+/// Whether some path from `starts` reads one of `names` before writing it.
+///
+/// The walk lowers the blocks it visits, and lowering mints names and
+/// bindings (see [`StructuringHost::lower_isolated`]), so it runs under
+/// [`StructuringHost::lower_observed`]: answering the question leaves the
+/// host as it found it.
 fn any_var_read_before_write_from(
     host: &mut impl StructuringHost,
     starts: &[usize],
     names: &[&str],
 ) -> Result<bool, MlilPreviewError> {
-    if names.is_empty() {
+    if names.is_empty() || starts.is_empty() {
         return Ok(false);
     }
+    host.lower_observed(|observed| var_read_before_write_walk(observed, starts, names))
+}
+
+fn var_read_before_write_walk(
+    host: &mut impl StructuringHost,
+    starts: &[usize],
+    names: &[&str],
+) -> Result<bool, MlilPreviewError> {
     let mut followed_into: crate::HashMap<usize, HashSet<&str>> = crate::HashMap::default();
     let mut pending: Vec<(usize, Vec<&str>)> = starts
         .iter()
@@ -739,9 +724,9 @@ fn any_var_read_before_write_from(
         let term_expr = match &terminator {
             LoweredTerminator::Cond { cond: e, .. }
             | LoweredTerminator::Switch { expr: e, .. }
-            | LoweredTerminator::Return(Some(e)) => Some(e),
+            | LoweredTerminator::Return(Some(e), _) => Some(e),
             LoweredTerminator::Unsupported { .. } => return Ok(true),
-            LoweredTerminator::Return(None)
+            LoweredTerminator::Return(None, _)
             | LoweredTerminator::Goto(_)
             | LoweredTerminator::Fallthrough(_) => None,
         };
@@ -761,6 +746,37 @@ fn any_var_read_before_write_from(
         }
     }
     Ok(false)
+}
+
+/// Every block outside the natural loop headed at `head` that some loop
+/// block reaches by a CFG or FAS-virtual edge: the head's exit and every side
+/// exit of the body.
+fn loop_exit_blocks(host: &impl StructuringHost, head: usize) -> Vec<usize> {
+    let Some(lb) = host.get_loop_body(head) else {
+        return Vec::new();
+    };
+    let body: HashSet<usize> = lb.body.iter().copied().collect();
+    let mut exits: Vec<usize> = lb.all_exits.clone();
+    exits.extend(lb.exit_idx);
+    for &member in &lb.body {
+        exits.extend(
+            host.successors()
+                .get(member)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|succ| !body.contains(succ)),
+        );
+    }
+    exits.extend(
+        host.fas_virtual_edges()
+            .iter()
+            .filter(|(from, to)| body.contains(from) && !body.contains(to))
+            .map(|&(_, to)| to),
+    );
+    exits.sort_unstable();
+    exits.dedup();
+    exits
 }
 
 /// Fold call-free assignments in `cond_prefix` into a call-free `cond`,
@@ -1051,9 +1067,12 @@ fn try_lower_while_impl(
                 _ => None,
             })
             .collect();
+        // Folding drops the prefix assignments, so no path leaving the loop
+        // -- through the head's exit or any side exit of the body -- may
+        // read one of them before writing it.
         if loop_exit_return.is_none()
-            && !any_var_read_before_write_from(host, &[exit_idx], &prefix_names)?
             && let Some(folded_cond) = try_fold_cond_prefix(&cond_prefix, &cond, &body)
+            && !any_var_read_before_write_from(host, &loop_exit_blocks(host, idx), &prefix_names)?
         {
             if diag {
                 eprintln!(
@@ -1579,6 +1598,21 @@ fn terminal_do_while_condition(body: &[PreHirStmt]) -> Option<PreHirExpr> {
 // For-loop pattern detection
 // -----------------------------------------------------------------------
 
+/// Whether `block` ends in an unconditional transfer to `target`. Inspects the
+/// lowered terminator without keeping what lowering it minted.
+fn block_jumps_only_to(
+    host: &mut impl StructuringHost,
+    block: usize,
+    target: u64,
+) -> Result<bool, MlilPreviewError> {
+    host.lower_observed(|observed| {
+        Ok(matches!(
+            observed.lower_block_terminator(block)?,
+            LoweredTerminator::Goto(to) | LoweredTerminator::Fallthrough(Some(to)) if to == target
+        ))
+    })
+}
+
 /// Attempt to recognise and lower a for-loop pattern starting at `idx`.
 ///
 /// CFG invariants that must ALL hold:
@@ -1651,31 +1685,42 @@ pub fn try_lower_for(
     if !host.head_has_only_discardable_pure_ops(idx) {
         return Ok(None);
     }
-    let head_stmts = host.lower_block_stmts(idx)?;
-    if !head_stmts.is_empty() {
+    // The head is lowered only to inspect it: the `for` keeps its condition
+    // and drops the rest, so the lowering must not leave bindings behind.
+    let head_defs_dead = host.lower_observed(|observed| {
+        let head_stmts = observed.lower_block_stmts(idx)?;
         let mut head_names = Vec::with_capacity(head_stmts.len());
         for stmt in &head_stmts {
             let PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } = stmt
             else {
-                return Ok(None);
+                return Ok(false);
             };
             if expr_contains_call(rhs) || count_var_refs(&while_cond, name) > 0 {
-                return Ok(None);
+                return Ok(false);
             }
             head_names.push(name.as_str());
         }
-        let mut head_succs = host.successors()[idx].clone();
-        for &(from, to) in host.fas_virtual_edges() {
+        if head_names.is_empty() {
+            return Ok(true);
+        }
+        let mut head_succs = observed.successors()[idx].clone();
+        for &(from, to) in observed.fas_virtual_edges() {
             if from == idx && !head_succs.contains(&to) {
                 head_succs.push(to);
             }
         }
-        if any_var_read_before_write_from(host, &head_succs, &head_names)? {
-            return Ok(None);
-        }
+        Ok(!var_read_before_write_walk(
+            observed,
+            &head_succs,
+            &head_names,
+        )?)
+    })?;
+    if !head_defs_dead {
+        return Ok(None);
     }
 
     let diag = structuring_diag_enabled();
@@ -1697,9 +1742,6 @@ pub fn try_lower_for(
         return Ok(None);
     }
     let init_idx = outside_preds[0];
-    if init_idx == idx || init_idx == latch_idx || body_set.contains(&init_idx) {
-        return Ok(None);
-    }
     if host.successors()[init_idx].as_slice() != [idx]
         || host
             .fas_virtual_edges()
@@ -1708,11 +1750,7 @@ pub fn try_lower_for(
     {
         return Ok(None);
     }
-    if !matches!(
-        host.lower_block_terminator(init_idx)?,
-        LoweredTerminator::Goto(target) | LoweredTerminator::Fallthrough(Some(target))
-            if target == head_addr
-    ) {
+    if !block_jumps_only_to(host, init_idx, head_addr)? {
         return Ok(None);
     }
     let init_key = host.block_target_key(init_idx);
@@ -1778,11 +1816,7 @@ pub fn try_lower_for(
     {
         return Ok(None);
     }
-    if !matches!(
-        host.lower_block_terminator(latch_idx)?,
-        LoweredTerminator::Goto(target) | LoweredTerminator::Fallthrough(Some(target))
-            if target == head_addr
-    ) {
+    if !block_jumps_only_to(host, latch_idx, head_addr)? {
         return Ok(None);
     }
     let latch_stmts = host.lower_block_stmts(latch_idx)?;
@@ -3068,6 +3102,10 @@ pub(crate) mod tests {
         stmts: Vec<Vec<PreHirStmt>>,
         terminators: Vec<LoweredTerminator>,
         pub(crate) head_pure: Vec<bool>,
+        /// Every `(block, what)` lowering the host kept: `what` is `"stmts"`
+        /// or `"term"`. [`StructuringHost::lower_observed`] drops what its
+        /// closure lowered, as the production host discards its fork.
+        pub(crate) kept_lowerings: Vec<(usize, &'static str)>,
         /// `(predecessor, join) -> value`: what
         /// [`StructuringHost::lower_return_join_expr_for_predecessor`]
         /// answers. Empty unless a test sets it.
@@ -3112,6 +3150,7 @@ pub(crate) mod tests {
                 stmts,
                 terminators,
                 head_pure: vec![false; n],
+                kept_lowerings: Vec::new(),
                 return_join_exprs: Vec::new(),
             }
         }
@@ -3225,12 +3264,14 @@ pub(crate) mod tests {
             &mut self,
             block_idx: usize,
         ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+            self.kept_lowerings.push((block_idx, "stmts"));
             Ok(self.stmts[block_idx].clone())
         }
         fn lower_block_terminator(
             &mut self,
             block_idx: usize,
         ) -> Result<LoweredTerminator, MlilPreviewError> {
+            self.kept_lowerings.push((block_idx, "term"));
             Ok(self.terminators[block_idx].clone())
         }
         fn lower_isolated<T, F>(&mut self, lower: F) -> Result<Option<T>, MlilPreviewError>
@@ -3245,7 +3286,10 @@ pub(crate) mod tests {
             Self: Sized,
             F: FnOnce(&mut Self) -> Result<T, MlilPreviewError>,
         {
-            lower(self)
+            let kept = self.kept_lowerings.len();
+            let result = lower(self);
+            self.kept_lowerings.truncate(kept);
+            result
         }
         fn lower_virtual_exit_if_else_isolated(
             &mut self,
@@ -3942,9 +3986,10 @@ pub(crate) mod tests {
                 cond: eq_expr(var("eax"), u32_const(0)),
                 true_target: addrs[2],
                 false_target: Some(addrs[1]),
+                origin: Default::default(),
             },
             LoweredTerminator::Goto(addrs[0]),
-            LoweredTerminator::Return(Some(var("eax"))),
+            LoweredTerminator::Return(Some(var("eax")), Default::default()),
         ];
         let mut host = MockRotatedLoopHost::new(succs, addrs, stmts, terms);
         host.set_loop_bodies(vec![crate::loop_analysis::LoopBody {
@@ -3961,7 +4006,7 @@ pub(crate) mod tests {
         assert_eq!(exit_idx, 2);
         // Must emit `while (true) { eax = *p; if (...) break; work = 1; }` rather
         // than folding `eax = *p` into the loop condition and dropping `eax` at exit.
-        let PreHirStmt::While { cond, body } = stmt else {
+        let PreHirStmt::While { cond, body, .. } = stmt else {
             panic!("expected While, got {stmt:?}");
         };
         assert_eq!(cond, PreHirExpr::Const(1, NirType::Bool));
@@ -4009,10 +4054,11 @@ pub(crate) mod tests {
                 cond,
                 true_target: addrs[2],
                 false_target: Some(addrs[4]),
+                origin: Default::default(),
             },
             LoweredTerminator::Goto(addrs[3]),
             LoweredTerminator::Goto(addrs[1]),
-            LoweredTerminator::Return(Some(u32_const(0))),
+            LoweredTerminator::Return(Some(u32_const(0)), Default::default()),
         ];
         let mut host = MockRotatedLoopHost::new(succs, addrs, stmts, terms);
         host.head_pure[1] = true;
@@ -4041,6 +4087,7 @@ pub(crate) mod tests {
             cond: latch_cond,
             true_target: cond_latch.block_addrs[1],
             false_target: Some(cond_latch.block_addrs[4]),
+            origin: Default::default(),
         };
         cond_latch.predecessors[4].push(3);
         cond_latch.refresh_cfg_fact_cache();
@@ -4055,6 +4102,7 @@ pub(crate) mod tests {
             cond: var("init_ok"),
             true_target: branch_init.block_addrs[1],
             false_target: Some(branch_init.block_addrs[4]),
+            origin: Default::default(),
         };
         branch_init.refresh_cfg_fact_cache();
         branch_init.dom_tree = branch_init.cfg_facts.dominators().clone();
@@ -4076,16 +4124,18 @@ pub(crate) mod tests {
                 cond: var("c0"),
                 true_target: addrs6[1],
                 false_target: Some(addrs6[5]),
+                origin: Default::default(),
             },
             LoweredTerminator::Goto(addrs6[2]),
             LoweredTerminator::Cond {
                 cond: var("c2"),
                 true_target: addrs6[3],
                 false_target: Some(addrs6[5]),
+                origin: Default::default(),
             },
             LoweredTerminator::Goto(addrs6[4]),
             LoweredTerminator::Goto(addrs6[2]),
-            LoweredTerminator::Return(Some(u32_const(0))),
+            LoweredTerminator::Return(Some(u32_const(0)), Default::default()),
         ];
         let mut targeted_init = MockRotatedLoopHost::new(succs6, addrs6, stmts6, terms6);
         targeted_init.head_pure[2] = true;
@@ -4101,7 +4151,8 @@ pub(crate) mod tests {
         // 4. Head defines a variable live in exit -> rejected.
         let mut live_head_exit = clean_for_host();
         live_head_exit.stmts[1] = vec![assign("h_val", u32_const(7))];
-        live_head_exit.terminators[4] = LoweredTerminator::Return(Some(var("h_val")));
+        live_head_exit.terminators[4] =
+            LoweredTerminator::Return(Some(var("h_val")), Default::default());
         assert!(try_lower_for(&mut live_head_exit, 1).unwrap().is_none());
 
         // 5. Head defines a variable live in body -> rejected.
@@ -4117,7 +4168,220 @@ pub(crate) mod tests {
             cond: eq_expr(var("i"), var("h_val")),
             true_target: live_head_cond.block_addrs[2],
             false_target: Some(live_head_cond.block_addrs[4]),
+            origin: Default::default(),
         };
         assert!(try_lower_for(&mut live_head_cond, 1).unwrap().is_none());
+    }
+
+    /// `0: eax = *p; if (eax == 0) goto 3; 1: if (c) goto 2; goto 0;
+    /// 2: return eax; 3: return 0`. Block 2 is a side exit of the body that
+    /// reads the prefix variable; block 3, the head's exit, does not.
+    fn side_exit_reads_prefix_host() -> MockRotatedLoopHost {
+        let addrs = vec![0x4000, 0x4010, 0x4020, 0x4030];
+        let succs = vec![vec![1, 3], vec![2, 0], vec![], vec![]];
+        let load_p = PreHirExpr::Load {
+            ptr: Box::new(var("p")),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+        };
+        let stmts = vec![vec![assign("eax", load_p)], vec![], vec![], vec![]];
+        let terms = vec![
+            LoweredTerminator::Cond {
+                cond: eq_expr(var("eax"), u32_const(0)),
+                true_target: addrs[3],
+                false_target: Some(addrs[1]),
+                origin: Default::default(),
+            },
+            LoweredTerminator::Cond {
+                cond: var("c"),
+                true_target: addrs[2],
+                false_target: Some(addrs[0]),
+                origin: Default::default(),
+            },
+            LoweredTerminator::Return(Some(var("eax")), Default::default()),
+            LoweredTerminator::Return(Some(u32_const(0)), Default::default()),
+        ];
+        let mut host = MockRotatedLoopHost::new(succs, addrs, stmts, terms);
+        host.set_loop_bodies(vec![crate::loop_analysis::LoopBody {
+            head: 0,
+            tails: vec![1],
+            body: vec![0, 1],
+            exit_idx: Some(3),
+            all_exits: vec![2, 3],
+        }]);
+        host
+    }
+
+    #[test]
+    fn try_lower_while_keeps_cond_prefix_read_by_a_side_exit() {
+        let mut host = side_exit_reads_prefix_host();
+        let (stmt, exit_idx) = try_lower_while(&mut host, 0)
+            .expect("lowering succeeds")
+            .expect("while lowered");
+        assert_eq!(exit_idx, 3);
+        let PreHirStmt::While { cond, body, .. } = stmt else {
+            panic!("expected While, got {stmt:?}");
+        };
+        // Folding would drop `eax = *p`, and the side exit returns `eax`.
+        assert_eq!(cond, PreHirExpr::Const(1, NirType::Bool));
+        assert!(matches!(
+            body.first(),
+            Some(PreHirStmt::Assign { lhs: PreHirLValue::Var(n), .. }) if n == "eax"
+        ));
+    }
+
+    #[test]
+    fn try_lower_while_folds_cond_prefix_dead_on_every_exit() {
+        // Positive control for the side-exit test: once block 2 no longer
+        // reads `eax`, the prefix folds into the condition.
+        let mut host = side_exit_reads_prefix_host();
+        host.terminators[2] = LoweredTerminator::Return(Some(u32_const(1)), Default::default());
+        let (stmt, _) = try_lower_while(&mut host, 0)
+            .expect("lowering succeeds")
+            .expect("while lowered");
+        let PreHirStmt::While { cond, .. } = stmt else {
+            panic!("expected While, got {stmt:?}");
+        };
+        assert_ne!(cond, PreHirExpr::Const(1, NirType::Bool));
+    }
+
+    #[test]
+    fn loop_liveness_walk_keeps_no_lowering() {
+        // The walk lowers the exit blocks it inspects. Lowering mints names
+        // and bindings, so none of it may survive the query: the while
+        // lowering itself never lowers blocks 2 and 3.
+        let mut host = side_exit_reads_prefix_host();
+        host.terminators[2] = LoweredTerminator::Return(Some(u32_const(1)), Default::default());
+        try_lower_while(&mut host, 0)
+            .expect("lowering succeeds")
+            .expect("while lowered");
+        let leaked: Vec<_> = host
+            .kept_lowerings
+            .iter()
+            .filter(|(block, _)| *block >= 2)
+            .collect();
+        assert!(leaked.is_empty(), "walk kept lowerings: {leaked:?}");
+
+        // The for-loop checks lower the head's dropped statements and the
+        // init and latch terminators only to inspect them.
+        let mut for_host = clean_for_host();
+        for_host.stmts[1] = vec![assign("h_val", u32_const(7))];
+        assert!(matches!(
+            try_lower_for(&mut for_host, 1).expect("lowering succeeds"),
+            Some((PreHirStmt::For { .. }, 4))
+        ));
+        for unexpected in [
+            (1, "stmts"),
+            (0, "term"),
+            (3, "term"),
+            (4, "stmts"),
+            (4, "term"),
+        ] {
+            assert!(
+                !for_host.kept_lowerings.contains(&unexpected),
+                "for checks kept {unexpected:?}: {:?}",
+                for_host.kept_lowerings
+            );
+        }
+    }
+
+    #[test]
+    fn try_lower_for_rejects_virtual_edges_at_init_or_latch() {
+        // Positive control.
+        assert!(try_lower_for(&mut clean_for_host(), 1).unwrap().is_some());
+
+        // A FAS virtual edge out of the init block: init does not simply
+        // fall into the head, so it cannot become the `for` initializer.
+        let mut init_out = clean_for_host();
+        init_out.fas_virtual_edges = vec![(0, 4)];
+        assert!(try_lower_for(&mut init_out, 1).unwrap().is_none());
+
+        // A FAS virtual edge into the init block: absorbing init into the
+        // header would orphan that edge.
+        let mut init_in = clean_for_host();
+        init_in.fas_virtual_edges = vec![(2, 0)];
+        assert!(try_lower_for(&mut init_in, 1).unwrap().is_none());
+
+        // A FAS virtual edge out of the latch: the update is not followed
+        // only by the back edge.
+        let mut latch_out = clean_for_host();
+        latch_out.fas_virtual_edges = vec![(3, 4)];
+        assert!(try_lower_for(&mut latch_out, 1).unwrap().is_none());
+    }
+
+    /// `[0: pred] -> [init] -> [head] <-> body/latch, head -> exit`, laid out
+    /// in the order `order` gives (a list of the six roles' positions).
+    fn for_host_with_init_pred(layout: [usize; 6]) -> MockRotatedLoopHost {
+        // Roles: 0 entry, 1 pred, 2 init, 3 head, 4 body, 5 latch; the exit
+        // is wherever `layout` leaves the remaining index (always 6).
+        let [entry, pred, init, head, body, latch] = layout;
+        let exit = 6;
+        let n = 7;
+        let addrs: Vec<u64> = (0..n as u64).map(|i| 0x6000 + 0x10 * i).collect();
+        let mut succs = vec![Vec::new(); n];
+        let mut stmts = vec![Vec::new(); n];
+        let mut terms = vec![LoweredTerminator::Return(None, Default::default()); n];
+        succs[entry] = vec![pred, exit];
+        terms[entry] = LoweredTerminator::Cond {
+            cond: var("c0"),
+            true_target: addrs[pred],
+            false_target: Some(addrs[exit]),
+            origin: Default::default(),
+        };
+        succs[pred] = vec![init];
+        terms[pred] = LoweredTerminator::Goto(addrs[init]);
+        succs[init] = vec![head];
+        stmts[init] = vec![assign("i", u32_const(0))];
+        terms[init] = LoweredTerminator::Goto(addrs[head]);
+        succs[head] = vec![body, exit];
+        terms[head] = LoweredTerminator::Cond {
+            cond: PreHirExpr::Binary {
+                op: PreHirBinaryOp::Lt,
+                lhs: Box::new(var("i")),
+                rhs: Box::new(u32_const(10)),
+                ty: NirType::Bool,
+            },
+            true_target: addrs[body],
+            false_target: Some(addrs[exit]),
+            origin: Default::default(),
+        };
+        succs[body] = vec![latch];
+        stmts[body] = vec![assign("body_hit", u32_const(1))];
+        terms[body] = LoweredTerminator::Goto(addrs[latch]);
+        succs[latch] = vec![head];
+        stmts[latch] = vec![assign("i", var("i"))];
+        terms[latch] = LoweredTerminator::Goto(addrs[head]);
+        let mut host = MockRotatedLoopHost::new(succs, addrs, stmts, terms);
+        host.head_pure[head] = true;
+        host.set_loop_bodies(vec![crate::loop_analysis::LoopBody {
+            head,
+            tails: vec![latch],
+            body: vec![head, body, latch],
+            exit_idx: Some(exit),
+            all_exits: vec![exit],
+        }]);
+        host
+    }
+
+    #[test]
+    fn try_lower_for_absorbs_init_only_between_its_fallthrough_pred_and_head() {
+        // Positive control: pred, init and head are adjacent.
+        let mut adjacent = for_host_with_init_pred([0, 1, 2, 3, 4, 5]);
+        assert!(matches!(
+            try_lower_for(&mut adjacent, 3).unwrap(),
+            Some((PreHirStmt::For { .. }, 6))
+        ));
+
+        // The pred jumps to init from elsewhere (block 2 sits between them):
+        // the `for` that absorbs init would leave the pred's jump without a
+        // target.
+        let mut pred_jumps = for_host_with_init_pred([0, 1, 3, 4, 5, 2]);
+        assert!(try_lower_for(&mut pred_jumps, 4).unwrap().is_none());
+
+        // Init is not laid out right before the head.
+        let mut init_apart = for_host_with_init_pred([0, 1, 2, 4, 5, 3]);
+        assert!(try_lower_for(&mut init_apart, 4).unwrap().is_none());
     }
 }
