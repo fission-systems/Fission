@@ -401,6 +401,91 @@ impl ArchInfo {
         }
     }
 
+    /// DEC VAX 32-bit little-endian ELF
+    pub fn vax32() -> Self {
+        Self {
+            name: "VAX:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "PC",
+            sp_reg: "SP",
+            gp_regs: &[
+                "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "AP",
+                "FP", "SP",
+            ],
+            cc: Box::new(VaxCc),
+        }
+    }
+
+    /// Lanai v11 32-bit big-endian ELF
+    pub fn lanai32() -> Self {
+        Self {
+            name: "lanai:BE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Big,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r3", "sp", "fp", "r6", "r7", "rv", "r9", "rr1", "rr2", "r12", "r13", "r14", "rca",
+                "r16", "r17", "r18", "r19", "r20", "r21",
+            ],
+            cc: Box::new(LanaiCc),
+        }
+    }
+
+    /// XMOS xCORE 32-bit little-endian ELF (`XS1` / `XS2` / `XS3`)
+    pub fn xcore32(variant: &'static str) -> Self {
+        Self {
+            name: match variant {
+                "XS1" => "xCORE:LE:32:XS1",
+                "XS2" => "xCORE:LE:32:XS2",
+                _ => "xCORE:LE:32:XS3",
+            },
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "cp",
+                "dp", "sp", "lr",
+            ],
+            cc: Box::new(XcoreCc),
+        }
+    }
+
+    /// Solana sBPF 64-bit little-endian ELF (`v1` / `v2`)
+    pub fn sbpf64(v2: bool) -> Self {
+        Self {
+            name: if v2 { "sBPF:LE:64:v2" } else { "sBPF:LE:64:v1" },
+            pointer_size: 8,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "PC",
+            sp_reg: "r10",
+            gp_regs: &[
+                "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "RA",
+            ],
+            cc: Box::new(SbpfCc),
+        }
+    }
+
+    /// WebAssembly 32-bit little-endian lowered 16-byte IR
+    pub fn wasm32() -> Self {
+        Self {
+            name: "Wasm:LE:32:default",
+            pointer_size: 4,
+            endian: Endianness::Little,
+            nan_policy: NanPolicy::FirstOperand,
+            pc_reg: "pc",
+            sp_reg: "sp",
+            gp_regs: &["ri0", "a0", "a1", "a2", "a3", "sp"],
+            cc: Box::new(WasmCc),
+        }
+    }
+
     // ── Factory ──────────────────────────────────────────────────────────────
 
     /// Derive `ArchInfo` from a Sleigh Language ID and (optionally) a binary.
@@ -465,6 +550,14 @@ impl ArchInfo {
             s if s.starts_with("Allegrex:LE:32") || s.starts_with("r5900:LE:32") => {
                 ArchInfo::allegrex()
             }
+            s if s.starts_with("VAX:LE:32") => ArchInfo::vax32(),
+            s if s.starts_with("lanai:BE:32") => ArchInfo::lanai32(),
+            s if s.starts_with("xCORE:LE:32:XS1") => ArchInfo::xcore32("XS1"),
+            s if s.starts_with("xCORE:LE:32:XS2") => ArchInfo::xcore32("XS2"),
+            s if s.starts_with("xCORE:LE:32") => ArchInfo::xcore32("XS3"),
+            s if s.starts_with("sBPF:LE:64:v2") => ArchInfo::sbpf64(true),
+            s if s.starts_with("sBPF:LE:64") => ArchInfo::sbpf64(false),
+            s if s.starts_with("Wasm:LE:32") => ArchInfo::wasm32(),
             _ => bail!("Unsupported Sleigh Language ID: {}", lang_id),
         };
         tracing::debug!(

@@ -1598,6 +1598,11 @@ mod resource_limits_tests {
             ("nios2:LE:32:R1", false, false),
             ("RX:LE:32:RXv3", false, false),
             ("Allegrex:LE:32:default", false, false),
+            ("VAX:LE:32:default", false, false),
+            ("lanai:BE:32:default", false, true),
+            ("xCORE:LE:32:XS3", false, false),
+            ("sBPF:LE:64:v1", true, false),
+            ("Wasm:LE:32:default", false, false),
         ] {
             let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
             let mut parts = lang_id.split(':');

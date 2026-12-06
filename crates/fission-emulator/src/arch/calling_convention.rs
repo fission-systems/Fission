@@ -565,6 +565,111 @@ impl CallingConvention for MmixCc {
     }
 }
 
+/// DEC VAX 32-bit CALLS ABI (`vax.cspec`)
+pub struct VaxCc;
+impl CallingConvention for VaxCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Lanai v11 32-bit ABI (`lanai.cspec`)
+pub struct LanaiCc;
+impl CallingConvention for LanaiCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r3", "r6", "r7", "rv", "r9", "rr1", "rr2", "r12", "r13", "r14", "rca", "r16", "r17",
+            "r18", "r19",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r6", "r7", "r18", "r19"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "rv"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("rca")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// XMOS xCORE 32-bit ABI (`xcore.cspec`)
+pub struct XcoreCc;
+impl CallingConvention for XcoreCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r11", "lr"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("lr")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        4 + n as u64 * 4
+    }
+}
+
+/// Solana sBPF 64-bit ABI (`sbpf.cspec`)
+pub struct SbpfCc;
+impl CallingConvention for SbpfCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "RA"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r1", "r2", "r3", "r4", "r5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RA")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// WebAssembly 32-bit lowered ABI (`Wasm.cspec`)
+pub struct WasmCc;
+impl CallingConvention for WasmCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ri0", "rl0", "rf0", "rd0", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "ri0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 16
+    }
+}
+
 // --- helpers ---
 
 pub(crate) fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
@@ -630,7 +735,7 @@ mod killed_by_call_tests {
     /// to overwrite, under every convention that names its killed set.
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
-        let conventions: [&dyn CallingConvention; 15] = [
+        let conventions: [&dyn CallingConvention; 20] = [
             &Win64Cc,
             &SysV64Cc,
             &Cdecl32Cc,
@@ -646,6 +751,11 @@ mod killed_by_call_tests {
             &SuperH32Cc,
             &RxCc,
             &MmixCc,
+            &VaxCc,
+            &LanaiCc,
+            &XcoreCc,
+            &SbpfCc,
+            &WasmCc,
         ];
         for cc in conventions {
             let killed = cc.killed_by_call();

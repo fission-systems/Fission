@@ -918,6 +918,69 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         handle_tpl: &CompiledHandleTpl,
         handles: &[RuntimeHandle],
     ) -> Result<RuntimeFixedHandle> {
+        let is_unstarred = matches!(
+            handle_tpl.ptr_space.as_ref(),
+            Some(CompiledSpaceTpl::Const(inner))
+                if matches!(inner.as_ref(), CompiledConstTpl::Real { value: 0 })
+        );
+        if is_unstarred {
+            // Ghidra `HandleTpl::fix` when `ptrspace.getType() == ConstTpl::real`:
+            // `space` uses `fillinSpace` (`export_space` = `fixed.space`), and
+            // `offset` uses `fillinOffset` (`export_offset` preserving dynamic handles).
+            let space = handle_tpl
+                .space
+                .as_ref()
+                .map(|space| self.resolve_export_fillin_space_tpl(space, handles))
+                .transpose()?;
+            let size = handle_tpl
+                .size
+                .as_ref()
+                .map(|value| self.resolve_export_const_tpl(value, handles))
+                .transpose()
+                .and_then(|value| required_const_tpl_u32(value, "export HandleTpl size"))?;
+            if let Some(CompiledConstTpl::Handle {
+                handle_index,
+                selector: CompiledHandleSelector::Offset,
+                plus: None,
+            }) = handle_tpl.ptr_offset.as_ref()
+            {
+                let handle_index = checked_handle_index(*handle_index, "export")?;
+                let source = handles
+                    .get(handle_index)
+                    .ok_or_else(|| anyhow!("export handle {} is missing", handle_index))?;
+                let fixed = &source.fixed;
+                let fixable = space.is_some()
+                    && (fixed.offset_space.is_none()
+                        || (fixed.offset_size != 0 && fixed.temp_space.is_some()));
+                return Ok(RuntimeFixedHandle {
+                    space,
+                    size,
+                    offset_space: fixed.offset_space.clone(),
+                    offset_offset: fixed.offset_offset,
+                    offset_size: fixed.offset_size,
+                    temp_space: fixed.temp_space.clone(),
+                    temp_offset: fixed.temp_offset,
+                    fixable,
+                });
+            }
+            let offset_offset = handle_tpl
+                .ptr_offset
+                .as_ref()
+                .map(|value| self.resolve_export_const_tpl(value, handles))
+                .transpose()?
+                .ok_or_else(|| anyhow!("export HandleTpl ptr_offset is missing"))?;
+            return Ok(RuntimeFixedHandle {
+                space: space.clone(),
+                size,
+                offset_space: None,
+                offset_offset,
+                offset_size: 0,
+                temp_space: None,
+                temp_offset: 0,
+                fixable: space.is_some(),
+            });
+        }
+
         let space = handle_tpl
             .space
             .as_ref()
@@ -1021,6 +1084,33 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
         })
     }
 
+    fn resolve_export_fillin_space_tpl(
+        &mut self,
+        space: &CompiledSpaceTpl,
+        handles: &[RuntimeHandle],
+    ) -> Result<CompiledSpaceRef> {
+        if let CompiledSpaceTpl::Const(inner) = space {
+            if let CompiledConstTpl::Handle {
+                handle_index,
+                selector: CompiledHandleSelector::Space,
+                plus,
+            } = inner.as_ref()
+            {
+                reject_non_offset_handle_plus(*plus, "export")?;
+                let handle_index = checked_handle_index(*handle_index, "export")?;
+                let handle = handles
+                    .get(handle_index)
+                    .ok_or_else(|| anyhow!("export handle {} is missing", handle_index))?;
+                return handle
+                    .fixed
+                    .space
+                    .clone()
+                    .ok_or_else(|| anyhow!("export fixed handle missing space"));
+            }
+        }
+        self.resolve_export_space_tpl(space, handles)
+    }
+
     fn resolve_export_space_tpl(
         &mut self,
         space: &CompiledSpaceTpl,
@@ -1049,6 +1139,7 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                 .map_err(|_| anyhow!("positive export integer ConstTpl exceeds u64")),
             CompiledConstTpl::Integer { value, .. } => Ok(i64_to_u64_bits(*value)),
             CompiledConstTpl::SpaceId(space) => Ok(space.index),
+            CompiledConstTpl::CurSpace => self.compiled.sla_default_cur_space_index(),
             CompiledConstTpl::Handle {
                 handle_index,
                 selector,
@@ -1064,13 +1155,32 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
                     return resolve_offset_plus_pub(handle, plus);
                 }
                 let value = match selector {
-                    CompiledHandleSelector::Space => handle
-                        .fixed
-                        .space
-                        .as_ref()
-                        .map(|space| space.index)
-                        .ok_or_else(|| anyhow!("export fixed handle missing space"))?,
-                    CompiledHandleSelector::Offset => handle.fixed.offset_offset,
+                    CompiledHandleSelector::Space => {
+                        if handle.fixed.offset_space.is_some() {
+                            handle
+                                .fixed
+                                .temp_space
+                                .as_ref()
+                                .map(|space| space.index)
+                                .ok_or_else(|| {
+                                    anyhow!("export dynamic handle missing temp_space")
+                                })?
+                        } else {
+                            handle
+                                .fixed
+                                .space
+                                .as_ref()
+                                .map(|space| space.index)
+                                .ok_or_else(|| anyhow!("export fixed handle missing space"))?
+                        }
+                    }
+                    CompiledHandleSelector::Offset => {
+                        if handle.fixed.offset_space.is_some() {
+                            handle.fixed.temp_offset
+                        } else {
+                            handle.fixed.offset_offset
+                        }
+                    }
                     CompiledHandleSelector::Size => u64::from(handle.fixed.size),
                     CompiledHandleSelector::OffsetPlus => unreachable!(),
                 };
@@ -1709,11 +1819,13 @@ impl<'a, 'b, 'p> CompiledParserWalker<'a, 'b, 'p> {
             CompiledPatternExpression::Constant(value) => Ok(*value),
             CompiledPatternExpression::InstStart => {
                 super::binding_address_use::read_pc();
-                Ok(u64_to_i64_bits(self.ctx.address))
+                let word_size = self.compiled.sla_default_space_word_size();
+                Ok(u64_to_i64_bits(self.ctx.address / word_size))
             }
             CompiledPatternExpression::InstNext => {
                 // Prefer shared root fallthrough so trailing immediates are included.
-                Ok(u64_to_i64_bits(self.resolve_inst_next_addr()?))
+                let word_size = self.compiled.sla_default_space_word_size();
+                Ok(u64_to_i64_bits(self.resolve_inst_next_addr()? / word_size))
             }
             CompiledPatternExpression::InstNext2 => {
                 bail!("pattern expression inst_next2 requires delayed instruction context")

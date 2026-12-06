@@ -356,3 +356,139 @@ fn sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles() {
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("v0").unwrap() & 0xffff_ffff, 0xd861);
 }
+
+#[test]
+fn vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles() {
+    // 1) VAX LE32 (EM_VAX=75): sum 1..10 = 0x37 (`clrl r0; movl $10, r1; loop: addl2 r1, r0; sobgtr r1, loop`)
+    let vax_code = [
+        0xd4, 0x50, 0xd0, 0x0a, 0x51, 0xc0, 0x51, 0x50, 0xf5, 0x51, 0xfa,
+    ];
+    let (vax_elf, vax_entry) = make_elf32(75, false, 0, &vax_code);
+    let (mut emu, _) = build_emulator(vax_elf, "VAX:LE:32:default", 256);
+    let outcome = emu
+        .run_until_pc(vax_entry + vax_code.len() as u64)
+        .expect("VAX run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("R0").unwrap(), 0x37);
+    assert_eq!(emu.read_register_u64("R1").unwrap(), 0);
+
+    // 2) Lanai BE32 (EM_LANAI=244): mov 10,%r6; add %r6,32,%rv; sub %rv,5,%r9; xor %r9,3,%rr1; st %rr1,[%r20]; ld [%r20],%rr2; add %rca,0,%pc; nop
+    let lanai_code = [
+        0x03, 0x00, 0x00, 0x0a, 0x04, 0x18, 0x00, 0x20, 0x24, 0xa0, 0x00, 0x05, 0x65, 0x24, 0x00,
+        0x03, 0x95, 0x50, 0x00, 0x00, 0x85, 0xd0, 0x00, 0x00, 0x01, 0x3c, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x01,
+    ];
+    let (lanai_elf, _) = make_elf32(244, true, 0, &lanai_code);
+    let (mut emu, _) = build_emulator(lanai_elf, "lanai:BE:32:default", 128);
+    emu.write_register_u64("r20", DATA_ADDR).unwrap();
+    emu.write_register_u64("rca", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("Lanai run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r6").unwrap(), 10);
+    assert_eq!(emu.read_register_u64("rv").unwrap(), 42);
+    assert_eq!(emu.read_register_u64("r9").unwrap(), 37);
+    assert_eq!(emu.read_register_u64("rr1").unwrap(), 38);
+    assert_eq!(emu.read_register_u64("rr2").unwrap(), 38);
+
+    // 3) xCORE LE32 (EM_XCORE=203 -> XS3): r0=7, r1=9 -> ldc r2,5; add r0,r0,r1; sub r0,r0,r2; shl r0,r0,2; stw/ldw; retsp 0
+    let xcore_code = [
+        0x85, 0x68, 0x01, 0x10, 0x02, 0x18, 0x02, 0xa0, 0x0c, 0x00, 0x4c, 0x08, 0xc0, 0x77,
+    ];
+    let (xcore_elf, _) = make_elf32(203, false, 0, &xcore_code);
+    let (mut emu, _) = build_emulator(xcore_elf, "xCORE:LE:32:XS3", 128);
+    emu.write_register_u64("r0", 7).unwrap();
+    emu.write_register_u64("r1", 9).unwrap();
+    emu.write_register_u64("r3", DATA_ADDR).unwrap();
+    emu.write_register_u64("lr", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("xCORE run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), 44);
+    assert_eq!(emu.read_register_u64("r2").unwrap(), 5);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 44);
+
+    // 4) sBPF v2 LE64 (EM_SBPF=263, e_flags=2): mov64 r1,5; sub64 r1,100 -> 95; mov/hor64/stxdw/ldxdw; sdiv64 -42/7 -> -6; exit
+    let sbpf_v2_code: [u8; 72] = [
+        0xb7, 0x01, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00, // mov64 r1, 5
+        0x17, 0x01, 0x00, 0x00, 0x64, 0x00, 0x00, 0x00, // sub64 r1, 100 (= 95 in v2)
+        0xb7, 0x02, 0x00, 0x00, 0x34, 0x12, 0x00, 0x00, // mov64 r2, 0x1234
+        0xf7, 0x02, 0x00, 0x00, 0x20, 0x10, 0x00, 0x00, // hor64 r2, 0x1020
+        0x9f, 0x2a, 0xf8, 0xff, 0x00, 0x00, 0x00, 0x00, // stxdw [r10-8], r2
+        0x9c, 0xa3, 0xf8, 0xff, 0x00, 0x00, 0x00, 0x00, // ldxdw r3, [r10-8]
+        0xb7, 0x00, 0x00, 0x00, 0xd6, 0xff, 0xff, 0xff, // mov64 r0, -42
+        0xd6, 0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, // sdiv64 r0, 7 (= -6)
+        0x95, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, // exit
+    ];
+    let (sbpf_elf, _) = make_elf64(263, false, 2, &sbpf_v2_code);
+    let (mut emu, _) = build_emulator(sbpf_elf, "sBPF:LE:64:v2", 128);
+    emu.write_register_u64("r10", DATA_ADDR + 0x4000).unwrap();
+    emu.write_register_u64("RA", STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("sBPF v2 run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    assert_eq!(emu.read_register_u64("r0").unwrap(), (-6i64) as u64);
+    assert_eq!(emu.read_register_u64("r1").unwrap(), 95);
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 0x1020_0000_1234);
+
+    // 5) WebAssembly core v1 loaded via WasmLoader: f(a, b) = (a + b) - (a ^ b)
+    let wasm_bytes: Vec<u8> = vec![
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // magic + v1
+        0x01, 0x07, 0x01, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, // type: (i32, i32) -> i32
+        0x03, 0x02, 0x01, 0x00, // func 0 -> type 0
+        0x07, 0x05, 0x01, 0x01, b'f', 0x00, 0x00, // export "f" -> func 0
+        0x0a, 0x0f, 0x01, 0x0d, 0x00, // code: 1 body, 13 bytes, 0 locals
+        0x20, 0x00, 0x20, 0x01, 0x6a, // local.get 0, local.get 1, i32.add
+        0x20, 0x00, 0x20, 0x01, 0x73, // local.get 0, local.get 1, i32.xor
+        0x6b, 0x0b, // i32.sub, end
+    ];
+    let binary = LoadedBinary::from_bytes(wasm_bytes, "arith.wasm".into()).expect("load wasm");
+    let load_spec = binary
+        .load_spec()
+        .expect("Wasm must auto-select load spec")
+        .clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), "Wasm:LE:32:default");
+
+    let state = MachineState::new();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("wasm candidate frontend")
+        .into_iter()
+        .next()
+        .expect("wasm sleigh frontend");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("Wasm ArchInfo");
+    let sections = binary.inner().sections.clone();
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("Wasm Emulator::new")
+        .with_max_inst(Some(64));
+    let ram = emu.state.ram_space();
+    for sec in &sections {
+        let len = (sec.virtual_size.max(sec.file_size).max(1) + 0xfff) & !0xfff;
+        let p = if sec.is_executable {
+            prot::RWX
+        } else {
+            prot::RW
+        };
+        emu.state
+            .page_map
+            .map_region(sec.virtual_address & !0xfff, len, p, true);
+        let start = sec.file_offset as usize;
+        let end = start.saturating_add(sec.file_size as usize);
+        if let Some(slice) = emu.binary.data.as_slice().get(start..end) {
+            emu.state
+                .write_space(ram, sec.virtual_address, slice)
+                .expect("write wasm section");
+        }
+    }
+    emu.pc = emu.binary.entry_point;
+    // f(25, 11) = (25 + 11) - (25 ^ 11) = 36 - 18 = 18
+    // Wasm argument/result slots (`a0=0x100000`, `a1=0x100010`, `ri0=0x1000`) are 16-byte slots whose i32 value sits in the low 4 bytes.
+    let reg_sp = emu.state.register_space();
+    emu.state
+        .write_space(reg_sp, 0x10_0000, &25u32.to_le_bytes())
+        .unwrap();
+    emu.state
+        .write_space(reg_sp, 0x10_0010, &11u32.to_le_bytes())
+        .unwrap();
+    let outcome = emu.run_until_pc(0).expect("Wasm run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ri0_bytes = emu.state.read_space(reg_sp, 0x1000, 4).unwrap();
+    assert_eq!(u32::from_le_bytes(ri0_bytes.try_into().unwrap()), 18);
+}

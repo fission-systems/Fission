@@ -2326,6 +2326,7 @@ impl RuntimeSleighFrontend {
         let mut inferred_indirect_edges = BTreeMap::<u64, Vec<u64>>::new();
         let mut template_source_counts = BTreeMap::<String, usize>::new();
         let base_context_override = initial_context_override;
+        let flow_masks = self.flowing_context_masks();
         let mut context_overrides = BTreeMap::<u64, PackedContextOverride>::new();
         if let Some(override_bits) = initial_context_override {
             context_overrides.insert(entry_address, override_bits);
@@ -2335,10 +2336,8 @@ impl RuntimeSleighFrontend {
         let mut stop_reason = DecodeStopReason::InputExhausted;
 
         while let Some(current) = queue.pop_front() {
-            let context_override = match (
-                base_context_override,
-                context_overrides.get(&current).copied(),
-            ) {
+            let pending_at_current = context_overrides.get(&current).copied();
+            let context_override = match (base_context_override, pending_at_current) {
                 (Some(base), Some(pending)) => Some(base.merge_override(pending)),
                 (Some(base), None) => Some(base),
                 (None, Some(pending)) => Some(pending),
@@ -2449,57 +2448,55 @@ impl RuntimeSleighFrontend {
             let cbranch_exits_to_fallthrough =
                 instruction_cbranch_exits_to_fallthrough(&ins_ops, fallthrough);
 
-            for (target_addr, word_index, mask, value) in &details.pending_context_commits {
-                let entry = context_overrides.entry(*target_addr).or_default();
-                let old_entry = *entry;
-                entry.merge_commit_word(*word_index, *mask, *value)?;
-                if *entry != old_entry {
-                    if !queue.contains(target_addr) {
-                        queue.push_back(*target_addr);
+            let mut next_flowing = pending_at_current.and_then(|p| p.retain_flow_mask(flow_masks));
+            for &(target_addr, word_index, mask, value) in &details.pending_context_commits {
+                if target_addr == current {
+                    let flow_word = flow_masks.get(word_index as usize).copied().unwrap_or(0);
+                    let flow_mask = mask & flow_word;
+                    if flow_mask != 0 {
+                        let entry = next_flowing.get_or_insert_with(PackedContextOverride::default);
+                        entry.merge_commit_word(word_index, flow_mask, value)?;
                     }
                 }
             }
 
+            let mut propagate_edge = |target: u64, queue: &mut VecDeque<u64>| {
+                if let Some(flow) = next_flowing {
+                    let entry = context_overrides.entry(target).or_default();
+                    let old_entry = *entry;
+                    *entry = entry.merge_override(flow);
+                    if *entry != old_entry && !queue.contains(&target) {
+                        queue.push_back(target);
+                    }
+                }
+                enqueue_internal_target(queue, entry_address, bytes.len(), target);
+            };
+
             match last_opcode {
                 Some(PcodeOpcode::Branch) => {
                     if let Some(target) = direct_target {
-                        enqueue_internal_target(&mut queue, entry_address, bytes.len(), target);
+                        propagate_edge(target, &mut queue);
                     }
                     if cbranch_exits_to_fallthrough {
-                        enqueue_internal_target(
-                            &mut queue,
-                            entry_address,
-                            bytes.len(),
-                            fallthrough,
-                        );
+                        propagate_edge(fallthrough, &mut queue);
                     }
                 }
                 Some(PcodeOpcode::CBranch) => {
                     if let Some(target) = direct_target {
-                        enqueue_internal_target(&mut queue, entry_address, bytes.len(), target);
+                        propagate_edge(target, &mut queue);
                     }
-                    enqueue_internal_target(&mut queue, entry_address, bytes.len(), fallthrough);
+                    propagate_edge(fallthrough, &mut queue);
                 }
                 Some(PcodeOpcode::Return) => {
                     if cbranch_exits_to_fallthrough {
-                        enqueue_internal_target(
-                            &mut queue,
-                            entry_address,
-                            bytes.len(),
-                            fallthrough,
-                        );
+                        propagate_edge(fallthrough, &mut queue);
                     } else if stop_reason != DecodeStopReason::IndirectBranchHalt {
                         stop_reason = DecodeStopReason::TerminalControlFlow;
                     }
                 }
                 Some(PcodeOpcode::BranchInd) => {
                     if cbranch_exits_to_fallthrough {
-                        enqueue_internal_target(
-                            &mut queue,
-                            entry_address,
-                            bytes.len(),
-                            fallthrough,
-                        );
+                        propagate_edge(fallthrough, &mut queue);
                     }
                     if contract.stop_at_indirect_branch {
                         if !cbranch_exits_to_fallthrough {
@@ -2521,14 +2518,31 @@ impl RuntimeSleighFrontend {
                             inferred_indirect_edges.insert(current, inferred_targets.clone());
                         }
                         for target in inferred_targets {
-                            enqueue_internal_target(&mut queue, entry_address, bytes.len(), target);
+                            propagate_edge(target, &mut queue);
                         }
                     }
                 }
                 _ if !terminal => {
-                    enqueue_internal_target(&mut queue, entry_address, bytes.len(), fallthrough);
+                    propagate_edge(fallthrough, &mut queue);
                 }
                 _ => {}
+            }
+
+            // Apply explicit target commits after flowing edge propagation so a
+            // commit directly targeting `fallthrough` (e.g. `globalset(inst_next, ...)`)
+            // or a jump target overrides any previously flowed bits.
+            for (target_addr, word_index, mask, value) in &details.pending_context_commits {
+                if *target_addr == current {
+                    continue;
+                }
+                let entry = context_overrides.entry(*target_addr).or_default();
+                let old_entry = *entry;
+                entry.merge_commit_word(*word_index, *mask, *value)?;
+                if *entry != old_entry {
+                    if !queue.contains(target_addr) {
+                        queue.push_back(*target_addr);
+                    }
+                }
             }
 
             decoded.insert(current, ins_ops);

@@ -291,11 +291,13 @@ mod tests {
             pcode_ops: Vec::new(),
             pattern_nodes: Vec::new(),
             sla_spaces: BTreeMap::new(),
+            sla_default_space_index: None,
             sla_unique_space_index: 0,
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: 0,
             sla_alignment: 1,
+            sla_context_flow_mask: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
         }
     }
