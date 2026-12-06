@@ -359,12 +359,20 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   and `+`, which corrupted MSB=1 operands. (2) `slli.d`, `srai.d` and `srli.d` mask the
   6-bit shift immediate with `& 0x3f` instead of `& 0x1f`, fixing 32..63-bit immediate shifts.
   (3) `bstrins.w` and `bstrins.d` insert `(RJ & mask) << lsb` into `RD[msb:lsb]` instead of
-  upstream's `bstrpick` copy-paste that read `[msb:lsb]` into `RD[len-1:0]`. Evidence: native C
-  oracle (`clang --target=loongarch64 -O2`) on `bit_ops`, `shifts64_imm`, `rot64` and `bitfield64`.
-  Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+  upstream's `bstrpick` copy-paste that read `[msb:lsb]` into `RD[len-1:0]`. Evidence: the
+  LoongArch Reference Manual Vol. 1 v1.10, 2.2.2.1-2.2.2.4 (`ROTR`/`ROTRI` rotate the 32- or
+  64-bit value; the `.D` immediate shifts take a 6-bit `ui6`) and 2.2.3.8 (`BSTRINS.{W/D}`
+  replace `rd[msb:lsb]` with the low bits of `rj`), and Fission's emulator on raw blobs
+  (`fission_cli call`): `rotri.w` of `0x80000001` by 1 gives `0xffffffffc0000000` (upstream:
+  `0x40000000`), `srli.d` of `1<<63` by 37 gives `0x4000000` (upstream shifted by 5),
+  `bstrins.d a0, a1, 15, 8` with `a1 = 0xab` gives `0x111111111111ab11` (upstream cleared
+  `a0[7:0]` instead). Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
 - `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
-  Power ISA `isel` constructor (identical to `quicciii.sinc`) so default 64-bit PowerPC ELF
-  selection decodes `clang -O2` `iselgt` instructions. Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
+  Power ISA `isel` constructor (identical to `quicciii.sinc`, which upstream includes only in
+  `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
+  instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
+  `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
+  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

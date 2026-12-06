@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fix LoongArch SLEIGH rotate, 64-bit immediate shift, and bstrins bugs.
 
-Upstream Ghidra 12.2 LoongArch SLEIGH defects proven against native/Unicorn execution:
+Upstream Ghidra 12.2 LoongArch SLEIGH defects (LoongArch Reference Manual Vol. 1 v1.10,
+2.2.2.1-2.2.2.4 and 2.2.3.8; checked with Fission's emulator on raw blobs):
 1. rotr.w / rotri.w / rotr.d / rotri.d used arithmetic right shift (`s>>`) and integer
    addition (`+`) instead of logical right shift (`>>`) and bitwise OR (`|`), corrupting
    negative (MSB=1) operands (e.g. `rotri.w(-1, 25)` produced `0xffffff7f` instead of `0xffffffff`).

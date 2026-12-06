@@ -47,6 +47,7 @@ mod resource_manifest_cli;
 mod sandbox_dynamic_cli;
 mod sandbox_output_cli;
 mod schema_capabilities_cli;
+mod select_ground_truth_cli;
 mod signature_path_cli;
 mod skill_cli;
 mod string_navigation_cli;
