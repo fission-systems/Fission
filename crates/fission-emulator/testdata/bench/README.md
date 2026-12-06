@@ -9,7 +9,7 @@ can be checked for the same result. Run them only in an emulator.
 | `hash` (integer mixing over a 64 KiB buffer) | 32,798,704 | 29,533,798 | 163 |
 | `collatz` (branchy loops, a small bubble sort) | 65,187,144 | 52,959,723 | 219 |
 | `memtab` (byte copies and table lookups) | 20,026,681 | 25,791,805 | 61 |
-| `trivial` (exits at once: the CLI's fixed cost) | 8 | 8 | 0 |
+| `trivial` (exits at once: the CLI's fixed cost) | 8 | 6 | 42 |
 
 The instruction counts are `metrics.instructions` from
 `fission_cli sandbox <guest> --json --max-inst 2000000000`; Unicorn 2.1.2
