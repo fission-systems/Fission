@@ -1080,3 +1080,176 @@ fn trunc_out_of_range_follows_the_arch_rule_at_four_bytes() {
         }
     }
 }
+
+/// One A32 `vcvt` to a 32-bit integer on the ARMv8 language: `s1` (or `d1`)
+/// holds `src`, the result is `s0`. The ARM ELF only supplies the binary; the
+/// frontend is the v8 one, the language the `vcvt` constructors live in (the
+/// Linux image is not applied: its register names are the v7 frontend's).
+fn arm32_vcvt(insn: u32, src: u64) -> u32 {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fission-loader/testdata/arm_mixed_mode.elf");
+    let binary = LoadedBinary::from_file(&path).expect("load");
+    let state = MachineState::new();
+    let sleigh = RuntimeSleighFrontend::new_for_language("ARM:LE:32:v8").expect("v8 frontend");
+    let arch = ArchInfo::arm32();
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("emulator")
+        .with_max_inst(Some(1));
+    emu.state
+        .page_map
+        .map_region(TEST_CODE, 0x1000, prot::RX, true);
+    let ram = emu.state.ram_space();
+    let mut bytes = insn.to_le_bytes().to_vec();
+    while bytes.len() < 0x40 {
+        bytes.extend_from_slice(&0xe320_f000u32.to_le_bytes()); // nop
+    }
+    let enforce = std::mem::replace(&mut emu.state.enforce_page_faults, false);
+    emu.state.write_space(ram, TEST_CODE, &bytes).expect("code");
+    emu.state.enforce_page_faults = enforce;
+    emu.pc = TEST_CODE;
+    // d1 overlaps s2/s3; s1 is the single-precision source.
+    emu.write_register_u64("d1", src).unwrap();
+    emu.write_register_u64("s1", src).unwrap();
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 1, "ran the vcvt");
+    emu.read_register_u64("s0").unwrap() as u32
+}
+
+/// F6.1.61 VCVT with `FPToFixed(.., FPRounding_ZERO)` saturates: the unsigned
+/// result of 3e9 is 3000000000, not the signed-saturated 0x7FFFFFFF it became
+/// once a signed four-byte FLOAT_TRUNC saturated.
+#[test]
+fn arm32_vcvt_to_integer_saturates_per_the_manual() {
+    let f = |v: f32| u64::from(v.to_bits());
+    let d = |v: f64| v.to_bits();
+    // vcvt.u32.f32 s0,s1 ; vcvt.s32.f32 s0,s1 ; vcvt.u32.f64 s0,d1 ; vcvt.s32.f64 s0,d1
+    let (u32_f32, s32_f32, u32_f64, s32_f64) = (0xeebc_0ae0, 0xeebd_0ae0, 0xeebc_0bc1, 0xeebd_0bc1);
+    for (v, unsigned, signed) in [
+        (3e9, 3_000_000_000u32, 0x7fff_ffffu32),
+        (4.5e9, 0xffff_ffff, 0x7fff_ffff),
+        (-1.0, 0, 0xffff_ffff),
+        (-3e9, 0, 0x8000_0000),
+        (f64::NAN, 0, 0),
+        (f64::INFINITY, 0xffff_ffff, 0x7fff_ffff),
+        (2147483648.0, 0x8000_0000, 0x7fff_ffff),
+        (4294967295.0, 0xffff_ffff, 0x7fff_ffff),
+        (-0.5, 0, 0),
+        (2.9, 2, 2),
+    ] {
+        if v as f32 as f64 == v || v.is_nan() {
+            let s = f(v as f32);
+            assert_eq!(arm32_vcvt(u32_f32, s), unsigned, "vcvt.u32.f32 {v:e}");
+            assert_eq!(arm32_vcvt(s32_f32, s), signed, "vcvt.s32.f32 {v:e}");
+        }
+        assert_eq!(arm32_vcvt(u32_f64, d(v)), unsigned, "vcvt.u32.f64 {v:e}");
+        assert_eq!(arm32_vcvt(s32_f64, d(v)), signed, "vcvt.s32.f64 {v:e}");
+    }
+}
+
+/// An x87 extended encoding of `v` (finite, normal, an infinity, or a NaN).
+fn x87_ext(v: f64) -> [u8; 10] {
+    let bits = v.to_bits();
+    let (sign, exp, frac) = (
+        (bits >> 63) as u16,
+        ((bits >> 52) & 0x7ff) as i32,
+        bits & ((1 << 52) - 1),
+    );
+    let (mant, se): (u64, u16) = if v.is_nan() {
+        (0xc000_0000_0000_0000, 0x7fff)
+    } else if v.is_infinite() {
+        (1 << 63, 0x7fff)
+    } else if v == 0.0 {
+        (0, 0)
+    } else {
+        ((1 << 63) | (frac << 11), (exp - 1023 + 16383) as u16)
+    };
+    let mut out = [0u8; 10];
+    out[..8].copy_from_slice(&mant.to_le_bytes());
+    out[8..].copy_from_slice(&(se | (sign << 15)).to_le_bytes());
+    out
+}
+
+/// `opcode modrm=[rsp-8]` with `ST0 = v`: the integer the store left at
+/// `[rsp-8]`, zero-extended from `bytes`.
+fn x87_integer_store(opcode: u8, modrm: u8, v: f64, bytes: usize) -> u64 {
+    let code = [opcode, modrm, 0x24, 0xf8];
+    let mut emu = setup_machine(X64_FIXTURE, &code, &[0x90], 1);
+    let &(space, offset, size) = emu
+        .register_map
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("ST0"))
+        .map(|(_, v)| v)
+        .expect("ST0");
+    assert_eq!(size, 10);
+    emu.state.write_space(space, offset, &x87_ext(v)).unwrap();
+    let addr = emu.read_register_u64("RSP").unwrap() - 8;
+    let ram = emu.state.ram_space();
+    emu.state.write_space(ram, addr, &[0u8; 8]).unwrap();
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 1, "ran the store");
+    let got = emu.state.read_space(ram, addr, bytes).unwrap();
+    let mut b = [0u8; 8];
+    b[..bytes].copy_from_slice(&got);
+    u64::from_le_bytes(b)
+}
+
+/// x87 `FIST`/`FISTP`/`FISTTP` lower to a raw `FLOAT_TRUNC` of the ten-byte
+/// register, so they follow the guest's out-of-range rule at the memory
+/// operand's width: the integer indefinite (Intel SDM Vol. 2A, FIST/FISTP and
+/// FISTTP). They used to keep the low bytes of an `i64` saturation, so 3e9
+/// stored as `0xB2D05E00`.
+#[test]
+fn x87_integer_stores_write_the_integer_indefinite_out_of_range() {
+    // (opcode, modrm, bytes, name)
+    let fisttp = [
+        (0xdf, 0x4c, 2, "fisttp m16"),
+        (0xdb, 0x4c, 4, "fisttp m32"),
+        (0xdd, 0x4c, 8, "fisttp m64"),
+    ];
+    let fistp = [
+        (0xdf, 0x5c, 2, "fistp m16"),
+        (0xdb, 0x5c, 4, "fistp m32"),
+        (0xdf, 0x7c, 8, "fistp m64"),
+    ];
+    let fist = [(0xdf, 0x54, 2, "fist m16"), (0xdb, 0x54, 4, "fist m32")];
+    let indef = |bytes: usize| 1u64 << (bytes * 8 - 1);
+    let fits = |v: f64, bytes: usize| v.is_finite() && v.abs() < (1u128 << (bytes * 8 - 1)) as f64;
+    let mask = |bytes: usize| {
+        if bytes == 8 {
+            u64::MAX
+        } else {
+            (1u64 << (bytes * 8)) - 1
+        }
+    };
+    for (v, trunc) in [
+        (3e9, 3_000_000_000i64),
+        (-3e9, -3_000_000_000),
+        (40000.0, 40000),
+        (-40000.0, -40000),
+        (2.9, 2),
+        (-2.9, -2),
+        (9.3e18, 0),
+        (f64::NAN, 0),
+        (f64::INFINITY, 0),
+        (f64::NEG_INFINITY, 0),
+    ] {
+        for (op, modrm, bytes, name) in fisttp {
+            let want = if fits(v, bytes) {
+                (trunc as u64) & mask(bytes)
+            } else {
+                indef(bytes)
+            };
+            assert_eq!(x87_integer_store(op, modrm, v, bytes), want, "{name} {v:e}");
+        }
+        // FIST/FISTP round to nearest first: only the in-range value differs.
+        let nearest = v.round() as i64;
+        for (op, modrm, bytes, name) in fistp.iter().chain(fist.iter()).copied() {
+            let want = if fits(v.round(), bytes) {
+                (nearest as u64) & mask(bytes)
+            } else {
+                indef(bytes)
+            };
+            assert_eq!(x87_integer_store(op, modrm, v, bytes), want, "{name} {v:e}");
+        }
+    }
+}

@@ -68,6 +68,7 @@ and logged here.
 | 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
+| 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
 
 ## Local deviations from upstream Ghidra 12.2
@@ -357,6 +358,21 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
+  `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
+  (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61
+  `FPToFixed(.., FPRounding_ZERO)` themselves, as the AArch64 `# Fission: FPToFixed` blocks do:
+  signed saturates to `0x80000000`/`0x7FFFFFFF` and a NaN is 0; unsigned is 0 for a NaN or a
+  negative and `0xFFFFFFFF` at or above 2^32. Upstream wrote them as a raw `trunc`:
+  `vcvt.u32.f32` as `zext(Sm f> 0) * trunc(Sm)` at four bytes, which leaves the signed range for
+  every value in [2^31, 2^32) (3e9 depended on what an out-of-range `FLOAT_TRUNC` returned), and
+  the f64 forms truncated to eight bytes and kept the low four (modular, not saturating).
+  The unsigned f32 form subtracts 2^31 before the signed `trunc` and restores the bit. Not
+  changed: the `vcvt<r>.u32` forms in `ARMneon.sinc` are user ops (`VectorFloatToUnsigned`), and
+  the rounding mode `r` is still ignored by the signed forms. Evidence:
+  `float_varnodes::arm32_vcvt_to_integer_saturates_per_the_manual` (emulator, ARM:LE:32:v8; fails
+  with the upstream spec on `vcvt.u32.f32 3e9`: 2147483647). Re-apply with
+  `scripts/sleigh/apply_arm_vcvt_to_int_guards.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 
