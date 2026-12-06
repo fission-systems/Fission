@@ -15,7 +15,7 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 |---|---|---|
 | Build & CI | **PASS** | All non-skipped checks on `d45bb4e0` are green: Linux core 1/2 and 2/2, extras, macOS, lint, wasm, verify-gate, decomp-corpus, CLI smoke and security. The local quick-release build was clean. |
 | Regression tests | **CONDITIONAL PASS** | CI suites are green. #1971: two soundness tests that now pass are still `#[ignore]`d, and two failing builder wrong-code tests have no tracking issue. Locally, `cargo test --lib --tests` on `fission-dir`, `fission-midend-{core,prehir,normalize,structuring}` and `fission-pcode` ran 11 test binaries: 3,445 passed, 0 failed, 13 ignored (3 min 24 s wall). Doctests and the other crates were not run locally. The CI verify gate covers none of the open wrong-code issues and has no x86-32, ARM32 or PE fixture (#2007). |
-| Correctness (x86-64 ELF, promised) | **FAIL** | 11 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below; #2012 added on 4962bf88). |
+| Correctness (x86-64 ELF, promised) | **FAIL** | 13 open P0 wrong-code defects with native-admissible counterexamples, all pre-existing in v0.8.0 (table below; #2012, #2015, #2016 added on later mains). 46 of the 137 x86-64 `diverged` results are confirmed wrong code under filed issues; 6 are still unattributed (triage below). |
 | Correctness (other promised cells: ELF x86-32, ARM32/Thumb, PE x86/x64) | **FAIL** | On `main` edb2e0ae (#1958), ELF x86-32 now has ground truth. It shows 23 native-admissible divergences in 161 functions, all traced to the machine code. 20 are real wrong code: the cmov default (#1968) ×8, #2005 ×4, #1982 ×2, #1986 ×2, #2006 ×2, #2004 ×1 and #1985 ×1. The other 3 are the verifier false positive #2003. ARM32/Thumb still has none: `Register r13 not found in register_map` (#1978). #1982 and #1998 reproduce on PE x86, #1987 on PE x64. |
 | Correctness oracle (`verify`) | **CONDITIONAL PASS** | The verdicts reproduce, but it gives a false `equivalent` on over-wide `.bss` stores (#1981) and false `diverged` on `__int128` code (#1964), on pointer `+`/`-` (#1835, still open) and on narrow-typed `Add` (#1989 item 2). On main be7f05c8, `--cross-check-oracle` on 4 binaries (x86-64 gcc/clang -O2, AArch64 -O2, x86-32 -O2): 10,277 runs agreed, 0 disagreed (27 of 197 functions refused by the independent interpreter: calls, values wider than 8 bytes, indirect branches). `--mutate` kill rate 46–78% per binary, but survivors cannot be read: all 10 `swap_call_args` survivors are `__sborrow`/`__scarry` swaps (equivalent or 1-in-2³² mutants), and a survivor carries no mutant text (#2014). |
 | Performance | **CONDITIONAL PASS** | No regression beyond noise against v0.8.0 on 20 small binaries × 3 runs. On five public system binaries (93 KB–1.4 MB, up to 2,345 functions), 3 alternated runs each on `main` 4962bf88: total median CPU +0.3% and wall +0.2% against v0.8.0, per-binary CPU −3.6% to +3.2%, all inside the same-version run spread (2.3–13.3%). Peak RSS −3.7% to +2.9%. Not a PASS: `verify` on real binaries is unbounded (#2002), and nothing larger than 1.4 MB was run. |
@@ -40,7 +40,17 @@ Of the 138 `diverged` on `main`, 78 have at least one **native-admissible** dive
 
 Regression check, function by function, `main` vs v0.8.0: **0 functions moved from equivalent to diverged.** 214 moved from equivalent to inconclusive. That is the intended policy of #1916 (partial sampled agreement is no longer reported as `equivalent`), not a decompiler change. clang -O0 `nested` and `overflow_add` moved from diverged to equivalent.
 
-Not every one of the 138 was triaged. The triaged shapes are the issues below. Pointer-indexed array loops (`sum_arr`, `fill`, `copy_n`) are **unconfirmed** until #1835 is fixed. `find_max` is no longer in that group: its gcc -O2 and AArch64 -O2 builds read variables the printed C never writes, which no evaluator fix changes (#2012). For one of them (gcc -O0 `sum_arr`) I recomputed the sum from the file bytes: the emulator equals the scaled sum and the tree evaluator equals the unscaled one. The printed C is correct there, and the verdict is an evaluator artifact.
+Triage of the 137 x86-64 `diverged` results on `main` be7f05c8 (20 binaries; one `bswap16` moved to equivalent with #1997). Each row is one function across builds:
+
+| attribution | results | functions (builds) |
+|---|---:|---|
+| filed wrong code | 46 | `clamp` 4, `do_while` 5, `popc` 2, `list_len` 2, `cont_loop` 4, `nested_loop` 5 (#1968); `bswap16` 8 (#1985); `find_max` 7 (#2012); `fib_iter` 4 (#1976, #1986); `nested` 4 (#1969); `sum_to` 3 (#1972, #1973); `gcd` -Os and `hash_str` -Os (#2015); `overflow_add` -O0 (#2016); `sign` -O1 (#1962) |
+| verifier false positive | 10 | `umulhi` (#1964) |
+| suspected evaluator artifact | 9 | `sum_arr` 8, `idx2d` 1 (#1835; confirmed for gcc -O0 `sum_arr` from the file bytes) |
+| synthetic-memory divergences only (0 native-admissible) | 66 | `out_param` 8, `call_in_loop` 7, `bubble` 7, `main` 6, `parse_int` 5, `list_sum` 5, `reverse_inplace` 5, `fill` 4, `call_cond` 4, `copy_n` 3, `call_chain` 3, `rec_init`, `memcmp_like`, `fact` gcc -O1 (and the 6 below would be here if they had none) |
+| **not yet attributed** | 6 | `fact` clang -O2/-O3/-Os, gcc -Os (SSE-vectorized multiply; confounded by #1964 lanes); `bsearch_i` gcc -O3/-Os |
+
+So 46 of the 137 are confirmed wrong code under filed issues, and 6 native-admissible results are still unexplained. The synthetic-only group is not evidence of wrong code by itself: those runs read memory that only the verifier's lazy model defined. Some of them are known-wrong for other reasons (`out_param` #1998 on x86-32, `call_in_loop` and `bubble` #2006 on x86-32).
 
 ## Cross-ISA sweep (static freestanding builds of the same two programs, -O0/-O2)
 
@@ -73,6 +83,8 @@ Not every one of the 138 was triaged. The triaged shapes are the issues below. P
 | #1988 | P1 | NIR build (AArch64) | An argument register reused as a loop accumulator keeps the argument's value |
 | #1989 | P1 | NIR build / verify (AArch64) | `ldrsh` prints as zero-extension (-O0); `add …uxtb` evaluates at 8 bits (-O2) |
 | #2006 | P0 | NIR build (x86-32) | `-O2` loop with a call: the counter prints as `&arg_slot + 1`, and the accumulator is never initialized (also `bubble`) |
+| #2015 | P0 | NIR build | gcc -Os head-test loop returns the result register's pre-loop copy (`gcd(12, 8)` prints 12; `hash_str` always 5381) |
+| #2016 | P0 | NIR build | gcc -O0 diamond: a constant written to the return register in one arm is lost (`overflow ? 0x7fffffff : r` prints the flag) |
 | #2012 | P0 | NIR build | A value live into a loop through a join is lost: gcc -O2 `find_max` never initializes its loop pointer; AArch64 -O2 (NEON) drops `dup` and returns a variable only the vector path assigns |
 | #2004 | P0 | NIR build (x86-32) | `movsbl` of a `char` stack argument prints as zero-extension (`c < 0` never true) |
 | #2005 | P0 | NIR build (x86-32) | `edx:eax` results: `idiv` remainder printed as `quotient % n`; `int64` return truncated to `int` |
