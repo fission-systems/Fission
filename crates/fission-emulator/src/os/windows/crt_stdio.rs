@@ -458,12 +458,10 @@ pub fn stat64(emu: &mut Emulator, globals: &CrtGlobals, wide_size: bool) -> Resu
 
     let size = if let Some(content) = emu.vfs.path_seeds.get(&path) {
         Some(content.len() as u64)
+    } else if let Some(host) = emu.vfs.host_aliases.get(&path).cloned() {
+        emu.host_file_size(&path, &host)?
     } else {
-        emu.vfs
-            .host_aliases
-            .get(&path)
-            .and_then(|host| std::fs::metadata(host).ok())
-            .map(|meta| meta.len())
+        None
     };
     match size {
         Some(size) => {

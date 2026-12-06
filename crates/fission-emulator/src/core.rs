@@ -2378,6 +2378,101 @@ impl Emulator {
             .is_some_and(|event| event.step_index == self.inst_count && event.source == source)
     }
 
+    /// Read the host-backed file size for Windows CRT stat calls while
+    /// journaling the result. Replays consume this metadata event rather than
+    /// consulting a potentially changed host filesystem.
+    pub(crate) fn host_file_size(&mut self, name: &str, path: &Path) -> Result<Option<u64>> {
+        let source = format!("host_file_metadata:{name}");
+        let is_host_candidate = self.vfs.host_aliases.contains_key(name);
+        if self.replaying_external_inputs || self.strict_external_input_replay {
+            loop {
+                let Some(event) = self
+                    .ttd
+                    .external_inputs()
+                    .get(self.external_input_cursor)
+                    .cloned()
+                else {
+                    break;
+                };
+                if event.step_index < self.inst_count {
+                    if self.strict_external_input_replay {
+                        anyhow::bail!(
+                            "host metadata replay skipped recorded input at instruction {}",
+                            event.step_index
+                        );
+                    }
+                    self.external_input_cursor += 1;
+                    continue;
+                }
+                if event.step_index == self.inst_count {
+                    if event.source == source {
+                        anyhow::ensure!(
+                            event.request_len == std::mem::size_of::<u64>(),
+                            "recorded host metadata request has an invalid width"
+                        );
+                        self.external_input_cursor += 1;
+                        return match event.result {
+                            ExternalInputResult::Bytes(bytes)
+                                if bytes.len() == std::mem::size_of::<u64>() =>
+                            {
+                                Ok(Some(u64::from_le_bytes(
+                                    bytes.try_into().expect("validated 8-byte metadata"),
+                                )))
+                            }
+                            ExternalInputResult::Error(_) => Ok(None),
+                            ExternalInputResult::Bytes(_) | ExternalInputResult::Eof => {
+                                anyhow::bail!("recorded host metadata result is malformed")
+                            }
+                        };
+                    }
+                    if is_host_candidate {
+                        anyhow::bail!(
+                            "host metadata replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                            self.inst_count,
+                            event.source
+                        );
+                    }
+                    break;
+                }
+
+                if self.strict_external_input_replay {
+                    anyhow::bail!(
+                        "host metadata replay reached `{name}` at instruction {} before the next recorded input at {}",
+                        self.inst_count,
+                        event.step_index
+                    );
+                }
+                if is_host_candidate {
+                    self.replaying_external_inputs = false;
+                    self.ttd.truncate_external_inputs_after(self.inst_count);
+                    break;
+                }
+                break;
+            }
+            if self.external_input_cursor >= self.ttd.external_inputs().len() {
+                if self.strict_external_input_replay {
+                    anyhow::bail!("host metadata replay journal exhausted at `{name}`");
+                }
+                self.replaying_external_inputs = false;
+            }
+        }
+
+        let size = fs::metadata(path).map(|metadata| metadata.len());
+        if self.ttd.is_recording() {
+            let result = match &size {
+                Ok(size) => ExternalInputResult::Bytes(size.to_le_bytes().to_vec()),
+                Err(_) => ExternalInputResult::Error(2),
+            };
+            self.ttd.try_record_external_input(ExternalInputEvent {
+                step_index: self.inst_count,
+                source,
+                request_len: std::mem::size_of::<u64>(),
+                result,
+            })?;
+        }
+        Ok(size.ok())
+    }
+
     /// Open a VFS path while recording or replaying a host-backed file input.
     /// Seeded files remain part of checkpoint state; bytes read from the host
     /// are copied into the journal so a replay never reopens mutable input.
@@ -5440,6 +5535,33 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("host file replay diverged"));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn host_file_metadata_is_journaled_and_replayed_after_the_host_file_disappears() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-host-metadata-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"old").unwrap();
+        let guest_path = "C:\\inputs\\sample.bin";
+        let mut emulator = fixture_emulator();
+        emulator.vfs.alias_host(guest_path, &path);
+        emulator.ttd.start_recording();
+
+        assert_eq!(emulator.host_file_size(guest_path, &path).unwrap(), Some(3));
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].source,
+            format!("host_file_metadata:{guest_path}")
+        );
+
+        fs::remove_file(&path).unwrap();
+        emulator.external_input_cursor = 0;
+        emulator.replaying_external_inputs = true;
+        emulator.strict_external_input_replay = true;
+        assert_eq!(emulator.host_file_size(guest_path, &path).unwrap(), Some(3));
+        assert_eq!(emulator.external_input_cursor, 1);
     }
 
     #[test]
