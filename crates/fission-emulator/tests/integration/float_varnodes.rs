@@ -1120,6 +1120,164 @@ fn an_unverified_default_nan_refuses_invalid_operations() {
     }
 }
 
+/// Runs one float p-code op on four-byte slots with the evaluator configured
+/// by `configure`, returning the result as an `f32`.
+fn run_f32_op(
+    state: &mut MachineState,
+    configure: impl Fn(Evaluator<'_>) -> Evaluator<'_>,
+    opcode: PcodeOpcode,
+    x: f32,
+    y: Option<f32>,
+) -> anyhow::Result<f32> {
+    let (a, b, out) = (slot(0x100, 4), slot(0x120, 4), slot(0x140, 4));
+    state
+        .write_space(a.space_id, a.offset, &x.to_bits().to_le_bytes())
+        .unwrap();
+    let mut inputs = vec![a.clone()];
+    if let Some(y) = y {
+        state
+            .write_space(b.space_id, b.offset, &y.to_bits().to_le_bytes())
+            .unwrap();
+        inputs.push(b);
+    }
+    let mut solver = Solver::new();
+    let mut ev = configure(Evaluator::new(state, &mut solver));
+    ev.step(&PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0x1000,
+        output: Some(out.clone()),
+        inputs,
+        asm_mnemonic: None,
+    })?;
+    let got = state.read_space(out.space_id, out.offset, 4).unwrap();
+    Ok(f32::from_bits(u32::from_le_bytes(got.try_into().unwrap())))
+}
+
+/// An architecture whose NaN propagation nobody has checked fails closed: an
+/// op that would propagate or quiet a NaN operand is an error, since which
+/// operand wins and what "quiet" means (the quiet bit is inverted on a
+/// legacy-NaN encoding) are both unchecked. A NaN test, a negation and
+/// arithmetic on ordinary values still run. The imported architectures use it.
+#[test]
+fn an_unverified_nan_policy_refuses_nan_propagation() {
+    let mut state = MachineState::new();
+    fn unverified(ev: Evaluator<'_>) -> Evaluator<'_> {
+        ev.with_nan_policy(NanPolicy::Unverified)
+    }
+    let snan = f32::from_bits(0x7fa0_0000);
+    for (name, opcode, x, y) in [
+        ("qNaN + 1", PcodeOpcode::FloatAdd, f32::NAN, Some(1.0)),
+        ("1 * sNaN", PcodeOpcode::FloatMult, 1.0, Some(snan)),
+        ("sqrt(NaN)", PcodeOpcode::FloatSqrt, f32::NAN, None),
+        (
+            "float2float(sNaN)",
+            PcodeOpcode::FloatFloat2Float,
+            snan,
+            None,
+        ),
+        ("round(NaN)", PcodeOpcode::FloatRound, f32::NAN, None),
+    ] {
+        let error = run_f32_op(&mut state, unverified, opcode, x, y).expect_err(name);
+        assert!(
+            error.to_string().contains("NaN propagation"),
+            "{name}: {error}"
+        );
+    }
+    assert_eq!(
+        run_f32_op(
+            &mut state,
+            unverified,
+            PcodeOpcode::FloatAdd,
+            1.0,
+            Some(2.0)
+        )
+        .unwrap(),
+        3.0
+    );
+    assert_eq!(
+        run_f32_op(
+            &mut state,
+            unverified,
+            PcodeOpcode::FloatNan,
+            f32::NAN,
+            None
+        )
+        .unwrap()
+        .to_bits(),
+        1,
+        "FLOAT_NAN only tests its operand"
+    );
+    assert!(
+        run_f32_op(&mut state, unverified, PcodeOpcode::FloatNeg, snan, None)
+            .unwrap()
+            .is_nan(),
+        "a negation flips the sign and quiets nothing"
+    );
+    // The default rule still propagates.
+    assert!(
+        run_f32_op(
+            &mut state,
+            |ev| ev,
+            PcodeOpcode::FloatAdd,
+            f32::NAN,
+            Some(1.0)
+        )
+        .unwrap()
+        .is_nan()
+    );
+    for arch in [
+        ArchInfo::s390x(),
+        ArchInfo::alpha_unix(),
+        ArchInfo::microblaze32(true),
+        ArchInfo::nios2(false),
+        ArchInfo::superh32("sh3:LE:32:default"),
+        ArchInfo::rx32(),
+        ArchInfo::allegrex(),
+        ArchInfo::r5900(),
+    ] {
+        assert_eq!(arch.nan_policy, NanPolicy::Unverified, "{}", arch.name);
+    }
+}
+
+/// The EmotionEngine R5900's float unit is not IEEE 754 and is not
+/// modelled: every float op is an error there, ordinary values included,
+/// rather than an IEEE result the hardware may not produce. Allegrex, which
+/// shares the MIPS core, computes as before.
+#[test]
+fn r5900_refuses_float_arithmetic_it_does_not_model() {
+    use fission_emulator::arch::FloatArithmetic;
+    let r5900 = ArchInfo::from_language_id("r5900:LE:32:default", None).unwrap();
+    assert_eq!(r5900.float_arithmetic, FloatArithmetic::NotModelled);
+    assert_eq!(r5900.name, "r5900:LE:32:default");
+    let allegrex = ArchInfo::from_language_id("Allegrex:LE:32:default", None).unwrap();
+    assert_eq!(allegrex.float_arithmetic, FloatArithmetic::Ieee754);
+
+    let mut state = MachineState::new();
+    fn not_modelled(ev: Evaluator<'_>) -> Evaluator<'_> {
+        ev.with_float_arithmetic(FloatArithmetic::NotModelled)
+    }
+    for (name, opcode, y) in [
+        ("1 + 2", PcodeOpcode::FloatAdd, Some(2.0)),
+        ("1 < 2", PcodeOpcode::FloatLess, Some(2.0)),
+        ("-1", PcodeOpcode::FloatNeg, None),
+        ("trunc(1)", PcodeOpcode::FloatTrunc, None),
+    ] {
+        let error = run_f32_op(&mut state, not_modelled, opcode, 1.0, y).expect_err(name);
+        assert!(
+            error.to_string().contains("not IEEE 754"),
+            "{name}: {error}"
+        );
+    }
+    fn ieee(ev: Evaluator<'_>) -> Evaluator<'_> {
+        ev.with_float_arithmetic(FloatArithmetic::Ieee754)
+    }
+    assert_eq!(
+        run_f32_op(&mut state, ieee, PcodeOpcode::FloatAdd, 1.0, Some(2.0)).unwrap(),
+        3.0
+    );
+}
+
 /// `FLOAT_TRUNC` through the evaluator with each architecture's own rule
 /// (taken from its `ArchInfo`, not hard-coded here). The lifted x86 and
 /// AArch64 conversions guard the out-of-range case themselves; raw `TRUNC`

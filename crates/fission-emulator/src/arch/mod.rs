@@ -27,6 +27,14 @@ pub enum NanPolicy {
     /// priority over a quiet NaN (the first sNaN if both are sNaNs), quieted;
     /// otherwise the first quiet NaN. Used on AArch64/ARM32.
     SignalingFirst = 1,
+    /// Not yet checked against the architecture's manual. Which operand
+    /// wins is only half of the rule: propagation quiets a NaN by setting the
+    /// IEEE 754-2008 quiet bit, and on a legacy-NaN encoding (a quiet NaN has
+    /// that bit clear: pre-NaN2008 MIPS, SuperH) the result is a signaling
+    /// NaN. The evaluator fails closed instead: a float operation that would
+    /// propagate or quiet a NaN operand is an error. Operations on ordinary
+    /// values are unaffected.
+    Unverified = 2,
 }
 
 /// The quiet NaN an invalid operation (`inf - inf`, `0 * inf`, `0 / 0`,
@@ -92,10 +100,27 @@ pub enum TruncOverflow {
     Modulo,
 }
 
+/// Whether the guest's floating point is the IEEE 754 arithmetic the
+/// evaluator computes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FloatArithmetic {
+    #[default]
+    Ieee754,
+    /// The FPU does not follow IEEE 754 and its rules are not modelled. The
+    /// EmotionEngine R5900's single-precision unit is the case here: it is
+    /// described as having no infinities or NaNs and as clamping a result
+    /// that overflows, which no manual has been checked for in this tree.
+    /// Every float p-code op is an error rather than an IEEE result the
+    /// hardware may not produce; failing closed does not depend on those
+    /// details being right.
+    NotModelled,
+}
+
 impl NanPolicy {
     pub fn from_u32(value: u32) -> Self {
         match value {
             1 => Self::SignalingFirst,
+            2 => Self::Unverified,
             _ => Self::FirstOperand,
         }
     }
@@ -117,6 +142,8 @@ pub struct ArchInfo {
     /// The result of `FLOAT_TRUNC` when the float has no integer of the
     /// output width.
     pub trunc_overflow: TruncOverflow,
+    /// Whether float p-code ops can be computed as IEEE 754.
+    pub float_arithmetic: FloatArithmetic,
     /// Name of the program counter register (as in the Sleigh register map).
     pub pc_reg: &'static str,
     /// Name of the stack pointer register.
@@ -146,6 +173,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
             trunc_overflow: TruncOverflow::Indefinite,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "rip",
             sp_reg: "rsp",
             gp_regs: &[
@@ -165,6 +193,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
             trunc_overflow: TruncOverflow::Indefinite,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "rip",
             sp_reg: "rsp",
             gp_regs: &[
@@ -184,6 +213,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
             trunc_overflow: TruncOverflow::Indefinite,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "eip",
             sp_reg: "esp",
             gp_regs: &["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
@@ -200,6 +230,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Negative,
             trunc_overflow: TruncOverflow::Indefinite,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "eip",
             sp_reg: "esp",
             gp_regs: &["EAX", "EBX", "ECX", "EDX", "ESI", "EDI", "EBP"],
@@ -218,6 +249,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::SignalingFirst,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::Modulo,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -238,6 +270,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::SignalingFirst,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "r15",
             sp_reg: "r13",
             gp_regs: &[
@@ -259,6 +292,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -278,6 +312,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -299,6 +334,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
@@ -319,6 +355,7 @@ impl ArchInfo {
             nan_policy: NanPolicy::FirstOperand,
             default_nan: DefaultNan::Positive,
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
@@ -338,12 +375,13 @@ impl ArchInfo {
             name: "s390x:BE:64:default",
             pointer_size: 8,
             endian: Endianness::Big,
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "PC",
             sp_reg: "r15",
             gp_regs: &[
@@ -360,12 +398,13 @@ impl ArchInfo {
             name: "21264:LE:64:unix",
             pointer_size: 8,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "PC",
             sp_reg: "SP",
             gp_regs: &[
@@ -390,12 +429,13 @@ impl ArchInfo {
             } else {
                 Endianness::Little
             },
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
@@ -420,12 +460,13 @@ impl ArchInfo {
             } else {
                 Endianness::Little
             },
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -448,12 +489,13 @@ impl ArchInfo {
             } else {
                 Endianness::Little
             },
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "PC",
             sp_reg: "R15",
             gp_regs: &[
@@ -470,12 +512,13 @@ impl ArchInfo {
             name: "RX:LE:32:RXv3",
             pointer_size: 4,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "PC",
             sp_reg: "R0",
             gp_regs: &[
@@ -492,12 +535,13 @@ impl ArchInfo {
             name: "MMIX:BE:64:default",
             pointer_size: 8,
             endian: Endianness::Big,
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "rO",
             gp_regs: &["retval", "rJ", "rO", "rG", "rL"],
@@ -505,18 +549,19 @@ impl ArchInfo {
         }
     }
 
-    /// MIPS Allegrex (PSP) / EmotionEngine R5900 (PS2) 32-bit little-endian ELF
+    /// MIPS Allegrex (PSP) 32-bit little-endian ELF
     pub fn allegrex() -> Self {
         Self {
             name: "Allegrex:LE:32:default",
             pointer_size: 4,
             endian: Endianness::Little,
-            nan_policy: NanPolicy::FirstOperand,
-            // Not checked against this ISA's manual yet: fail closed.
+            nan_policy: NanPolicy::Unverified,
+            // Neither NaN rule checked against this ISA's manual yet: fail closed.
             default_nan: DefaultNan::Unverified,
             // The evaluator's pre-rule default, which an ISA leaves only for a
             // manual-backed reason; none has been checked for this one.
             trunc_overflow: TruncOverflow::SaturateI64Mask,
+            float_arithmetic: FloatArithmetic::Ieee754,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -524,6 +569,17 @@ impl ArchInfo {
                 "s8",
             ],
             cc: Box::new(MipsO32Cc),
+        }
+    }
+
+    /// EmotionEngine R5900 (PS2) 32-bit little-endian ELF: the Allegrex
+    /// facts for the shared MIPS core, with float ops refused
+    /// ([`FloatArithmetic::NotModelled`]).
+    pub fn r5900() -> Self {
+        Self {
+            name: "r5900:LE:32:default",
+            float_arithmetic: FloatArithmetic::NotModelled,
+            ..Self::allegrex()
         }
     }
 
@@ -582,9 +638,8 @@ impl ArchInfo {
             s if s.starts_with("SH4ALDSP:LE:32") => ArchInfo::superh32("SH4ALDSP:LE:32:default"),
             s if s.starts_with("RX:LE:32") => ArchInfo::rx32(),
             s if s.starts_with("MMIX:BE:64") => ArchInfo::mmix(),
-            s if s.starts_with("Allegrex:LE:32") || s.starts_with("r5900:LE:32") => {
-                ArchInfo::allegrex()
-            }
+            s if s.starts_with("Allegrex:LE:32") => ArchInfo::allegrex(),
+            s if s.starts_with("r5900:LE:32") => ArchInfo::r5900(),
             _ => bail!("Unsupported Sleigh Language ID: {}", lang_id),
         };
         tracing::debug!(

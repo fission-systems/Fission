@@ -620,7 +620,8 @@ impl Emulator {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
                     .with_nan_policy(self.arch.nan_policy)
                     .with_default_nan(self.arch.default_nan)
-                    .with_trunc_overflow(self.arch.trunc_overflow);
+                    .with_trunc_overflow(self.arch.trunc_overflow)
+                    .with_float_arithmetic(self.arch.float_arithmetic);
                 let step = if facts.wide {
                     evaluator.step(op)?
                 } else {

@@ -283,7 +283,9 @@ pub fn quiet(fmt: Format, bits: u128) -> u128 {
 fn propagate_nan(fmt: Format, a: u128, b: u128, policy: NanPolicy) -> Option<u128> {
     let pick = |x: u128| Some(quiet(fmt, x));
     match policy {
-        NanPolicy::FirstOperand => {
+        // The evaluator refuses a NaN operand under `Unverified` before it
+        // gets here; any other caller gets the IEEE first-operand order.
+        NanPolicy::FirstOperand | NanPolicy::Unverified => {
             if is_nan(fmt, a) {
                 pick(a)
             } else if is_nan(fmt, b) {

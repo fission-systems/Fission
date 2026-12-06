@@ -59,6 +59,8 @@ pub struct Evaluator<'a> {
     /// What `FLOAT_TRUNC` yields for a float with no integer of the output
     /// width.
     pub trunc_overflow: crate::arch::TruncOverflow,
+    /// Whether float ops can be computed as IEEE 754 on the guest.
+    pub float_arithmetic: crate::arch::FloatArithmetic,
     /// Whether `step` reads and writes the shadow layer itself, treating each
     /// shadow id as a solver node.
     ///
@@ -79,6 +81,7 @@ impl<'a> Evaluator<'a> {
             nan_policy: crate::arch::NanPolicy::FirstOperand,
             default_nan: crate::arch::DefaultNan::Negative,
             trunc_overflow: crate::arch::TruncOverflow::default(),
+            float_arithmetic: crate::arch::FloatArithmetic::default(),
             track_shadow: true,
         }
     }
@@ -104,6 +107,11 @@ impl<'a> Evaluator<'a> {
 
     pub fn with_trunc_overflow(mut self, rule: crate::arch::TruncOverflow) -> Self {
         self.trunc_overflow = rule;
+        self
+    }
+
+    pub fn with_float_arithmetic(mut self, arithmetic: crate::arch::FloatArithmetic) -> Self {
+        self.float_arithmetic = arithmetic;
         self
     }
 
@@ -1295,8 +1303,18 @@ impl<'a> Evaluator<'a> {
             .output
             .as_ref()
             .expect("Float binary op must have output");
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
         let a = self.read_float_bits(&op.inputs[0])?;
         let b = self.read_float_bits(&op.inputs[1])?;
+        if matches!(
+            fop,
+            FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div
+        ) {
+            self.refuse_an_unverified_nan_propagation(
+                op.opcode,
+                &[(op.inputs[0].size, a), (op.inputs[1].size, b)],
+            )?;
+        }
         let res = float_binop_bits(
             fop,
             out.size,
@@ -1323,7 +1341,18 @@ impl<'a> Evaluator<'a> {
 
     fn eval_float_unop(&mut self, op: &PcodeOp, fop: FloatUnOp) -> Result<()> {
         let out = op.output.as_ref().expect("Float unary op must have output");
+        self.refuse_unmodelled_float_arithmetic(op.opcode)?;
         let a = self.read_float_bits(&op.inputs[0])?;
+        if matches!(
+            fop,
+            FloatUnOp::Sqrt
+                | FloatUnOp::Ceil
+                | FloatUnOp::Floor
+                | FloatUnOp::Round
+                | FloatUnOp::Float2Float
+        ) {
+            self.refuse_an_unverified_nan_propagation(op.opcode, &[(op.inputs[0].size, a)])?;
+        }
         let res = float_unop_bits(
             fop,
             op.inputs[0].size,
@@ -1348,6 +1377,42 @@ impl<'a> Evaluator<'a> {
     /// nobody has checked: an error, so the run stops instead of carrying a
     /// guessed value. A NaN result with a NaN operand is propagation and is
     /// left alone.
+    /// With [`crate::arch::FloatArithmetic::NotModelled`] the guest's float
+    /// unit is not IEEE 754, so no float op has a result the evaluator can
+    /// compute: an error.
+    fn refuse_unmodelled_float_arithmetic(&self, opcode: PcodeOpcode) -> Result<()> {
+        if self.float_arithmetic == crate::arch::FloatArithmetic::NotModelled {
+            anyhow::bail!(
+                "{opcode:?}: this architecture's floating point is not IEEE 754 \
+                 and is not modelled"
+            );
+        }
+        Ok(())
+    }
+
+    /// With [`crate::arch::NanPolicy::Unverified`], an op that would
+    /// propagate or quiet a NaN operand has a result nobody has checked
+    /// against the manual (which operand wins, and what "quiet" means on the
+    /// guest's NaN encoding): an error.
+    fn refuse_an_unverified_nan_propagation(
+        &self,
+        opcode: PcodeOpcode,
+        inputs: &[(u32, u128)],
+    ) -> Result<()> {
+        use crate::softfloat::{Format, is_nan};
+        if self.nan_policy != crate::arch::NanPolicy::Unverified {
+            return Ok(());
+        }
+        let nan = |size: u32, bits: u128| Format::from_size(size).is_some_and(|f| is_nan(f, bits));
+        if inputs.iter().any(|&(size, bits)| nan(size, bits)) {
+            anyhow::bail!(
+                "{opcode:?} would propagate a NaN operand, and this architecture's NaN \
+                 propagation has not been checked against its manual"
+            );
+        }
+        Ok(())
+    }
+
     fn refuse_an_unverified_default_nan(
         &self,
         opcode: PcodeOpcode,
