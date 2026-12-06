@@ -63,7 +63,11 @@ impl OsEnvironment for BareMetalEnv {
 
     fn dispatch_hle(&self, emu: &mut Emulator, func_name: &str) -> Result<HleResult> {
         tracing::info!("MMIO access: {}", func_name);
-        // By default, return 0 for all MMIO reads.
+        // By default, return 0 for all MMIO reads. That is a value this
+        // environment made up, not one a device answered (and a supervisor
+        // call lands here too, with no kernel behind it), so the run says so:
+        // a report that counts the unanswered cannot call it evidence.
+        emu.metrics.note_hle_miss(func_name);
         emu.write_return_val(0)?;
         Ok(HleResult::Continue)
     }

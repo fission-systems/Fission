@@ -93,12 +93,15 @@ fn call_runs_the_raw_image_bytes_at_the_given_base() {
         "--addr",
         "0x10010",
         "--arg",
-        "40",
+        "30",
         "--arg",
-        "2",
+        "4",
         "--json",
     ]));
-    assert_eq!(moved["return_value"], "0x2a", "{moved}");
+    // 30 + 4: not 0x11, 0x5 or the 0x2a the spin at offset 0x18 loads, so only
+    // the add at the moved address produces it.
+    assert_eq!(moved["outcome"], "returned", "{moved}");
+    assert_eq!(moved["return_value"], "0x22", "{moved}");
 }
 
 #[test]

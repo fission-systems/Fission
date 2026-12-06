@@ -851,12 +851,19 @@ impl Emulator {
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
                 tracing::warn!("syscall dispatch error: {:?}", e);
+                // The run goes on as if the call had returned, so the value
+                // after it is one nothing answered. Say so.
+                self.metrics.note_hle_miss("syscall (dispatch error)");
                 HleResult::Continue
             })
         } else {
             os.dispatch_userop(self, &userop_name, input_vals, output_size)
                 .unwrap_or_else(|e| {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
+                    // A failed dispatch is swallowed into a no-op: the output
+                    // keeps whatever it held, which nothing answered.
+                    self.metrics
+                        .note_unhandled_userop(&format!("{userop_name} (dispatch error)"));
                     HleResult::Continue
                 })
         };

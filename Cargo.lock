@@ -634,6 +634,7 @@ name = "fission-dir"
 version = "0.8.0"
 dependencies = [
  "anyhow",
+ "fission-core",
  "fission-decompiler",
  "fission-emulator",
  "fission-loader",
