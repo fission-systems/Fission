@@ -1340,6 +1340,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         position_kind: None,
         capability_schema_version: None,
         capabilities: None,
+        shadow_node_ids_portable: None,
     };
 
     // Choose OS environment based on binary format

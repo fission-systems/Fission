@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const MAGIC: &[u8; 8] = b"FISTRACE";
-const FORMAT_VERSION: u16 = 5;
+const FORMAT_VERSION: u16 = 6;
 const HEADER_LEN: usize = 8 + 2 + 8 + 4;
 /// Maximum on-disk archive size accepted by the reader and writer.
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -46,6 +46,8 @@ pub struct TraceManifest {
     pub capability_schema_version: Option<u16>,
     /// Operations and evidence the recording backend reported.
     pub capabilities: Option<TtdCapabilities>,
+    /// Whether persisted shadow node IDs have a portable expression arena.
+    pub shadow_node_ids_portable: Option<bool>,
 }
 
 impl TraceManifest {
@@ -422,9 +424,34 @@ impl TraceArchive {
                 Ok(archive)
             }
             5 => {
-                let wire: WireArchive = bincode_options()
+                let wire: WireArchiveV5 = bincode_options()
                     .deserialize(&payload)
                     .context("decode TTD archive v5 payload")?;
+                let external_inputs = wire
+                    .external_inputs
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let backend_states = wire
+                    .backend_states
+                    .into_iter()
+                    .map(Into::into)
+                    .collect::<Vec<_>>();
+                let mut archive = Self::with_history_and_backend_states(
+                    wire.manifest.into(),
+                    wire.snapshots.into_iter().map(Into::into).collect(),
+                    external_inputs,
+                    backend_states,
+                    wire.completeness.into(),
+                )?;
+                archive.recording_id = wire.recording_id;
+                archive.mark_nonportable_shadow_history();
+                Ok(archive)
+            }
+            6 => {
+                let wire: WireArchive = bincode_options()
+                    .deserialize(&payload)
+                    .context("decode TTD archive v6 payload")?;
                 let external_inputs = wire
                     .external_inputs
                     .into_iter()
@@ -502,10 +529,11 @@ impl TraceArchive {
     /// has no portable node arena yet, so do not advertise its shadow deltas
     /// as restorable after reopening.
     fn mark_nonportable_shadow_history(&mut self) {
-        if self
-            .snapshots
-            .iter()
-            .any(|snapshot| !snapshot.shadow_deltas.is_empty())
+        if self.manifest.shadow_node_ids_portable != Some(true)
+            && self
+                .snapshots
+                .iter()
+                .any(|snapshot| !snapshot.shadow_deltas.is_empty())
             && let Some(capabilities) = self.manifest.capabilities.as_mut()
         {
             capabilities.shadow_history = crate::CapabilitySupport::Unsupported;
@@ -600,6 +628,33 @@ impl From<LegacyTraceManifest> for TraceManifest {
             position_kind: None,
             capability_schema_version: None,
             capabilities: None,
+            shadow_node_ids_portable: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct TraceManifestV5 {
+    binary_sha256: Option<String>,
+    architecture: Option<String>,
+    operating_system: Option<String>,
+    backend: String,
+    position_kind: Option<TimelinePositionKind>,
+    capability_schema_version: Option<u16>,
+    capabilities: Option<TtdCapabilities>,
+}
+
+impl From<TraceManifestV5> for TraceManifest {
+    fn from(manifest: TraceManifestV5) -> Self {
+        Self {
+            binary_sha256: manifest.binary_sha256,
+            architecture: manifest.architecture,
+            operating_system: manifest.operating_system,
+            backend: manifest.backend,
+            position_kind: manifest.position_kind,
+            capability_schema_version: manifest.capability_schema_version,
+            capabilities: manifest.capabilities,
+            shadow_node_ids_portable: None,
         }
     }
 }
@@ -613,6 +668,16 @@ struct WireArchiveV1 {
 #[derive(Serialize, Deserialize)]
 struct WireArchive {
     manifest: TraceManifest,
+    snapshots: Vec<WireSnapshot>,
+    external_inputs: Vec<WireExternalInput>,
+    backend_states: Vec<WireBackendSnapshotState>,
+    completeness: WireTraceCompleteness,
+    recording_id: Option<u128>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireArchiveV5 {
+    manifest: TraceManifestV5,
     snapshots: Vec<WireSnapshot>,
     external_inputs: Vec<WireExternalInput>,
     backend_states: Vec<WireBackendSnapshotState>,
@@ -1010,6 +1075,7 @@ mod tests {
                 shadow_history: crate::CapabilitySupport::Available,
                 external_inputs: crate::CapabilitySupport::Partial,
             }),
+            shadow_node_ids_portable: Some(false),
         }
     }
 
@@ -1318,6 +1384,43 @@ mod tests {
         assert_eq!(restored.manifest().position_kind, None);
         assert_eq!(restored.manifest().capabilities, None);
         assert!(!restored.snapshots()[0].registers.has_raw_pc_register());
+    }
+
+    #[test]
+    fn archive_v5_opens_but_marks_shadow_ids_nonportable() {
+        let original = archive();
+        let manifest = TraceManifestV5 {
+            binary_sha256: original.manifest.binary_sha256.clone(),
+            architecture: original.manifest.architecture.clone(),
+            operating_system: original.manifest.operating_system.clone(),
+            backend: original.manifest.backend.clone(),
+            position_kind: original.manifest.position_kind,
+            capability_schema_version: original.manifest.capability_schema_version,
+            capabilities: original.manifest.capabilities,
+        };
+        let wire = WireArchiveV5 {
+            manifest,
+            snapshots: original.snapshots.iter().map(Into::into).collect(),
+            external_inputs: Vec::new(),
+            backend_states: Vec::new(),
+            completeness: original.completeness.into(),
+            recording_id: Some(5),
+        };
+        let payload = bincode_options().serialize(&wire).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&5u16.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
+        assert_eq!(restored.recording_id(), Some(5));
+        assert_eq!(restored.manifest().shadow_node_ids_portable, None);
+        assert_eq!(
+            restored.manifest().capabilities.unwrap().shadow_history,
+            crate::CapabilitySupport::Unsupported
+        );
     }
 
     #[test]

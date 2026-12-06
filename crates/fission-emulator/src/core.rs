@@ -468,6 +468,35 @@ struct TtdRuntimeSnapshot {
     halt_requested: bool,
     exit_code: Option<u32>,
     exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV1 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+}
+
+impl From<TtdRuntimeSnapshotV1> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV1) -> Self {
+        Self {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+            solver_nodes: None,
+        }
+    }
 }
 
 fn ensure_archive_shadow_history_restorable(archive: &TraceArchive) -> Result<()> {
@@ -477,9 +506,10 @@ fn ensure_archive_shadow_history_restorable(archive: &TraceArchive) -> Result<()
         .any(|snapshot| !snapshot.shadow_deltas.is_empty());
     anyhow::ensure!(
         !has_shadow_history
-            || archive.manifest().capabilities.is_some_and(|capabilities| {
-                capabilities.shadow_history == fission_ttd::CapabilitySupport::Available
-            }),
+            || (archive.manifest().shadow_node_ids_portable == Some(true)
+                && archive.manifest().capabilities.is_some_and(|capabilities| {
+                    capabilities.shadow_history == fission_ttd::CapabilitySupport::Available
+                })),
         "trace archive contains solver-local shadow node ids without a restorable solver arena"
     );
     Ok(())
@@ -2788,25 +2818,43 @@ impl Emulator {
             "trace archive has no recording identity"
         );
         let mut runtime_snapshots = BTreeMap::new();
+        let mut solver_nodes = None;
         for state in archive.backend_states() {
             anyhow::ensure!(
                 state.state_type == "fission-emulator.runtime-state",
                 "unsupported emulator backend state type {:?}",
                 state.state_type
             );
-            anyhow::ensure!(
-                state.schema_version == 1,
-                "unsupported emulator runtime state schema version {}",
-                state.schema_version
-            );
-            let runtime: TtdRuntimeSnapshot = checkpoint_bincode_options()
-                .deserialize(&state.payload)
-                .map_err(|err| {
-                    anyhow::anyhow!(
-                        "decode emulator runtime state at step {}: {err}",
-                        state.step_index
-                    )
-                })?;
+            let runtime: TtdRuntimeSnapshot = match state.schema_version {
+                1 => {
+                    let legacy: TtdRuntimeSnapshotV1 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    legacy.into()
+                }
+                2 => checkpoint_bincode_options()
+                    .deserialize(&state.payload)
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "decode emulator runtime state at step {}: {err}",
+                            state.step_index
+                        )
+                    })?,
+                version => {
+                    anyhow::bail!("unsupported emulator runtime state schema version {version}")
+                }
+            };
+            if let Some(nodes) = runtime.solver_nodes.as_ref() {
+                anyhow::ensure!(
+                    solver_nodes.replace(nodes.clone()).is_none(),
+                    "archive contains more than one portable solver node arena"
+                );
+            }
             runtime_snapshots.insert(state.step_index, runtime);
         }
         anyhow::ensure!(
@@ -2817,21 +2865,60 @@ impl Emulator {
                     .all(|snapshot| runtime_snapshots.contains_key(&snapshot.step_index)),
             "archive emulator runtime state does not cover every retained snapshot"
         );
+        let has_shadow_history = archive
+            .snapshots()
+            .iter()
+            .any(|snapshot| !snapshot.shadow_deltas.is_empty());
+        if has_shadow_history {
+            let nodes = solver_nodes.as_ref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "archive marks shadow node IDs portable but has no solver arena payload"
+                )
+            })?;
+            let node_ids: std::collections::HashSet<_> = nodes.iter().map(|(id, _)| *id).collect();
+            for delta in archive
+                .snapshots()
+                .iter()
+                .flat_map(|snapshot| &snapshot.shadow_deltas)
+            {
+                for id in [delta.old_node, delta.new_node].into_iter().flatten() {
+                    anyhow::ensure!(
+                        node_ids.contains(&id),
+                        "portable solver arena is missing shadow node {id}"
+                    );
+                }
+            }
+        }
+        let restored_solver = if let Some(nodes) = solver_nodes {
+            anyhow::ensure!(
+                self.solver.nodes().is_empty() && self.solver.assertions().is_empty(),
+                "cannot import a portable solver arena into a non-empty solver"
+            );
+            Some(fission_solver::Solver::from_portable_node_arena(&nodes)?)
+        } else {
+            None
+        };
         self.ttd.replace_history_from_archive(archive)?;
         self.ttd_runtime_snapshots = runtime_snapshots;
+        if let Some(solver) = restored_solver {
+            self.solver = solver;
+        }
         Ok(())
     }
 
     /// Build a durable archive containing normalized trace history and the
     /// emulator-owned state needed to restore each retained snapshot.
     pub fn ttd_trace_archive(&self, manifest: TraceManifest) -> Result<TraceArchive> {
-        let manifest = manifest.with_ttd_status(TtdBackend::ttd_status(self));
+        let mut manifest = manifest.with_ttd_status(TtdBackend::ttd_status(self));
+        manifest.shadow_node_ids_portable = Some(true);
         let snapshots: Vec<_> = self.ttd.snapshots().into_iter().cloned().collect();
+        let last_snapshot_step = snapshots.last().map(|snapshot| snapshot.step_index);
+        let solver_nodes = self.solver.portable_node_arena();
         let mut completeness = self.ttd.ttd_completeness();
         let backend_states = snapshots
             .iter()
             .map(|snapshot| {
-                let runtime = self
+                let mut runtime = self
                     .ttd_runtime_snapshots
                     .get(&snapshot.step_index)
                     .ok_or_else(|| {
@@ -2839,9 +2926,13 @@ impl Emulator {
                             "emulator runtime state unavailable for TTD snapshot at step {}",
                             snapshot.step_index
                         )
-                    })?;
+                    })?
+                    .clone();
+                if Some(snapshot.step_index) == last_snapshot_step {
+                    runtime.solver_nodes = Some(solver_nodes.clone());
+                }
                 let payload = checkpoint_bincode_options()
-                    .serialize(runtime)
+                    .serialize(&runtime)
                     .map_err(|err| {
                         anyhow::anyhow!(
                             "serialize emulator runtime state at step {}: {err}",
@@ -2851,7 +2942,7 @@ impl Emulator {
                 Ok(BackendSnapshotState {
                     step_index: snapshot.step_index,
                     state_type: "fission-emulator.runtime-state".to_string(),
-                    schema_version: 1,
+                    schema_version: 2,
                     payload,
                 })
             })
@@ -3539,6 +3630,7 @@ impl Emulator {
                 halt_requested: self.halt_requested,
                 exit_code: self.exit_code,
                 exit_signal: self.exit_signal,
+                solver_nodes: None,
             },
         );
     }
@@ -4803,6 +4895,7 @@ mod tests {
                 position_kind: Some(fission_ttd::TimelinePositionKind::InstructionCount),
                 capability_schema_version: Some(1),
                 capabilities: Some(fission_ttd::TtdCapabilities::unknown()),
+                shadow_node_ids_portable: Some(false),
             },
             vec![snapshot],
         )
@@ -4810,6 +4903,115 @@ mod tests {
 
         let error = ensure_archive_shadow_history_restorable(&archive).unwrap_err();
         assert!(error.to_string().contains("solver-local shadow node ids"));
+    }
+
+    #[test]
+    fn archive_round_trip_restores_shadow_nodes_and_rewinds_their_state() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        source.state.tracing_memory = true;
+        let node_id = source.solver.register_var("archive_input".into(), 8);
+        source.record_ttd_snapshot();
+
+        let ram = source.state.ram_space();
+        source.state.set_shadow_memory(ram, 0x2000, node_id);
+        source.inst_count = 1;
+        source.record_ttd_snapshot();
+        let archive = source
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(source.binary.hash.clone()),
+                architecture: Some(source.arch.name.to_string()),
+                operating_system: Some("linux".into()),
+                backend: "fission-emulator".into(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        assert_eq!(archive.manifest().shadow_node_ids_portable, Some(true));
+
+        let mut bytes = Vec::new();
+        archive.write_to(&mut bytes).unwrap();
+        let archive = TraceArchive::read_from(bytes.as_slice()).unwrap();
+        assert_eq!(
+            archive.manifest().capabilities.unwrap().shadow_history,
+            fission_ttd::CapabilitySupport::Available
+        );
+
+        let mut restored = fixture_emulator();
+        restored.ttd_import_trace_archive(&archive).unwrap();
+        assert_eq!(restored.solver.node(node_id), source.solver.node(node_id));
+        restored.ttd_seek(1).unwrap();
+        let ram = restored.state.ram_space();
+        assert_eq!(restored.state.get_shadow_memory(ram, 0x2000), Some(node_id));
+        restored.ttd_seek(0).unwrap();
+        assert_eq!(restored.state.get_shadow_memory(ram, 0x2000), None);
+    }
+
+    #[test]
+    fn archive_import_rejects_a_portable_shadow_claim_without_an_arena() {
+        let source = fixture_emulator();
+        let mut snapshot = fission_ttd::ExecutionSnapshot::new(0, RegisterState::at(0x1000), 0);
+        snapshot.add_shadow_delta(fission_ttd::ShadowDelta {
+            space_id: 1,
+            address: 0x2000,
+            old_node: None,
+            new_node: Some(99),
+        });
+        let runtime = TtdRuntimeSnapshotV1 {
+            vfs: source.vfs.clone(),
+            stdin_buffer: None,
+            tick_count: 0,
+            tsc_reads: 0,
+            win_last_error: 0,
+            halt_requested: false,
+            exit_code: None,
+            exit_signal: None,
+        };
+        let payload = checkpoint_bincode_options().serialize(&runtime).unwrap();
+        let mut manifest = TraceManifest {
+            binary_sha256: Some(source.binary.hash.clone()),
+            architecture: Some(source.arch.name.to_string()),
+            operating_system: Some("linux".into()),
+            backend: "fission-emulator".into(),
+            position_kind: None,
+            capability_schema_version: None,
+            capabilities: None,
+            shadow_node_ids_portable: Some(true),
+        }
+        .with_ttd_status(TtdBackend::ttd_status(&source));
+        manifest.shadow_node_ids_portable = Some(true);
+        let archive = TraceArchive::with_history_and_backend_states(
+            manifest,
+            vec![snapshot],
+            Vec::new(),
+            vec![BackendSnapshotState {
+                step_index: 0,
+                state_type: "fission-emulator.runtime-state".into(),
+                schema_version: 1,
+                payload,
+            }],
+            TraceCompleteness {
+                retained_range: Some((0, 0)),
+                retained_snapshots: Some(1),
+                evicted_snapshots: Some(0),
+                retained_external_inputs: Some(0),
+                evicted_external_inputs: Some(0),
+                retained_backend_states: Some(1),
+            },
+        )
+        .unwrap()
+        .with_recording_id(77);
+        let mut target = fixture_emulator();
+
+        let error = target.ttd_import_trace_archive(&archive).unwrap_err();
+        assert!(
+            error.to_string().contains("has no solver arena payload"),
+            "{error:#}"
+        );
+        assert!(target.solver.nodes().is_empty());
+        assert!(target.ttd.snapshots().is_empty());
     }
 
     fn fixture_emulator() -> Emulator {
@@ -4974,6 +5176,7 @@ mod tests {
                 position_kind: None,
                 capability_schema_version: None,
                 capabilities: None,
+                shadow_node_ids_portable: None,
             })
             .unwrap();
 
@@ -5467,6 +5670,7 @@ mod tests {
             position_kind: None,
             capability_schema_version: None,
             capabilities: None,
+            shadow_node_ids_portable: None,
         };
         let archive = source.ttd_trace_archive(manifest).unwrap();
         assert_eq!(archive.backend_state_coverage_complete(), Some(true));
@@ -5589,6 +5793,7 @@ mod tests {
                 position_kind: None,
                 capability_schema_version: None,
                 capabilities: None,
+                shadow_node_ids_portable: None,
             })
             .unwrap();
         assert_eq!(archive.backend_state_coverage_complete(), Some(true));
@@ -5636,6 +5841,7 @@ mod tests {
                 position_kind: None,
                 capability_schema_version: None,
                 capabilities: None,
+                shadow_node_ids_portable: None,
             },
             vec![emulator.ttd.get_snapshot(0).unwrap().clone()],
             Vec::new(),

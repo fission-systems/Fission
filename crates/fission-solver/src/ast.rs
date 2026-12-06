@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 pub type SymNodeId = u32;
@@ -5,7 +6,7 @@ pub type SymNodeId = u32;
 /// A global counter for generating unique variable IDs.
 pub(crate) static VAR_COUNTER: AtomicU32 = AtomicU32::new(1);
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Sort {
     /// A bitvector whose width is measured in bits.
     BitVector(u32),
@@ -109,7 +110,7 @@ fn signed_value(value: u64, width_bits: u32) -> i128 {
 }
 
 /// A node in the Symbolic Expression (AST) tree.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SymExpr {
     /// A concrete value with a `size`-bit width. For floats, `val` holds the
     /// IEEE bit pattern and `size` is 32 or 64.

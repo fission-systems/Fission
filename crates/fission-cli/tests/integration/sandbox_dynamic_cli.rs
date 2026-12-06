@@ -249,7 +249,7 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
 }
 
 #[test]
-fn ttd_archive_replay_refuses_solver_local_shadow_history() {
+fn ttd_archive_replay_restores_solver_local_shadow_history() {
     let checkpoint = scratch("shadow-run.ttdcp");
     let archive = scratch("shadow-run.ttd");
     let recorded = run(&[
@@ -266,7 +266,7 @@ fn ttd_archive_replay_refuses_solver_local_shadow_history() {
     ]);
     assert!(recorded.status.success(), "{recorded:?}");
 
-    let replay = run(&[
+    let replay = report(&[
         "sandbox",
         CONCOLIC,
         "--ttd-replay-checkpoint",
@@ -275,11 +275,13 @@ fn ttd_archive_replay_refuses_solver_local_shadow_history() {
         archive.to_str().unwrap(),
         "--ttd-replay-to",
         "8",
+        "--json",
     ]);
-    assert!(!replay.status.success(), "{replay:?}");
-    let stderr = String::from_utf8_lossy(&replay.stderr);
-    assert!(stderr.contains("solver-local"), "{replay:?}");
-    assert!(stderr.contains("shadow node ids"), "{replay:?}");
+    assert_eq!(replay["ttd_state"]["step"], 8, "{replay}");
+    assert_eq!(
+        replay["ttd_status"]["capabilities"]["shadow_history"], "available",
+        "{replay}"
+    );
 }
 
 /// A snapshot taken right after the program read `A` carries that byte: a
