@@ -51,9 +51,11 @@ const SUPERVISOR_CALL: u64 = BASE + 0xf0;
 const CALLS_READS_A_PORT_THEN_TRAPS: u64 = BASE + 0xf3;
 /// `mov dx, 0x60 ; L: in al, dx ; jmp L`: reads the port again and again, never finishing.
 const READS_A_PORT_THEN_SPINS: u64 = BASE + 0x100;
+/// `mov dx, 0x60 ; in al, dx ; call callee ; ud2`: reads the port, calls, traps.
+const READS_A_PORT_CALLS_THEN_TRAPS: u64 = BASE + 0x110;
 
 fn image() -> LoadedBinary {
-    let mut bytes = vec![0x90u8; 0x110];
+    let mut bytes = vec![0x90u8; 0x120];
     bytes[0..9].copy_from_slice(&[0x66, 0xba, 0x60, 0x00, 0xec, 0x0f, 0xb6, 0xc0, 0xc3]);
     bytes[0x10..0x13].copy_from_slice(&[0x31, 0xc0, 0xc3]);
     bytes[0x30..0x36].copy_from_slice(&[0x89, 0xf8, 0x83, 0xe0, 0x01, 0xc3]);
@@ -83,6 +85,12 @@ fn image() -> LoadedBinary {
         0x0f, 0x0b, // ud2
     ]);
     bytes[0x100..0x107].copy_from_slice(&[0x66, 0xba, 0x60, 0x00, 0xec, 0xeb, 0xfd]);
+    // call -0x9a (to CALLEE) from +0x115.
+    bytes[0x110..0x11c].copy_from_slice(&[
+        0x66, 0xba, 0x60, 0x00, 0xec, // mov dx, 0x60 ; in al, dx
+        0xe8, 0x66, 0xff, 0xff, 0xff, // call callee
+        0x0f, 0x0b, // ud2
+    ]);
     // call -0x2d (to CALLEE) from +0xa8.
     bytes[0xa0..0xae].copy_from_slice(&[
         0x66, 0xba, 0x60, 0x00, 0xec, // mov dx, 0x60 ; in al, dx
@@ -361,6 +369,29 @@ fn a_call_before_the_unanswered_userop_survives_a_trap_after_it() {
             assert!(detail.contains("missing from the tree"), "{detail}");
         }
         other => panic!("a call made before the userop, then a trap, was called {other:?}"),
+    }
+}
+
+/// Negative control for the one above: the call comes *after* the value, then
+/// the machine traps. The failed run's calls are trusted only up to the value,
+/// so the call is not a divergence and the trap is not a verdict.
+#[test]
+fn a_call_after_the_unanswered_userop_does_not_survive_a_trap() {
+    let binary = image();
+    let mut harness = harness(&binary);
+    match verdict(
+        &binary,
+        RETURNS_ZERO,
+        READS_A_PORT_CALLS_THEN_TRAPS,
+        &mut harness,
+    ) {
+        VerifyOutcome::Inconclusive { reason } => {
+            assert!(
+                reason.contains("nothing in the environment answers"),
+                "{reason}"
+            );
+        }
+        other => panic!("a call made after the userop, then a trap, was called {other:?}"),
     }
 }
 
