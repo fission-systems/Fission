@@ -11,6 +11,7 @@
 //! they pick a different defined one.
 
 use super::super::{HirBinaryOp, HirExpr, HirFunction, HirUnaryOp, NirType, type_byte_size};
+use fission_midend_core::ir::string_literal_width;
 use std::collections::HashMap;
 
 /// A value's representation, as far as an emitter has to know it.
@@ -222,7 +223,9 @@ impl TypeEnv {
         let of = |inner: &HirExpr| self.of_at(inner, depth + 1);
         match expr {
             // A string literal the global recovery spelled as a name.
-            HirExpr::Var(name) if name.starts_with('"') => Scalar::Ptr { stride: 1 },
+            HirExpr::Var(name) if let Some(width) = string_literal_width(name) => Scalar::Ptr {
+                stride: width.unit_bits() / 8,
+            },
             HirExpr::Var(name) => self
                 .vars
                 .get(name)
@@ -247,8 +250,8 @@ impl TypeEnv {
                     .max(1),
             },
             HirExpr::AddressOfGlobal(name) => Scalar::Ptr {
-                stride: if name.starts_with('"') {
-                    1
+                stride: if let Some(width) = string_literal_width(name) {
+                    width.unit_bits() / 8
                 } else {
                     self.vars
                         .get(name)

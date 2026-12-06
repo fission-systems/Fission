@@ -26,6 +26,7 @@ pub mod capabilities;
 pub mod forensics;
 pub mod memory;
 pub mod platform;
+pub mod session_json;
 pub mod timeline;
 pub mod traits;
 pub mod types;
@@ -34,7 +35,7 @@ pub mod types;
 pub mod rr;
 
 /// Compatibility shim — implementations live under [`platform::windows`](crate::debug::platform::windows).
-#[cfg(target_os = "windows")]
+#[cfg(all(feature = "interactive_runtime", target_os = "windows"))]
 pub mod windows {
     pub use crate::debug::platform::windows::{
         WindowsDebugger, enumerate_processes, start_event_loop,
@@ -42,13 +43,13 @@ pub mod windows {
 }
 
 /// Compatibility shim — implementations live under [`platform::linux`](crate::debug::platform::linux).
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "interactive_runtime", target_os = "linux"))]
 pub mod linux {
     pub use crate::debug::platform::linux::{LinuxDebugger, enumerate_processes};
 }
 
 /// Compatibility shim — implementations live under [`platform::macos`](crate::debug::platform::macos).
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "interactive_runtime", target_os = "macos"))]
 pub mod macos {
     pub use crate::debug::platform::macos::{MacOSDebugger, enumerate_processes};
 }
@@ -71,20 +72,26 @@ pub use types::{
 // Platform debugger / process list (canonical owner: `platform`)
 // ============================================================================
 
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "android"
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 pub use platform::{PlatformDebugger, enumerate_processes};
 
 /// Fallback for unsupported platforms - returns empty process list
-#[cfg(not(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "android"
+#[cfg(not(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 )))]
 pub fn enumerate_processes() -> Vec<ProcessInfo> {
     Vec::new()
@@ -94,7 +101,25 @@ pub fn enumerate_processes() -> Vec<ProcessInfo> {
 // DebugSession — ergonomic session builder
 // ============================================================================
 
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 use std::sync::{Arc, Mutex};
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 use timeline::Timeline;
 
 /// High-level debug session wrapping a [`PlatformDebugger`] and an optional
@@ -110,11 +135,14 @@ use timeline::Timeline;
 /// session.debugger.poll_event(100)?;
 /// session.detach()?;
 /// ```
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "android"
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 pub struct DebugSession {
     /// The platform-native or emulator debugger instance.
@@ -124,11 +152,14 @@ pub struct DebugSession {
 }
 
 /// Builder for [`DebugSession`].
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "android"
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 pub struct DebugSessionBuilder {
     with_timeline: bool,
@@ -139,11 +170,14 @@ pub struct DebugSessionBuilder {
     rr: Option<crate::debug::rr::RRDebugger>,
 }
 
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "android"
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 impl DebugSessionBuilder {
     /// Enable automatic TTD timeline recording.
@@ -217,11 +251,14 @@ impl DebugSessionBuilder {
     }
 }
 
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "android"
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 fn make_timeline(enabled: bool) -> Option<Arc<Mutex<Timeline>>> {
     if !enabled {
@@ -234,11 +271,14 @@ fn make_timeline(enabled: bool) -> Option<Arc<Mutex<Timeline>>> {
     Some(timeline)
 }
 
-#[cfg(any(
-    target_os = "windows",
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "android"
+#[cfg(all(
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
 ))]
 impl DebugSession {
     /// Create a new session builder.
@@ -277,7 +317,16 @@ impl DebugSession {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    feature = "interactive_runtime",
+    any(
+        target_os = "windows",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 mod tests {
     use super::*;
 

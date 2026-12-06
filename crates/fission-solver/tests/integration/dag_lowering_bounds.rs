@@ -657,3 +657,233 @@ fn array_theory_interning_deduplicates_shared_terms_and_bounds_lemmas() {
         Box::new(SymExpr::new_const(42, 8)),
     )));
 }
+
+/// A budget note says which limit was reached and what it was set to; the
+/// note is all a caller reading `unsupported()` or `last_unknown()` has.
+#[test]
+fn a_budget_note_names_the_limit_and_its_value() {
+    assert_eq!(
+        LoweringBudgetKind::Depth { limit: 7 }.to_string(),
+        "expression nesting depth limit (7)"
+    );
+    assert_eq!(
+        LoweringBudgetKind::ExprVisits { limit: 8 }.to_string(),
+        "expression visit limit (8)"
+    );
+    assert_eq!(
+        LoweringBudgetKind::UniqueNodes { limit: 9 }.to_string(),
+        "unique DAG node limit (9)"
+    );
+    assert_eq!(
+        LoweringBudgetKind::AigNodes { limit: 10 }.to_string(),
+        "AIG gate/variable limit (10)"
+    );
+
+    let mut aig = AigManager::new();
+    aig.set_lowering_budget(LoweringBudget {
+        max_aig_nodes: 4,
+        ..LoweringBudget::default()
+    });
+    let _ = aig.lower_expr(&SymExpr::new_var("x", 8));
+    assert_eq!(
+        aig.unsupported(),
+        ["lowering budget exceeded: AIG gate/variable limit (4)"]
+    );
+}
+
+/// The manager reports the budget it was given, the counters it keeps, and
+/// the switch it was set to -- each read back, not assumed.
+#[test]
+fn the_aig_manager_reports_its_own_configuration_and_counters() {
+    let custom = LoweringBudget {
+        max_depth: 11,
+        max_expr_visits: 22,
+        max_unique_nodes: 33,
+        max_aig_nodes: 44,
+    };
+    let mut aig = AigManager::new();
+    assert_eq!(aig.lowering_budget(), LoweringBudget::default());
+    aig.set_lowering_budget(custom);
+    assert_eq!(aig.lowering_budget(), custom);
+
+    assert!(aig.modular_affine_enabled(), "the pilot is on by default");
+    aig.set_modular_affine_enabled(false);
+    assert!(!aig.modular_affine_enabled());
+    aig.set_modular_affine_enabled(true);
+    assert!(aig.modular_affine_enabled());
+
+    // Every AIG node pushed is counted once: eight input bits, and an AND
+    // tree over their pairwise XNORs for the comparison.
+    let mut aig = AigManager::new();
+    let x = SymExpr::new_var("x", 8);
+    let x_id = |_: &AigManager| match &x {
+        SymExpr::Var { id, .. } => *id,
+        _ => unreachable!(),
+    };
+    let _ = aig.lower_expr(&x);
+    assert_eq!(aig.node_count(), 8);
+    assert_eq!(aig.lowering_stats().aig_nodes_created, 8);
+    let y = SymExpr::new_var("y", 8);
+    let _ = aig.lower_expr(&SymExpr::Eq(Box::new(x.clone()), Box::new(y)));
+    assert!(aig.node_count() > 16);
+    assert_eq!(
+        aig.lowering_stats().aig_nodes_created,
+        aig.node_count() as u64,
+        "every pushed node is counted"
+    );
+
+    // Asking for the same gate again finds it: one structural-hashing hit,
+    // no new node, and the same literal either way round.
+    let bits = aig
+        .get_var_bits(x_id(&aig))
+        .cloned()
+        .expect("x was lowered");
+    let nodes = aig.node_count();
+    let hits = aig.lowering_stats().strash_hits;
+    let first = aig.add_and(bits[0], bits[1]);
+    assert_eq!(aig.node_count(), nodes + 1);
+    assert_eq!(aig.add_and(bits[0], bits[1]), first);
+    assert_eq!(aig.add_and(bits[1], bits[0]), first);
+    assert_eq!(aig.node_count(), nodes + 1);
+    assert_eq!(aig.lowering_stats().strash_hits, hits + 2);
+
+    assert_ne!(aig.lowering_stats(), Default::default());
+    aig.reset_lowering_stats();
+    assert_eq!(aig.lowering_stats(), Default::default());
+}
+
+/// A barrel shifter needs one stage per amount bit that can still move a
+/// bit -- `ceil(log2 width)` of them -- and saturation for every amount bit
+/// above. A stage more computes the same function (a shift by the width or
+/// more is already all fill bits), so only the circuit's size can tell; the
+/// bounds are this circuit's sizes when it was written, and a regression
+/// past them is a cost every symbolic shift pays against the AIG budget.
+#[test]
+fn a_symbolic_shift_builds_only_the_stages_that_can_move_a_bit() {
+    for (width, bound) in [(3u32, 21usize), (4, 31), (8, 86), (16, 221), (64, 1275)] {
+        let mut aig = AigManager::new();
+        let shifted = SymExpr::Shl(
+            Box::new(SymExpr::new_var("x", width)),
+            Box::new(SymExpr::new_var("y", width)),
+        );
+        let bits = aig.lower_expr(&shifted);
+        assert_eq!(bits.len(), width as usize);
+        assert!(aig.unsupported().is_empty());
+        assert!(
+            aig.node_count() <= bound,
+            "{width}-bit shift: {} AIG nodes, at most {bound} expected",
+            aig.node_count()
+        );
+    }
+}
+
+/// An amount narrower than the value is not a shift SMT-LIB defines; it is
+/// recorded as unsupported, and lowering it must not read amount bits that
+/// are not there.
+#[test]
+fn a_shift_by_a_narrower_amount_is_recorded_not_read_past() {
+    for shifted in [
+        SymExpr::Shl(
+            Box::new(SymExpr::new_var("x", 8)),
+            Box::new(SymExpr::new_var("y", 2)),
+        ),
+        SymExpr::Lshr(
+            Box::new(SymExpr::new_var("x", 8)),
+            Box::new(SymExpr::new_var("y", 1)),
+        ),
+    ] {
+        let mut aig = AigManager::new();
+        let bits = aig.lower_expr(&shifted);
+        assert_eq!(bits.len(), 8);
+        assert!(
+            aig.unsupported()
+                .iter()
+                .any(|n| n.contains("shift amount width")),
+            "{:?}",
+            aig.unsupported()
+        );
+    }
+}
+
+/// Each lowering limit is a bound, not an off-by-one: an expression exactly
+/// at the limit lowers, one step past it is refused with the named limit.
+/// `x + (y + 1)` has depth 2 and five tree occurrences.
+#[test]
+fn lowering_limits_are_inclusive_bounds() {
+    let expr = SymExpr::Add(
+        Box::new(SymExpr::new_var("x", 8)),
+        Box::new(SymExpr::Add(
+            Box::new(SymExpr::new_var("y", 8)),
+            Box::new(SymExpr::new_const(1, 8)),
+        )),
+    );
+    let lower = |budget: LoweringBudget| {
+        let mut aig = AigManager::new();
+        aig.set_lowering_budget(budget);
+        let bits = aig.lower_expr(&expr);
+        (aig.lowering_stats(), aig.unsupported().to_vec(), bits.len())
+    };
+    let base = LoweringBudget::default();
+
+    let (stats, notes, width) = lower(LoweringBudget {
+        max_depth: 2,
+        max_expr_visits: 5,
+        ..base
+    });
+    assert!(notes.is_empty(), "at the limits: {notes:?}");
+    assert_eq!(width, 8);
+    assert_eq!(stats.budget_exceeded, None);
+    assert_eq!(stats.tree_occurrences, 5);
+    assert_eq!(stats.unique_subexpressions, 5);
+    assert_eq!(stats.width_inference_visits, 5);
+
+    let (stats, _, _) = lower(LoweringBudget {
+        max_depth: 1,
+        ..base
+    });
+    assert_eq!(
+        stats.budget_exceeded,
+        Some(LoweringBudgetKind::Depth { limit: 1 })
+    );
+    let (stats, _, _) = lower(LoweringBudget {
+        max_expr_visits: 4,
+        ..base
+    });
+    assert_eq!(
+        stats.budget_exceeded,
+        Some(LoweringBudgetKind::ExprVisits { limit: 4 })
+    );
+
+    // Lowering the same expression again interns nothing new: every node
+    // is a hit, and each is counted once more as a tree occurrence.
+    let mut aig = AigManager::new();
+    let _ = aig.lower_expr(&expr);
+    let _ = aig.lower_expr(&expr);
+    let stats = aig.lowering_stats();
+    assert_eq!(stats.tree_occurrences, 10);
+    assert_eq!(stats.unique_subexpressions, 5);
+    assert_eq!(stats.dag_cache_hits, 5);
+}
+
+/// A leaf refused before it is interned still answers with its own width,
+/// so the caller's bit vectors line up with the sort it asked about.
+#[test]
+fn a_leaf_refused_by_the_budget_keeps_its_width() {
+    let refuse_everything = LoweringBudget {
+        max_expr_visits: 0,
+        ..LoweringBudget::default()
+    };
+    for (leaf, width) in [
+        (SymExpr::new_var("x", 16), 16),
+        (SymExpr::new_const(5, 12), 12),
+        (SymExpr::new_var("wide", 100), 64),
+    ] {
+        let mut aig = AigManager::new();
+        aig.set_lowering_budget(refuse_everything);
+        assert_eq!(aig.lower_expr(&leaf).len(), width, "{leaf:?}");
+        assert_eq!(
+            aig.lowering_stats().budget_exceeded,
+            Some(LoweringBudgetKind::ExprVisits { limit: 0 })
+        );
+    }
+}

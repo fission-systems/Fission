@@ -238,6 +238,11 @@ pub struct DwarfParamInfo {
     pub type_name: String,
     /// Parameter location (register or stack)
     pub location: DwarfLocation,
+    /// Bytes the parameter's type occupies when passed by value: the
+    /// `DW_AT_byte_size` reached through typedefs and qualifiers, the address
+    /// size for a pointer, reference or array. `None` when the chain ends
+    /// without a size.
+    pub byte_size: Option<u64>,
 }
 
 /// Local variable information from DWARF DW_TAG_variable
