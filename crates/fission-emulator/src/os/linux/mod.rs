@@ -28,6 +28,14 @@ pub(crate) fn guest_bytes(emu: &Emulator, value: u64, width: usize) -> Vec<u8> {
         .to_vec()
 }
 
+/// `value` as a C `long` / pointer of the guest, in its byte order. Linux
+/// is ILP32 or LP64, so `long`, `time_t` and `size_t` are as wide as a
+/// pointer: four bytes on a 32-bit guest, where writing eight overruns the
+/// caller's field into the next one.
+pub(crate) fn guest_word(emu: &Emulator, value: u64) -> Vec<u8> {
+    guest_bytes(emu, value, usize::from(emu.arch.pointer_size))
+}
+
 /// The guest word in `bytes` (at most 8 of them), in the guest's byte order.
 pub(crate) fn guest_load(emu: &Emulator, bytes: &[u8]) -> u64 {
     crate::pcode::state::decode_u64(bytes, emu.state.spaces_layout.big_endian)

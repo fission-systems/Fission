@@ -40,6 +40,14 @@ pub enum DefaultNan {
     /// Sign bit clear: AArch64/ARM `FPDefaultNaN`, PowerPC, MIPS (IEEE
     /// 754-2008 `0x7FC00000`), RISC-V canonical NaN.
     Positive,
+    /// Not yet checked against the architecture's manual. Some ISAs use
+    /// neither pattern above (a legacy-MIPS-style `0x7FBFFFFF`, with the
+    /// quiet bit clear, cannot be written as a sign), so a guess could be
+    /// wrong in more than the sign. The evaluator fails closed instead: an
+    /// invalid operation that would produce a default NaN is an error, not a
+    /// result. Arithmetic on ordinary values, and NaNs that propagate from an
+    /// operand, are unaffected.
+    Unverified,
 }
 
 impl NanPolicy {
@@ -276,8 +284,8 @@ impl ArchInfo {
             pointer_size: 8,
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "PC",
             sp_reg: "r15",
             gp_regs: &[
@@ -295,8 +303,8 @@ impl ArchInfo {
             pointer_size: 8,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "PC",
             sp_reg: "SP",
             gp_regs: &[
@@ -322,8 +330,8 @@ impl ArchInfo {
                 Endianness::Little
             },
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "pc",
             sp_reg: "r1",
             gp_regs: &[
@@ -349,8 +357,8 @@ impl ArchInfo {
                 Endianness::Little
             },
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[
@@ -374,8 +382,8 @@ impl ArchInfo {
                 Endianness::Little
             },
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "PC",
             sp_reg: "R15",
             gp_regs: &[
@@ -393,8 +401,8 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "PC",
             sp_reg: "R0",
             gp_regs: &[
@@ -412,8 +420,8 @@ impl ArchInfo {
             pointer_size: 8,
             endian: Endianness::Big,
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "pc",
             sp_reg: "rO",
             gp_regs: &["retval", "rJ", "rO", "rG", "rL"],
@@ -428,8 +436,8 @@ impl ArchInfo {
             pointer_size: 4,
             endian: Endianness::Little,
             nan_policy: NanPolicy::FirstOperand,
-            // The evaluator's default, not yet checked against this ISA's manual.
-            default_nan: DefaultNan::Negative,
+            // Not checked against this ISA's manual yet: fail closed.
+            default_nan: DefaultNan::Unverified,
             pc_reg: "pc",
             sp_reg: "sp",
             gp_regs: &[

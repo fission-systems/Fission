@@ -1058,3 +1058,64 @@ fn float2float_keeps_a_nan_payload_and_quiets_it() {
         0xffe0_0001
     );
 }
+
+/// An architecture whose default NaN nobody has checked against its manual
+/// fails closed: `inf - inf`, `0 * inf`, `0 / 0` and `sqrt(-1)` stop the run
+/// with an error instead of writing a NaN whose sign (or payload) is a guess.
+/// Ordinary arithmetic and a NaN propagated from an operand still run.
+#[test]
+fn an_unverified_default_nan_refuses_invalid_operations() {
+    use fission_emulator::arch::DefaultNan;
+    let mut state = MachineState::new();
+    let (a, b, out) = (slot(0x100, 4), slot(0x120, 4), slot(0x140, 4));
+    let step = |state: &mut MachineState, opcode, x: f32, y: Option<f32>| {
+        state
+            .write_space(a.space_id, a.offset, &x.to_bits().to_le_bytes())
+            .unwrap();
+        let mut inputs = vec![a.clone()];
+        if let Some(y) = y {
+            state
+                .write_space(b.space_id, b.offset, &y.to_bits().to_le_bytes())
+                .unwrap();
+            inputs.push(b.clone());
+        }
+        let mut solver = Solver::new();
+        let mut ev = Evaluator::new(state, &mut solver).with_default_nan(DefaultNan::Unverified);
+        ev.step(&PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output: Some(out.clone()),
+            inputs,
+            asm_mnemonic: None,
+        })
+        .map(|_| {
+            let got = state.read_space(out.space_id, out.offset, 4).unwrap();
+            f32::from_bits(u32::from_le_bytes(got.try_into().unwrap()))
+        })
+    };
+    let inf = f32::INFINITY;
+    for (name, opcode, x, y) in [
+        ("inf - inf", PcodeOpcode::FloatSub, inf, Some(inf)),
+        ("0 * inf", PcodeOpcode::FloatMult, 0.0, Some(inf)),
+        ("0 / 0", PcodeOpcode::FloatDiv, 0.0, Some(0.0)),
+        ("sqrt(-1)", PcodeOpcode::FloatSqrt, -1.0, None),
+    ] {
+        let error = step(&mut state, opcode, x, y).expect_err(name);
+        assert!(error.to_string().contains("default NaN"), "{name}: {error}");
+    }
+    assert_eq!(
+        step(&mut state, PcodeOpcode::FloatAdd, 1.0, Some(2.0)).unwrap(),
+        3.0
+    );
+    assert!(
+        step(&mut state, PcodeOpcode::FloatAdd, f32::NAN, Some(1.0))
+            .unwrap()
+            .is_nan(),
+        "a NaN operand propagates"
+    );
+    // The imported families whose manuals were not checked use it.
+    for arch in [ArchInfo::s390x(), ArchInfo::alpha_unix(), ArchInfo::rx32()] {
+        assert_eq!(arch.default_nan, DefaultNan::Unverified, "{}", arch.name);
+    }
+}

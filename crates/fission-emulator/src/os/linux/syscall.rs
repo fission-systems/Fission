@@ -1047,12 +1047,12 @@ pub struct SysClockGettime;
 impl SimProcedure for SysClockGettime {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
         let tp = emu.syscall_arg(1);
-        // timespec { tv_sec: i64, tv_nsec: i64 }
+        // timespec { time_t tv_sec; long tv_nsec; }: two guest words.
         let sec: i64 = 1_700_000_000;
         let nsec: i64 = 0;
         let mut buf = Vec::with_capacity(16);
-        buf.extend_from_slice(&super::guest_bytes(emu, sec as u64, 8));
-        buf.extend_from_slice(&super::guest_bytes(emu, nsec as u64, 8));
+        buf.extend_from_slice(&super::guest_word(emu, sec as u64));
+        buf.extend_from_slice(&super::guest_word(emu, nsec as u64));
         ram_write(emu, tp, &buf)?;
         emu.set_syscall_return(0)?;
         Ok(HleResult::Continue)
@@ -1067,8 +1067,8 @@ impl SimProcedure for SysGettimeofday {
             let sec: i64 = 1_700_000_000;
             let usec: i64 = 0;
             let mut buf = Vec::with_capacity(16);
-            buf.extend_from_slice(&super::guest_bytes(emu, sec as u64, 8));
-            buf.extend_from_slice(&super::guest_bytes(emu, usec as u64, 8));
+            buf.extend_from_slice(&super::guest_word(emu, sec as u64));
+            buf.extend_from_slice(&super::guest_word(emu, usec as u64));
             ram_write(emu, tv, &buf)?;
         }
         emu.set_syscall_return(0)?;
@@ -1082,7 +1082,7 @@ impl SimProcedure for SysTime {
         let tloc = emu.syscall_arg(0);
         let t: i64 = 1_700_000_000;
         if tloc != 0 {
-            let bytes = super::guest_bytes(emu, t as u64, 8);
+            let bytes = super::guest_word(emu, t as u64);
             ram_write(emu, tloc, &bytes)?;
         }
         emu.set_syscall_return(t as u64)?;

@@ -841,11 +841,11 @@ impl SimProcedure for Getline {
         let buf = emu.heap_alloc(line.len() as u64)?;
         emu.state.write_space(ram, buf, &line)?;
         if lineptr != 0 {
-            let bytes = super::guest_bytes(emu, buf, 8);
+            let bytes = super::guest_word(emu, buf);
             emu.state.write_space(ram, lineptr, &bytes)?;
         }
         if nptr != 0 {
-            let bytes = super::guest_bytes(emu, line.len() as u64, 8);
+            let bytes = super::guest_word(emu, line.len() as u64);
             emu.state.write_space(ram, nptr, &bytes)?;
         }
         let read_len = (line.len() - 1) as u64; // excludes the NUL, includes '\n'
