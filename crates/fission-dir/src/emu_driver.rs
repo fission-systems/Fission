@@ -316,12 +316,16 @@ pub struct StubbedRun {
     /// The first byte of the function's own frame, below its entry stack
     /// pointer, that it read before anything in this run wrote it.
     pub undefined_frame_read: Option<u64>,
-    /// Userops the run reached that the environment does not answer, by name
-    /// and count (`Emulator::metrics.unhandled_userops`, for this run only).
-    /// The emulator treats each as a no-op returning 0, so a run that reached
-    /// one computed with a value nothing defined: it is not evidence about
-    /// the function.
-    pub unhandled_userops: BTreeMap<String, u64>,
+    /// What the run reached that nothing in the environment answers, by name
+    /// and count, for this run only: a userop with no handler, an HLE stub or
+    /// syscall the environment does not implement, a dispatch that failed.
+    /// The emulator carries on with a made-up value (zero), so whatever the
+    /// run computed after the first of them rests on a value nothing defined.
+    pub unanswered: BTreeMap<String, u64>,
+    /// How many of `calls` were made before the first of `unanswered` was
+    /// reached; all of them when nothing was. Those calls' sites and arguments
+    /// come from the function's own computation, so they stay evidence.
+    pub calls_before_unanswered: usize,
     pub exit_code: Option<u32>,
     pub exit_signal: Option<i32>,
     pub frame_audit: FrameExclusionAudit,
@@ -577,6 +581,8 @@ pub struct EmulatorHarness {
     scratch: Option<(u64, usize)>,
     lazy_memory_active: bool,
     last_call_args: Vec<u64>,
+    /// See [`EmulatorHarness::last_run_unanswered`].
+    last_unanswered: BTreeMap<String, u64>,
 }
 
 fn collect_memory_access_audit(
@@ -807,8 +813,26 @@ fn encode_word(value: u64, ptr_size: u8, endian: Endianness) -> Vec<u8> {
     }
 }
 
+/// Everything the emulator ran past with a value nothing answered, by name:
+/// userops no environment handles, HLE stubs it does not implement, and
+/// syscall numbers it does not know. Each ran as a no-op returning zero.
+fn unanswered_counts(
+    metrics: &fission_emulator::metrics::EmulatorMetrics,
+) -> BTreeMap<String, u64> {
+    let mut all = metrics.unhandled_userops.clone();
+    for (name, count) in &metrics.hle_misses {
+        *all.entry(format!("{name} (unimplemented HLE)"))
+            .or_insert(0) += count;
+    }
+    for (number, count) in &metrics.unknown_syscalls {
+        *all.entry(format!("syscall {number} (unknown)"))
+            .or_insert(0) += count;
+    }
+    all
+}
+
 /// What `after` counts beyond `before`, by name.
-fn unhandled_userops_since(
+fn unanswered_since(
     before: &BTreeMap<String, u64>,
     after: &BTreeMap<String, u64>,
 ) -> BTreeMap<String, u64> {
@@ -908,6 +932,7 @@ impl EmulatorHarness {
             scratch: None,
             lazy_memory_active: false,
             last_call_args: Vec::new(),
+            last_unanswered: BTreeMap::new(),
         })
     }
 
@@ -1314,8 +1339,31 @@ impl EmulatorHarness {
         stub: &CallStub<'_>,
     ) -> Result<StubbedRun> {
         // The counters live on the emulator for its whole life; this run's
-        // share is the difference.
-        let unhandled_before = self.emu.metrics.unhandled_userops.clone();
+        // share is the difference. It is kept even when the run fails: a
+        // fault the machine reached after a made-up value is not evidence
+        // either.
+        let before = unanswered_counts(&self.emu.metrics);
+        let result = self.run_prepared_counting(flow, stub, &before);
+        self.last_unanswered = unanswered_since(&before, &unanswered_counts(&self.emu.metrics));
+        result.map(|mut run| {
+            run.unanswered = self.last_unanswered.clone();
+            run
+        })
+    }
+
+    /// What the last [`Self::run_prepared`] ran past with a value nothing
+    /// answered, whether or not the run finished.
+    pub fn last_run_unanswered(&self) -> &BTreeMap<String, u64> {
+        &self.last_unanswered
+    }
+
+    fn run_prepared_counting(
+        &mut self,
+        flow: &crate::call_sites::MachineFlow,
+        stub: &CallStub<'_>,
+        unanswered_before: &BTreeMap<String, u64>,
+    ) -> Result<StubbedRun> {
+        let unanswered_total_before: u64 = unanswered_before.values().sum();
         let sp_reg = self.emu.arch.sp_reg;
         let pc_reg = self.emu.arch.pc_reg;
         let return_reg = self.emu.arch.cc.return_reg();
@@ -1387,6 +1435,7 @@ impl EmulatorHarness {
         }
 
         let mut calls = Vec::new();
+        let mut calls_before_unanswered: Option<usize> = None;
         let end = loop {
             // The emulator does not stop at a breakpoint on the PC it starts
             // from -- a debugger has to be able to continue past one -- so a
@@ -1409,6 +1458,15 @@ impl EmulatorHarness {
                     .map(|reg| self.emu.read_register_u64(reg))
                     .collect::<Result<Vec<_>>>()?;
                 let n = calls.len();
+                // The arguments above were read from the machine; whether a
+                // made-up value could already have reached them is known
+                // here and nowhere else.
+                if calls_before_unanswered.is_none()
+                    && unanswered_counts(&self.emu.metrics).values().sum::<u64>()
+                        > unanswered_total_before
+                {
+                    calls_before_unanswered = Some(n);
+                }
                 let writes = (stub.writes)(n, &args);
                 calls.push(ObservedCall { site: pc, args });
                 if is_call && flow.calls[&pc].is_none() {
@@ -1628,16 +1686,15 @@ impl EmulatorHarness {
             _ => None,
         };
 
+        let calls_before_unanswered = calls_before_unanswered.unwrap_or(calls.len());
         Ok(StubbedRun {
             end,
             calls,
             writes,
             all_writes,
             undefined_frame_read,
-            unhandled_userops: unhandled_userops_since(
-                &unhandled_before,
-                &self.emu.metrics.unhandled_userops,
-            ),
+            unanswered: BTreeMap::new(),
+            calls_before_unanswered,
             exit_code: self.emu.exit_code,
             exit_signal: self.emu.exit_signal,
             frame_audit,

@@ -65,6 +65,7 @@ mod throughput_bench;
 mod translation_coverage;
 mod ttd_sym_unit;
 mod ttd_travel;
+mod unanswered_dispatch_is_counted;
 mod unimplemented_opcode_is_reported;
 mod unmodelled_data_import;
 mod userop_dispatch;

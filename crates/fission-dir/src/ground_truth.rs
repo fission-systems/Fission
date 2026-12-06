@@ -595,16 +595,16 @@ pub fn check_ground_truth_with(
 ) -> VerifyOutcome {
     check_ground_truth_report(harness, address, prehir, hir, plan, grounding).outcome
 }
-/// Why a run that reached an unanswered userop says nothing about the
-/// function, naming the userops.
-fn unhandled_userop_reason(userops: &BTreeMap<String, u64>) -> String {
-    let named: Vec<String> = userops
+/// Why a run that went past something nothing answers says nothing about the
+/// function, naming what it went past.
+fn unanswered_reason(unanswered: &BTreeMap<String, u64>) -> String {
+    let named: Vec<String> = unanswered
         .iter()
         .map(|(name, count)| format!("{name} x{count}"))
         .collect();
     format!(
-        "the machine reached a userop nothing in the environment answers ({}); it ran as a no-op \
-         returning 0, so the run is not evidence about the function",
+        "the machine ran past something nothing in the environment answers ({}); each ran as a \
+         no-op returning 0, so what the run computed after it is not evidence about the function",
         named.join(", ")
     )
 }
@@ -1345,6 +1345,48 @@ fn run_ground_truth_suite(
             Err(err) => {
                 let (m_term, treat_as_fault) = classify_machine_err(&err, strict_native);
                 if treat_as_fault {
+                    // A fault after a value the environment made up may be
+                    // that value's doing: not an asymmetric fault.
+                    let unanswered = harness.last_run_unanswered().clone();
+                    if !unanswered.is_empty() {
+                        let msg = format!(
+                            "{}; the machine then stopped with {m_term:?}",
+                            unanswered_reason(&unanswered)
+                        );
+                        denominators.unknown_runs += 1;
+                        first_unknown.get_or_insert_with(|| msg.clone());
+                        push_witness_bounded(
+                            &mut witnesses,
+                            &mut non_error_samples,
+                            ConcreteWitness {
+                                kind: WitnessKind::Unknown,
+                                initial_state: InitialStateIdentity {
+                                    seed: seed_opt,
+                                    run: run_opt,
+                                    pointer_bits: slot_bits,
+                                    raw_slots,
+                                    admissibility: StateAdmissibility::Unknown,
+                                    admissibility_reasons: vec![msg.clone()],
+                                },
+                                args,
+                                stub_summary: StubSummary {
+                                    calls_intercepted: 0,
+                                    call_sites: Vec::new(),
+                                    clobbers_enabled: state_opt.is_some(),
+                                },
+                                frame_audit: None,
+                                memory_audit: None,
+                                machine_termination: m_term,
+                                hir_termination: hir_term,
+                                prehir_termination: None,
+                                machine_return: None,
+                                hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
+                                prehir_return: None,
+                                detail: Some(msg),
+                            },
+                        );
+                        continue;
+                    }
                     if let Some(msg) = unknown_termination_reason(&m_term, &hir_term) {
                         denominators.unknown_runs += 1;
                         if m_term == TerminationKind::HitBudget
@@ -1489,42 +1531,6 @@ fn run_ground_truth_suite(
             clobbers_enabled: state_opt.is_some(),
         };
 
-        // A userop nothing answers is run as a no-op returning 0. Whatever the
-        // machine computed after it rests on a value the environment made up,
-        // so this run is not evidence either way: Unknown, never a verdict.
-        if !machine.unhandled_userops.is_empty() {
-            let msg = unhandled_userop_reason(&machine.unhandled_userops);
-            denominators.unknown_runs += 1;
-            first_unknown.get_or_insert_with(|| msg.clone());
-            push_witness_bounded(
-                &mut witnesses,
-                &mut non_error_samples,
-                ConcreteWitness {
-                    kind: WitnessKind::Unknown,
-                    initial_state: InitialStateIdentity {
-                        seed: seed_opt,
-                        run: run_opt,
-                        pointer_bits: slot_bits,
-                        raw_slots,
-                        admissibility: StateAdmissibility::Unknown,
-                        admissibility_reasons: vec![msg.clone()],
-                    },
-                    args,
-                    stub_summary,
-                    frame_audit: Some(machine.frame_audit),
-                    memory_audit: Some(machine.memory_audit),
-                    machine_termination: TerminationKind::Fault(msg.clone()),
-                    hir_termination: hir_term,
-                    prehir_termination: None,
-                    machine_return: None,
-                    hir_return: hir_r.as_ref().ok().and_then(|r| r.ret).map(norm),
-                    prehir_return: None,
-                    detail: Some(msg),
-                },
-            );
-            continue;
-        }
-
         let (machine_term, machine_ret, ended_in_noreturn) = match &machine.end {
             StubbedEnd::Returned(raw) => (TerminationKind::Returned, Some(*raw), false),
             StubbedEnd::NoReturnCall(site) => (TerminationKind::NoReturnCall(*site), None, true),
@@ -1663,6 +1669,108 @@ fn run_ground_truth_suite(
             Ok(_) => TerminationKind::Returned,
             Err(err) => classify_interp_err(err),
         });
+
+        // A run that went past something nothing answers (a userop, an HLE
+        // stub, a syscall) went on with a zero the environment made up. What
+        // the machine did after that -- what it returned, wrote, called with,
+        // how it ended -- may be that zero's doing, so none of it is a
+        // verdict. What it did *before* is its own: a call the machine made
+        // ahead of the first such value, with arguments the tree does not
+        // pass, is a difference the made-up value cannot explain.
+        if !machine.unanswered.is_empty() {
+            let trusted = machine.calls_before_unanswered.min(machine.calls.len());
+            let mut prefix_suspect = None;
+            let sides = std::iter::once(("hir", hir_r.as_ref().ok()))
+                .chain([("prehir", prehir_r.as_ref().ok())]);
+            let prefix_diff = sides.into_iter().find_map(|(side, run)| {
+                let run = run?;
+                compare_calls(
+                    side,
+                    &run.calls[..trusted.min(run.calls.len())],
+                    &machine.calls[..trusted],
+                    &grounding.declared_callees,
+                    &mut prefix_suspect,
+                )
+            });
+            let emulator_val = machine_ret.map(|raw| norm(raw as i64));
+            let hir_val = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+            let prehir_val = prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+            if let Some(detail) = prefix_diff {
+                let detail =
+                    format!("{detail} (before the machine reached anything nothing answers)");
+                denominators.checked_runs += 1;
+                denominators.diverged_runs += 1;
+                divergences.push(Divergence {
+                    run: run_opt,
+                    args: args.clone(),
+                    prehir_result: prehir_val,
+                    hir_result: hir_val,
+                    emulator_result: emulator_val,
+                    detail: Some(detail.clone()),
+                });
+                let (admissibility, reasons) = classify_run_admissibility(
+                    strict_native,
+                    &machine.calls,
+                    &machine.memory_audit,
+                    &machine.frame_audit,
+                    interp_used_synthetic,
+                    false,
+                );
+                witnesses.push(ConcreteWitness {
+                    kind: WitnessKind::Divergence,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility,
+                        admissibility_reasons: reasons,
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: emulator_val,
+                    hir_return: hir_val,
+                    prehir_return: prehir_val,
+                    detail: Some(detail),
+                });
+                continue;
+            }
+            let msg = unanswered_reason(&machine.unanswered);
+            denominators.unknown_runs += 1;
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: emulator_val,
+                    hir_return: hir_val,
+                    prehir_return: prehir_val,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
 
         // Handle non-normal machine termination (`ProcessExited`, `Fault`).
         if machine_term.is_trap_or_fault() {
