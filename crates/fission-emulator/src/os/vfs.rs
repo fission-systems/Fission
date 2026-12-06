@@ -3,6 +3,7 @@
 //! Used by Linux open/openat/read and (when seeded) by the dynlink path so
 //! `ld.so` can open the main binary and libraries without a real host FS tree.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -34,7 +35,7 @@ impl VfsError {
 type Result<T> = std::result::Result<T, VfsError>;
 
 /// Access mode granted when a guest descriptor is opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VfsOpenAccess {
     ReadOnly,
     WriteOnly,
@@ -64,7 +65,7 @@ impl VfsOpenAccess {
 }
 
 /// Represents a single file inside the Virtual File System.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimFile {
     pub name: String,
     pub content: Vec<u8>,
@@ -159,7 +160,7 @@ impl SimFile {
 }
 
 /// The Virtual File System (SimVFS) mapping FDs to SimFiles.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimVFS {
     pub files: HashMap<u64, SimFile>,
     pub next_fd: u64,
@@ -217,6 +218,88 @@ impl SimVFS {
         if self.symlinks != *symlinks {
             self.symlinks.clone_from(symlinks);
         }
+    }
+
+    pub(crate) fn validate_checkpoint_payload(&self, max_bytes: usize) -> anyhow::Result<()> {
+        const MAX_VFS_ENTRIES: usize = 65_536;
+        const MAX_VFS_NAME_BYTES: usize = 1 << 20;
+        let mut total_bytes = 0usize;
+        let mut account = |bytes: usize| -> anyhow::Result<()> {
+            total_bytes = total_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| anyhow::anyhow!("checkpoint VFS size overflow"))?;
+            anyhow::ensure!(
+                total_bytes <= max_bytes,
+                "checkpoint VFS exceeds its {max_bytes} byte limit"
+            );
+            Ok(())
+        };
+
+        anyhow::ensure!(
+            self.files.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS files"
+        );
+        anyhow::ensure!(
+            self.path_seeds.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS path seeds"
+        );
+        anyhow::ensure!(
+            self.host_aliases.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS host aliases"
+        );
+        anyhow::ensure!(
+            self.symlinks.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS symlinks"
+        );
+
+        for file in self.files.values() {
+            anyhow::ensure!(
+                file.content.len() <= MAX_FILE_SIZE,
+                "checkpoint VFS file exceeds the simulated file size limit"
+            );
+            anyhow::ensure!(
+                file.name.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS file name is too long"
+            );
+            account(file.content.len())?;
+            account(file.name.len())?;
+            if let Some(path) = &file.host_path {
+                account(path.to_string_lossy().len())?;
+            }
+        }
+        for (name, content) in &self.path_seeds {
+            anyhow::ensure!(
+                name.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS path seed is too long"
+            );
+            account(name.len())?;
+            account(content.len())?;
+        }
+        for (guest, host) in &self.host_aliases {
+            anyhow::ensure!(
+                guest.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS alias is too long"
+            );
+            anyhow::ensure!(
+                host.to_string_lossy().len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS host path is too long"
+            );
+            account(guest.len())?;
+            account(host.to_string_lossy().len())?;
+        }
+        for (guest, target) in &self.symlinks {
+            anyhow::ensure!(
+                guest.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS symlink is too long"
+            );
+            anyhow::ensure!(
+                target.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS target is too long"
+            );
+            account(guest.len())?;
+            account(target.len())?;
+        }
+        Ok(())
     }
 
     /// Preload a guest-visible path with bytes (in-memory).

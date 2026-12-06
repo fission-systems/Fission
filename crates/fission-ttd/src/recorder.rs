@@ -7,9 +7,22 @@ use crate::{
 use anyhow::{Context, ensure};
 use fission_core::CONFIG;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_EXTERNAL_INPUT_BYTES: usize = 16 * 1024 * 1024;
+static NEXT_RECORDING_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn new_recording_id() -> u128 {
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    (timestamp << 64)
+        | (u128::from(std::process::id()) << 32)
+        | u128::from(NEXT_RECORDING_SEQUENCE.fetch_add(1, Ordering::Relaxed) as u32)
+}
 
 fn external_input_size(event: &ExternalInputEvent) -> usize {
     std::mem::size_of::<ExternalInputEvent>()
@@ -47,6 +60,7 @@ pub struct TTDRecorder {
     external_inputs: Vec<ExternalInputEvent>,
     external_input_bytes: usize,
     evicted_external_inputs: u64,
+    recording_id: Option<u128>,
 }
 
 impl TTDRecorder {
@@ -64,6 +78,7 @@ impl TTDRecorder {
             external_inputs: Vec::new(),
             external_input_bytes: 0,
             evicted_external_inputs: 0,
+            recording_id: None,
         }
     }
 
@@ -87,6 +102,7 @@ impl TTDRecorder {
         self.external_inputs.clear();
         self.external_input_bytes = 0;
         self.evicted_external_inputs = 0;
+        self.recording_id = Some(new_recording_id());
     }
 
     /// Stop recording
@@ -319,11 +335,18 @@ impl TTDRecorder {
         &self.external_inputs
     }
 
+    /// Opaque identity for this recording, used to prevent pairing a
+    /// checkpoint with another run's input journal.
+    pub fn recording_id(&self) -> Option<u128> {
+        self.recording_id
+    }
+
     /// Replace the retained input journal with a fully supplied history,
     /// typically loaded from a validated trace archive before replay.
     pub fn replace_external_input_history(
         &mut self,
         events: &[ExternalInputEvent],
+        recording_id: u128,
     ) -> anyhow::Result<()> {
         for event in events {
             ensure!(
@@ -360,6 +383,7 @@ impl TTDRecorder {
         self.external_inputs = events.to_vec();
         self.external_input_bytes = bytes;
         self.evicted_external_inputs = 0;
+        self.recording_id = Some(recording_id);
         Ok(())
     }
 

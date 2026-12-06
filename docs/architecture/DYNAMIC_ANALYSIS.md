@@ -110,7 +110,7 @@ capabilities.
 
 4. **Replay** — Forward execution after rewind is backend-specific. Deterministic replay requires recording and restoring nondeterministic inputs and other external state, beyond storing snapshots.
 
-5. **Persistence** — `TraceArchive` stores backend-neutral snapshots, retained external input events, identity metadata, and reported retention counts in a bounded, versioned file with checksum validation. This preserves input history for a backend to consume, but the archive does not contain a full machine checkpoint or execution environment and does not by itself provide deterministic replay.
+5. **Persistence** — `TraceArchive` stores backend-neutral snapshots, retained external input events, identity metadata, and reported retention counts in a bounded, versioned file with checksum validation. The emulator also exposes a versioned machine checkpoint file; it preserves interpreter state, simulated files, stdin, and time counters, but excludes symbolic solver history and opaque host OS state. Strict replay requires a checkpoint and a complete input journal from the same recording.
 
 ### TTD Data Structures
 
@@ -122,6 +122,7 @@ capabilities.
 | `ShadowDelta` | `fission-ttd` | Before/after taint AST node diff for one byte position |
 | `RegisterState` | `fission-ttd` | Named word and wide-register values plus the program counter |
 | `TraceArchive` | `fission-ttd` | Versioned persistence for snapshots, external input events, and history completeness; not a replay engine |
+| `EmulatorCheckpoint` | `fission-emulator` | Versioned machine-state checkpoint for emulator restore and replay |
 
 ---
 

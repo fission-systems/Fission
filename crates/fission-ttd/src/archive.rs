@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 const MAGIC: &[u8; 8] = b"FISTRACE";
-const FORMAT_VERSION: u16 = 2;
+const FORMAT_VERSION: u16 = 3;
 const HEADER_LEN: usize = 8 + 2 + 8 + 4;
 /// Maximum on-disk archive size accepted by the reader and writer.
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -53,17 +53,20 @@ pub struct TraceArchive {
     snapshots: Vec<ExecutionSnapshot>,
     external_inputs: Vec<ExternalInputEvent>,
     completeness: TraceCompleteness,
+    recording_id: Option<u128>,
 }
 
 impl TraceArchive {
     /// Build an archive from the snapshots still retained by `recorder`.
     pub fn from_recorder(manifest: TraceManifest, recorder: &TTDRecorder) -> anyhow::Result<Self> {
-        Self::with_history(
+        let mut archive = Self::with_history(
             manifest,
             recorder.snapshots().into_iter().cloned().collect(),
             recorder.external_inputs().to_vec(),
             recorder.ttd_completeness(),
-        )
+        )?;
+        archive.recording_id = recorder.recording_id();
+        Ok(archive)
     }
 
     /// Build an archive from explicit snapshots, validating its ordering and
@@ -158,6 +161,7 @@ impl TraceArchive {
             snapshots,
             external_inputs,
             completeness,
+            recording_id: None,
         })
     }
 
@@ -177,6 +181,17 @@ impl TraceArchive {
     /// Retention facts captured when this archive was created.
     pub const fn completeness(&self) -> TraceCompleteness {
         self.completeness
+    }
+
+    /// Opaque identity for the recording that produced this archive, if known.
+    pub const fn recording_id(&self) -> Option<u128> {
+        self.recording_id
+    }
+
+    /// Bind a caller-built archive to a recording identity.
+    pub fn with_recording_id(mut self, recording_id: u128) -> Self {
+        self.recording_id = Some(recording_id);
+        self
     }
 
     pub fn step_range(&self) -> Option<(u64, u64)> {
@@ -230,7 +245,7 @@ impl TraceArchive {
         ensure!(&header[..8] == MAGIC, "invalid TTD archive magic");
         let version = u16::from_le_bytes([header[8], header[9]]);
         ensure!(
-            version == 1 || version == FORMAT_VERSION,
+            version == 1 || version == 2 || version == FORMAT_VERSION,
             "unsupported TTD archive version {version}"
         );
         let payload_len = u64::from_le_bytes(header[10..18].try_into().expect("fixed header"));
@@ -272,10 +287,10 @@ impl TraceArchive {
                 };
                 Self::with_history(wire.manifest, snapshots, Vec::new(), completeness)
             }
-            FORMAT_VERSION => {
-                let wire: WireArchive = bincode_options()
+            2 => {
+                let wire: WireArchiveV2 = bincode_options()
                     .deserialize(&payload)
-                    .context("decode TTD archive payload")?;
+                    .context("decode TTD archive v2 payload")?;
                 let external_inputs = wire
                     .external_inputs
                     .into_iter()
@@ -287,6 +302,24 @@ impl TraceArchive {
                     external_inputs,
                     wire.completeness.into(),
                 )
+            }
+            FORMAT_VERSION => {
+                let wire: WireArchive = bincode_options()
+                    .deserialize(&payload)
+                    .context("decode TTD archive v3 payload")?;
+                let external_inputs = wire
+                    .external_inputs
+                    .into_iter()
+                    .map(TryInto::try_into)
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let mut archive = Self::with_history(
+                    wire.manifest,
+                    wire.snapshots.into_iter().map(Into::into).collect(),
+                    external_inputs,
+                    wire.completeness.into(),
+                )?;
+                archive.recording_id = wire.recording_id;
+                Ok(archive)
             }
             _ => unreachable!("archive version was checked above"),
         }
@@ -373,6 +406,15 @@ struct WireArchive {
     snapshots: Vec<WireSnapshot>,
     external_inputs: Vec<WireExternalInput>,
     completeness: WireTraceCompleteness,
+    recording_id: Option<u128>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireArchiveV2 {
+    manifest: TraceManifest,
+    snapshots: Vec<WireSnapshot>,
+    external_inputs: Vec<WireExternalInput>,
+    completeness: WireTraceCompleteness,
 }
 
 impl From<&TraceArchive> for WireArchive {
@@ -382,6 +424,7 @@ impl From<&TraceArchive> for WireArchive {
             snapshots: archive.snapshots.iter().map(Into::into).collect(),
             external_inputs: archive.external_inputs.iter().map(Into::into).collect(),
             completeness: archive.completeness.into(),
+            recording_id: archive.recording_id,
         }
     }
 }
@@ -674,7 +717,8 @@ mod tests {
             external_inputs.clone(),
             completeness,
         )
-        .unwrap();
+        .unwrap()
+        .with_recording_id(0x1122_3344_5566_7788);
 
         let mut bytes = Vec::new();
         archive.write_to(&mut bytes).unwrap();
@@ -682,6 +726,7 @@ mod tests {
 
         assert_eq!(restored.external_inputs(), external_inputs);
         assert_eq!(restored.completeness(), completeness);
+        assert_eq!(restored.recording_id(), Some(0x1122_3344_5566_7788));
         assert_eq!(
             restored
                 .completeness()
@@ -703,6 +748,7 @@ mod tests {
         assert_eq!(archive.completeness().evicted_snapshots, Some(1));
         assert_eq!(archive.completeness().retained_external_inputs, Some(1));
         assert_eq!(archive.completeness().evicted_external_inputs, Some(0));
+        assert!(archive.recording_id().is_some());
         assert_eq!(
             archive.external_inputs(),
             &[event(8, ExternalInputResult::Eof)]
@@ -729,6 +775,36 @@ mod tests {
         assert!(restored.external_inputs().is_empty());
         assert_eq!(restored.completeness().evicted_snapshots, None);
         assert_eq!(restored.completeness().evicted_external_inputs, None);
+    }
+
+    #[test]
+    fn archive_v2_opens_without_claiming_a_recording_identity() {
+        let snapshot_archive = archive();
+        let external_inputs = vec![event(4, ExternalInputResult::Eof)];
+        let wire = WireArchiveV2 {
+            manifest: snapshot_archive.manifest.clone(),
+            snapshots: snapshot_archive.snapshots.iter().map(Into::into).collect(),
+            external_inputs: external_inputs.iter().map(Into::into).collect(),
+            completeness: TraceCompleteness {
+                retained_range: Some((4, 8)),
+                retained_snapshots: Some(2),
+                evicted_snapshots: Some(0),
+                retained_external_inputs: Some(1),
+                evicted_external_inputs: Some(0),
+            }
+            .into(),
+        };
+        let payload = bincode_options().serialize(&wire).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+
+        let restored = TraceArchive::read_from(Cursor::new(bytes)).unwrap();
+        assert_eq!(restored.external_inputs(), external_inputs);
+        assert_eq!(restored.recording_id(), None);
     }
 
     #[test]
