@@ -689,7 +689,7 @@ mod tests {
             .collect();
         assert_eq!(
             unlace.len(),
-            78,
+            80,
             "reviewed Unlace license/notice file count"
         );
         expected.extend(unlace);

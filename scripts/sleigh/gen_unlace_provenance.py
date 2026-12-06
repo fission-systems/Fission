@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Regenerate the Unlace SLEIGH import's licence and provenance files.
+
+Usage: gen_unlace_provenance.py UNLACE_CHECKOUT   (run from the repository root)
+
+UNLACE_CHECKOUT is a checkout of coleleavitt/unlace at the snapshot that
+crates/fission-sleigh/specs/MANIFEST.sha256.json names in its `source_path`s.
+The script writes, under crates/fission-resources/data/licenses/sleigh/unlace/:
+
+- LICENSE: Unlace's top-level licence, verbatim.
+- NOTICE: Unlace's own header, every processor section of Unlace's NOTICE that
+  names an imported processor, and the kuna/Ghidra notice, all verbatim.
+- VAX/LICENSE: the BSD-3-Clause notice Unlace's VAX README gives for the MAME
+  table its generator reads.
+- PROVENANCE.md: for every imported processor, the licence texts that cover it
+  and what the snapshot itself says about where the processor came from.
+
+It records only what the snapshot states; it infers no licence. A processor
+whose snapshot directory has a licence file must already have that file
+copied beside NOTICE under the processor's name (the import did that).
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+SPECS = "crates/fission-sleigh/specs"
+OUT = "crates/fission-resources/data/licenses/sleigh/unlace"
+SOURCE_PREFIX = "coleleavitt/unlace@"
+STATEMENT = re.compile(
+    r"unlace|written in this repository|clean-room|no prior|copied|not opened|not consulted|"
+    r"licen[cs]e|apache|bsd|\bmit\b|gpl|extracted|taken from|derived|adapted|vendored|vendors|"
+    r"generated (?:from|by)",
+    re.I,
+)
+MAX_PARAGRAPHS = 3
+MAX_QUOTE = 500
+CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|={7}|>{7})( |$)")
+BROKEN_NOTE = (
+    "\n[The snapshot's NOTICE breaks off here, mid-sentence, where another processor's"
+    "\nsection and a merge-conflict marker line begin. The licence text is in {proc}/"
+    "\nbeside this file, copied from the snapshot.]"
+)
+
+
+def imported_processors():
+    manifest = json.load(open(f"{SPECS}/MANIFEST.sha256.json"))
+    snapshot, procs = None, set()
+    for entry in manifest["files"]:
+        src = entry.get("source_path", "")
+        if not src.startswith(SOURCE_PREFIX):
+            continue
+        rev, path = src[len(SOURCE_PREFIX):].split(":", 1)
+        snapshot = snapshot or rev
+        if rev != snapshot:
+            sys.exit(f"two Unlace snapshots in the manifest: {snapshot} and {rev}")
+        procs.add(path.split("Processors/")[1].split("/")[0])
+    return snapshot, sorted(procs, key=str.lower)
+
+
+def compile_only():
+    lines = open(f"{SPECS}/compile-only-processors.txt").read().splitlines()
+    return {l.strip() for l in lines if l.strip() and not l.startswith("#")}
+
+
+def paragraphs(text):
+    return [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+
+
+def notice_sections(notice, procs):
+    """Unlace NOTICE paragraphs that start with `specs/Ghidra/Processors/<P> `, in file order."""
+    out = []
+    for para in paragraphs(notice):
+        # The snapshot's NOTICE has merge residue: one section runs into the
+        # next without a blank line, followed by a `|||||||` marker line. Split
+        # at every section start and drop marker lines, saying so.
+        chunks, broken = [], False
+        for line in para.splitlines():
+            if CONFLICT_MARKER.match(line):
+                broken = True
+                continue
+            if line.startswith("specs/Ghidra/Processors/") or not chunks:
+                chunks.append([])
+            chunks[-1].append(line)
+        for i, chunk in enumerate(chunks):
+            m = re.match(r"specs/Ghidra/Processors/([^/ ]+)[ /]", chunk[0])
+            if not (m and m.group(1) in procs and "vendors" in chunk[0]):
+                continue
+            text = "\n".join(chunk).rstrip()
+            if broken and len(chunks) > 1 and i < len(chunks) - 1:
+                text += BROKEN_NOTE.format(proc=m.group(1))
+            out.append((m.group(1), text))
+    return out
+
+
+def kuna_notice(notice):
+    """From the `kuna` heading through the Ghidra attribution it reproduces."""
+    lines = notice.splitlines()
+    start = lines.index("kuna")
+    end = next(i for i in range(start, len(lines)) if lines[i].strip() == "LICENSE)")
+    return "\n".join(lines[start : end + 1])
+
+
+def quote(para):
+    text = " ".join(para.split())
+    if len(text) > MAX_QUOTE:
+        text = text[:MAX_QUOTE].rsplit(" ", 1)[0] + " [...]"
+    return text
+
+
+def upstream_statement(unlace, proc):
+    """(where, [quoted paragraphs]) of the snapshot's own provenance statements."""
+    readme = f"{unlace}/specs/Ghidra/Processors/{proc}/README.md"
+    if os.path.exists(readme):
+        hits = [
+            quote(p)
+            for p in paragraphs(open(readme).read())
+            if not p.lstrip().startswith(("#", "```")) and STATEMENT.search(p)
+        ]
+        return "README.md", hits[:MAX_PARAGRAPHS]
+    langs = f"{unlace}/specs/Ghidra/Processors/{proc}/data/languages"
+    for name in sorted(os.listdir(langs)):
+        if name.endswith(".slaspec"):
+            head = []
+            for line in open(f"{langs}/{name}"):
+                if not line.startswith("#"):
+                    break
+                head.append(line[1:].strip())
+            return f"data/languages/{name}, header comment (no README)", [quote(" ".join(head))]
+    return "no README", []
+
+
+def vax_bsd(unlace):
+    text = open(f"{unlace}/specs/Ghidra/Processors/VAX/README.md").read()
+    m = re.search(r"\n((?:    .*\n)*?    Copyright \(c\) AJR\n(?:    .*\n?)+)", text)
+    if not m:
+        sys.exit("VAX README: BSD-3-Clause block not found")
+    return "\n".join(l[4:] for l in m.group(1).rstrip().splitlines()) + "\n"
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    unlace = sys.argv[1]
+    snapshot, procs = imported_processors()
+    head = subprocess.check_output(["git", "-C", unlace, "rev-parse", "HEAD"], text=True).strip()
+    if head != snapshot:
+        sys.exit(f"{unlace} is at {head}, the manifest names {snapshot}")
+    excluded = compile_only()
+    notice = open(f"{unlace}/NOTICE").read()
+    ordered = notice_sections(notice, set(procs))
+    sections = {proc for proc, _ in ordered}
+
+    with open(f"{unlace}/LICENSE", "rb") as src, open(f"{OUT}/LICENSE", "wb") as dst:
+        dst.write(src.read())
+
+    os.makedirs(f"{OUT}/VAX", exist_ok=True)
+    open(f"{OUT}/VAX/LICENSE", "w").write(vax_bsd(unlace))
+
+    header = "\n".join(notice.splitlines()[:5])
+    body = [
+        f"SLEIGH specifications imported from coleleavitt/unlace, snapshot {snapshot}.",
+        "Unlace's licence (Apache-2.0) is LICENSE beside this file. The notices below are",
+        "reproduced verbatim from that snapshot's NOTICE: its own header, the section of",
+        "every imported processor that has one, and the kuna notice. Licence texts of",
+        "processors with their own licence are beside this file under the processor's",
+        "name; PROVENANCE.md lists, for every imported processor, which texts cover it.",
+        "",
+        header,
+        "",
+    ]
+    for _, para in ordered:
+        body += [para, ""]
+    body.append(kuna_notice(notice))
+    open(f"{OUT}/NOTICE", "w").write("\n".join(body) + "\n")
+
+    doc = [
+        "# Unlace SLEIGH import: provenance per processor",
+        "",
+        f"Snapshot: coleleavitt/unlace `{snapshot}`. Generated by",
+        "`scripts/sleigh/gen_unlace_provenance.py` from that snapshot; edit the script, not this file.",
+        "",
+        "Every processor is covered by Unlace's licence (`LICENSE`, Apache-2.0) and the notices in",
+        "`NOTICE`. Licence texts listed under a processor are its own, copied from the snapshot.",
+        "*Statement* quotes the snapshot's own description of where the processor came from",
+        "(up to three README paragraphs that say so, shortened); nothing here is inferred.",
+        "",
+    ]
+    missing = []
+    for proc in procs:
+        status = "registered_compile_only" if proc in excluded else "executable_candidate"
+        own = []
+        if os.path.isdir(f"{OUT}/{proc}"):
+            own = [f"{proc}/{n}" for n in sorted(os.listdir(f"{OUT}/{proc}"))]
+        src_dir = f"{unlace}/specs/Ghidra/Processors/{proc}"
+        upstream_files = sorted(
+            n for n in os.listdir(src_dir) if re.search(r"licen[cs]e|notice|copying", n, re.I)
+        )
+        for name in upstream_files:
+            if not any(o.split("/", 1)[1] == name for o in own):
+                missing.append(f"{proc}/{name}")
+        where, statements = upstream_statement(unlace, proc)
+        doc.append(f"## {proc}")
+        doc.append("")
+        doc.append(f"- Runtime status: `{status}`")
+        doc.append(f"- Snapshot path: `specs/Ghidra/Processors/{proc}`")
+        texts = ["`LICENSE`"] + [f"`{o}`" for o in own]
+        doc.append(f"- Licence texts: {', '.join(texts)}")
+        doc.append(f"- NOTICE section: {'yes' if proc in sections else 'none in the snapshot'}")
+        if statements:
+            doc.append(f"- Statements ({where}):")
+            doc += [f"  - \"{q}\"" for q in statements]
+        else:
+            doc.append(f"- Statements: none in the snapshot ({where})")
+        doc.append("")
+    if missing:
+        sys.exit("snapshot licence files not copied: " + ", ".join(missing))
+    open(f"{OUT}/PROVENANCE.md", "w").write("\n".join(doc))
+    print(f"{len(procs)} processors, {len(sections)} with a NOTICE section")
+
+
+if __name__ == "__main__":
+    main()
