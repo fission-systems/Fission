@@ -676,8 +676,13 @@ impl Emulator {
 
             // A run of compact ops, all at once (see `Threaded`): what the
             // op-by-op path below would do for each, with the counting done
-            // in bulk. Not where the p-code fuse could trip inside it.
+            // in bulk. Not where the p-code fuse could trip inside it, and
+            // not while a comparison observer is registered: the op-by-op
+            // path reports each comparison op (dead or not) to it, and a run
+            // has no per-op hook. That is checked here, as the run starts,
+            // because turning `cmp` on does not flush the decoded blocks.
             if self.thread_blocks
+                && !self.observe.cmp
                 && shadow_off
                 && !self.state.register_shadowed
                 && !self.state.unique_shadowed
