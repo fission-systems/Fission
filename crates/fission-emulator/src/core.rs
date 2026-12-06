@@ -3104,6 +3104,10 @@ impl Emulator {
         target_step: u64,
     ) -> Result<()> {
         anyhow::ensure!(
+            self.ttd.evicted_external_input_count() == 0,
+            "cannot replay from a checkpoint after external input history was evicted"
+        );
+        anyhow::ensure!(
             checkpoint.recording_id.is_some() && checkpoint.recording_id == self.ttd.recording_id(),
             "checkpoint and input journal do not identify the same recording"
         );
@@ -4183,6 +4187,10 @@ impl Emulator {
     /// 2. If still short of `target_step`, **recompute** by running with
     ///    `max_inst` set to the remaining steps.
     pub fn ttd_seek(&mut self, target_step: u64) -> Result<()> {
+        anyhow::ensure!(
+            target_step >= self.inst_count || self.ttd.evicted_external_input_count() == 0,
+            "cannot seek backward after external input history was evicted"
+        );
         // Forward with no recorded future to replay -- none was recorded yet,
         // or it was discarded because the machine was changed by hand
         // (`ttd_discard_future`): run from where the machine is. Restoring
@@ -6366,6 +6374,40 @@ mod tests {
             error
                 .to_string()
                 .contains("exceeds the retained input journal")
+        );
+    }
+
+    #[test]
+    fn replay_and_backward_seek_reject_evicted_external_input_history() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+        emulator.inst_count = 1;
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_file:large.bin".to_string(),
+            request_len: 16 * 1024 * 1024,
+            result: ExternalInputResult::Bytes(vec![0; 16 * 1024 * 1024]),
+        }));
+        assert!(emulator.ttd.evicted_external_input_count() > 0);
+
+        let replay_error = emulator
+            .ttd_replay_from_checkpoint(&checkpoint, 0)
+            .expect_err("replay must reject an incomplete bounded input journal");
+        assert!(
+            replay_error
+                .to_string()
+                .contains("external input history was evicted")
+        );
+
+        let seek_error = emulator
+            .ttd_seek(0)
+            .expect_err("backward seek must reject an incomplete bounded input journal");
+        assert!(
+            seek_error
+                .to_string()
+                .contains("external input history was evicted")
         );
     }
 
