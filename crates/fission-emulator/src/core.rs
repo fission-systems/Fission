@@ -2628,21 +2628,61 @@ impl Emulator {
     /// Run from the current state until `target_step` instructions have
     /// retired (or the program stops first), recording as the run loop
     /// always does.
-    fn ttd_run_forward_to(&mut self, target_step: u64) -> Result<()> {
+    fn ttd_run_forward_to(
+        &mut self,
+        target_step: u64,
+        pause_recording: bool,
+    ) -> Result<RunOutcome> {
         if target_step == self.inst_count {
-            return Ok(());
+            return Ok(RunOutcome::Stepped);
         }
         let saved_max = self.max_inst;
+        let saved_ttd_interval = self.ttd_snapshot_interval;
         let saved_halt = self.halt_requested;
+        let saved_sym_stop = self.sym_stop_requested;
         self.max_inst = Some(target_step);
+        if pause_recording {
+            // Seeking between sparse snapshots re-executes instructions but
+            // must not append snapshots to the timeline being restored.
+            self.ttd_snapshot_interval = 0;
+        }
         self.halt_requested = false;
         self.sym_stop_requested = false;
-        let _ = self.run();
+        let result = self.resume();
         self.max_inst = saved_max;
+        self.ttd_snapshot_interval = saved_ttd_interval;
         if !self.halt_requested {
             self.halt_requested = saved_halt;
         }
-        Ok(())
+        if !self.sym_stop_requested {
+            self.sym_stop_requested = saved_sym_stop;
+        }
+
+        let outcome = result.map_err(|error| TtdSeekIncomplete {
+            requested_step: target_step,
+            reached_step: self.inst_count,
+            pc: self.pc,
+            reason: format!("execution failed: {error:#}"),
+            outcome: None,
+        })?;
+        if self.inst_count != target_step {
+            return Err(TtdSeekIncomplete {
+                requested_step: target_step,
+                reached_step: self.inst_count,
+                pc: self.pc,
+                reason: format!("execution stopped with {outcome:?}"),
+                outcome: Some(outcome),
+            }
+            .into());
+        }
+
+        // The temporary instruction budget is how the run loop stops at an
+        // exact seek target. To debugger clients that is a completed seek.
+        Ok(if outcome == RunOutcome::HitBudget {
+            RunOutcome::Stepped
+        } else {
+            outcome
+        })
     }
 
     /// Record a time-travel snapshot of the machine as it is now: the
@@ -2724,7 +2764,11 @@ impl Emulator {
     ///    forward memory/shadow deltas recorded with that snapshot).
     /// 2. If still short of `target_step`, **recompute** by running with
     ///    `max_inst` set to the remaining steps.
-    pub fn ttd_seek(&mut self, target_step: u64) -> Result<()> {
+    ///
+    /// If recomputation stops early, the machine is left at the actual state
+    /// it reached. The error is [`TtdSeekIncomplete`] and includes that step,
+    /// PC, and stop or execution-error reason; the seek is not rolled back.
+    pub fn ttd_seek(&mut self, target_step: u64) -> Result<RunOutcome> {
         // Forward with no recorded future to replay -- none was recorded yet,
         // or it was discarded because the machine was changed by hand
         // (`ttd_discard_future`): run from where the machine is. Restoring
@@ -2735,7 +2779,7 @@ impl Emulator {
             .iter()
             .any(|s| s.step_index > self.inst_count && s.step_index <= target_step);
         if target_step >= self.inst_count && !has_recorded_future {
-            return self.ttd_run_forward_to(target_step);
+            return self.ttd_run_forward_to(target_step, false);
         }
         let snapshot = self
             .ttd
@@ -2795,30 +2839,16 @@ impl Emulator {
 
         // Recompute remaining guest instructions to reach target_step.
         if self.inst_count < target_step {
-            let remaining = target_step - self.inst_count;
-            let saved_max = self.max_inst;
-            let saved_ttd_interval = self.ttd_snapshot_interval;
-            let saved_halt = self.halt_requested;
-            // Pause TTD recording during recompute to avoid nested snapshots.
-            self.ttd_snapshot_interval = 0;
-            self.max_inst = Some(self.inst_count.saturating_add(remaining));
-            self.halt_requested = false;
-            self.sym_stop_requested = false;
-            let _ = self.run();
-            self.max_inst = saved_max;
-            self.ttd_snapshot_interval = saved_ttd_interval;
-            // Don't force-clear halt if recompute hit a real halt.
-            if !self.halt_requested {
-                self.halt_requested = saved_halt;
-            }
+            let outcome = self.ttd_run_forward_to(target_step, true)?;
             tracing::info!(
-                "TTD: recomputed to step {} (target {}, PC=0x{:X})",
+                "TTD: recomputed to step {} (target {}, outcome {outcome:?}, PC=0x{:X})",
                 self.inst_count,
                 target_step,
                 self.pc
             );
+            return Ok(outcome);
         }
-        Ok(())
+        Ok(RunOutcome::Stepped)
     }
 
     // ── Register I/O ─────────────────────────────────────────────────────────
@@ -3696,6 +3726,22 @@ pub enum RunOutcome {
     /// A watched memory range was accessed. Details in
     /// [`Emulator::last_watch_hit`].
     HitWatchpoint(WatchHit),
+}
+
+/// A TTD seek whose execution did not reach the requested instruction count.
+///
+/// The machine is left at `reached_step`; a partial seek is not rolled back.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "TTD seek requested step {requested_step}, reached step {reached_step} at PC=0x{pc:X}: {reason}"
+)]
+pub struct TtdSeekIncomplete {
+    pub requested_step: u64,
+    pub reached_step: u64,
+    pub pc: u64,
+    pub reason: String,
+    /// The run-loop stop when execution returned normally; absent on an error.
+    pub outcome: Option<RunOutcome>,
 }
 
 #[cfg(test)]
