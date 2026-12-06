@@ -491,7 +491,15 @@ pub struct ApiTypeDatabase {
     materialised: OnceLock<FastHashMap<String, ApiSignature>>,
 }
 
+// SAFETY: the only field that is not `Send + Sync` by itself is `resolved`,
+// whose `*const ApiSignature` values point into `arena`. They are only ever
+// created while holding both `resolved`'s write lock and `arena`'s mutex, the
+// pointee is a `Box` that is never moved out of, mutated, or removed from the
+// arena until the database is dropped (the arena only grows), and `ApiSignature`
+// is itself `Send + Sync`. Sharing or sending the database therefore shares
+// only immutable, database-owned allocations, behind locks.
 unsafe impl Send for ApiTypeDatabase {}
+// SAFETY: see the `Send` impl above.
 unsafe impl Sync for ApiTypeDatabase {}
 
 impl Default for ApiTypeDatabase {
@@ -620,6 +628,10 @@ impl ApiTypeDatabase {
         if let Ok(cache) = self.resolved.read()
             && let Some(&hit) = cache.get(name)
         {
+            // SAFETY: every pointer in `resolved` points to a `Box<ApiSignature>`
+            // in `self.arena`, which is never shrunk or mutated while `self`
+            // lives; the returned borrow is tied to `&self`, so it cannot
+            // outlive the arena.
             return hit.map(|ptr| unsafe { &*ptr });
         }
         let mut candidates: Vec<ApiSignature> = Vec::new();
@@ -637,6 +649,7 @@ impl ApiTypeDatabase {
 
         let mut resolved = self.resolved.write().ok()?;
         if let Some(&hit) = resolved.get(name) {
+            // SAFETY: as for the cache hit above.
             return hit.map(|ptr| unsafe { &*ptr });
         }
         let ptr = if let Some(winner) = merge_candidates(candidates) {
@@ -651,6 +664,9 @@ impl ApiTypeDatabase {
             None
         };
         resolved.insert(name.to_string(), ptr);
+        // SAFETY: `ptr` was taken above from a `Box` just pushed onto
+        // `self.arena`; as for the cache hit, the arena keeps it alive and
+        // unmoved for as long as `&self`.
         ptr.map(|p| unsafe { &*p })
     }
 

@@ -93,6 +93,7 @@ fn merge_summary(map: &mut IndexMap<String, CallSummary>, callee: &str, arity: u
             }
         })
         .or_insert_with(|| CallSummary {
+            alias_addresses: Vec::new(),
             target: summary_seed(callee),
             prototype: PrototypeSummary {
                 min_arity: arity,

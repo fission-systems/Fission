@@ -5,7 +5,7 @@ use std::fs::OpenOptions;
 use std::io;
 
 #[cfg(unix)]
-use std::os::unix::io::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 
 /// Escape terminal control characters and Unicode bidi formatting controls for
 /// human-readable output so target-derived binary strings, section names, or
@@ -54,12 +54,32 @@ const fn is_terminal_control(ch: char) -> bool {
     )
 }
 
+/// Duplicate `fd` onto the lowest free descriptor above stderr, close-on-exec.
+///
+/// A plain `dup` leaves the copy inheritable, so a worker spawned while output
+/// is silenced would keep the real stdout/stderr open. This is what
+/// `BorrowedFd::try_clone_to_owned` does; it takes a raw descriptor so a bad
+/// one is an `EBADF` error rather than an invalid `BorrowedFd`.
+#[cfg(unix)]
+fn dup_cloexec(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: F_DUPFD_CLOEXEC takes only integers; it touches no memory and
+    // reports an invalid `fd` as EBADF.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `copy` was just returned by fcntl, so it is open and owned by
+    // no one else.
+    Ok(unsafe { OwnedFd::from_raw_fd(copy) })
+}
+
 #[cfg(unix)]
 pub struct OutputSilencer {
-    stdout_fd: i32,
-    stderr_fd: i32,
-    target_stdout: i32,
-    target_stderr: i32,
+    /// Close-on-exec copies of the original stdout/stderr, closed on drop.
+    saved_stdout: OwnedFd,
+    saved_stderr: OwnedFd,
+    target_stdout: RawFd,
+    target_stderr: RawFd,
     _devnull: std::fs::File,
 }
 
@@ -69,41 +89,30 @@ impl OutputSilencer {
         Self::new_for_fds(libc::STDOUT_FILENO, libc::STDERR_FILENO)
     }
 
-    fn new_for_fds(target_stdout: i32, target_stderr: i32) -> io::Result<Self> {
+    fn new_for_fds(target_stdout: RawFd, target_stderr: RawFd) -> io::Result<Self> {
         let devnull = OpenOptions::new().write(true).open("/dev/null")?;
-        let stdout_fd = unsafe { libc::dup(target_stdout) };
-        if stdout_fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let stderr_fd = unsafe { libc::dup(target_stderr) };
-        if stderr_fd < 0 {
-            let err = io::Error::last_os_error();
-            unsafe { libc::close(stdout_fd) };
-            return Err(err);
-        }
+        let saved_stdout = dup_cloexec(target_stdout)?;
+        let saved_stderr = dup_cloexec(target_stderr)?;
 
         let null_fd = devnull.as_raw_fd();
+        // SAFETY: dup2 takes only integers; `null_fd` is open (owned by
+        // `devnull`) and a bad `target_*` is reported as EBADF. dup2 also
+        // clears close-on-exec on the target, which the standard streams
+        // started without.
         if unsafe { libc::dup2(null_fd, target_stdout) } < 0 {
-            let err = io::Error::last_os_error();
-            unsafe {
-                libc::close(stdout_fd);
-                libc::close(stderr_fd);
-            }
-            return Err(err);
+            return Err(io::Error::last_os_error());
         }
+        // SAFETY: as above.
         if unsafe { libc::dup2(null_fd, target_stderr) } < 0 {
             let err = io::Error::last_os_error();
-            unsafe {
-                libc::dup2(stdout_fd, target_stdout);
-                libc::close(stdout_fd);
-                libc::close(stderr_fd);
-            }
+            // SAFETY: as above; `saved_stdout` is open, restoring stdout.
+            unsafe { libc::dup2(saved_stdout.as_raw_fd(), target_stdout) };
             return Err(err);
         }
 
         Ok(Self {
-            stdout_fd,
-            stderr_fd,
+            saved_stdout,
+            saved_stderr,
             target_stdout,
             target_stderr,
             _devnull: devnull,
@@ -118,11 +127,11 @@ impl OutputSilencer {
 #[cfg(unix)]
 impl Drop for OutputSilencer {
     fn drop(&mut self) {
+        // SAFETY: dup2 takes only integers; both saved descriptors are open
+        // (owned by `self`) and are closed after this by their `OwnedFd`s.
         unsafe {
-            libc::dup2(self.stdout_fd, self.target_stdout);
-            libc::dup2(self.stderr_fd, self.target_stderr);
-            libc::close(self.stdout_fd);
-            libc::close(self.stderr_fd);
+            libc::dup2(self.saved_stdout.as_raw_fd(), self.target_stdout);
+            libc::dup2(self.saved_stderr.as_raw_fd(), self.target_stderr);
         }
     }
 }
@@ -131,6 +140,7 @@ impl Drop for OutputSilencer {
 mod tests {
     use super::OutputSilencer;
     use std::io::Read;
+    use std::os::fd::AsRawFd;
     use std::os::unix::io::FromRawFd;
 
     fn make_pipe() -> (i32, i32) {
@@ -156,6 +166,29 @@ mod tests {
         let mut buf = Vec::new();
         reader.read_to_end(&mut buf).expect("read pipe");
         assert_eq!(buf, msg);
+    }
+
+    #[test]
+    fn saved_descriptors_are_close_on_exec() {
+        let (out_r, out_w) = make_pipe();
+        let (err_r, err_w) = make_pipe();
+        let silencer = OutputSilencer::new_for_fds(out_w, err_w).expect("create silencer");
+        for saved in [&silencer.saved_stdout, &silencer.saved_stderr] {
+            let flags = unsafe { libc::fcntl(saved.as_raw_fd(), libc::F_GETFD) };
+            assert!(flags >= 0);
+            assert_ne!(
+                flags & libc::FD_CLOEXEC,
+                0,
+                "saved fd must not leak to children"
+            );
+        }
+        drop(silencer);
+        unsafe {
+            libc::close(out_r);
+            libc::close(out_w);
+            libc::close(err_r);
+            libc::close(err_w);
+        }
     }
 
     #[test]
