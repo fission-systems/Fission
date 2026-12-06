@@ -1777,7 +1777,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1806,7 +1806,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1835,7 +1835,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1864,7 +1864,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1893,7 +1893,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1922,7 +1922,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1951,7 +1951,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2009,7 +2009,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2038,7 +2038,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2067,7 +2067,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2096,7 +2096,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2125,7 +2125,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2154,7 +2154,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2183,7 +2183,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5506,7 +5506,7 @@
         "microblaze64.sinc",
         "microblaze_fsl.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5533,7 +5533,7 @@
         "microblaze64.sinc",
         "microblaze_fsl.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5560,7 +5560,7 @@
         "microblaze64.sinc",
         "microblaze_fsl.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5763,7 +5763,7 @@
         "nios2.pspec",
         "nios2.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8289,7 +8289,7 @@
         "rx_gen.sinc",
         "rx_tokens.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8314,7 +8314,7 @@
         "rx_gen.sinc",
         "rx_tokens.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8651,7 +8651,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8675,7 +8675,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8723,7 +8723,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8747,7 +8747,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {

@@ -2,8 +2,10 @@
 //!
 //! Each byte sequence and expected register output below was validated
 //! independently against external execution oracles (QEMU user/system modes,
-//! Unicorn, and Capstone) before promoting the corresponding processor family out
-//! of `registered_compile_only`.
+//! Unicorn, and Capstone) before promoting the corresponding entry out of
+//! `registered_compile_only`. Promotion is per entry
+//! (`crates/fission-sleigh/specs/executable-imported-entries.txt`): an oracle
+//! here runs one language, and only that language's entry is executable.
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
@@ -430,4 +432,29 @@ fn sh3_delay_slot_and_rx_stack_return_and_allegrex_match_oracles() {
     let outcome = emu.run_until_pc(STOP_ADDR).expect("R5900 run");
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("v0").unwrap() & 0xffff_ffff, 0xd861);
+}
+
+/// Every executable entry of an imported processor can run: the emulator has
+/// an `ArchInfo` for its language, and an oracle in this file runs that
+/// language. An entry promoted beside a tested sibling (an Alpha NT or VMS
+/// entry, a 64-bit MicroBlaze) would fail both.
+#[test]
+fn every_promoted_imported_language_is_emulated_and_run_by_an_oracle() {
+    const ORACLES: &str = include_str!("imported_elf_oracles.rs");
+    let promoted: Vec<&str> = fission_sleigh_specs::imported_languages()
+        .iter()
+        .filter(|&&(id, _, _)| fission_sleigh_specs::is_promoted_imported_language(id))
+        .map(|&(id, _, _)| id)
+        .collect();
+    assert!(!promoted.is_empty(), "no promoted imported language");
+    for id in promoted {
+        if let Err(e) = ArchInfo::from_language_id(id, None) {
+            panic!("{id} is executable but has no ArchInfo: {e}");
+        }
+        // Every oracle builds its emulator as `build_emulator*(<image>, "<id>", <budget>)`.
+        assert!(
+            ORACLES.contains(&format!(", \"{id}\", ")),
+            "{id} is executable but no oracle in imported_elf_oracles.rs runs it"
+        );
+    }
 }

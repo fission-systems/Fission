@@ -27,12 +27,25 @@ Before import, Fission's compiler built 254 of the 297 candidate entries; Unlace
 SLEIGH compiler built the same 254, and all 254 uncompressed element streams matched byte for
 byte. The 43 entries Fission could not compile are omitted. H8's ten matching entries are also
 omitted because that package is licensed under WTFPL. This compiler agreement pins reproducible
-compiler output; it does not establish that an instruction's p-code matches hardware. The new
-processors are therefore registered as `registered_compile_only`. Promote a processor only
-after its p-code semantics pass independent architectural validation.
+compiler output; it does not establish that an instruction's p-code matches hardware. An
+imported entry is therefore `registered_compile_only` unless a committed execution oracle runs
+its language.
 
-`compile-only-processors.txt` is the policy list used by manifest generation. It keeps these
-imports out of executable runtime selection until that validation is done.
+Two policy files decide it, and manifest generation writes `runtime_status` from them
+(`fission_sleigh_specs::is_executable_entry`):
+
+- `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
+- `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
+  `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
+  Promotion is per entry: the other entries of a listed processor stay compile-only. Eight
+  entries are listed (s390x, Alpha 21264 Unix, MicroBlaze BE32, Nios II LE, SH-3 LE, RXv3,
+  Allegrex, R5900); `ghidra_language_manifest.json` has 158 `executable_candidate` and 236
+  `registered_compile_only` entries.
+
+To promote an entry, commit an oracle that runs its language, list the entry, regenerate the
+manifest, and give the emulator an `ArchInfo` for it (a test checks every listed entry has both).
+Compile-only limits runtime selection and execution, not distribution: every file under
+`languages/`, compile-only processors included, is packed into the binary.
 
 How the runtime gets a language:
 

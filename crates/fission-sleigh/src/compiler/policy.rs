@@ -8,13 +8,18 @@ pub(super) fn runtime_status_for_entry(processor: &str, entry_id: &str) -> Resul
     })
 }
 
-/// Whether `processor`'s entries are lifted at runtime: every processor not
-/// listed in `specs/compile-only-processors.txt`. This is an explicit list on
-/// purpose; it must not be derived from `ghidra_language_manifest.json`'s
-/// `runtime_status`, which regeneration writes from this function, or one
-/// corrupted manifest would promote every variant permanently.
-pub(super) fn is_executable_candidate_entry(processor: &str, _entry_id: &str) -> Result<bool> {
-    Ok(!fission_sleigh_specs::is_compile_only_processor(processor))
+/// Whether the entry `processor`/`entry_id` is lifted at runtime
+/// ([`fission_sleigh_specs::is_executable_entry`]): not for a processor in
+/// `specs/compile-only-processors.txt`, and for an imported processor only
+/// for the entries `specs/executable-imported-entries.txt` lists. These are
+/// explicit lists on purpose; they must not be derived from
+/// `ghidra_language_manifest.json`'s `runtime_status`, which regeneration
+/// writes from this function, or one corrupted manifest would promote every
+/// variant permanently.
+pub(super) fn is_executable_candidate_entry(processor: &str, entry_id: &str) -> Result<bool> {
+    Ok(fission_sleigh_specs::is_executable_entry(
+        processor, entry_id,
+    ))
 }
 
 pub(super) fn language_aliases_for(processor: &str) -> Vec<String> {

@@ -43,19 +43,25 @@ fn imported_processors() -> BTreeSet<String> {
         .collect()
 }
 
-fn compile_only_processors() -> BTreeSet<String> {
-    std::fs::read_to_string(crate_dir().join("specs/compile-only-processors.txt"))
-        .expect("read compile-only-processors.txt")
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(str::to_owned)
-        .collect()
+/// The entries of `processor` the runtime policy executes
+/// (`fission_sleigh_specs::is_executable_entry`), in manifest order.
+fn executable_entries(processor: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for &(_, p, entry) in fission_sleigh_specs::imported_languages() {
+        if p == processor
+            && fission_sleigh_specs::is_executable_entry(p, entry)
+            && !out.iter().any(|e| e == entry)
+        {
+            out.push(entry.to_owned());
+        }
+    }
+    out
 }
 
 #[derive(Default)]
 struct Record {
     status: String,
+    executable_entries: Vec<String>,
     licence_texts: Vec<String>,
     notice_section: bool,
     statements: usize,
@@ -78,6 +84,12 @@ fn provenance_records(text: &str) -> BTreeMap<String, Record> {
         };
         if let Some(status) = line.strip_prefix("- Runtime status: ") {
             record.status = status.trim_matches('`').to_owned();
+        } else if let Some(entries) = line.strip_prefix("- Executable entries: ") {
+            let entries = entries.split(" (").next().unwrap_or("");
+            record.executable_entries = entries
+                .split(", ")
+                .map(|e| e.trim_matches('`').to_owned())
+                .collect();
         } else if let Some(texts) = line.strip_prefix("- Licence texts: ") {
             record.licence_texts = texts
                 .split(", ")
@@ -112,14 +124,18 @@ fn every_imported_processor_has_a_provenance_record() {
         "records for processors not imported: {stale:?}"
     );
 
-    let compile_only = compile_only_processors();
     for (name, record) in &records {
-        let expected = if compile_only.contains(name) {
+        let entries = executable_entries(name);
+        let expected = if entries.is_empty() {
             "registered_compile_only"
         } else {
             "executable_candidate"
         };
         assert_eq!(record.status, expected, "{name}: runtime status");
+        assert_eq!(
+            record.executable_entries, entries,
+            "{name}: executable entries"
+        );
         assert_eq!(
             record.licence_texts.first().map(String::as_str),
             Some("LICENSE"),

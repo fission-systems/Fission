@@ -894,8 +894,8 @@ mod tests {
             .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
             .count();
         let compile_only = registry.frontends().len() - executable_candidates;
-        assert_eq!(executable_candidates, 182);
-        assert_eq!(compile_only, 212);
+        assert_eq!(executable_candidates, 158);
+        assert_eq!(compile_only, 236);
 
         for language_id in [
             "s390x:BE:64:default",
@@ -903,6 +903,9 @@ mod tests {
             "MicroBlaze:BE:32:default",
             "nios2:LE:32:R1",
             "RX:LE:32:RXv3",
+            "sh3:LE:32:default",
+            "Allegrex:LE:32:default",
+            "r5900:LE:32:default",
         ] {
             let frontend = RuntimeSleighFrontend::new_for_language(language_id)
                 .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -924,6 +927,15 @@ mod tests {
             "STM8:BE:16:default",
             "PDP-11:LE:16:default",
             "SM83:LE:16:default",
+            // Siblings of a promoted entry that no oracle has run.
+            "21264:LE:64:nt",
+            "21064:LE:64:unix",
+            "MicroBlaze:BE:64:default",
+            "MicroBlaze:LE:32:default",
+            "nios2:BE:32:R1",
+            "RX:LE:32:RXv1",
+            "sh3:BE:32:default",
+            "sh2e:BE:32:default",
         ] {
             let entry = registry
                 .frontends()

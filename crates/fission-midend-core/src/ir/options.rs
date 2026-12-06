@@ -1636,6 +1636,10 @@ mod resource_limits_tests {
             // Imported but still compile-only: no oracle has checked them.
             ("MMIX:BE:64:default", true, true),
             ("PDP-11:LE:16:default", false, false),
+            // Siblings of a promoted entry that no oracle has run.
+            ("sh3:BE:32:default", false, true),
+            ("21264:LE:64:nt", true, false),
+            ("MicroBlaze:BE:64:default", true, true),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(

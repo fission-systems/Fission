@@ -64,6 +64,17 @@ def compile_only():
     return {l.strip() for l in lines if l.strip() and not l.startswith("#")}
 
 
+def executable_entries():
+    """{processor: [entry_id, ...]} from executable-imported-entries.txt."""
+    out = {}
+    for line in open(f"{SPECS}/executable-imported-entries.txt").read().splitlines():
+        entry = line.split("#", 1)[0].strip()
+        if entry:
+            proc, entry_id = entry.split("/", 1)
+            out.setdefault(proc, []).append(entry_id)
+    return out
+
+
 def paragraphs(text):
     return [p for p in re.split(r"\n\s*\n", text) if p.strip()]
 
@@ -200,6 +211,7 @@ def main():
     if head != snapshot:
         sys.exit(f"{unlace} is at {head}, the manifest names {snapshot}")
     excluded = compile_only()
+    runnable = executable_entries()
     notice = open(f"{unlace}/NOTICE").read()
     ordered = notice_sections(notice, set(procs))
     sections = {proc for proc, _ in ordered}
@@ -259,7 +271,11 @@ def main():
         "with LLVM Exceptions) and does not say that nothing was copied; `NOTICE` lists those",
         "processors. *LLVM sources* quotes a README's statement that nothing was copied from LLVM.",
         "",
-        "*Runtime status* limits which languages Fission selects and executes. It does not limit",
+        "*Runtime status* is `executable_candidate` when at least one of the processor's entries",
+        "runs (`crates/fission-sleigh/specs/executable-imported-entries.txt`, each with the",
+        "execution oracle that runs it); *Executable entries* names them, and the processor's",
+        "other entries stay compile-only. Runtime status limits which languages Fission selects",
+        "and executes. It does not limit",
         "distribution: the `fission-sleigh-specs` build script packs every file under",
         "`crates/fission-sleigh/specs/languages/`, compile-only processors included, into the",
         "binaries that embed the spec tree (`fission_cli` among them).",
@@ -267,7 +283,8 @@ def main():
     ]
     missing = []
     for proc in procs:
-        status = "registered_compile_only" if proc in excluded else "executable_candidate"
+        entries = [] if proc in excluded else runnable.get(proc, [])
+        status = "executable_candidate" if entries else "registered_compile_only"
         own = []
         if os.path.isdir(f"{OUT}/{proc}"):
             own = [f"{proc}/{n}" for n in sorted(os.listdir(f"{OUT}/{proc}"))]
@@ -282,6 +299,9 @@ def main():
         doc.append(f"## {proc}")
         doc.append("")
         doc.append(f"- Runtime status: `{status}`")
+        if entries:
+            listed = ", ".join(f"`{e}`" for e in entries)
+            doc.append(f"- Executable entries: {listed} (every other entry is compile-only)")
         doc.append(f"- Snapshot path: `specs/Ghidra/Processors/{proc}`")
         texts = ["`LICENSE`"] + [f"`{o}`" for o in own]
         doc.append(f"- Licence texts: {', '.join(texts)}")

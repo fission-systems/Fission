@@ -16,7 +16,11 @@ statement against the GPL sources; it is the snapshot author's.
 with LLVM Exceptions) and does not say that nothing was copied; `NOTICE` lists those
 processors. *LLVM sources* quotes a README's statement that nothing was copied from LLVM.
 
-*Runtime status* limits which languages Fission selects and executes. It does not limit
+*Runtime status* is `executable_candidate` when at least one of the processor's entries
+runs (`crates/fission-sleigh/specs/executable-imported-entries.txt`, each with the
+execution oracle that runs it); *Executable entries* names them, and the processor's
+other entries stay compile-only. Runtime status limits which languages Fission selects
+and executes. It does not limit
 distribution: the `fission-sleigh-specs` build script packs every file under
 `crates/fission-sleigh/specs/languages/`, compile-only processors included, into the
 binaries that embed the spec tree (`fission_cli` among them).
@@ -91,6 +95,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## Allegrex
 
 - Runtime status: `executable_candidate`
+- Executable entries: `allegrex` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Allegrex`
 - Licence texts: `LICENSE`, `Allegrex/LICENSE`
 - NOTICE section: yes
@@ -100,6 +105,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## Alpha
 
 - Runtime status: `executable_candidate`
+- Executable entries: `21264UNIX` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/Alpha`
 - Licence texts: `LICENSE`, `Alpha/LICENSE`
 - NOTICE section: yes
@@ -262,6 +268,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## EmotionEngine
 
 - Runtime status: `executable_candidate`
+- Executable entries: `r5900` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/EmotionEngine`
 - Licence texts: `LICENSE`, `EmotionEngine/LICENSE`
 - NOTICE section: yes
@@ -590,6 +597,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## MicroBlaze
 
 - Runtime status: `executable_candidate`
+- Executable entries: `microblaze_be32` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/MicroBlaze`
 - Licence texts: `LICENSE`, `MicroBlaze/LICENSE`
 - NOTICE section: yes
@@ -691,6 +699,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## NiosII
 
 - Runtime status: `executable_candidate`
+- Executable entries: `nios2_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/NiosII`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -839,6 +848,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## RX
 
 - Runtime status: `executable_candidate`
+- Executable entries: `rx_v3` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/RX`
 - Licence texts: `LICENSE`, `RX/LICENSE`, `RX/LICENSE.module`
 - NOTICE section: yes
@@ -894,6 +904,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## s390x
 
 - Runtime status: `executable_candidate`
+- Executable entries: `s390x` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/s390x`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -940,6 +951,7 @@ binaries that embed the spec tree (`fission_cli` among them).
 ## SH
 
 - Runtime status: `executable_candidate`
+- Executable entries: `sh3_le` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/SH`
 - Licence texts: `LICENSE`, `SH/LICENSE`
 - NOTICE section: yes
