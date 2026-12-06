@@ -408,6 +408,12 @@ pub struct RuntimeExecutionDetails {
     /// `Arc`, matching `CompiledFrontend::userops` -- see its doc comment.
     #[serde(default)]
     pub userops: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// Bytes of the delay-slot instructions whose p-code this instruction's
+    /// p-code includes (SLEIGH `delayslot`: MIPS, SH, MicroBlaze, SPARC...).
+    /// The instruction falls through to `address + length + delay_slot_bytes`,
+    /// as Ghidra's fall-through offset does; 0 without a delay slot.
+    #[serde(default)]
+    pub delay_slot_bytes: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -1971,6 +1977,29 @@ mod tests {
             ops.iter().any(|op| op.opcode == PcodeOpcode::IntAdd),
             "expected MIPS addu to emit INT_ADD; ops={ops:?}"
         );
+    }
+
+    /// A delay-slot branch reports its slot's bytes, so a caller steps past
+    /// the slot on fall-through; a plain instruction reports none.
+    #[test]
+    fn mips32_be_branch_reports_its_delay_slot_bytes() {
+        let frontend = RuntimeSleighFrontend::new_for_language("MIPS:BE:32:default")
+            .expect("MIPS32 BE runtime");
+        // beq zero, zero, +8 ; addiu v0, zero, 1 (the slot)
+        let branch = [0x10, 0x00, 0x00, 0x02, 0x24, 0x02, 0x00, 0x01];
+        let (_, length, details) = frontend
+            .decode_and_lift_with_context_override(&branch, 0x400000, None)
+            .expect("MIPS32 BE beq lifts");
+        assert_eq!(length, 4, "the branch alone");
+        assert_eq!(details.delay_slot_bytes, 4, "the slot's addiu");
+
+        // addu v0, a0, a1
+        let plain = [0x00, 0x85, 0x10, 0x21, 0x00, 0x00, 0x00, 0x00];
+        let (_, length, details) = frontend
+            .decode_and_lift_with_context_override(&plain, 0x400000, None)
+            .expect("MIPS32 BE addu lifts");
+        assert_eq!(length, 4);
+        assert_eq!(details.delay_slot_bytes, 0);
     }
 
     #[test]
