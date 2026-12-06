@@ -86,7 +86,7 @@ So 57 of the 129 are confirmed wrong code under filed issues, and every native-a
 | #2006 | P0 | NIR build (x86-32) | `-O2` loop with a call: the counter prints as `&arg_slot + 1`, and the accumulator is never initialized (also `bubble`) |
 | #2015 | P0 | NIR build | gcc -Os head-test loop returns the result register's pre-loop copy (`gcd(12, 8)` prints 12; `hash_str` always 5381; `fact` always 1) |
 | #2016 | P0 | NIR build | gcc -O0 diamond: a constant written to the return register in one arm is lost (`overflow ? 0x7fffffff : r` prints the flag) |
-| #2018 | P0 | NIR build | A full-width XMM read after narrower lane writes (`pmuludq`, `pshufd`) binds to the last full-width def: clang SSE2 multiply reductions return a stale or unwritten register (`fact(15)` prints 0) |
+| #2018 | P0 | NIR build | A full-width XMM read after narrower lane writes (`pmuludq`, `pshufd`) binds to the last full-width def: clang SSE2 multiply reductions return a stale or unwritten register (`fact(15)` prints 0). The same on AArch64 NEON (`ext` of a `v0` written lane by lane reads an unwritten `q0`); that build's scalar tail is #1988 (`fact(8)` prints 2) |
 | #2012 | P0 | NIR build | A value live into a loop through a join is lost: gcc -O2 `find_max` never initializes its loop pointer; AArch64 -O2 (NEON) drops `dup` and returns a variable only the vector path assigns |
 | #2004 | P0 | NIR build (x86-32) | `movsbl` of a `char` stack argument prints as zero-extension (`c < 0` never true) |
 | #2005 | P0 | NIR build (x86-32) | `edx:eax` results: `idiv` remainder printed as `quotient % n`; `int64` return truncated to `int` |
