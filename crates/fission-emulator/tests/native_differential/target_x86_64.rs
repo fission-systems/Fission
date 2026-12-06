@@ -900,6 +900,12 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
         Some(0x0F) if bytes.get(i + 1) == Some(&0x0F) => return Some("3dnow".into()),
         _ => {}
     }
+    let base = lifted
+        .mnemonic
+        .split_whitespace()
+        .last()
+        .unwrap_or("")
+        .trim_end_matches(".LOCK");
     if DENIED.contains(&base) {
         return Some(format!("denied:{base}"));
     }
