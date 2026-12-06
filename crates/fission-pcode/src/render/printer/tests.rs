@@ -1314,12 +1314,15 @@ fn float_typed_constants_render_as_round_tripping_floating_literals() {
             origin: Some(NirBindingOrigin::ParamIndex(0)),
             initializer: None,
         }],
-        body: vec![HirStmt::Return(Some(HirExpr::Binary {
-            op: HirBinaryOp::Lt,
-            lhs: Box::new(HirExpr::Var("x".to_string())),
-            rhs: Box::new(HirExpr::Const((2147483648.0_f64).to_bits() as i64, f64_ty)),
-            ty: NirType::Bool,
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Lt,
+                lhs: Box::new(HirExpr::Var("x".to_string())),
+                rhs: Box::new(HirExpr::Const((2147483648.0_f64).to_bits() as i64, f64_ty)),
+                ty: NirType::Bool,
+            }),
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
     let rendered = print_hir_function(&hir);
