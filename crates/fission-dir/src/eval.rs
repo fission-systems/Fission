@@ -690,81 +690,37 @@ macro_rules! define_interp {
             /// target still bails -- a small, fixed, well-known whitelist
             /// of *pure* intrinsics, not general interprocedural support.
             fn is_modeled_intrinsic(target: &str) -> bool {
-                matches!(target, "__carry" | "__scarry" | "__sborrow" | "__popcount")
+                crate::scalar_semantics::Intrinsic::from_target(target).is_some()
             }
 
+            /// The pure flag intrinsics, by the shared contract
+            /// ([`crate::scalar_semantics::Intrinsic`]): operands at the first
+            /// operand's width.
             fn eval_builtin_call(
                 target: &str,
                 args: &[$Expr],
                 ty: &NirType,
                 env: &Env,
             ) -> Result<Value> {
-                match target {
-                    "__carry" | "__scarry" | "__sborrow" => {
-                        anyhow::ensure!(args.len() == 2, "interp: {target} needs 2 args");
-                        let l = eval_expr(&args[0], env)?;
-                        let r = eval_expr(&args[1], env)?;
-                        let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
-                        let flag = match target {
-                            "__carry" => unsigned_add_carries(l, r, bits),
-                            "__scarry" => signed_add_overflows(l, r, bits),
-                            "__sborrow" => signed_sub_overflows(l, r, bits),
-                            _ => unreachable!(),
-                        };
-                        Ok(normalize(bool_to_raw(flag), ty))
-                    }
-                    "__popcount" => {
-                        anyhow::ensure!(args.len() == 1, "interp: __popcount needs 1 arg");
-                        let v = eval_expr(&args[0], env)?;
-                        let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
-                        let count = unsigned_masked(v, bits).count_ones() as i64;
-                        Ok(normalize(count, ty))
-                    }
-                    other => bail!(
-                        "interp: unsupported call target '{other}' -- only the pure x86-flag \
+                let Some(op) = crate::scalar_semantics::Intrinsic::from_target(target) else {
+                    bail!(
+                        "interp: unsupported call target '{target}' -- only the pure x86-flag \
                          intrinsics (__carry/__scarry/__sborrow/__popcount) are modeled, see \
                          module docs"
-                    ),
-                }
-            }
-
-            /// Unsigned carry-out of `l + r` at `bits` width (`INT_CARRY`'s
-            /// definition: CF after an unsigned add) -- computed in `u128`
-            /// to sidestep width-64 wraparound edge cases entirely rather
-            /// than reasoning about it bitwise.
-            fn unsigned_add_carries(l: i64, r: i64, bits: u32) -> bool {
-                let mask = if bits >= 64 {
-                    u64::MAX
-                } else {
-                    (1u64 << bits) - 1
+                    );
                 };
-                let sum = unsigned_masked(l, bits) as u128 + unsigned_masked(r, bits) as u128;
-                sum > mask as u128
-            }
-
-            /// Signed overflow of `l + r` at `bits` width (`INT_SCARRY`'s
-            /// definition: OF after a signed add), via `i128` arithmetic
-            /// against the true signed range for `bits`.
-            fn signed_add_overflows(l: i64, r: i64, bits: u32) -> bool {
-                let (min, max) = signed_range(bits);
-                let sum = sign_extend_i128(l, bits) + sign_extend_i128(r, bits);
-                sum < min || sum > max
-            }
-
-            /// Signed overflow of `l - r` at `bits` width (`INT_SBORROW`'s
-            /// definition: OF after a signed subtract / `cmp`).
-            fn signed_sub_overflows(l: i64, r: i64, bits: u32) -> bool {
-                let (min, max) = signed_range(bits);
-                let diff = sign_extend_i128(l, bits) - sign_extend_i128(r, bits);
-                diff < min || diff > max
-            }
-
-            fn signed_range(bits: u32) -> (i128, i128) {
-                if bits >= 64 {
-                    (i64::MIN as i128, i64::MAX as i128)
-                } else {
-                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-                }
+                anyhow::ensure!(
+                    args.len() == op.arity(),
+                    "interp: {target} needs {} arg(s)",
+                    op.arity()
+                );
+                let l = eval_expr(&args[0], env)?;
+                let r = match args.get(1) {
+                    Some(arg) => eval_expr(arg, env)?,
+                    None => 0,
+                };
+                let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
+                Ok(normalize(op.apply(l as u64, r as u64, bits) as i64, ty))
             }
 
             fn sign_extend_i128(raw: i64, bits: u32) -> i128 {

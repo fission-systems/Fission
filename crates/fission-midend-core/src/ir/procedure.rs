@@ -352,7 +352,7 @@ pub enum CallEffectSummarySource {
     PreviewCalleeAnalysis,
     /// `may_exit = true` was derived from Ghidra's no-return fact data
     /// (`noReturnFunctionConstraints.xml`, `*FunctionsThatDoNotReturn`, or
-    /// DLL-specific `.hints` files in `utils/ghidra-data`).
+    /// DLL-specific `.hints` files in the Ghidra data, `crates/fission-resources/data/ghidra-data`).
     GhidraNoReturnData,
     /// `may_exit = true` was proven by the binary's own transitive no-return
     /// fixpoint (`fission_static::analysis::noreturn`) rather than read from
@@ -391,6 +391,14 @@ pub struct NirCallPrototypeSummary {
     pub min_arity: usize,
     pub max_arity: usize,
     pub locked_exact_arity: Option<usize>,
+    /// Integer argument slots every call is proven to fill when the exact
+    /// count is not known: the callee's body reads them, or hands them to a
+    /// receiver that does. Unlike `min_arity` (which call-site observations
+    /// also lower) this is a proof, so a call site reads these slots wherever
+    /// their values come from; unlike `locked_exact_arity` it says nothing
+    /// about further slots, so their observed arguments stay.
+    #[serde(default)]
+    pub proven_min_arity: Option<usize>,
     /// Fixed named prefix for an explicitly variadic callee.
     #[serde(default)]
     pub variadic_fixed_arity: Option<usize>,
@@ -407,6 +415,40 @@ pub struct NirCallPrototypeSummary {
     /// callee never produced.
     #[serde(default)]
     pub returns_void: bool,
+    /// Per declared parameter: its type, passed by value, takes more than one
+    /// pointer-sized stack slot (a 64-bit integer or `double` on a 32-bit
+    /// target, a by-value aggregate). Past such a parameter, parameter `i` is
+    /// not stack slot `i`. Empty when the source gave no parameter types (an
+    /// arity inferred from the callee's own slot reads counts slots already).
+    #[serde(default)]
+    pub param_exceeds_stack_slot: Vec<bool>,
+}
+
+/// Stack facts read off a direct callee's own body
+/// (`fission_cspec::summarize_callee_stack_frame`), for its callers.
+///
+/// Offsets are bytes from the stack pointer at the callee's entry, so the
+/// facts mean the same on every ISA; a caller turns them into its own terms
+/// (x86-32 argument slots start past the 4-byte return address).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NirCalleeStackFrame {
+    /// The stack pointer once the callee has returned, minus the stack
+    /// pointer at its entry: Ghidra's `extrapop`. On x86-32 a plain `ret`
+    /// gives 4 (the return address) and `ret n` gives `4 + n`, so the callee
+    /// purges `delta - 4` bytes of its caller's stack.
+    ///
+    /// `None` unless the whole body was decoded and every return leaves the
+    /// same exact value.
+    pub return_stack_delta: Option<i64>,
+    /// The callee reads or writes no stack byte at or above its entry stack
+    /// pointer except in `[0, extent)`. On x86-32 that includes the return
+    /// address its `ret` reads.
+    ///
+    /// `None` unless the whole body was decoded and every access through a
+    /// stack address has a bounded offset, no address at or above the entry
+    /// stack pointer is handed to anything (stored, passed, returned), and
+    /// the callee does not tail-jump (which hands that area to another body).
+    pub incoming_stack_extent: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

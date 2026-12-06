@@ -1,6 +1,6 @@
 [package]
 name = "fission-dynamic"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission dynamic analysis, runtime, plugin, and unpacker engine"
@@ -55,6 +55,9 @@ windows = { version = "0.54", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_ProcessStatus",
+    # `GetFinalPathNameByHandleW`: a module's path from its debug event's
+    # file handle when the event carries no readable name.
+    "Win32_Storage_FileSystem",
     "Win32_System_Kernel",
     "Win32_System_SystemServices",
     "Win32_System_SystemInformation",

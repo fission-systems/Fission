@@ -571,6 +571,47 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         }
     }
 
+    /// Bytes a value of `entry`'s `DW_AT_type` occupies: the `DW_AT_byte_size`
+    /// reached through typedefs and qualifiers, or the unit's address size for
+    /// a pointer, reference, array (which decays) or function. `None` when the
+    /// chain ends without one.
+    pub(super) fn resolve_type_byte_size(
+        &self,
+        entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
+        unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+    ) -> Result<Option<u64>, gimli::Error> {
+        let mut next = match entry.attr_value(DwAt(0x49))? {
+            Some(AttributeValue::UnitRef(offset)) => offset,
+            _ => return Ok(None),
+        };
+        for _ in 0..32 {
+            let Ok(die) = unit.entry(next) else {
+                return Ok(None);
+            };
+            match die.tag() {
+                // pointer, reference, rvalue reference, ptr-to-member,
+                // array, subroutine
+                DwTag(0x0f) | DwTag(0x10) | DwTag(0x42) | DwTag(0x1f) | DwTag(0x01)
+                | DwTag(0x15) => return Ok(Some(u64::from(unit.encoding().address_size))),
+                _ => {}
+            }
+            if let Some(size) = self.get_attr_u64(&die, DwAt(0x0b))? {
+                return Ok(Some(size));
+            }
+            match die.tag() {
+                // typedef, const, volatile, restrict, atomic
+                DwTag(0x16) | DwTag(0x26) | DwTag(0x35) | DwTag(0x37) | DwTag(0x47) => {
+                    match die.attr_value(DwAt(0x49))? {
+                        Some(AttributeValue::UnitRef(offset)) => next = offset,
+                        _ => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
     /// A subprogram's return type, where an absent `DW_AT_type` means `void`.
     ///
     /// DWARF spells "returns nothing" as the *absence* of the attribute, which

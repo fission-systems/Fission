@@ -70,6 +70,8 @@ const EM_RISCV: u16 = 243;
 const EM_LOONGARCH: u16 = 258;
 const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
+const EM_PPC: u16 = 20;
+const EM_AARCH64: u16 = 183;
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
 /// A call/jump to a symbol through the PLT; against a symbol defined in the same
@@ -83,6 +85,14 @@ const R_X86_64_32S: u32 = 11;
 // AArch64 dynamic import slots
 const R_AARCH64_GLOB_DAT: u32 = 1025;
 const R_AARCH64_JUMP_SLOT: u32 = 1026;
+const R_386_GLOB_DAT: u32 = 6;
+const R_386_JMP_SLOT: u32 = 7;
+const R_ARM_GLOB_DAT: u32 = 21;
+const R_ARM_JUMP_SLOT: u32 = 22;
+const R_PPC_GLOB_DAT: u32 = 20;
+const R_PPC_JMP_SLOT: u32 = 21;
+const R_RISCV_JUMP_SLOT: u32 = 5;
+const R_LARCH_JUMP_SLOT: u32 = 5;
 const R_ARM_PC24: u32 = 1;
 const R_ARM_ABS32: u32 = 2;
 const R_ARM_CALL: u32 = 28;
@@ -390,6 +400,7 @@ impl ElfLoader {
                 &section_addresses,
                 is_relocatable,
                 endian,
+                header.machine,
                 &mut iat_symbols,
             );
             let plt_stubs =
@@ -712,6 +723,7 @@ impl ElfLoader {
                 &section_addresses,
                 is_relocatable,
                 endian,
+                header.machine,
                 &mut iat_symbols,
             );
             let plt_stubs =
@@ -1291,13 +1303,24 @@ fn elf32_symbol_entry_address(address: u64, is_arm: bool, sym_type: u8) -> u64 {
     }
 }
 
-/// True for dynamic-link import slot relocation types (GOT/PLT).
-/// x86/i386 share GLOB_DAT=6 and JUMP_SLOT=7; AArch64 uses 1025/1026.
-fn is_elf_import_reloc_type(r_type: u32) -> bool {
-    matches!(
-        r_type,
-        R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT | R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT
-    )
+/// True for a dynamic-link import slot relocation (a GOT slot the dynamic
+/// linker fills with an imported symbol's address: `GLOB_DAT` / `JUMP_SLOT`).
+///
+/// Relocation type numbers are per machine: 6 and 7 are the x86 pair but
+/// RISC-V's TLS module ids, and ARM's `JUMP_SLOT` is 22. A machine not listed
+/// names no import slot rather than borrowing another machine's numbers.
+/// Values: the psABI of each machine (as in `elf.h`).
+fn is_elf_import_reloc_type(machine: u16, r_type: u32) -> bool {
+    match machine {
+        EM_X86_64 => matches!(r_type, R_X86_64_GLOB_DAT | R_X86_64_JUMP_SLOT),
+        EM_386 => matches!(r_type, R_386_GLOB_DAT | R_386_JMP_SLOT),
+        EM_AARCH64 => matches!(r_type, R_AARCH64_GLOB_DAT | R_AARCH64_JUMP_SLOT),
+        EM_ARM => matches!(r_type, R_ARM_GLOB_DAT | R_ARM_JUMP_SLOT),
+        EM_PPC | EM_PPC64 => matches!(r_type, R_PPC_GLOB_DAT | R_PPC_JMP_SLOT),
+        EM_RISCV => r_type == R_RISCV_JUMP_SLOT,
+        EM_LOONGARCH => r_type == R_LARCH_JUMP_SLOT,
+        _ => false,
+    }
 }
 
 /// Resolve relocation site VA.
@@ -1320,6 +1343,7 @@ fn parse_elf_iat_symbols_64(
     section_addresses: &[u64],
     is_relocatable: bool,
     endian: Endian,
+    machine: u16,
     out: &mut HashMap<u64, String>,
 ) {
     let reader = ByteReader::new(full_data, endian);
@@ -1357,7 +1381,7 @@ fn parse_elf_iat_symbols_64(
                 break;
             };
             let r_type = (r_info & 0xffff_ffff) as u32;
-            if !is_elf_import_reloc_type(r_type) {
+            if !is_elf_import_reloc_type(machine, r_type) {
                 continue;
             }
             let sym_index = (r_info >> 32) as usize;
@@ -1381,6 +1405,7 @@ fn parse_elf_iat_symbols_32(
     section_addresses: &[u64],
     is_relocatable: bool,
     endian: Endian,
+    machine: u16,
     out: &mut HashMap<u64, String>,
 ) {
     let reader = ByteReader::new(full_data, endian);
@@ -1418,7 +1443,7 @@ fn parse_elf_iat_symbols_32(
                 break;
             };
             let r_type = r_info & 0xff;
-            if !is_elf_import_reloc_type(r_type) {
+            if !is_elf_import_reloc_type(machine, r_type) {
                 continue;
             }
             let sym_index = (r_info >> 8) as usize;
@@ -4029,6 +4054,48 @@ mod tests {
             plt_puts.address > 0x1000,
             "PLT stub address should be a real guest VA"
         );
+    }
+
+    /// `testdata/arm_dyn_plt.c`: an ARM image's GOT slots carry
+    /// `R_ARM_JUMP_SLOT` (22), not x86's 7. Read with x86's numbers the image
+    /// had no import slot at all, so nothing downstream could name a PLT call.
+    #[test]
+    fn arm_jump_slot_relocations_are_import_slots() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/arm_dyn_plt_arm.elf");
+        let bin = LoadedBinary::from_file(&path).expect("load ARM dynamic ELF");
+        // `llvm-objdump -R`: the slot each JUMP_SLOT relocation patches.
+        let expected = [
+            (0x200c, "strcpy"),
+            (0x2010, "puts"),
+            (0x2018, "system"),
+            (0x201c, "__stack_chk_fail"),
+            (0x2028, "strlen"),
+        ];
+        for (slot, name) in expected {
+            assert_eq!(
+                bin.inner().iat_symbols.get(&slot).map(String::as_str),
+                Some(name),
+                "slot {slot:#x}: {:?}",
+                bin.inner().iat_symbols
+            );
+        }
+    }
+
+    /// Relocation type numbers belong to their machine: x86's `JUMP_SLOT` (7)
+    /// is RISC-V's `TLS_DTPMOD64`, and ARM's `JUMP_SLOT` (22) means nothing
+    /// to x86.
+    #[test]
+    fn import_slot_relocation_types_are_read_per_machine() {
+        assert!(is_elf_import_reloc_type(EM_X86_64, R_X86_64_JUMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_386, R_386_JMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_ARM, R_ARM_JUMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_ARM, R_ARM_GLOB_DAT));
+        assert!(is_elf_import_reloc_type(EM_AARCH64, R_AARCH64_JUMP_SLOT));
+        assert!(is_elf_import_reloc_type(EM_RISCV, R_RISCV_JUMP_SLOT));
+        assert!(!is_elf_import_reloc_type(EM_RISCV, 7));
+        assert!(!is_elf_import_reloc_type(EM_ARM, 7));
+        assert!(!is_elf_import_reloc_type(EM_X86_64, R_ARM_JUMP_SLOT));
+        assert!(!is_elf_import_reloc_type(0xffff, R_X86_64_JUMP_SLOT));
     }
 
     /// `testdata/self_plt.c`: the library calls its own export through the

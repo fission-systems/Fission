@@ -633,6 +633,74 @@ pub(crate) fn render_one_function_inner(
     }
 }
 
+fn render_config(cli: &OneShotArgs) -> RenderConfig {
+    RenderConfig {
+        benchmark: cli.benchmark,
+        ghidra_compat: cli.ghidra_compat,
+        effective_no_warnings: cli.no_warnings || cli.ghidra_compat,
+        debug_decomp: cli.debug_decomp,
+        debug_decomp_bundle: cli.debug_decomp_bundle.is_some(),
+        requested_address: cli.address,
+        timeout_ms: workers::resolve_render_timeout_ms(cli.timeout_ms),
+        resource_limits: workers::resolve_resource_limits(&cli.work_limits),
+        prehir: cli.prehir,
+        output_language: cli.output_language,
+    }
+}
+
+/// The functions `decomp` renders for `cli`, read against the binary it
+/// renders them from (scan-inferred functions left out). An `--addr` that
+/// names no known function renders a synthetic `sub_<addr>` from there.
+fn functions_to_render(
+    cli: &OneShotArgs,
+    binary: &LoadedBinary,
+) -> io::Result<(LoadedBinary, Vec<FunctionInfo>, BatchSelectionAccounting)> {
+    let selected_functions = collect_target_functions(cli, binary)?;
+    let selection_accounting = selected_functions.accounting;
+    let mut functions = selected_functions.functions;
+    // Selection above reads the whole inventory; decompilation reads only the
+    // functions something other than a scan vouches for.
+    let binary = binary.without_scan_inferred_functions();
+    if functions.is_empty() {
+        if let Some(addr) = cli.address {
+            functions = vec![FunctionInfo {
+                name: FunctionInfo::generic_name(addr),
+                address: addr,
+                size: 0,
+                is_export: false,
+                is_import: false,
+                ..Default::default()
+            }];
+        }
+    }
+    Ok((binary, functions, selection_accounting))
+}
+
+/// The `decomp --addr <address> --json` payload, rendered on the calling
+/// thread. The CLI renders on a large-stack worker thread under a wall-clock
+/// watchdog; an embedder without threads (wasm32-wasip1) has neither, so the
+/// deterministic work limits are the only bound here. The rows are the ones
+/// the CLI prints for the same binary and address.
+pub(crate) fn decomp_address_value(
+    binary: &LoadedBinary,
+    address: u64,
+) -> io::Result<serde_json::Value> {
+    let cli = OneShotArgs {
+        address: Some(address),
+        json: true,
+        ..OneShotArgs::default()
+    };
+    let (binary, functions, _) = functions_to_render(&cli, binary)?;
+    let config = render_config(&cli);
+    let facts = shared_fact_store(&binary, functions.len() > 1, false);
+    Ok(serde_json::Value::Array(
+        functions
+            .iter()
+            .map(|func| render_one_function_inner(&binary, &facts, func, config).json_entry)
+            .collect(),
+    ))
+}
+
 pub(crate) fn run_decompilation_rust_sleigh(
     cli: &OneShotArgs,
     binary: &LoadedBinary,
@@ -643,25 +711,8 @@ pub(crate) fn run_decompilation_rust_sleigh(
     }
 
     let init_start = std::time::Instant::now();
-    let selected_functions = collect_target_functions(cli, binary)?;
-    let selection_accounting = selected_functions.accounting;
-    let functions = selected_functions.functions;
-    // Selection above reads the whole inventory; decompilation reads only the
-    // functions something other than a scan vouches for.
-    let binary = &binary.without_scan_inferred_functions();
-    if functions.is_empty() && cli.address.is_some() {
-        let addr = cli.address.unwrap_or_default();
-        let synthetic = vec![FunctionInfo {
-            name: FunctionInfo::generic_name(addr),
-            address: addr,
-            size: 0,
-            is_export: false,
-            is_import: false,
-            ..Default::default()
-        }];
-        return run_with_functions(cli, binary, &synthetic, selection_accounting, init_start);
-    }
-    run_with_functions(cli, binary, &functions, selection_accounting, init_start)
+    let (binary, functions, selection_accounting) = functions_to_render(cli, binary)?;
+    run_with_functions(cli, &binary, &functions, selection_accounting, init_start)
 }
 
 fn run_with_functions(
@@ -674,15 +725,6 @@ fn run_with_functions(
     let cpu_start = capture_process_cpu_snapshot();
     let effective_no_header = cli.no_header || cli.ghidra_compat;
     let effective_json = cli.json || cli.benchmark;
-    // `--layer` selected between a mechanical and a presented surface. There
-    // is one surface now; the flag is still parsed so existing scripts keep
-    // running, but it no longer selects anything. Say so, rather than let a
-    // script that asked for `nir` believe it got it.
-    if cli.layer.is_some() && !(cli.no_warnings || cli.ghidra_compat) {
-        eprintln!(
-            "warning: --layer is deprecated and ignored; there is a single output surface (HIR)"
-        );
-    }
     // A language this build cannot print, or one the project assembler cannot
     // merge, is refused before any function is decompiled: printing C under
     // another language's name would be worse than no output.
@@ -701,18 +743,7 @@ fn run_with_functions(
             ),
         ));
     }
-    let config = RenderConfig {
-        benchmark: cli.benchmark,
-        ghidra_compat: cli.ghidra_compat,
-        effective_no_warnings: cli.no_warnings || cli.ghidra_compat,
-        debug_decomp: cli.debug_decomp,
-        debug_decomp_bundle: cli.debug_decomp_bundle.is_some(),
-        requested_address: cli.address,
-        timeout_ms: workers::resolve_render_timeout_ms(cli.timeout_ms),
-        resource_limits: workers::resolve_resource_limits(&cli.work_limits),
-        prehir: cli.prehir,
-        output_language: cli.output_language,
-    };
+    let config = render_config(cli);
     let stack_size_bytes = workers::resolve_decomp_stack_size_bytes();
     let available_parallelism = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -848,7 +879,6 @@ fn run_with_functions(
 
     let final_output = if cli.benchmark {
         let envelope = benchmark_envelope_json(
-            cli,
             json_results,
             result_count,
             worker_count,

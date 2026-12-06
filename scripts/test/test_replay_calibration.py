@@ -173,7 +173,7 @@ class ReplayMainTests(unittest.TestCase):
             "fixture_sha256": _sha(FAKE_FIXTURE),
             "source_sha256": _sha(replay_fixture.SOURCE.read_bytes()),
             "sleigh_manifest_sha256": _sha(
-                (REPO_ROOT / "utils/sleigh-specs/MANIFEST.sha256.json").read_bytes()
+                (REPO_ROOT / "crates/fission-sleigh/specs/MANIFEST.sha256.json").read_bytes()
             ),
             "abi": "x86_64-linux-sysv",
             "compiler_flags": list(replay_fixture.FLAGS),
