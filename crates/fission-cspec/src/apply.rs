@@ -57,6 +57,8 @@ pub fn default_cspec_pair(options: &NirRenderOptions) -> Option<(String, String)
     Some((pair.0.to_string(), pair.1.to_string()))
 }
 
+/// Populate cspec parameter, return, stack-pointer, and unaffected-register fields on
+/// `options` from `proto`.
 pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &ResolvedPrototype) {
     options.cspec_param_offsets = Some(proto.int_param_offsets.clone());
     if proto.float_param_offsets.is_empty() {

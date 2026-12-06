@@ -95,6 +95,21 @@ fn an_mcp_session_answers_what_the_cli_answers() {
     assert_eq!(ids, ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
 
     assert_eq!(replies["1"]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(
+        replies["1"]["result"]["capabilities"]["tools"]["listChanged"],
+        false
+    );
+    assert_eq!(replies["1"]["result"]["serverInfo"]["name"], "fission");
+    assert_eq!(
+        replies["1"]["result"]["serverInfo"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
+    assert!(
+        replies["1"]["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("fission_cli skill")
+    );
     let tools: Vec<&str> = replies["2"]["result"]["tools"]
         .as_array()
         .unwrap()
@@ -194,4 +209,23 @@ fn contract_mode_does_not_capture_the_server() {
     assert!(output.status.success(), "{output:?}");
     let reply: Value = serde_json::from_slice(&output.stdout).expect("one reply");
     assert_eq!(reply, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+}
+
+#[test]
+fn an_oversized_mcp_message_does_not_block_the_next_request() {
+    let replies = session(&[
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test", "version": "0"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "ping",
+            "params": {"padding": "x".repeat(1024 * 1024)}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}),
+        call(4, "not_a_fission_tool", json!({})),
+    ]);
+
+    assert_eq!(replies["1"]["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(replies["2"]["error"]["code"], -32600);
+    assert_eq!(replies["3"]["result"], json!({}));
+    assert_eq!(replies["4"]["error"]["code"], -32602);
 }

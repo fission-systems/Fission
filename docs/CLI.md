@@ -797,12 +797,13 @@ jump) is a harness failure; a call in the tree with no machine call
 instruction behind it, a global name shared by several objects, and 32-bit PE
 (callee-cleaned `__stdcall`) are reported unsupported.
 
-Outcomes: `equivalent` (every sample agreed), `diverged` (with the first
-difference), `unsupported` (the interpreter refused the body; the reason is
-kept), `harness` (every sample the interpreter could run failed in the
-emulator). A batch prints one JSON line per function and a summary of
-outcomes and the most common reasons on stderr. `unsupported` is not a pass:
-report its count next to the `diverged` count.
+Outcomes include `equivalent` when every planned sample agreed, `diverged`
+when a difference was found, and `inconclusive` when the tier has insufficient
+evidence, including agreement across only part of the planned samples.
+`unsupported` reports an interpreter or model limitation and `harness`
+reports a failed emulator setup or run. A batch prints one JSON line per
+function and a summary of outcomes and the most common reasons on stderr.
+Include the `unsupported` count alongside the `diverged` count.
 
 The `concrete` tier compares the pre-structuring tree with the printed one on
 boundary inputs, and `symbolic` asks the solver to prove them equivalent for
@@ -847,7 +848,7 @@ ground-truth tier.
 `--seed N` chooses the ground-truth tier's initial states (arguments,
 registers, memory); run `n` of a seed is always the same state, so a
 divergence is replayable from its seed and run. JSON output echoes `seed` and
-carries each tier's result as fields: `checked` (inputs that agreed),
+carries each tier's result as fields: `checked` (inputs compared by a sampled tier),
 `counterexamples` (each with `run`, `args`, `prehir_result`, `hir_result`,
 `emulator_result`, `detail`), `proved` for the symbolic tier, and `reason`.
 Single-function JSON keeps each tier's original string and puts the fields
@@ -978,11 +979,11 @@ the binary's code in the emulator; use it only on binaries you may run.
 
 ## Fuzz Command
 
-`fuzz` is **experimental** and only in builds with the `fuzz` cargo feature
-(`cargo build -p fission-cli --release --features fuzz`); other builds parse
-it and answer that it is not compiled in. It searches for inputs that crash a
-function or a whole program, running every execution in the emulator, guided
-by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
+`fuzz` is **experimental**. It is in the default build (the `fuzz` cargo
+feature, on by default); a build with `--no-default-features` and without
+`--features fuzz` parses it and answers that it is not compiled in. It
+searches for inputs that crash a function or a whole program, running every
+execution in the emulator, guided by block-edge coverage. Design: `docs/proposals/2026-12-04-fission-fuzz.md`.
 
 ```sh
 fission_cli fuzz app.elf --name parse --execs 50000 --out fuzz-out --json

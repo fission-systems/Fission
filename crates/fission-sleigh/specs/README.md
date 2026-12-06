@@ -68,6 +68,7 @@ and logged here.
 | 2026-12-04 | all 137 | First recorded, from the checked-in `.sla` | #1715 |
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
+| 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -259,21 +260,25 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   an AMD EPYC 7763 runner executes it as `xchg r8d, eax`. The spec follows the `90+rd`
   encoding (the AMD behaviour); the baseline marks that divergence `@host` (#1059).
   Re-apply with `scripts/sleigh/apply_x86_prefix_and_flag_fixes.py`.
-- `x86/ia.sinc`, `x86/lockable.sinc` (and the compiled `x86.sla`, `x86-64.sla`): AF is set
+- `x86/ia.sinc`, `x86/lockable.sinc`, `x86/avx.sinc` (and the compiled `x86.sla`, `x86-64.sla`): AF is set
   by every add/subtract form, as the carry or borrow out of bit 3 (SDM Vol. 1, 3.4.3.1);
   upstream never wrote it (#1048). `addflags`, `subflags`, `addCarryFlags`,
   `subCarryFlags` and `negflags` compute `AF = ((a ^ b ^ result) & 0x10) != 0` from their
   operands, and INC/DEC set it from the low nibble, so ADD, ADC, SUB, SBB, CMP, CMPS,
   SCAS, NEG, INC, DEC, XADD, CMPXCHG and CMPccXADD all write it. The SSE
-  float-to-integer conversions `CVTSD2SI`/`CVTSS2SI`/`CVTPD2DQ`/`CVTPS2DQ` round to
+  float-to-integer conversions `CVTSD2SI`/`CVTSS2SI`/`CVTPD2DQ`/`CVTPS2DQ`, the MMX forms
+  `CVTPD2PI`/`CVTPS2PI`, and the scalar VEX forms `VCVTSD2SI`/`VCVTSS2SI` round to
   nearest with ties to even (MXCSR.RC = 00, the default; other modes are not modelled)
-  instead of upstream's ties-away `round` or, for the packed forms, no rounding (#1049),
-  and they and `CVTTSD2SI`/`CVTTSS2SI`/`CVTTPD2DQ`/`CVTTPS2DQ` return the integer
-  indefinite (`0x80000000`, `0x8000000000000000`) for a NaN, an infinity or an
-  out-of-range result (#1050). The rounding is built exactly from `floor`, as
-  `apply_aarch64_frint_exact.py` does. The VEX/EVEX `VCVT*` and MMX `CVT*PI` forms are
-  unchanged. Evidence: an x86-64 host run natively (the native differential) and the SDM
-  sections cited in the script. Re-apply with `scripts/sleigh/apply_x86_af_and_cvt.py`.
+  instead of upstream's ties-away `round`, truncation, or missing `trunc` (`CVTPS2PI` and
+  `VCVTSD2SI Reg64` wrote float bits into an integer register, #1049, #1396), and they and
+  `CVTTSD2SI`/`CVTTSS2SI`/`CVTTPD2DQ`/`CVTTPS2DQ`/`CVTTPD2PI`/`CVTTPS2PI`/`VCVTTSD2SI`/
+  `VCVTTSS2SI`/`VCVTTPD2DQ`/`VCVTTPS2DQ` return the integer indefinite (`0x80000000`,
+  `0x8000000000000000`) for a NaN, an infinity or an out-of-range result (#1050, #1396).
+  The rounding is built exactly from `floor`, as `apply_aarch64_frint_exact.py` does, and
+  `VCVTSS2SI`/`VCVTTSD2SI`/`VCVTTSS2SI` `Reg32` also use `check_Reg32_dest` to zero-extend
+  into 64 bits. The EVEX forms and userop-lifted `VCVTPS2DQ`/`VCVTPD2DQ` remain unchanged.
+  Evidence: an x86-64 host run natively (the native differential) and the SDM sections
+  cited in the script. Re-apply with `scripts/sleigh/apply_x86_af_and_cvt.py`.
 - `x86/ia.sinc` (and the compiled `x86-64.sla`; `x86.sla` is unchanged): `EXTRACTPS` with a
   memory destination stores 32 bits. Upstream's 64-bit constructor took `rm64` for every
   ModRM destination, so `extractps qword ptr [rdi], xmm2, 2` also overwrote the four bytes

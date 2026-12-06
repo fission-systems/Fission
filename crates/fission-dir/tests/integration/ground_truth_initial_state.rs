@@ -9,7 +9,10 @@
 //! reads the image.
 
 use fission_dir::report::VerifyOutcome;
-use fission_dir::{EmulatorHarness, Grounding, RunPlan, check_ground_truth_with, decompile_one};
+use fission_dir::{
+    EmulatorHarness, GroundTruthReport, Grounding, RunPlan, check_ground_truth_report,
+    decompile_one,
+};
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
 use fission_static::analysis::decomp::facts::FactStore;
 use std::path::PathBuf;
@@ -20,8 +23,7 @@ fn fixture() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/ground_truth_fixture.elf")
 }
 
-/// Check the fixture function `name` and return the outcome.
-fn check(name: &str) -> VerifyOutcome {
+fn check(name: &str) -> GroundTruthReport {
     let path = fixture();
     let binary = LoadedBinary::from_file(&path).expect("load fixture");
     let address = {
@@ -41,7 +43,7 @@ fn check(name: &str) -> VerifyOutcome {
     let pair = decompile_one(&binary, &facts, &func).expect("decompile");
     let grounding = Grounding::for_function(&binary, address, &pair);
     let mut harness = EmulatorHarness::build(&path, Some(200_000)).expect("harness");
-    check_ground_truth_with(
+    check_ground_truth_report(
         &mut harness,
         address,
         &pair.prehir,
@@ -55,13 +57,22 @@ fn check(name: &str) -> VerifyOutcome {
 }
 
 fn assert_agrees(name: &str, at_least: usize) {
-    match check(name) {
-        VerifyOutcome::Equivalent { checked } => assert!(
-            checked >= at_least,
-            "{name}: only {checked} of {RUNS} runs compared"
+    let report = check(name);
+    let counts = report.denominators;
+    assert_eq!(counts.planned_runs, RUNS, "{name}: {counts:?}");
+    assert!(counts.agreed_runs >= at_least, "{name}: {counts:?}");
+    assert_eq!(
+        counts.checked_runs, counts.agreed_runs,
+        "{name}: {counts:?}"
+    );
+    assert!(
+        matches!(
+            report.outcome,
+            VerifyOutcome::Equivalent { .. } | VerifyOutcome::Inconclusive { .. }
         ),
-        other => panic!("{name}: expected agreement, got {other:?}"),
-    }
+        "{name}: expected sampled agreement, got {:?}",
+        report.outcome
+    );
 }
 
 /// `p[0] + p[3]` with `p` a random word: both sides read the same bytes
