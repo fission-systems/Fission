@@ -417,19 +417,15 @@ impl GroundTruthReport {
             .collect()
     }
 
+    /// Sampled agreements using native-admissible inputs.
     #[must_use]
     pub fn native_admissible_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.native_admissible_runs
     }
 
+    /// Sampled agreements using synthetic inputs.
     #[must_use]
     pub fn synthetic_agreements(&self) -> usize {
-        if !matches!(self.outcome, VerifyOutcome::Equivalent { .. }) {
-            return 0;
-        }
         self.denominators.synthetic_model_runs
     }
 
@@ -2213,6 +2209,17 @@ fn run_ground_truth_suite(
                 first_interpreter_error.unwrap_or_else(|| "no runs".to_string()),
             ))
         }
+    } else if denominators.checked_runs < denominators.planned_runs {
+        VerifyOutcome::Inconclusive {
+            reason: format!(
+                "partial sampled agreement: {} of {} planned runs checked ({} unknown, {} interpreter errors, {} emulator errors)",
+                denominators.checked_runs,
+                denominators.planned_runs,
+                denominators.unknown_runs,
+                denominators.skipped_interpreter_errors,
+                denominators.skipped_emulator_errors,
+            ),
+        }
     } else {
         VerifyOutcome::Equivalent {
             checked: denominators.checked_runs,
@@ -3230,13 +3237,12 @@ mod tests {
             policy: InitialStatePolicy::synthetic_default(),
             observation_scope: ConcreteObservationScope::for_function(32, true),
             denominators: GroundTruthDenominators {
-                planned_runs: 20,
-                attempted_runs: 20,
+                planned_runs: 16,
+                attempted_runs: 16,
                 checked_runs: 16,
                 agreed_runs: 16,
                 synthetic_model_runs: 12,
                 native_admissible_runs: 4,
-                skipped_emulator_errors: 4,
                 ..GroundTruthDenominators::default()
             },
             assumptions: build_report_assumptions(

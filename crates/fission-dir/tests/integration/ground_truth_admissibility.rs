@@ -669,9 +669,13 @@ fn invalid_pointer_separates_synthetic_lazy_memory_from_native_fault() {
     );
     assert!(matches!(
         synthetic.outcome,
-        VerifyOutcome::Equivalent { .. }
+        VerifyOutcome::Inconclusive { ref reason } if reason.starts_with("partial sampled agreement:")
     ));
     assert!(synthetic.synthetic_agreements() > 0);
+    assert_eq!(
+        synthetic.synthetic_agreements(),
+        synthetic.denominators.agreed_runs
+    );
     assert_eq!(
         synthetic.native_admissible_agreements(),
         0,
@@ -1398,7 +1402,7 @@ fn native_replay_assurance_contract_and_denominators_are_preserved() {
     );
     assert!(matches!(
         fpf_report.outcome,
-        VerifyOutcome::Equivalent { .. }
+        VerifyOutcome::Inconclusive { ref reason } if reason.starts_with("partial sampled agreement:")
     ));
     assert_eq!(fpf_report.denominators.planned_runs, 32);
     assert!(fpf_report.denominators.skipped_emulator_errors > 0);
