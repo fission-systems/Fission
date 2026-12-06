@@ -813,3 +813,219 @@ fn half_precision_nan_propagation_follows_the_guest_policy() {
         assert_eq!(read_u16_slot(&mut state, &out), want, "{opcode:?}");
     }
 }
+
+// ── Host-independence (#1930) ────────────────────────────────────────────────
+//
+// The NaN an invalid float operation produces is the guest's: the x86 SSE and
+// x87 "real indefinite" has its sign bit set, the AArch64 `FPDefaultNaN` does
+// not. The host FPU picks its own (an x86 host the first, an Arm host the
+// second), so a result that came from the host is right on one guest and wrong
+// on the other. Each case below is asserted for both guests; whichever
+// architecture runs the test, one of the two fails if a host float
+// instruction produced the value.
+
+const X64_FIXTURE: &str = "x64_static_printf_malloc.elf";
+const AARCH64_FIXTURE: &str = "aarch64_control_flow.elf";
+
+/// x86-64 `op xmm0, xmm1` over scalar lanes, returning XMM0's low quad.
+fn x86_scalar(code: [u8; 4], xmm0: u64, xmm1: u64) -> u64 {
+    let mut emu = setup_machine(X64_FIXTURE, &code, &[0x90], 1);
+    emu.write_register_u64("XMM0_Qa", xmm0).unwrap();
+    emu.write_register_u64("XMM1_Qa", xmm1).unwrap();
+    emu.run().expect("run");
+    emu.read_register_u64("XMM0_Qa").unwrap()
+}
+
+#[test]
+fn x86_invalid_operations_return_the_negative_default_nan() {
+    let inf32 = u64::from(f32::INFINITY.to_bits());
+    let zero32 = 0u64;
+    let neg1_32 = u64::from((-1.0f32).to_bits());
+    let inf64 = f64::INFINITY.to_bits();
+    let neg1_64 = (-1.0f64).to_bits();
+    // 0xffc00000 / 0xfff8000000000000: sign set, quiet bit, empty payload.
+    let nan32 = 0xffc0_0000u64;
+    let nan64 = 0xfff8_0000_0000_0000u64;
+    // The scalar-single result keeps the destination's upper 32 bits; the
+    // operands here have none, so the whole quad is the lane.
+    assert_eq!(
+        x86_scalar([0xf3, 0x0f, 0x5c, 0xc1], inf32, inf32),
+        nan32,
+        "subss inf-inf"
+    );
+    assert_eq!(
+        x86_scalar([0xf3, 0x0f, 0x59, 0xc1], zero32, inf32),
+        nan32,
+        "mulss 0*inf"
+    );
+    assert_eq!(
+        x86_scalar([0xf3, 0x0f, 0x5e, 0xc1], zero32, zero32),
+        nan32,
+        "divss 0/0"
+    );
+    assert_eq!(
+        x86_scalar([0xf3, 0x0f, 0x51, 0xc1], 0, neg1_32),
+        nan32,
+        "sqrtss -1"
+    );
+    assert_eq!(
+        x86_scalar([0xf2, 0x0f, 0x5c, 0xc1], inf64, inf64),
+        nan64,
+        "subsd inf-inf"
+    );
+    assert_eq!(
+        x86_scalar([0xf2, 0x0f, 0x59, 0xc1], 0, inf64),
+        nan64,
+        "mulsd 0*inf"
+    );
+    assert_eq!(
+        x86_scalar([0xf2, 0x0f, 0x5e, 0xc1], 0, 0),
+        nan64,
+        "divsd 0/0"
+    );
+    assert_eq!(
+        x86_scalar([0xf2, 0x0f, 0x51, 0xc1], 0, neg1_64),
+        nan64,
+        "sqrtsd -1"
+    );
+}
+
+#[test]
+fn aarch64_invalid_operations_return_the_positive_default_nan() {
+    let nop = 0xd503_201fu32.to_le_bytes();
+    // fsub s0, s1, s2 ; fmul s3, s4, s5 ; fdiv d6, d7, d8 ; fsqrt s9, s10
+    let mut code = Vec::new();
+    for insn in [
+        0x1e22_3820u32,
+        0x1e25_0883u32,
+        0x1e68_18e6u32,
+        0x1e21_c149u32,
+    ] {
+        code.extend_from_slice(&insn.to_le_bytes());
+    }
+    let inf32 = u64::from(f32::INFINITY.to_bits());
+    let mut emu = setup_machine(AARCH64_FIXTURE, &code, &nop, 4);
+    emu.write_register_u64("s1", inf32).unwrap();
+    emu.write_register_u64("s2", inf32).unwrap();
+    emu.write_register_u64("s4", 0).unwrap();
+    emu.write_register_u64("s5", inf32).unwrap();
+    emu.write_register_u64("d7", 0).unwrap();
+    emu.write_register_u64("d8", 0).unwrap();
+    emu.write_register_u64("s10", u64::from((-1.0f32).to_bits()))
+        .unwrap();
+    emu.run().expect("run");
+    assert_eq!(emu.inst_count, 4, "ran all 4 instructions");
+    assert_eq!(
+        emu.read_register_u64("s0").unwrap(),
+        0x7fc0_0000,
+        "fsub inf-inf"
+    );
+    assert_eq!(
+        emu.read_register_u64("s3").unwrap(),
+        0x7fc0_0000,
+        "fmul 0*inf"
+    );
+    assert_eq!(
+        emu.read_register_u64("d6").unwrap(),
+        0x7ff8_0000_0000_0000,
+        "fdiv 0/0"
+    );
+    assert_eq!(
+        emu.read_register_u64("s9").unwrap(),
+        0x7fc0_0000,
+        "fsqrt -1"
+    );
+}
+
+/// The x87 extended format had no float helper at all: `FLOAT_SUB` on a
+/// ten-byte operand ran on the host `f64` and its NaN. The default NaN is
+/// the extended "real indefinite": sign set, integer bit, quiet bit.
+#[test]
+fn x87_invalid_operation_returns_the_extended_default_nan() {
+    let mut state = MachineState::new();
+    let (a, b, out) = (slot(0x100, 10), slot(0x120, 10), slot(0x140, 10));
+    let inf = {
+        let mut v = [0u8; 10];
+        v[..8].copy_from_slice(&(1u64 << 63).to_le_bytes());
+        v[8..].copy_from_slice(&0x7fffu16.to_le_bytes());
+        v
+    };
+    state.write_space(a.space_id, a.offset, &inf).unwrap();
+    state.write_space(b.space_id, b.offset, &inf).unwrap();
+    for (default_nan, sign) in [
+        (fission_emulator::arch::DefaultNan::Negative, 0xffffu16),
+        (fission_emulator::arch::DefaultNan::Positive, 0x7fffu16),
+    ] {
+        let mut solver = Solver::new();
+        let mut ev = Evaluator::new(&mut state, &mut solver).with_default_nan(default_nan);
+        ev.step(&PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::FloatSub,
+            address: 0x1000,
+            output: Some(out.clone()),
+            inputs: vec![a.clone(), b.clone()],
+            asm_mnemonic: None,
+        })
+        .expect("step");
+        let got = state.read_space(out.space_id, out.offset, 10).unwrap();
+        assert_eq!(
+            u64::from_le_bytes(got[..8].try_into().unwrap()),
+            0xc000_0000_0000_0000,
+            "{default_nan:?}: integer + quiet bit"
+        );
+        assert_eq!(
+            u16::from_le_bytes(got[8..10].try_into().unwrap()),
+            sign,
+            "{default_nan:?}: sign and exponent"
+        );
+    }
+}
+
+/// `INT2FLOAT` into a single used to round twice (integer -> f64 -> f32).
+/// 2^53 + 2^29 + 1 lands exactly on the f32 tie after the first rounding drops
+/// the `+ 1`, and the tie goes the wrong way.
+#[test]
+fn int2float_into_a_single_rounds_once() {
+    let mut state = MachineState::new();
+    let (src, out) = (slot(0x100, 8), slot(0x120, 4));
+    let i = (1i64 << 53) + (1i64 << 29) + 1;
+    state
+        .write_space(src.space_id, src.offset, &i.to_le_bytes())
+        .unwrap();
+    run(&mut state, PcodeOpcode::FloatInt2Float, &[src], &out);
+    let got = state.read_space(out.space_id, out.offset, 4).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(got[..4].try_into().unwrap()),
+        (i as f32).to_bits()
+    );
+}
+
+/// A NaN keeps its sign and its top payload bits across a precision change
+/// and comes out quiet, whichever host runs the conversion.
+#[test]
+fn float2float_keeps_a_nan_payload_and_quiets_it() {
+    let mut state = MachineState::new();
+    let (s, d) = (slot(0x100, 4), slot(0x120, 8));
+    state
+        .write_space(s.space_id, s.offset, &0xffa0_0001u32.to_le_bytes())
+        .unwrap();
+    run(
+        &mut state,
+        PcodeOpcode::FloatFloat2Float,
+        std::slice::from_ref(&s),
+        &d,
+    );
+    let got = state.read_space(d.space_id, d.offset, 8).unwrap();
+    assert_eq!(
+        u64::from_le_bytes(got[..8].try_into().unwrap()),
+        0xfffc_0000_2000_0000
+    );
+    // And back: the low 29 payload bits are what narrowing drops.
+    let back = slot(0x140, 4);
+    run(&mut state, PcodeOpcode::FloatFloat2Float, &[d], &back);
+    let got = state.read_space(back.space_id, back.offset, 4).unwrap();
+    assert_eq!(
+        u32::from_le_bytes(got[..4].try_into().unwrap()),
+        0xffe0_0001
+    );
+}

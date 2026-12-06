@@ -8,7 +8,9 @@ description = "Fission P-Code Execution Engine and OS HLE"
 
 [features]
 default = []
-## Route float callouts through pure-Rust softfloat policy (NaN quieting).
+## No effect. Float p-code ops always run on the pure-Rust softfloat in
+## `src/softfloat.rs` (#1930); the host FPU is never used for guest values.
+## Kept so `--features softfloat` and the CI check that names it still build.
 softfloat = []
 
 [dependencies]

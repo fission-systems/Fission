@@ -608,7 +608,8 @@ impl Emulator {
 
             let (step, unimplemented) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
-                    .with_nan_policy(self.arch.nan_policy);
+                    .with_nan_policy(self.arch.nan_policy)
+                    .with_default_nan(self.arch.default_nan);
                 let step = if facts.wide {
                     evaluator.step(op)?
                 } else {
