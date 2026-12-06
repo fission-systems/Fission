@@ -23,3 +23,17 @@ Limits:
 - `__sborrow`/`__scarry` are 32-bit only.
 - Undefined C in the printed text (an unassigned variable, a shift by at least the width) gives whatever gcc -O0 makes of it. A failure is a reason to trace the function to the machine code, not a verdict by itself; the report counts a result as wrong code only after that trace.
 - Calibration: the builds that print a function correctly must give `bad=0`. `reverse_inplace` gcc -O0/-O1/-O2 and clang -O0 `rec_init` do.
+
+## Scalar functions (`scalar.py`)
+
+`scalar.py` covers the functions whose arguments are all integers, which `driver.c` does not.
+
+- **Reference:** the machine code of the build itself. The source is compiled to an object with the build's compiler and flags (`-fno-inline -fcf-protection=none`), and its symbol size is checked against the binary. The function is renamed `ref_<fn>` (`objcopy --redefine-sym`) and every other symbol is made local (`-G`). So the reference wraps exactly as the machine does; it is not the C abstract machine.
+- **Printed function:** declared with its printed return type, and its result converted to the source's return type before comparing. Bits above the source type's width are therefore not compared.
+- **Inputs:** fixed grids.
+
+```bash
+python3 scalar.py /abs/fission_cli /abs/docs/validation/2026-12-06-independent-qa /abs/corpus /abs/outdir < scalar-jobs.txt
+```
+
+Jobs are `<build> <fn>`; builds are named `qa<N>_<cc>_<opt>` in the corpus directory. A function that references a binary global (`set_global`, `table_lookup`, `bump`, `acc`, `store_bytes`) is not in the list.
