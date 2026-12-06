@@ -601,6 +601,10 @@ impl From<EmulatorCheckpointV1> for EmulatorCheckpoint {
 struct TtdRuntimeSnapshot {
     vfs: crate::os::vfs::SimVFS,
     stdin_buffer: Option<Vec<u8>>,
+    /// Exact consumed-input position. Several external reads can share one
+    /// retired-instruction count, so reconstructing this from `step_index`
+    /// would replay inputs that had already been consumed at the snapshot.
+    external_input_cursor: usize,
     tick_count: u64,
     tsc_reads: u64,
     win_last_error: u32,
@@ -667,11 +671,61 @@ struct TtdRuntimeSnapshotV3 {
     cortex_m: crate::arch::cortex_m::CortexMState,
 }
 
+/// Version-4 runtime sidecar wire shape, retained for backwards reads.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV4 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+    os_state: Option<crate::os::env::OsTtdState>,
+}
+
+impl From<TtdRuntimeSnapshotV4> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV4) -> Self {
+        Self {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: 0,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+            solver_nodes: snapshot.solver_nodes,
+            heap_cursor: snapshot.heap_cursor,
+            scratch: snapshot.scratch,
+            fs_base: snapshot.fs_base,
+            gs_base: snapshot.gs_base,
+            clear_child_tid: snapshot.clear_child_tid,
+            current_tid: snapshot.current_tid,
+            signals: snapshot.signals,
+            cortex_m: snapshot.cortex_m,
+            os_state: snapshot.os_state,
+        }
+    }
+}
+
 impl From<TtdRuntimeSnapshotV3> for TtdRuntimeSnapshot {
     fn from(snapshot: TtdRuntimeSnapshotV3) -> Self {
         Self {
             vfs: snapshot.vfs,
             stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: 0,
             tick_count: snapshot.tick_count,
             tsc_reads: snapshot.tsc_reads,
             win_last_error: snapshot.win_last_error,
@@ -714,6 +768,7 @@ impl From<TtdRuntimeSnapshotV1> for TtdRuntimeSnapshot {
         Self {
             vfs: snapshot.vfs,
             stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: 0,
             tick_count: snapshot.tick_count,
             tsc_reads: snapshot.tsc_reads,
             win_last_error: snapshot.win_last_error,
@@ -3188,7 +3243,7 @@ impl Emulator {
                 "unsupported emulator backend state type {:?}",
                 state.state_type
             );
-            let runtime: TtdRuntimeSnapshot = match state.schema_version {
+            let mut runtime: TtdRuntimeSnapshot = match state.schema_version {
                 1 => {
                     let legacy: TtdRuntimeSnapshotV1 = checkpoint_bincode_options()
                         .deserialize(&state.payload)
@@ -3221,6 +3276,15 @@ impl Emulator {
                         )
                     })?,
                 4 => checkpoint_bincode_options()
+                    .deserialize::<TtdRuntimeSnapshotV4>(&state.payload)
+                    .map(TtdRuntimeSnapshot::from)
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "decode emulator runtime state at step {}: {err}",
+                            state.step_index
+                        )
+                    })?,
+                5 => checkpoint_bincode_options()
                     .deserialize(&state.payload)
                     .map_err(|err| {
                         anyhow::anyhow!(
@@ -3232,6 +3296,19 @@ impl Emulator {
                     anyhow::bail!("unsupported emulator runtime state schema version {version}")
                 }
             };
+            if state.schema_version < 5 {
+                // Older sidecars did not carry an exact cursor. Their only
+                // recoverable approximation is the set of inputs at earlier
+                // instruction positions; same-position ordering was lost.
+                runtime.external_input_cursor = archive
+                    .external_inputs()
+                    .partition_point(|event| event.step_index < state.step_index);
+            }
+            anyhow::ensure!(
+                runtime.external_input_cursor <= archive.external_inputs().len(),
+                "archive runtime input cursor exceeds the retained input journal at step {}",
+                state.step_index
+            );
             if let Some(nodes) = runtime.solver_nodes.as_ref() {
                 anyhow::ensure!(
                     solver_nodes.replace(nodes.clone()).is_none(),
@@ -3325,7 +3402,7 @@ impl Emulator {
                 Ok(BackendSnapshotState {
                     step_index: snapshot.step_index,
                     state_type: "fission-emulator.runtime-state".to_string(),
-                    schema_version: 4,
+                    schema_version: 5,
                     payload,
                 })
             })
@@ -4019,6 +4096,13 @@ impl Emulator {
             TtdRuntimeSnapshot {
                 vfs: self.vfs.clone(),
                 stdin_buffer: self.stdin_buffer.clone(),
+                external_input_cursor: if self.replaying_external_inputs
+                    || self.strict_external_input_replay
+                {
+                    self.external_input_cursor
+                } else {
+                    self.ttd.external_inputs().len()
+                },
                 tick_count: self.tick_count,
                 tsc_reads: self.tsc_reads,
                 win_last_error: self.win_last_error,
@@ -4154,6 +4238,14 @@ impl Emulator {
 
         self.vfs.restore_from(&runtime_snapshot.vfs);
         self.stdin_buffer.clone_from(&runtime_snapshot.stdin_buffer);
+        anyhow::ensure!(
+            runtime_snapshot.external_input_cursor <= self.ttd.external_inputs().len(),
+            "emulator runtime input cursor exceeds the retained input journal at step {}",
+            snap.step_index
+        );
+        self.external_input_cursor = runtime_snapshot.external_input_cursor;
+        self.replaying_external_inputs =
+            self.external_input_cursor < self.ttd.external_inputs().len();
         self.tick_count = runtime_snapshot.tick_count;
         self.tsc_reads = runtime_snapshot.tsc_reads;
         self.win_last_error = runtime_snapshot.win_last_error;
@@ -4185,15 +4277,6 @@ impl Emulator {
         self.pc = snap.registers.pc;
         self.inst_count = snap.step_index;
         self.ttd_last_snapshot_inst = snap.step_index;
-        if came_from > target_step {
-            self.external_input_cursor = self
-                .ttd
-                .external_inputs()
-                .partition_point(|event| event.step_index < snap.step_index);
-            self.replaying_external_inputs =
-                self.external_input_cursor < self.ttd.external_inputs().len();
-        }
-
         // Restoring memory is the recorder putting back what it saw, not a
         // guest access: a page unmapped or made read-only after the target
         // still takes its old bytes. Any other failure is an error.
@@ -5215,8 +5298,9 @@ impl TtdBackend for Emulator {
             reverse_step: CapabilitySupport::Partial,
             reverse_continue: CapabilitySupport::Partial,
             state_restore: CapabilitySupport::Partial,
-            // Replay is exact for recorded host stdin reads; other HLE and OS
-            // environment inputs are not journaled yet.
+            // Replay is exact for the external sources explicitly journaled
+            // by the emulator; other HLE and OS environment inputs remain
+            // outside the replay guarantee.
             deterministic_replay: CapabilitySupport::Partial,
             memory_history: CapabilitySupport::Available,
             shadow_history: CapabilitySupport::Available,
@@ -6426,6 +6510,14 @@ mod tests {
         let mut source = fixture_emulator();
         source.ttd.start_recording();
         let fd = source.vfs.open("input.txt", b"abcdef".to_vec());
+        assert!(source.ttd.record_external_input(ExternalInputEvent {
+            step_index: 0,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        }));
+        source.external_input_cursor = 1;
+        source.replaying_external_inputs = true;
         source.record_ttd_snapshot();
 
         source.inst_count = 1;
@@ -6456,6 +6548,10 @@ mod tests {
         restored.inst_count = 2;
         restored.ttd_seek(0).unwrap();
 
+        // The event and snapshot share instruction position 0. The exact
+        // cursor in the sidecar prevents replay from returning the consumed
+        // byte a second time after seeking to that snapshot.
+        assert_eq!(restored.external_input_cursor, 1);
         assert_eq!(restored.vfs.files[&fd].cursor, 0);
         assert_eq!(restored.vfs.files[&fd].content.as_slice(), b"abcdef");
         assert_eq!(restored.tick_count, 0);

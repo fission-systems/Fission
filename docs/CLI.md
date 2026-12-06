@@ -689,10 +689,10 @@ successful run. Both require `--ttd-record` with a positive interval. Replay
 requires the checkpoint and archive from the same recording and an instruction
 target at or after the checkpoint and within the archived trace range. The
 emulator validates their recording and binary identities, and refuses
-incomplete input journals. The journal records host stdin reads and host-backed
-VFS file opens. Durable emulator checkpoints still exclude symbolic solver
-history and opaque host OS/device state; unsupported checkpoint state fails to
-serialize.
+incomplete input journals. The journal records host stdin reads, host-backed
+VFS file bytes, and Windows CRT host-file size queries. Durable emulator
+checkpoints still exclude symbolic solver history and opaque host OS/device
+state; unsupported checkpoint state fails to serialize.
 
 ### Engine, time and linking
 
