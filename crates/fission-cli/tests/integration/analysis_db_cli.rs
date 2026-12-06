@@ -213,6 +213,63 @@ fn a_chosen_signature_reaches_the_decompiler() {
     assert_eq!(without, before, "--no-db still applied the signature");
 }
 
+/// `verify` checks the tree `decomp` shows (#1938): the decisions in the
+/// sidecar land on the decompiler's side, `--no-db` leaves them off for both,
+/// and the oracle keeps reading the original bytes.
+///
+/// A verify report does not print the prototype; the concrete tier draws one
+/// sample set per parameter of the tree it checked, so the number of samples
+/// it requested says how many parameters that tree has.
+#[test]
+fn verify_checks_the_signature_decomp_shows() {
+    let (_dir, binary) = sample("sample.exe");
+    let path = binary.to_str().expect("path");
+
+    let requested = |extra: &[&str]| -> u64 {
+        let mut args = vec![
+            "verify", path, "--addr", ENTRY, "--tier", "concrete", "--json",
+        ];
+        args.extend(extra);
+        let output = cli().args(&args).output().expect("run verify");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("verify --json");
+        report["tiers"]["concrete"]["samples"]["requested"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("no sample count in {report}"))
+    };
+    let samples_for = |params: usize| fission_dir::default_samples(params).len() as u64;
+
+    // The signature comes from the sidecar only: this fixture's own tree has
+    // no parameters at this address.
+    let before = requested(&[]);
+    assert_eq!(
+        before,
+        samples_for(0),
+        "the fixture's function takes no parameters"
+    );
+
+    let (ok, out) = run(&["db", path, "sig", ENTRY, "int (const char *text, int len)"]);
+    assert!(ok, "{out}");
+
+    // `decomp` shows two parameters now; `verify` checks a tree with two.
+    let (ok, decomp) = run(&["decomp", path, "--addr", ENTRY]);
+    assert!(ok, "{decomp}");
+    assert!(decomp.contains("(const char * text, int len)"), "{decomp}");
+    assert_eq!(
+        requested(&[]),
+        samples_for(2),
+        "verify ignored the sidecar signature"
+    );
+
+    // `--no-db` is the binary as it is, for both.
+    assert_eq!(requested(&["--no-db"]), before);
+}
+
 /// A signature this cannot read confidently is refused: a wrong parse would
 /// attach a type nobody chose, and the output would look like analysis.
 #[test]
