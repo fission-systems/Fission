@@ -22,7 +22,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 const CHECKPOINT_MAGIC: &[u8; 8] = b"FISSTTDC";
-const CHECKPOINT_VERSION: u16 = 2;
+const CHECKPOINT_VERSION: u16 = 3;
+const CHECKPOINT_VERSION_V2: u16 = 2;
 const CHECKPOINT_VERSION_V1: u16 = 1;
 const CHECKPOINT_HEADER_BYTES: usize = 8 + 2 + 8 + 32;
 const MAX_CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
@@ -389,10 +390,11 @@ pub struct SymBranch {
 
 /// In-memory emulator checkpoint used to resume one recorded machine state.
 ///
-/// This captures interpreter state, simulated files and time counters. It does
-/// not snapshot opaque OS-environment internals or the solver's full history;
-/// callers should consult [`Emulator::ttd_capabilities`] for the completeness
-/// boundary.
+/// This captures interpreter state, simulated files, time counters, allocator
+/// and TLS cursors, signal state, and modeled Cortex-M state. It does not
+/// snapshot opaque OS-environment internals, task schedulers, or the solver's
+/// full history; callers should consult [`Emulator::ttd_capabilities`] for the
+/// completeness boundary.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct EmulatorCheckpoint {
     step_index: u64,
@@ -412,6 +414,14 @@ pub struct EmulatorCheckpoint {
     halt_requested: bool,
     exit_code: Option<u32>,
     exit_signal: Option<i32>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
 }
 
 /// Version-1 durable checkpoint wire shape, retained for backwards reads.
@@ -430,6 +440,60 @@ struct EmulatorCheckpointV1 {
     register_shadowed: bool,
     unique_shadowed: bool,
     tracing_memory: bool,
+}
+
+/// Version-2 durable checkpoint wire shape, retained for backwards reads.
+#[derive(Serialize, Deserialize)]
+struct EmulatorCheckpointV2 {
+    step_index: u64,
+    pc: u64,
+    state: MachineState,
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    external_input_cursor: usize,
+    recording_id: Option<u128>,
+    metadata: SnapshotMetadata,
+    register_shadowed: bool,
+    unique_shadowed: bool,
+    tracing_memory: bool,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+}
+
+impl From<EmulatorCheckpointV2> for EmulatorCheckpoint {
+    fn from(checkpoint: EmulatorCheckpointV2) -> Self {
+        Self {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state,
+            vfs: checkpoint.vfs,
+            stdin_buffer: checkpoint.stdin_buffer,
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata,
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: checkpoint.win_last_error,
+            halt_requested: checkpoint.halt_requested,
+            exit_code: checkpoint.exit_code,
+            exit_signal: checkpoint.exit_signal,
+            heap_cursor: 0,
+            scratch: None,
+            fs_base: 0,
+            gs_base: 0,
+            clear_child_tid: 0,
+            current_tid: 1000,
+            signals: crate::os::linux::signal::SignalState::default(),
+            cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
+        }
+    }
 }
 
 impl From<EmulatorCheckpointV1> for EmulatorCheckpoint {
@@ -452,6 +516,14 @@ impl From<EmulatorCheckpointV1> for EmulatorCheckpoint {
             halt_requested: false,
             exit_code: None,
             exit_signal: None,
+            heap_cursor: 0,
+            scratch: None,
+            fs_base: 0,
+            gs_base: 0,
+            clear_child_tid: 0,
+            current_tid: 1000,
+            signals: crate::os::linux::signal::SignalState::default(),
+            cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
         }
     }
 }
@@ -469,6 +541,14 @@ struct TtdRuntimeSnapshot {
     exit_code: Option<u32>,
     exit_signal: Option<i32>,
     solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -483,6 +563,37 @@ struct TtdRuntimeSnapshotV1 {
     exit_signal: Option<i32>,
 }
 
+/// Version-2 runtime sidecar wire shape, retained for backwards reads.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV2 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+}
+
+impl From<TtdRuntimeSnapshotV2> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV2) -> Self {
+        let mut current = TtdRuntimeSnapshot::from(TtdRuntimeSnapshotV1 {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+        });
+        current.solver_nodes = snapshot.solver_nodes;
+        current
+    }
+}
+
 impl From<TtdRuntimeSnapshotV1> for TtdRuntimeSnapshot {
     fn from(snapshot: TtdRuntimeSnapshotV1) -> Self {
         Self {
@@ -495,6 +606,14 @@ impl From<TtdRuntimeSnapshotV1> for TtdRuntimeSnapshot {
             exit_code: snapshot.exit_code,
             exit_signal: snapshot.exit_signal,
             solver_nodes: None,
+            heap_cursor: 0,
+            scratch: None,
+            fs_base: 0,
+            gs_base: 0,
+            clear_child_tid: 0,
+            current_tid: 1000,
+            signals: crate::os::linux::signal::SignalState::default(),
+            cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
         }
     }
 }
@@ -601,7 +720,9 @@ impl EmulatorCheckpoint {
         );
         let version = u16::from_le_bytes([bytes[8], bytes[9]]);
         anyhow::ensure!(
-            version == CHECKPOINT_VERSION || version == CHECKPOINT_VERSION_V1,
+            version == CHECKPOINT_VERSION
+                || version == CHECKPOINT_VERSION_V2
+                || version == CHECKPOINT_VERSION_V1,
             "unsupported emulator checkpoint version {version}"
         );
         let payload_len = u64::from_le_bytes(bytes[10..18].try_into().expect("fixed header"));
@@ -621,15 +742,22 @@ impl EmulatorCheckpoint {
             crate::snapshot::sha256(payload) == bytes[18..CHECKPOINT_HEADER_BYTES],
             "emulator checkpoint checksum mismatch"
         );
-        let checkpoint: Self = if version == CHECKPOINT_VERSION_V1 {
-            let legacy: EmulatorCheckpointV1 = checkpoint_bincode_options()
+        let checkpoint: Self = match version {
+            CHECKPOINT_VERSION_V1 => {
+                let legacy: EmulatorCheckpointV1 = checkpoint_bincode_options()
+                    .deserialize(payload)
+                    .map_err(|err| anyhow::anyhow!("decode emulator checkpoint v1: {err}"))?;
+                legacy.into()
+            }
+            CHECKPOINT_VERSION_V2 => {
+                let legacy: EmulatorCheckpointV2 = checkpoint_bincode_options()
+                    .deserialize(payload)
+                    .map_err(|err| anyhow::anyhow!("decode emulator checkpoint v2: {err}"))?;
+                legacy.into()
+            }
+            _ => checkpoint_bincode_options()
                 .deserialize(payload)
-                .map_err(|err| anyhow::anyhow!("decode emulator checkpoint v1: {err}"))?;
-            legacy.into()
-        } else {
-            checkpoint_bincode_options()
-                .deserialize(payload)
-                .map_err(|err| anyhow::anyhow!("decode emulator checkpoint: {err}"))?
+                .map_err(|err| anyhow::anyhow!("decode emulator checkpoint: {err}"))?,
         };
         checkpoint.validate()?;
         Ok(checkpoint)
@@ -2727,6 +2855,14 @@ impl Emulator {
             halt_requested: self.halt_requested,
             exit_code: self.exit_code,
             exit_signal: self.exit_signal,
+            heap_cursor: self.heap_cursor,
+            scratch: self.scratch,
+            fs_base: self.fs_base,
+            gs_base: self.gs_base,
+            clear_child_tid: self.clear_child_tid,
+            current_tid: self.current_tid,
+            signals: self.signals.clone(),
+            cortex_m: self.cortex_m,
         }
     }
 
@@ -2753,6 +2889,14 @@ impl Emulator {
         self.halt_requested = checkpoint.halt_requested;
         self.exit_code = checkpoint.exit_code;
         self.exit_signal = checkpoint.exit_signal;
+        self.heap_cursor = checkpoint.heap_cursor;
+        self.scratch = checkpoint.scratch;
+        self.fs_base = checkpoint.fs_base;
+        self.gs_base = checkpoint.gs_base;
+        self.clear_child_tid = checkpoint.clear_child_tid;
+        self.current_tid = checkpoint.current_tid;
+        self.signals.clone_from(&checkpoint.signals);
+        self.cortex_m = checkpoint.cortex_m;
         self.ttd_last_snapshot_inst = checkpoint.step_index;
         self.external_input_cursor = checkpoint.external_input_cursor;
         self.replaying_external_inputs =
@@ -2932,7 +3076,18 @@ impl Emulator {
                         })?;
                     legacy.into()
                 }
-                2 => checkpoint_bincode_options()
+                2 => {
+                    let legacy: TtdRuntimeSnapshotV2 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    legacy.into()
+                }
+                3 => checkpoint_bincode_options()
                     .deserialize(&state.payload)
                     .map_err(|err| {
                         anyhow::anyhow!(
@@ -3037,7 +3192,7 @@ impl Emulator {
                 Ok(BackendSnapshotState {
                     step_index: snapshot.step_index,
                     state_type: "fission-emulator.runtime-state".to_string(),
-                    schema_version: 2,
+                    schema_version: 3,
                     payload,
                 })
             })
@@ -3726,6 +3881,14 @@ impl Emulator {
                 exit_code: self.exit_code,
                 exit_signal: self.exit_signal,
                 solver_nodes: None,
+                heap_cursor: self.heap_cursor,
+                scratch: self.scratch,
+                fs_base: self.fs_base,
+                gs_base: self.gs_base,
+                clear_child_tid: self.clear_child_tid,
+                current_tid: self.current_tid,
+                signals: self.signals.clone(),
+                cortex_m: self.cortex_m,
             },
         );
     }
@@ -3846,6 +4009,14 @@ impl Emulator {
         self.halt_requested = runtime_snapshot.halt_requested;
         self.exit_code = runtime_snapshot.exit_code;
         self.exit_signal = runtime_snapshot.exit_signal;
+        self.heap_cursor = runtime_snapshot.heap_cursor;
+        self.scratch = runtime_snapshot.scratch;
+        self.fs_base = runtime_snapshot.fs_base;
+        self.gs_base = runtime_snapshot.gs_base;
+        self.clear_child_tid = runtime_snapshot.clear_child_tid;
+        self.current_tid = runtime_snapshot.current_tid;
+        self.signals.clone_from(&runtime_snapshot.signals);
+        self.cortex_m = runtime_snapshot.cortex_m;
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
@@ -4966,7 +5137,9 @@ fn decode_emulator_backend_checkpoint(
         encoded_version
     );
     anyhow::ensure!(
-        encoded_version == CHECKPOINT_VERSION || encoded_version == CHECKPOINT_VERSION_V1,
+        encoded_version == CHECKPOINT_VERSION
+            || encoded_version == CHECKPOINT_VERSION_V2
+            || encoded_version == CHECKPOINT_VERSION_V1,
         "unsupported emulator checkpoint schema {encoded_version}"
     );
     EmulatorCheckpoint::from_bytes(payload)
@@ -5205,7 +5378,8 @@ mod tests {
         emulator.halt_requested = true;
         emulator.exit_code = Some(3);
         emulator.exit_signal = Some(11);
-        let checkpoint = emulator.ttd_checkpoint();
+        let checkpoint =
+            EmulatorCheckpoint::from_bytes(&emulator.ttd_checkpoint().to_bytes().unwrap()).unwrap();
 
         emulator.state.write_space(ram, address, &[0x22]).unwrap();
         emulator.seed_stdin(b"second");
@@ -5231,6 +5405,140 @@ mod tests {
         assert!(emulator.halt_requested);
         assert_eq!(emulator.exit_code, Some(3));
         assert_eq!(emulator.exit_signal, Some(11));
+    }
+
+    #[test]
+    fn checkpoint_restores_guest_runtime_allocator_tls_thread_signal_and_cortex_state() {
+        let mut emulator = fixture_emulator();
+        emulator.heap_cursor = 0x1234_5000;
+        emulator.scratch = Some((0x8888_0000, 12));
+        emulator.fs_base = 0x1111_0000;
+        emulator.gs_base = 0x2222_0000;
+        emulator.clear_child_tid = 0x3333_0000;
+        emulator.current_tid = 77;
+        emulator.signals.pending = 1 << 9;
+        emulator.signals.blocked = 1 << 3;
+        emulator
+            .signals
+            .frames
+            .push(crate::os::linux::signal::SignalFrame {
+                signo: 10,
+                return_pc: 0x4444,
+                saved_blocked: 0x55,
+                saved_registers: Some(RegisterState::at(0x6666)),
+            });
+        emulator.cortex_m.banked_sp = 0x7777_0000;
+        emulator.cortex_m.process_stack_active = true;
+        emulator.cortex_m.exception_number = 11;
+        let checkpoint =
+            EmulatorCheckpoint::from_bytes(&emulator.ttd_checkpoint().to_bytes().unwrap()).unwrap();
+
+        emulator.heap_cursor = 0;
+        emulator.scratch = None;
+        emulator.fs_base = 0;
+        emulator.gs_base = 0;
+        emulator.clear_child_tid = 0;
+        emulator.current_tid = 1;
+        emulator.signals = crate::os::linux::signal::SignalState::default();
+        emulator.cortex_m = crate::arch::cortex_m::CortexMState::at_reset();
+        emulator.ttd_restore_checkpoint(&checkpoint);
+
+        assert_eq!(emulator.heap_cursor, 0x1234_5000);
+        assert_eq!(emulator.scratch, Some((0x8888_0000, 12)));
+        assert_eq!(emulator.fs_base, 0x1111_0000);
+        assert_eq!(emulator.gs_base, 0x2222_0000);
+        assert_eq!(emulator.clear_child_tid, 0x3333_0000);
+        assert_eq!(emulator.current_tid, 77);
+        assert_eq!(emulator.signals.pending, 1 << 9);
+        assert_eq!(emulator.signals.blocked, 1 << 3);
+        assert_eq!(
+            emulator.signals.frames[0]
+                .saved_registers
+                .as_ref()
+                .unwrap()
+                .pc,
+            0x6666
+        );
+        assert_eq!(emulator.cortex_m.banked_sp, 0x7777_0000);
+        assert!(emulator.cortex_m.process_stack_active);
+        assert_eq!(emulator.cortex_m.exception_number, 11);
+    }
+
+    #[test]
+    fn ttd_seek_restores_guest_runtime_allocator_tls_thread_signal_and_cortex_state() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.heap_cursor = 0x1234_5000;
+        emulator.scratch = Some((0x8888_0000, 12));
+        emulator.fs_base = 0x1111_0000;
+        emulator.gs_base = 0x2222_0000;
+        emulator.clear_child_tid = 0x3333_0000;
+        emulator.current_tid = 77;
+        emulator.signals.pending = 1 << 9;
+        emulator.signals.blocked = 1 << 3;
+        emulator.cortex_m.banked_sp = 0x7777_0000;
+        emulator.cortex_m.process_stack_active = true;
+        emulator.cortex_m.exception_number = 11;
+        emulator.record_ttd_snapshot();
+        let archive = emulator
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
+                architecture: Some(emulator.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let mut imported = fixture_emulator();
+        imported.ttd_import_trace_archive(&archive).unwrap();
+        imported.inst_count = 1;
+        imported.heap_cursor = 0;
+        imported.scratch = None;
+        imported.fs_base = 0;
+        imported.gs_base = 0;
+        imported.clear_child_tid = 0;
+        imported.current_tid = 1;
+        imported.signals = crate::os::linux::signal::SignalState::default();
+        imported.cortex_m = crate::arch::cortex_m::CortexMState::at_reset();
+        imported.ttd_seek(0).unwrap();
+        assert_eq!(imported.heap_cursor, 0x1234_5000);
+        assert_eq!(imported.scratch, Some((0x8888_0000, 12)));
+        assert_eq!(imported.fs_base, 0x1111_0000);
+        assert_eq!(imported.gs_base, 0x2222_0000);
+        assert_eq!(imported.clear_child_tid, 0x3333_0000);
+        assert_eq!(imported.current_tid, 77);
+        assert_eq!(imported.signals.pending, 1 << 9);
+        assert_eq!(imported.signals.blocked, 1 << 3);
+        assert_eq!(imported.cortex_m.banked_sp, 0x7777_0000);
+        assert!(imported.cortex_m.process_stack_active);
+        assert_eq!(imported.cortex_m.exception_number, 11);
+
+        emulator.inst_count = 1;
+
+        emulator.heap_cursor = 0;
+        emulator.scratch = None;
+        emulator.fs_base = 0;
+        emulator.gs_base = 0;
+        emulator.clear_child_tid = 0;
+        emulator.current_tid = 1;
+        emulator.signals = crate::os::linux::signal::SignalState::default();
+        emulator.cortex_m = crate::arch::cortex_m::CortexMState::at_reset();
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(emulator.heap_cursor, 0x1234_5000);
+        assert_eq!(emulator.scratch, Some((0x8888_0000, 12)));
+        assert_eq!(emulator.fs_base, 0x1111_0000);
+        assert_eq!(emulator.gs_base, 0x2222_0000);
+        assert_eq!(emulator.clear_child_tid, 0x3333_0000);
+        assert_eq!(emulator.current_tid, 77);
+        assert_eq!(emulator.signals.pending, 1 << 9);
+        assert_eq!(emulator.signals.blocked, 1 << 3);
+        assert_eq!(emulator.cortex_m.banked_sp, 0x7777_0000);
+        assert!(emulator.cortex_m.process_stack_active);
+        assert_eq!(emulator.cortex_m.exception_number, 11);
     }
 
     #[test]
@@ -5408,6 +5716,46 @@ mod tests {
         assert!(!decoded.halt_requested);
         assert_eq!(decoded.exit_code, None);
         assert_eq!(decoded.exit_signal, None);
+    }
+
+    #[test]
+    fn durable_checkpoint_v2_defaults_new_runtime_fields() {
+        let emulator = fixture_emulator();
+        let checkpoint = emulator.ttd_checkpoint();
+        let legacy = EmulatorCheckpointV2 {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state.clone(),
+            vfs: checkpoint.vfs.clone(),
+            stdin_buffer: checkpoint.stdin_buffer.clone(),
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata.clone(),
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: 23,
+            halt_requested: true,
+            exit_code: Some(4),
+            exit_signal: Some(9),
+        };
+        let payload = checkpoint_bincode_options().serialize(&legacy).unwrap();
+        let mut bytes = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + payload.len());
+        bytes.extend_from_slice(CHECKPOINT_MAGIC);
+        bytes.extend_from_slice(&CHECKPOINT_VERSION_V2.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crate::snapshot::sha256(&payload));
+        bytes.extend_from_slice(&payload);
+
+        let decoded = EmulatorCheckpoint::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.win_last_error, 23);
+        assert!(decoded.halt_requested);
+        assert_eq!(decoded.exit_code, Some(4));
+        assert_eq!(decoded.exit_signal, Some(9));
+        assert_eq!(decoded.heap_cursor, 0);
+        assert_eq!(decoded.current_tid, 1000);
     }
 
     #[test]

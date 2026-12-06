@@ -28,8 +28,10 @@
 //! one needs storing. So `getMainStackPointer` reads `sp` when MSP is
 //! selected, and the saved bank when it is not.
 
+use serde::{Deserialize, Serialize};
+
 /// The ARMv7-M system registers this emulator models.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct CortexMState {
     /// The stack pointer that is *not* in `sp` right now.
     pub banked_sp: u64,

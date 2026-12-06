@@ -91,7 +91,6 @@ pub struct SignalFrame {
     pub signo: i32,
     pub return_pc: u64,
     pub saved_blocked: u64,
-    #[serde(skip)]
     pub saved_registers: Option<fission_ttd::RegisterState>,
 }
 
