@@ -25,6 +25,16 @@ with `--tier ground-truth` from the repository root.
 | Concrete | Diverged, 0/7 value comparisons, 4 asymmetric and 3 symmetric evaluation errors | For `-1`, `-2`, `INT_MIN`, and `INT_MAX`, only PreHIR reports an unbound variable. |
 | Ground truth | Diverged, 3/256 planned comparisons, 5 attempted | With raw input `0xffffffff`, the emulator and PreHIR both report `-1` but HIR reports no value. With raw input `1463381064`, the emulator and PreHIR both report `3774204814552364085` but HIR reports no value. The other two attempts stop at an undecoded machine address. |
 
+Both E entries remain in the current main baseline. The exact source merge
+for #1916 is `8235603bf8384ae3ca21977a4499beef68e8cf4c`; its
+[`verify-gate / Semantic verification` check passed](https://github.com/fission-systems/Fission/actions/runs/47577903947/job/145855884596)
+after the V1–V3 changes. A source diff from that merge to current main
+(`ed17feb`) shows no later changes under `fission-dir`, `fission-decompiler`,
+`fission-pcode`, `fission-midend-*`, or `fission-emulator`; the later contract
+change is outside the verifier path. The counts above remain historical
+per-row measurements at `5d0c6e2`; this proposal does not claim new
+per-row denominators.
+
 Seed `7743216498942505843`. These are sampled discrepancies. The
 out-of-range RAX bits are not results of the source function. This
 observation also leaves in-range call effects unverified.
