@@ -155,6 +155,29 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
     assert_eq!(replay["ttd_state"]["step"], 8, "{replay}");
     assert_eq!(replay["ttd_state"]["registers"]["RAX"], 1, "{replay}");
 
+    // Preserve replay compatibility for checkpoint files written before the
+    // backend-neutral envelope was introduced.
+    let legacy_checkpoint = scratch("legacy-run-a.ttdcp");
+    let checkpoint_envelope =
+        fission_emulator::BackendCheckpoint::load_from_disk(&checkpoint_a).unwrap();
+    std::fs::write(&legacy_checkpoint, checkpoint_envelope.payload()).unwrap();
+    let legacy_replay = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        legacy_checkpoint.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_a.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+        "--json",
+    ]);
+    assert_eq!(legacy_replay["ttd_state"]["step"], 8, "{legacy_replay}");
+    assert_eq!(
+        legacy_replay["ttd_state"]["registers"]["RAX"], 1,
+        "{legacy_replay}"
+    );
+
     let beyond_recording = run(&[
         "sandbox",
         CONCOLIC,

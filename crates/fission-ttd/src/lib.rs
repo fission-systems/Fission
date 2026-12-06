@@ -5,15 +5,16 @@
 
 mod archive;
 mod capability;
+mod checkpoint;
 mod recorder;
 mod snapshot;
 mod types;
 
 pub use archive::{BackendSnapshotState, MAX_ARCHIVE_BYTES, TraceArchive, TraceManifest};
 pub use capability::{
-    BackendCheckpoint, CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend,
-    TtdCapabilities,
+    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
 };
+pub use checkpoint::BackendCheckpoint;
 pub use recorder::{ExternalInputRecordError, RecordingStatus, TTDRecorder};
 pub use snapshot::{
     ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, ShadowDelta,

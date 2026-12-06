@@ -71,6 +71,7 @@ use xrefs::run_xrefs;
 
 use crate::cli::args::{OneShotArgs, ParsedInvocation, parse_oneshot_args};
 use anyhow::{Context, Result};
+use fission_emulator::TtdBackend;
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::discover_functions_with_runtime;
 #[cfg(feature = "script")]
@@ -1344,6 +1345,29 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+/// Read the backend-neutral checkpoint envelope, or adapt a legacy emulator
+/// checkpoint file into that envelope for backwards-compatible replay.
+fn load_ttd_backend_checkpoint(
+    path: &std::path::Path,
+) -> Result<fission_emulator::BackendCheckpoint> {
+    match fission_emulator::BackendCheckpoint::load_from_disk(path) {
+        Ok(checkpoint) => Ok(checkpoint),
+        Err(envelope_error) => {
+            let legacy = fission_emulator::EmulatorCheckpoint::load_from_disk(path).with_context(
+                || {
+                    format!(
+                        "not a backend-neutral checkpoint ({envelope_error:#}) or a legacy emulator checkpoint"
+                    )
+                },
+            )?;
+            let payload = legacy.to_bytes()?;
+            anyhow::ensure!(payload.len() >= 10, "truncated legacy emulator checkpoint");
+            let schema_version = u16::from_le_bytes([payload[8], payload[9]]);
+            fission_emulator::BackendCheckpoint::new("fission-emulator", schema_version, payload)
+        }
+    }
+}
+
 fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Offline SRD diff: no guest execution required.
     if let Some(paths) = &args.srd_diff {
@@ -1515,8 +1539,8 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         );
     }
     if let Some(path) = &args.ttd_checkpoint_out {
-        emu.ttd_checkpoint()
-            .save_atomic(path)
+        emu.create_checkpoint()
+            .and_then(|checkpoint| checkpoint.save_atomic(path))
             .with_context(|| format!("write TTD checkpoint to {}", path.display()))?;
     }
 
@@ -1571,7 +1595,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
     } else if let Some(checkpoint_path) = &args.ttd_replay_checkpoint {
-        let checkpoint = fission_emulator::EmulatorCheckpoint::load_from_disk(checkpoint_path)
+        let checkpoint = load_ttd_backend_checkpoint(checkpoint_path)
             .with_context(|| format!("read TTD checkpoint from {}", checkpoint_path.display()))?;
         let archive_path = args
             .ttd_replay_archive
@@ -1580,7 +1604,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         let archive = fission_emulator::TraceArchive::open(archive_path)
             .with_context(|| format!("read TTD trace archive from {}", archive_path.display()))?;
         let target_step = args.ttd_replay_to.expect("clap requires a replay target");
-        emu.ttd_replay_from_checkpoint_with_archive(&checkpoint, &archive, target_step)
+        emu.replay_from_checkpoint(&checkpoint, &archive, target_step)
             .with_context(|| format!("replay TTD recording to instruction {target_step}"))?;
     } else {
         let outcome = emu.run().map(|_| ());

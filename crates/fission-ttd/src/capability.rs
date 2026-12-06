@@ -1,66 +1,6 @@
 //! Shared contracts for backend TTD guarantees and retained-history coverage.
 
-use crate::TraceArchive;
-
-/// Opaque backend-owned checkpoint payload carried through the common TTD API.
-///
-/// The backend identifier and schema version must be checked before a backend
-/// consumes the payload. The payload format remains owned by that backend.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackendCheckpoint {
-    backend_id: String,
-    schema_version: u16,
-    payload: Vec<u8>,
-}
-
-impl BackendCheckpoint {
-    /// Wrap a backend checkpoint payload with its owner and wire version.
-    pub fn new(
-        backend_id: impl Into<String>,
-        schema_version: u16,
-        payload: Vec<u8>,
-    ) -> anyhow::Result<Self> {
-        let backend_id = backend_id.into();
-        anyhow::ensure!(
-            !backend_id.trim().is_empty(),
-            "checkpoint backend id is empty"
-        );
-        anyhow::ensure!(
-            schema_version > 0,
-            "checkpoint schema version must be nonzero"
-        );
-        anyhow::ensure!(
-            payload.len() as u64 <= crate::MAX_ARCHIVE_BYTES,
-            "checkpoint payload exceeds the {} byte limit",
-            crate::MAX_ARCHIVE_BYTES
-        );
-        Ok(Self {
-            backend_id,
-            schema_version,
-            payload,
-        })
-    }
-
-    /// Backend that owns the payload format.
-    pub fn backend_id(&self) -> &str {
-        &self.backend_id
-    }
-
-    /// Version of the backend-owned payload format.
-    pub fn schema_version(&self) -> u16 {
-        self.schema_version
-    }
-
-    /// Opaque backend payload.
-    pub fn payload(&self) -> &[u8] {
-        &self.payload
-    }
-
-    /// Consume the wrapper and return its payload bytes.
-    pub fn into_payload(self) -> Vec<u8> {
-        self.payload
-    }
-}
+use crate::{BackendCheckpoint, TraceArchive};
 
 /// How much of a TTD operation a backend guarantees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
