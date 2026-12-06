@@ -546,6 +546,7 @@ mod tests {
             "fission_cli",
             FissionTools.dropped_item_fields("decompile"),
             stdout,
+            "",
         );
         assert_eq!(result["isError"], false);
         let text: Value =

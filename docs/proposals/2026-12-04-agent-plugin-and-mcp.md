@@ -125,9 +125,15 @@ step has to bump it.
 ## 6. Tests
 
 - Supervisor (`crates/fission-mcp`): timeout and cancellation, bounded output,
-  and descendants that inherit output pipes after the direct child exits.
-  An in-memory rmcp session exercises saturation, protocol cancellation,
-  and reuse of the released worker slot.
+  descendants that inherit output pipes after the direct child exits, a
+  grandchild killed with its process group, a child writing more than a pipe
+  buffer to stderr, a dropped call stopping its child, and the queue-wait
+  deadline. An in-memory rmcp session exercises saturation, protocol
+  cancellation, and reuse of the released worker slot.
+- Protocol (`crates/fission-mcp`): version negotiation; `-32601` for unknown
+  methods; `-32602` for an unknown tool or bad `tools/call` params; `-32700`
+  for a non-JSON or invalid-UTF-8 line and `-32600` for a batch, each followed
+  by the next line being served; an oversized line answered with its id.
 - Unit, tools (`crates/fission-cli/src/cli/mcp.rs`): each tool's accepted keys equal its
   `inputSchema` properties; every argv a tool builds parses in the real clap
   command tree (so a renamed flag fails here); argument errors for missing,
@@ -165,7 +171,17 @@ limit on hosts with fewer available cores. Waiting for a worker is capped at
 10 seconds. Each child stream is capped at 8 MiB and exceeding it stops the call. The call deadline includes waiting for output pipes to close. MCP
 cancellation stops the child, and on Unix both cancellation and timeout
 signal its process group. On Windows the current supervisor stops the direct
-child. Unexpected child output is kept out of tool error responses.
+child. When a child prints no JSON envelope, the tool error quotes the
+last 2,000 characters of its stdout and of its stderr, so a crash can be
+diagnosed from the client.
+
+rmcp's own line transport drops a line that is not JSON. Fission frames
+stdin itself (`LineTransport` in `crates/fission-mcp/src/sdk.rs`) so the
+JSON-RPC errors of the hand-written server stay: a line that is not JSON or
+not UTF-8 gets `-32700`, a batch or a message of no known shape gets `-32600`
+(with `"id": null` when no id can be read), an oversized line gets `-32600`
+with the id read from its first 8 KiB, and `tools/call` with no `name` or
+non-object `arguments` gets `-32602`. The next line is read in every case.
 
 This entry point is for a trusted local stdio client. A child runs with the
 local user's filesystem and network permissions. Process separation helps

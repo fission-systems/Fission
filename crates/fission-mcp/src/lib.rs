@@ -17,8 +17,13 @@
 //! binary of its own: the server and the CLI it runs always come from the same
 //! build.
 
+// A wasm build (fission-wasm links fission-cli) has no stdio server, so the
+// supervisor behind it goes unused there.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
+
 #[cfg(all(feature = "http", target_os = "linux"))]
 mod http;
+#[cfg(not(target_family = "wasm"))]
 mod sdk;
 #[cfg(all(feature = "http", target_os = "linux"))]
 pub use http::HttpConfig;
@@ -40,6 +45,8 @@ pub const DEFAULT_CALL_TIMEOUT_SECS: u64 = 120;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const MAX_CHILD_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// How much of a child's stdout and stderr an error quotes, in characters.
+const DIAGNOSTIC_TAIL_CHARS: usize = 2000;
 
 /// How many calls run at once on a machine with `available` cores.
 pub fn call_concurrency(available: usize) -> usize {
@@ -88,15 +95,20 @@ pub fn tool_error(text: impl Into<String>) -> Value {
 }
 
 /// The text an agent gets back for one envelope: the child's stdout, unless
-/// `dropped` names per-item fields to remove from `data`. `program` names the
-/// child in the error when there is no envelope.
-pub fn tool_result(program: &str, dropped: &[&str], stdout: &str) -> Value {
+/// `dropped` names per-item fields to remove from `data`. When there is no
+/// envelope, the error names the child (`program`) and quotes the end of its
+/// stdout and stderr.
+pub fn tool_result(program: &str, dropped: &[&str], stdout: &str, stderr: &str) -> Value {
     let text = stdout.trim();
-    let Ok(mut envelope) = serde_json::from_str::<Value>(text) else {
-        return tool_error(format!("{program} did not print a JSON envelope."));
-    };
-    let Some(ok) = envelope.get("ok").and_then(Value::as_bool) else {
-        return tool_error(format!("{program} did not print a JSON envelope."));
+    let envelope = serde_json::from_str::<Value>(text).ok();
+    let Some((mut envelope, ok)) =
+        envelope.and_then(|e| e.get("ok").and_then(Value::as_bool).map(|ok| (e, ok)))
+    else {
+        return tool_error(format!(
+            "{program} did not print a JSON envelope.\nstdout (end): {}\nstderr (end): {}",
+            tail(text, DIAGNOSTIC_TAIL_CHARS),
+            tail(stderr.trim(), DIAGNOSTIC_TAIL_CHARS)
+        ));
     };
     let text = if dropped.is_empty() {
         text.to_string()
@@ -111,6 +123,18 @@ pub fn tool_result(program: &str, dropped: &[&str], stdout: &str) -> Value {
         serde_json::to_string(&envelope).expect("a parsed value serializes")
     };
     json!({ "content": [{ "type": "text", "text": text }], "isError": !ok })
+}
+
+/// The last `chars` characters of `text`.
+fn tail(text: &str, chars: usize) -> &str {
+    match chars.checked_sub(1) {
+        None => "",
+        Some(skip) => text
+            .char_indices()
+            .rev()
+            .nth(skip)
+            .map_or(text, |(at, _)| &text[at..]),
+    }
 }
 
 /// The process every tool call runs.
@@ -145,6 +169,7 @@ impl<R: ToolRunner> Server<R> {
                 &child.display_name,
                 self.runner.dropped_item_fields(tool),
                 &String::from_utf8_lossy(&output.stdout),
+                &String::from_utf8_lossy(&output.stderr),
             ),
             Ok(None) if cancelled() => tool_error("tool call cancelled"),
             Ok(None) => tool_error(format!(
@@ -263,6 +288,14 @@ fn kill_tree(child: &mut std::process::Child) {
     let _ = child.kill();
 }
 
+/// A wasm build has no stdio server: tokio and rmcp are native only.
+#[cfg(target_family = "wasm")]
+impl<R: ToolRunner + Send + 'static> Server<R> {
+    pub fn serve_stdio(self) -> Result<()> {
+        anyhow::bail!("the MCP server is not available in a WebAssembly build")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -363,7 +396,7 @@ mod tests {
     fn dropped_fields_leave_the_items_and_no_drop_passes_stdout_through() {
         let stdout =
             r#"{"command":"c","data":[{"address":"0x1","noise":{"a":1},"other":2}],"ok":true}"#;
-        let result = tool_result("prog", &["noise"], stdout);
+        let result = tool_result("prog", &["noise"], stdout, "");
         assert_eq!(result["isError"], false);
         let text: Value =
             serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -374,7 +407,7 @@ mod tests {
         // With nothing to drop, the envelope passes through byte for byte.
         let list = r#"{"ok":true,"data":[{"noise":1}]}"#;
         assert_eq!(
-            tool_result("prog", &[], &format!("{list}\n"))["content"][0]["text"],
+            tool_result("prog", &[], &format!("{list}\n"), "")["content"][0]["text"],
             list
         );
     }
@@ -382,17 +415,92 @@ mod tests {
     #[test]
     fn a_failed_envelope_or_no_envelope_is_a_tool_error() {
         let failed = r#"{"ok":false,"error":{"code":"input_not_found"}}"#;
-        let result = tool_result("prog", &[], failed);
+        let result = tool_result("prog", &[], failed, "");
         assert_eq!(result["isError"], true);
         assert_eq!(result["content"][0]["text"], failed);
-        for stdout in ["private stdout", r#"{"unexpected":"private stdout"}"#] {
-            let none = tool_result("prog", &[], stdout);
+        for stdout in ["partial stdout", r#"{"unexpected":"partial stdout"}"#] {
+            let none = tool_result("prog", &[], stdout, "thread 'main' panicked");
             assert_eq!(none["isError"], true);
-            assert_eq!(
-                none["content"][0]["text"],
-                "prog did not print a JSON envelope."
+            let text = none["content"][0]["text"].as_str().unwrap();
+            assert!(
+                text.starts_with("prog did not print a JSON envelope."),
+                "{text}"
             );
+            assert!(text.contains("partial stdout"), "{text}");
+            assert!(text.contains("panicked"), "{text}");
         }
+    }
+
+    /// The quoted output is the end of each stream, bounded in characters.
+    #[test]
+    fn a_missing_envelope_quotes_a_bounded_tail() {
+        let stdout = format!("{}STDOUT-END", "o".repeat(10_000));
+        let stderr = format!("{}é-STDERR-END", "e".repeat(10_000));
+        let result = tool_result("prog", &[], &stdout, &stderr);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("STDOUT-END") && text.contains("é-STDERR-END"));
+        assert!(
+            text.chars().count() < 2 * DIAGNOSTIC_TAIL_CHARS + 100,
+            "{}",
+            text.len()
+        );
+        assert_eq!(tail("abcé", 2), "cé");
+        assert_eq!(tail("ab", 5), "ab");
+        assert_eq!(tail("ab", 0), "");
+    }
+
+    /// A timeout stops the whole process group, not only the direct child:
+    /// a background grandchild that left the pipes must die too.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_the_grandchildren() {
+        let file = std::env::temp_dir().join(format!(
+            "fission-mcp-group-{}-{:?}",
+            std::process::id(),
+            Instant::now()
+        ));
+        let script = format!(
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}'; wait",
+            file.display()
+        );
+        let mut command = Command::new("sh");
+        command.args(["-c", &script]);
+        let output = output_with_timeout(&mut command, Duration::from_millis(300)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        let pid: libc::pid_t = std::fs::read_to_string(&file)
+            .expect("the grandchild's pid")
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_file(&file);
+        let started = Instant::now();
+        // SAFETY: signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "grandchild {pid} outlived the timeout"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// stderr is drained while the child runs: a child that writes more than
+    /// a pipe buffer to it must not block until the deadline.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_writing_a_lot_to_stderr_does_not_deadlock() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            r#"head -c 1048576 /dev/zero >&2; printf '{"ok":true}'"#,
+        ]);
+        let started = Instant::now();
+        let output = output_with_timeout(&mut command, Duration::from_secs(5))
+            .unwrap()
+            .expect("the child finished before the deadline");
+        assert_eq!(output.stdout, br#"{"ok":true}"#);
+        assert_eq!(output.stderr.len(), 1 << 20);
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[cfg(unix)]
