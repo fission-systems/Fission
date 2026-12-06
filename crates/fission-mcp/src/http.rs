@@ -204,6 +204,8 @@ async fn authenticate(
         )
             .into_response();
     }
+    // rmcp's stateless service refuses other methods too; refusing here keeps
+    // them off the request semaphore and out of the deadline.
     if request.method() != Method::POST {
         return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response();
     }
@@ -594,7 +596,7 @@ mod tests {
         let timeout = Duration::from_secs(5);
         let missing = isolated_worker(
             Path::new("/nonexistent/bwrap"),
-            Path::new("/bin/true"),
+            Path::new("/usr/bin/true"),
             &root,
             shell,
             timeout,
@@ -602,8 +604,8 @@ mod tests {
         .unwrap_err();
         assert!(missing.to_string().contains("requires"), "{missing:#}");
         let failing = isolated_worker(
-            Path::new("/bin/true"),
-            Path::new("/bin/false"),
+            Path::new("/usr/bin/true"),
+            Path::new("/usr/bin/false"),
             &root,
             shell,
             timeout,
@@ -614,8 +616,8 @@ mod tests {
             "{failing:#}"
         );
         let relative = isolated_worker(
-            Path::new("/bin/true"),
-            Path::new("/bin/true"),
+            Path::new("/usr/bin/true"),
+            Path::new("/usr/bin/true"),
             &root,
             Path::new("sh"),
             timeout,
@@ -624,8 +626,8 @@ mod tests {
         assert!(relative.to_string().contains("executable"), "{relative:#}");
 
         let worker = isolated_worker(
-            Path::new("/bin/true"),
-            Path::new("/bin/true"),
+            Path::new("/usr/bin/true"),
+            Path::new("/usr/bin/true"),
             &root,
             shell,
             timeout,
@@ -636,7 +638,7 @@ mod tests {
             .iter()
             .map(|arg| arg.to_str().unwrap())
             .collect();
-        let bwrap = args.iter().position(|arg| *arg == "/bin/true").unwrap();
+        let bwrap = args.iter().position(|arg| *arg == "/usr/bin/true").unwrap();
         assert_eq!(args[bwrap - 1], "--", "prlimit options end before bwrap");
         for flag in [
             "--unshare-all",
@@ -717,7 +719,7 @@ mod tests {
                     inner: OneTool,
                 },
                 child: ChildCommand {
-                    program: "/bin/true".into(),
+                    program: "/usr/bin/true".into(),
                     display_name: "test".into(),
                     leading_args: Vec::new(),
                     timeout: Duration::from_secs(5),
@@ -784,9 +786,16 @@ mod tests {
                 .0,
             401
         );
-        assert_eq!(
-            request(port, "GET", &[host.clone(), auth.clone()]).await.0,
-            405
+        // Only POST. rmcp's stateless service answers GET, PUT, DELETE and
+        // PATCH with the same 405 and `Allow: POST`, so this pins the
+        // contract; it cannot tell the middleware's own check from rmcp's.
+        let (status, response) = request(port, "GET", &[host.clone(), auth.clone()]).await;
+        assert_eq!(status, 405, "{response}");
+        assert!(
+            response
+                .to_ascii_lowercase()
+                .contains("\r\nallow: post\r\n"),
+            "{response}"
         );
 
         let other_host = ("Host", format!("localhost:{port}"));
