@@ -193,10 +193,9 @@ impl<'a> CppAnalyzer<'a> {
                 cols.entry(*addr).or_insert_with(|| name.clone());
             }
         }
-        if !cols.is_empty() {
-            return cols;
-        }
-
+        // The scan runs even when some `??_R4` symbols exist: a partial symbol
+        // set (a stripped PDB, a few exports) must not hide the classes it
+        // does not name. A locator found both ways keeps its symbol name.
         let image_base = self.binary.image_base;
         let max_va = self
             .binary
@@ -249,7 +248,8 @@ impl<'a> CppAnalyzer<'a> {
                 // the type-descriptor name check in `analyze_msvc_classes`
                 // decide which candidates are classes.
                 if self.read_msvc_col(addr).is_some() {
-                    cols.insert(addr, format!("??_R4_auto_{addr:x}"));
+                    cols.entry(addr)
+                        .or_insert_with(|| format!("??_R4_auto_{addr:x}"));
                 }
             }
         }
@@ -270,9 +270,16 @@ impl<'a> CppAnalyzer<'a> {
     /// readable or the signature does not match the image's bitness (0 on a
     /// 32-bit image, 1 on a 64-bit one).
     fn read_msvc_col(&self, addr: u64) -> Option<MsvcCol> {
-        let raw = self.binary.view_bytes_exact(addr, 20)?;
+        // A 64-bit locator ends with `pSelf`, its own RVA.
+        let raw = self
+            .binary
+            .view_bytes_exact(addr, if self.binary.is_64bit { 24 } else { 20 })?;
         let word = |at: usize| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
         if (word(0) == 1) != self.binary.is_64bit || word(0) > 1 {
+            return None;
+        }
+        if self.binary.is_64bit && u64::from(word(20)) != addr.wrapping_sub(self.binary.image_base)
+        {
             return None;
         }
         Some(MsvcCol {
@@ -1007,6 +1014,7 @@ const MSVC_MAX_VTABLE_SLOTS: usize = 1 << 14;
 mod tests {
     use super::*;
     use crate::loader::{DataBuffer, LoadedBinaryBuilder, SectionInfo};
+    use pdb::FallibleIterator;
 
     fn section(name: &str, va: u64, offset: u64, file_size: u64, size: u64) -> SectionInfo {
         SectionInfo {
@@ -1164,6 +1172,9 @@ mod tests {
                 let relative_base = if width == 8 { 0 } else { base };
                 put_ptr(&mut data, col + 12, relative_base + 0x1000 + td as u64, 4);
                 put_ptr(&mut data, col + 16, relative_base + 0x1000 + chd as u64, 4);
+                if width == 8 {
+                    put_ptr(&mut data, col + 20, 0x1000 + col as u64, 4); // pSelf
+                }
                 let start = td + 2 * width;
                 data[start..start + name.len()].copy_from_slice(name);
             }
@@ -1321,6 +1332,11 @@ mod tests {
         [("A", 1), ("B", 1), ("C", 3), ("D", 4), ("Decoy", 1)];
 
     fn rtti_fixture(width: usize) -> RttiFixture {
+        rtti_fixture_patched(width, |_| {})
+    }
+
+    /// The fixture, with `patch` applied to the `.rdata` bytes first.
+    fn rtti_fixture_patched(width: usize, patch: impl FnOnce(&mut Vec<u8>)) -> RttiFixture {
         let base: u64 = if width == 8 { 0x1_4000_0000 } else { 0x40_0000 };
         let rdata = base + 0x1000;
         let code = base + 0x3000;
@@ -1420,6 +1436,7 @@ mod tests {
         put_ptr(&mut data, cursor as usize, rdata + col(6), width);
         put_ptr(&mut data, (cursor + w) as usize, code + 0x70, width);
 
+        patch(&mut data);
         let binary = LoadedBinaryBuilder::new("rtti.bin".into(), DataBuffer::Heap(data))
             .image_base(base)
             .format("PE")
@@ -1595,5 +1612,276 @@ mod tests {
             demangle_type_descriptor_name(".?AV?$Box@VItem@@@@"),
             "Box<class Item>"
         );
+    }
+
+    // A partial symbol set must not hide the classes it does not name.
+    #[test]
+    fn msvc_cols_are_scanned_even_when_some_have_symbols() {
+        for width in [4, 8] {
+            let mut fx = rtti_fixture(width);
+            let named = fx.rdata + 0xa00; // A's locator
+            fx.binary.global_symbols.insert(named, "??_R4A@@6B@".into());
+            let types = CppAnalyzer::new(&fx.binary).analyze().types;
+            assert_eq!(types.len(), 5, "width {width}: scan merged with symbols");
+            assert_eq!(type_named(&types, "A").mangled_name, "??_R4A@@6B@");
+            assert!(type_named(&types, "B").mangled_name.contains("auto"));
+        }
+    }
+
+    /// A 64-bit locator whose `pSelf` is not its own RVA is not a locator.
+    #[test]
+    fn x64_locator_with_a_wrong_pself_is_rejected() {
+        let fx = rtti_fixture_patched(8, |data| {
+            // A's locator is the first one, at 0xa00; pSelf is its last word.
+            data[0xa00 + 20..0xa00 + 24].copy_from_slice(&0x1234u32.to_le_bytes());
+        });
+        let types = CppAnalyzer::new(&fx.binary).analyze().types;
+        assert!(
+            types.iter().all(|t| t.name != "A"),
+            "A's locator has a bad pSelf"
+        );
+        assert_eq!(types.len(), 4);
+    }
+
+    // -----------------------------------------------------------------
+    // Real compiler output. `testdata/msvc_rtti_vtables.cpp` is built by
+    // clang-cl and lld-link for the MSVC ABI (x86-32 and x64); the PDB
+    // written next to each image names every vtable, locator and type
+    // descriptor, which is an answer the loader's own reader did not produce.
+    // -----------------------------------------------------------------
+
+    /// What a PDB's public symbols say: every symbol by name, as an address.
+    struct PdbPublics {
+        by_name: Vec<(String, u64)>,
+    }
+
+    impl PdbPublics {
+        fn read(path: &std::path::Path, image_base: u64) -> Self {
+            let file = std::fs::File::open(path).expect("open PDB");
+            let mut pdb = pdb::PDB::open(file).expect("parse PDB");
+            let map = pdb.address_map().expect("PDB address map");
+            let table = pdb.global_symbols().expect("PDB global symbols");
+            let mut by_name = Vec::new();
+            let mut symbols = table.iter();
+            while let Some(symbol) = symbols.next().expect("PDB symbol") {
+                if let Ok(pdb::SymbolData::Public(public)) = symbol.parse() {
+                    if let Some(rva) = public.offset.to_rva(&map) {
+                        by_name.push((
+                            public.name.to_string().into_owned(),
+                            image_base + u64::from(rva.0),
+                        ));
+                    }
+                }
+            }
+            Self { by_name }
+        }
+
+        /// Addresses of the symbols whose name starts with `prefix`, sorted.
+        fn addresses(&self, prefix: &str) -> Vec<u64> {
+            let mut found: Vec<u64> = self
+                .by_name
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(_, address)| *address)
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        }
+
+        /// Whether a symbol at `address` has a name starting with `prefix`.
+        fn names(&self, address: u64, prefix: &str) -> bool {
+            self.by_name
+                .iter()
+                .any(|(name, a)| *a == address && name.starts_with(prefix))
+        }
+    }
+
+    fn testdata(name: &str) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("testdata")
+            .join(name)
+    }
+
+    /// The image without its PDB beside it, so no `??_R4` symbol reaches the
+    /// loader and the structural scan is what finds the classes.
+    fn load_without_pdb(name: &str) -> LoadedBinary {
+        let dir = std::env::temp_dir().join(format!(
+            "fission-rtti-{}-{}",
+            std::process::id(),
+            name.replace('.', "_")
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join(name);
+        std::fs::copy(testdata(name), &copy).unwrap();
+        let binary = LoadedBinary::from_file(&copy).expect("load fixture");
+        let _ = std::fs::remove_dir_all(&dir);
+        binary
+    }
+
+    /// For each class: the functions its vtables' slots must be, by the
+    /// mangled-name prefix the PDB gives them. `[primary, secondary]`.
+    fn expected_slots() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
+        vec![
+            ("A", vec![vec!["?f0@A@@", "?f1@A@@"]]),
+            ("B", vec![vec!["?g0@B@@"]]),
+            (
+                "C",
+                vec![vec!["?f0@A@@", "?f1@C@@", "?h@C@@"], vec!["?g0@B@@"]],
+            ),
+            (
+                "D",
+                vec![vec!["?f0@A@@", "?f1@C@@", "?h@D@@"], vec!["?g0@B@@"]],
+            ),
+            ("E", vec![vec!["?v@E@@"]]),
+            ("F", vec![vec!["?v@F@@"]]),
+            ("G", vec![vec!["?p@G@@", "?q@G@@"]]),
+        ]
+    }
+
+    fn check_against_pdb(binary: &LoadedBinary, pdb: &PdbPublics) {
+        let analysis = CppAnalyzer::new(binary).analyze();
+        let types = &analysis.types;
+        assert_eq!(types.len(), 7);
+
+        for (class, vtables) in expected_slots() {
+            let ty = type_named(types, class);
+            // Vtable addresses: exactly the PDB's `??_7<class>@@6B...` set.
+            let mut ours: Vec<u64> = ty.vtables.iter().map(|v| v.address).collect();
+            ours.sort_unstable();
+            assert_eq!(
+                ours,
+                pdb.addresses(&format!("??_7{class}@@6B")),
+                "{class}: vtable addresses"
+            );
+            // Slot count and slot targets, vtable by vtable (offset order).
+            assert_eq!(ty.vtables.len(), vtables.len(), "{class}: vtable count");
+            for (vtable, expected) in ty.vtables.iter().zip(&vtables) {
+                assert_eq!(vtable.entries.len(), expected.len(), "{class}: slot count");
+                for (&entry, name) in vtable.entries.iter().zip(expected) {
+                    assert!(
+                        pdb.names(entry, name),
+                        "{class}: slot target 0x{entry:x} is not {name}"
+                    );
+                }
+            }
+            // Locators: the PDB's `??_R4<class>@@6B...` set.
+            let mut cols: Vec<u64> = ty.vtables.iter().map(|v| v.col_address).collect();
+            cols.sort_unstable();
+            assert_eq!(
+                cols,
+                pdb.addresses(&format!("??_R4{class}@@6B")),
+                "{class}: locators"
+            );
+            // Type descriptors of the bases: the PDB's `??_R0?AU<base>@@@8`.
+            for base in &ty.bases {
+                assert_eq!(
+                    pdb.addresses(&format!("??_R0?AU{}@@@8", base.name)),
+                    [base.type_descriptor],
+                    "{class}: base {}",
+                    base.name
+                );
+            }
+        }
+
+        // Bases, as the source declares them.
+        let bases = |class: &str| -> Vec<(String, bool)> {
+            type_named(types, class)
+                .bases
+                .iter()
+                .map(|b| (b.name.clone(), b.direct))
+                .collect()
+        };
+        let own = |list: &[(&str, bool)]| -> Vec<(String, bool)> {
+            list.iter().map(|&(n, d)| (n.to_string(), d)).collect()
+        };
+        assert_eq!(bases("A"), own(&[]));
+        assert_eq!(bases("C"), own(&[("A", true), ("B", true)]));
+        assert_eq!(bases("D"), own(&[("C", true), ("A", false), ("B", false)]));
+        assert_eq!(bases("G"), own(&[]));
+        // The B sub-object of C and D sits right after A's vptr and int.
+        let width = if binary.is_64bit { 16 } else { 8 };
+        assert_eq!(type_named(types, "C").vtables[1].offset, width);
+        assert_eq!(type_named(types, "D").vtables[1].offset, width);
+    }
+
+    #[test]
+    fn msvc_rtti_matches_the_pdb_of_a_real_build_x86_and_x64() {
+        for prefix in ["x86", "x64"] {
+            let exe = format!("{prefix}_msvc_rtti_vtables.exe");
+            let pdb_path = testdata(&format!("{prefix}_msvc_rtti_vtables.pdb"));
+
+            // 1. The PDB beside the image: the locators arrive as symbols.
+            let with_pdb = LoadedBinary::from_file(&testdata(&exe)).expect("load fixture");
+            let pdb = PdbPublics::read(&pdb_path, with_pdb.image_base);
+            assert!(
+                !pdb.addresses("??_R4").is_empty(),
+                "control: the PDB names its locators"
+            );
+            check_against_pdb(&with_pdb, &pdb);
+
+            // 2. No PDB: the structural scan finds the same classes.
+            let without = load_without_pdb(&exe);
+            assert!(
+                without
+                    .global_symbols
+                    .values()
+                    .all(|name| !name.starts_with("??_R4")),
+                "control: no locator symbol without the PDB"
+            );
+            check_against_pdb(&without, &pdb);
+        }
+    }
+
+    /// With the linker folding identical functions, a function can be a slot
+    /// of unrelated classes (E and F), or of two slots of one class (G). The
+    /// vtables do not say which class "owns" it, so it keeps the neutral name.
+    /// The other slot functions are named after the class that does own them.
+    #[test]
+    fn real_build_names_only_proven_owners_x86_and_x64() {
+        for prefix in ["x86", "x64"] {
+            let binary = load_without_pdb(&format!("{prefix}_msvc_rtti_vtables.exe"));
+            let types = CppAnalyzer::new(&binary).analyze().types;
+            let slot = |class: &str, vtable: usize, n: usize| {
+                type_named(&types, class).vtables[vtable].entries[n]
+            };
+            let name = |address: u64| {
+                binary
+                    .functions
+                    .iter()
+                    .find(|f| f.address == address)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| panic!("no function at 0x{address:x}"))
+            };
+            // Inherited unchanged by C and D: the root base owns it.
+            assert_eq!(name(slot("A", 0, 0)), "A::vfunc0", "{prefix}");
+            assert_eq!(name(slot("A", 0, 1)), "A::vfunc1");
+            assert_eq!(slot("C", 0, 0), slot("A", 0, 0));
+            assert_eq!(name(slot("B", 0, 0)), "B::vfunc0");
+            // C's own override, inherited by D.
+            assert_eq!(name(slot("C", 0, 1)), "C::vfunc1");
+            assert_eq!(slot("D", 0, 1), slot("C", 0, 1));
+            assert_eq!(name(slot("C", 0, 2)), "C::vfunc2");
+            assert_eq!(name(slot("D", 0, 2)), "D::vfunc2");
+            // (a) Folded into one function shared by unrelated E and F.
+            assert_eq!(slot("E", 0, 0), slot("F", 0, 0), "control: really folded");
+            let shared = slot("E", 0, 0);
+            assert_eq!(name(shared), format!("vfunc_{shared:x}"));
+            // (b) Folded into one function in two slots of G.
+            assert_eq!(slot("G", 0, 0), slot("G", 0, 1), "control: really folded");
+            let twice = slot("G", 0, 0);
+            assert_eq!(name(twice), format!("vfunc_{twice:x}"));
+            // Every vtable has its data symbol.
+            for vtable in &type_named(&types, "C").vtables {
+                assert!(
+                    binary
+                        .global_symbols
+                        .get(&vtable.address)
+                        .is_some_and(|n| n.starts_with("C::vftable")),
+                    "{prefix}: C vtable at 0x{:x}",
+                    vtable.address
+                );
+            }
+        }
     }
 }
