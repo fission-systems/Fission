@@ -46,9 +46,10 @@ The common `TtdBackend` contract exposes capability and completeness reports,
 checkpoint creation and restoration, and replay from a checkpoint. The replay
 operation accepts an optional Fission archive: archive-backed backends require
 one, while native replay backends identify their trace through the checkpoint.
-The current CLI's durable record/archive/replay flags are implemented by the
-emulator sandbox; RR's common checkpoint and replay methods are available to
-Rust consumers but do not yet have a CLI workflow.
+The emulator sandbox's JSON output includes a versioned `ttd_status` object
+whenever a TTD option is used. It contains the backend capability report and
+retained-history counts. RR's common checkpoint and replay methods are
+available to Rust consumers but do not yet have a CLI workflow.
 
 ## Evolution rules
 

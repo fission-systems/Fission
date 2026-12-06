@@ -115,6 +115,38 @@
         }
       },
       "pc": "number",
+      "ttd_status": {
+        "object": {
+          "schema_version": "number",
+          "capabilities": {
+            "object": {
+              "position_kind": "string",
+              "recording": "string",
+              "checkpoint": "string",
+              "seek": "string",
+              "reverse_step": "string",
+              "reverse_continue": "string",
+              "state_restore": "string",
+              "deterministic_replay": "string",
+              "memory_history": "string",
+              "shadow_history": "string",
+              "external_inputs": "string"
+            }
+          },
+          "completeness": {
+            "object": {
+              "retained_range": {
+                "array": "number"
+              },
+              "retained_snapshots": "number",
+              "evicted_snapshots": "number",
+              "retained_external_inputs": "number",
+              "evicted_external_inputs": "number",
+              "retained_backend_states": "number"
+            }
+          }
+        }
+      },
       "ttd_state": {
         "object": {
           "memory": {

@@ -102,9 +102,30 @@ fn ttd_seek_reports_registers_and_memory_at_the_step() {
     assert_eq!(state["step"], 8, "{state}");
     assert_eq!(state["registers"]["RAX"], 1, "{state}");
     assert_eq!(state["memory"][0]["bytes"], "4883ec10", "{state}");
+    let status = &body["ttd_status"];
+    assert_eq!(status["schema_version"], 1, "{status}");
+    assert_eq!(
+        status["capabilities"]["position_kind"], "instruction_count",
+        "{status}"
+    );
+    assert_eq!(
+        status["capabilities"]["checkpoint"], "available",
+        "{status}"
+    );
+    assert_eq!(
+        status["capabilities"]["external_inputs"], "partial",
+        "{status}"
+    );
+    let completeness = &status["completeness"];
+    assert!(completeness["retained_snapshots"].as_u64().unwrap() > 0);
+    assert_eq!(
+        completeness["retained_snapshots"],
+        completeness["retained_backend_states"]
+    );
     // Not asked for, not reported.
     let plain = report(&["sandbox", CONCOLIC, "--stdin-mock", "A", "--json"]);
     assert!(plain.get("ttd_state").is_none());
+    assert!(plain.get("ttd_status").is_none());
 }
 
 /// The CLI can persist one recording's start checkpoint and trace archive,
@@ -154,6 +175,11 @@ fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
     ]);
     assert_eq!(replay["ttd_state"]["step"], 8, "{replay}");
     assert_eq!(replay["ttd_state"]["registers"]["RAX"], 1, "{replay}");
+    assert_eq!(replay["ttd_status"]["schema_version"], 1, "{replay}");
+    assert_eq!(
+        replay["ttd_status"]["completeness"]["retained_backend_states"],
+        replay["ttd_status"]["completeness"]["retained_snapshots"]
+    );
 
     // Preserve replay compatibility for checkpoint files written before the
     // backend-neutral envelope was introduced.

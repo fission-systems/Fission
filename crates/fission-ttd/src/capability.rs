@@ -1,9 +1,11 @@
 //! Shared contracts for backend TTD guarantees and retained-history coverage.
 
 use crate::{BackendCheckpoint, TraceArchive};
+use serde::{Deserialize, Serialize};
 
 /// How much of a TTD operation a backend guarantees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CapabilitySupport {
     /// The backend provides this operation for the described trace.
     Available,
@@ -16,7 +18,8 @@ pub enum CapabilitySupport {
 }
 
 /// Meaning of the integer positions used by the current timeline API.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TimelinePositionKind {
     /// Retired guest instruction count.
     InstructionCount,
@@ -31,7 +34,7 @@ pub enum TimelinePositionKind {
 }
 
 /// Capabilities and guarantees reported by a TTD backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TtdCapabilities {
     /// Position domain used by seek and navigation operations.
     pub position_kind: TimelinePositionKind,
@@ -85,7 +88,7 @@ impl TtdCapabilities {
 /// This describes whether emitted snapshots remain available. It does not
 /// claim that the backend captured every instruction, event, or external
 /// input; see [`TtdCapabilities`] for those guarantees.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceCompleteness {
     /// First and last retained position, when any snapshots are available.
     pub retained_range: Option<(u64, u64)>,
@@ -101,6 +104,36 @@ pub struct TraceCompleteness {
     /// Number of retained snapshots with opaque, versioned backend state.
     /// This is `None` when the backend does not report per-snapshot state.
     pub retained_backend_states: Option<u64>,
+}
+
+/// Versioned, machine-readable report of backend support and retained history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TtdStatusReport {
+    /// Version of this serialized report contract.
+    pub schema_version: u16,
+    /// Operations and data the backend supports.
+    pub capabilities: TtdCapabilities,
+    /// Retention facts for the current history.
+    pub completeness: TraceCompleteness,
+}
+
+impl TtdStatusReport {
+    /// Current schema version for the TTD status JSON contract.
+    pub const SCHEMA_VERSION: u16 = 1;
+
+    pub const fn new(capabilities: TtdCapabilities, completeness: TraceCompleteness) -> Self {
+        Self {
+            schema_version: Self::SCHEMA_VERSION,
+            capabilities,
+            completeness,
+        }
+    }
+}
+
+impl Default for TtdStatusReport {
+    fn default() -> Self {
+        Self::new(TtdCapabilities::unknown(), TraceCompleteness::unknown())
+    }
 }
 
 impl TraceCompleteness {
@@ -150,6 +183,11 @@ pub trait TtdBackend {
 
     /// Report retention for the currently available history.
     fn ttd_completeness(&self) -> TraceCompleteness;
+
+    /// Return a versioned report suitable for machine-readable consumers.
+    fn ttd_status(&self) -> TtdStatusReport {
+        TtdStatusReport::new(self.ttd_capabilities(), self.ttd_completeness())
+    }
 
     /// Capture a backend-owned checkpoint through the common contract.
     fn create_checkpoint(&self) -> anyhow::Result<BackendCheckpoint> {

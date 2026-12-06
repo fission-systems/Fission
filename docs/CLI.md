@@ -671,9 +671,12 @@ fission_cli sandbox ./guest.elf --restore-snapshot at_main.snapshot --json
 
 After `--ttd-seek` the report's `ttd_state` holds the step, the PC, the general
 registers and every `--ttd-read ADDR:SIZE` range. A seek before the first
-recorded snapshot fails rather than guessing. `--snapshot-out` writes the
-`--snapshot-at` snapshot, and fails when the run never reached that address
-(the address must start a translated block). `--dump-trace` writes the
+recorded snapshot fails rather than guessing. Whenever a TTD flag is used,
+JSON also includes a versioned `ttd_status` object with backend capabilities
+and retained-history counts; these counts describe emitted history and do not
+claim that every instruction or external input was recorded. `--snapshot-out`
+writes the `--snapshot-at` snapshot, and fails when the run never reached that
+address (the address must start a translated block). `--dump-trace` writes the
 emulator's event trace -- decode errors and HLE dispatches, not every
 instruction; use `--coverage` for which code ran.
 

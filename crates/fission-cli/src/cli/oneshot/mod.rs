@@ -1569,6 +1569,16 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let report = report
         .with_exit_code(emu.exit_code)
         .with_guest_output(&emu.vfs);
+    let ttd_status_requested = args.ttd_record.is_some()
+        || args.ttd_seek.is_some()
+        || args.ttd_checkpoint_out.is_some()
+        || args.ttd_archive_out.is_some()
+        || args.ttd_replay_checkpoint.is_some();
+    let report = if ttd_status_requested {
+        report.with_ttd_status(TtdBackend::ttd_status(&emu))
+    } else {
+        report
+    };
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
         None => report,
