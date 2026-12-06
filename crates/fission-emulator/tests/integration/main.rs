@@ -14,7 +14,6 @@
 //! when one is not, so a test cannot be silently left out.
 
 mod behavior_observation_fidelity;
-mod block_chaining;
 mod breakpoints;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
@@ -62,6 +61,7 @@ mod static_crt_profile;
 mod symbolic_in_place;
 mod taint_flow;
 mod taint_through_memory;
+mod threaded_runs;
 mod throughput_bench;
 mod translation_coverage;
 mod ttd_sym_unit;

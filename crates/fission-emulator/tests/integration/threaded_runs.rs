@@ -1,11 +1,9 @@
-//! Block chaining (`Emulator::chain_blocks`) runs consecutive cached blocks
-//! from one loop instead of going back through the run loop for each, and
-//! threaded execution (`Emulator::thread_blocks`) runs a block's compact
-//! ops as runs of pre-resolved closures instead of op by op. Both must be
-//! the same run: every stop where it was, every counter, register, p-code
-//! temporary, byte of memory and observer event the same. The run with
-//! neither is the reference; each case runs both ways and compares
-//! everything a caller could see.
+//! Threaded execution (`Emulator::thread_blocks`) runs a cached block's
+//! compact ops as runs of pre-resolved closures instead of op by op. It
+//! must be the same run: every stop where it was, every counter, register,
+//! p-code temporary, byte of memory and observer event the same. The run op
+//! by op is the reference; each case runs both ways and compares everything
+//! a caller could see.
 //!
 //! The guests are the emulator's speed-measurement programs (run only in the
 //! emulator), cut short by budgets, breakpoints, a return address, an
@@ -33,7 +31,7 @@ const GUESTS: [&str; 6] = [
     "bench/memtab.a64.elf",
 ];
 
-fn build(fixture: &str, budget: u64, chain: bool) -> Emulator {
+fn build(fixture: &str, budget: u64, threaded: bool) -> Emulator {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -52,9 +50,7 @@ fn build(fixture: &str, budget: u64, chain: bool) -> Emulator {
         .expect("emulator")
         .with_max_inst(Some(budget));
     emu.apply_linux_image(info).expect("image");
-    emu.chain_blocks = chain;
-    // The reference runs op by op as well (`Emulator::thread_blocks`).
-    emu.thread_blocks = chain;
+    emu.thread_blocks = threaded;
     emu
 }
 
@@ -151,7 +147,7 @@ fn fingerprint(emu: &mut Emulator, outcome: &RunOutcome) -> String {
     )
 }
 
-/// Run `setup` on a chained and an unchained emulator, then `drive` both,
+/// Run `setup` on a threaded and an op-by-op emulator, then `drive` both,
 /// and return each side's fingerprints and observer events.
 fn both(
     fixture: &str,
@@ -160,8 +156,8 @@ fn both(
     setup: impl Fn(&mut Emulator),
     drive: impl Fn(&mut Emulator) -> Vec<RunOutcome>,
 ) -> [(Vec<String>, Vec<String>); 2] {
-    [true, false].map(|chain| {
-        let mut emu = build(fixture, budget, chain);
+    [true, false].map(|threaded| {
+        let mut emu = build(fixture, budget, threaded);
         let log = Log::default();
         if let Some(mask) = mask {
             emu.add_observer(Box::new(Recorder {
@@ -178,17 +174,17 @@ fn both(
 }
 
 fn assert_same(case: &str, fixture: &str, runs: [(Vec<String>, Vec<String>); 2]) {
-    let [(chained, chained_events), (unchained, unchained_events)] = runs;
-    assert_eq!(chained, unchained, "{case}: {fixture}");
+    let [(threaded, threaded_events), (op_by_op, op_by_op_events)] = runs;
+    assert_eq!(threaded, op_by_op, "{case}: {fixture}");
     assert!(
-        chained_events == unchained_events,
+        threaded_events == op_by_op_events,
         "{case}: {fixture}: observer events differ ({} vs {})",
-        chained_events.len(),
-        unchained_events.len()
+        threaded_events.len(),
+        op_by_op_events.len()
     );
 }
 
-/// The PCs of the first `n` instructions, from an unchained single-stepped run.
+/// The PCs of the first `n` instructions, from an op-by-op single-stepped run.
 fn trace(fixture: &str, n: usize) -> Vec<u64> {
     let mut emu = build(fixture, 10_000_000, false);
     let mut pcs = Vec::with_capacity(n);
@@ -201,7 +197,7 @@ fn trace(fixture: &str, n: usize) -> Vec<u64> {
     pcs
 }
 
-/// The entry PCs of the first `n` blocks of an unchained run: where a run
+/// The entry PCs of the first `n` blocks of an op-by-op run: where a run
 /// loop check (a return address, an allowlist) can stop it.
 fn block_entries(fixture: &str, n: usize) -> Vec<u64> {
     let mut emu = build(fixture, 1_000_000, false);
@@ -285,8 +281,8 @@ fn every_observer_event_matches() {
 #[test]
 fn a_cmp_observer_added_after_the_blocks_are_cached_sees_the_same_comparisons() {
     for fixture in GUESTS {
-        let runs = [true, false].map(|chain| {
-            let mut emu = build(fixture, 30_000, chain);
+        let runs = [true, false].map(|threaded| {
+            let mut emu = build(fixture, 30_000, threaded);
             emu.resume().expect("warm-up");
             emu.max_inst = Some(60_000);
             let log = Log::default();
@@ -304,7 +300,8 @@ fn a_cmp_observer_added_after_the_blocks_are_cached_sees_the_same_comparisons() 
 }
 
 /// Run the first 30,000 instructions, so the loops' blocks are cached and
-/// a stop placed afterwards is met by a chained run; then allow 400,000.
+/// a stop placed afterwards falls in cached blocks' threaded runs; then
+/// allow 400,000.
 fn warm(emu: &mut Emulator) -> RunOutcome {
     emu.max_inst = Some(30_000);
     let outcome = emu.resume().expect("warm-up");
@@ -312,7 +309,7 @@ fn warm(emu: &mut Emulator) -> RunOutcome {
     outcome
 }
 
-/// What an unchained run did in the 30,000 instructions after [`warm`]'s:
+/// What an op-by-op run did in the 30,000 instructions after [`warm`]'s:
 /// block entries by how often each was entered (most first), and RAM
 /// addresses by how often each was written. Two runs, because watching
 /// memory cuts a block after each access and moves block entries.
@@ -585,25 +582,4 @@ fn single_steps_watchpoints_and_signals_match() {
             assert_same("deadline", fixture, runs);
         }
     }
-}
-
-/// A deadline that passes in the middle of a chained run still ends it at
-/// the next block boundary.
-#[test]
-fn a_deadline_ends_a_chained_run() {
-    let mut emu = build("bench/collatz.x64.elf", u64::MAX, true);
-    emu.set_deadline(Some(
-        std::time::Instant::now() + std::time::Duration::from_millis(100),
-    ));
-    let outcome = emu.resume().expect("run");
-    assert_eq!(outcome, RunOutcome::Interrupted);
-    assert_eq!(emu.metrics.exit_reason.as_deref(), Some("deadline"));
-    // At the next block boundary, not whenever the chain next met an
-    // undecoded block: that was 56 million instructions in, and 100 ms is
-    // nowhere near 20 million on any host this runs on.
-    assert!(
-        emu.inst_count < 20_000_000,
-        "{} instructions",
-        emu.inst_count
-    );
 }
