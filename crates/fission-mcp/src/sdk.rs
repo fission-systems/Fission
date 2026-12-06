@@ -65,23 +65,27 @@ impl<R: ToolRunner + Send + 'static> Server<R> {
             .build()?;
         runtime.block_on(async move {
             let (input, output) = rmcp::transport::stdio_pipes();
-            serve(handler, LineTransport::new(input, output)).await
+            serve(handler, input, output).await
         })
     }
 }
 
 async fn serve<R: ToolRunner + Send + 'static>(
     handler: Handler<R>,
-    transport: impl Transport<RoleServer> + 'static,
+    input: impl AsyncRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> Result<()> {
-    match serve_server(handler, transport).await {
-        Ok(service) => {
-            service.waiting().await?;
-            Ok(())
-        }
+    let (transport, writer) = LineTransport::new(input, output);
+    let served = match serve_server(handler, transport).await {
+        Ok(service) => service.waiting().await.map(drop).map_err(Into::into),
         Err(ServerInitializeError::ConnectionClosed(_)) => Ok(()),
         Err(error) => Err(error.into()),
-    }
+    };
+    // The transport, and with it every sender, is gone. The writer drains
+    // what is queued (a reply sent before `initialize` included) and ends;
+    // returning first would let the runtime drop those replies.
+    let _ = writer.await;
+    served
 }
 
 /// Sets its flag when dropped: a call future that is dropped (its session
@@ -244,7 +248,6 @@ struct LineTransport<R> {
     /// in a local, so a cancelled `receive` does not lose it.
     pending: Option<Vec<u8>>,
     replies: Option<mpsc::Sender<Vec<u8>>>,
-    writer: Option<JoinHandle<()>>,
 }
 
 enum Frame {
@@ -254,7 +257,12 @@ enum Frame {
 }
 
 impl<R: AsyncRead + Unpin + Send> LineTransport<R> {
-    fn new(input: R, mut output: impl AsyncWrite + Unpin + Send + 'static) -> Self {
+    /// The transport and the writer task that ends once every reply sender
+    /// (the transport and its pending sends) is gone.
+    fn new(
+        input: R,
+        mut output: impl AsyncWrite + Unpin + Send + 'static,
+    ) -> (Self, JoinHandle<()>) {
         let (replies, mut queued) = mpsc::channel::<Vec<u8>>(REPLY_QUEUE);
         // One writer, so replies never interleave within a line.
         let writer = tokio::spawn(async move {
@@ -264,14 +272,14 @@ impl<R: AsyncRead + Unpin + Send> LineTransport<R> {
                 }
             }
         });
-        Self {
+        let transport = Self {
             input: BufReader::new(input),
             line: Vec::new(),
             oversized: None,
             pending: None,
             replies: Some(replies),
-            writer: Some(writer),
-        }
+        };
+        (transport, writer)
     }
 
     /// Read up to the next newline without holding more than the cap.
@@ -371,11 +379,9 @@ impl<R: AsyncRead + Unpin + Send + 'static> Transport<RoleServer> for LineTransp
         if let (Some(replies), Some(reply)) = (&self.replies, self.pending.take()) {
             let _ = replies.send(reply).await;
         }
-        // The writer drains what is queued, then ends with the last sender.
+        // The writer drains what is queued, then ends with the last sender;
+        // `serve` waits for it.
         self.replies = None;
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.await;
-        }
         Ok(())
     }
 }
@@ -611,7 +617,7 @@ mod tests {
     async fn session(input: &[u8]) -> Vec<Value> {
         let (client, server) = tokio::io::duplex(1 << 16);
         let (server_in, server_out) = tokio::io::split(server);
-        let session = tokio::spawn(serve(handler(1), LineTransport::new(server_in, server_out)));
+        let session = tokio::spawn(serve(handler(1), server_in, server_out));
         let (client_in, mut client_out) = tokio::io::split(client);
         let input = input.to_vec();
         let writer = tokio::spawn(async move {
@@ -764,6 +770,39 @@ mod tests {
         assert_eq!(id(r#"{"id":7,,"method":"ping""#), Value::Null);
     }
 
+    /// rmcp answers `ping` before `initialize`. When input ends right after,
+    /// `serve` returns and the runtime goes; the reply must already be out.
+    #[test]
+    fn a_reply_queued_before_input_ends_is_written_before_serve_returns() {
+        use tokio::io::AsyncReadExt;
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        let (client, server) = tokio::io::duplex(1 << 16);
+        let (server_in, server_out) = tokio::io::split(server);
+        let (mut client_in, mut client_out) = tokio::io::split(client);
+        runtime().block_on(async {
+            client_out
+                .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
+                .await
+                .unwrap();
+            client_out.shutdown().await.unwrap();
+        });
+        runtime()
+            .block_on(serve(handler(1), server_in, server_out))
+            .unwrap();
+        // The serving runtime is dropped: only what `serve` wrote is here.
+        let mut replies = String::new();
+        runtime()
+            .block_on(client_in.read_to_string(&mut replies))
+            .unwrap();
+        let reply: Value = serde_json::from_str(replies.trim()).expect("one reply");
+        assert_eq!(reply, json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+    }
+
     /// The process-group kill in `output_until` is not the only stop: a call
     /// future dropped with its session must stop its worker's child too.
     #[tokio::test]
@@ -828,9 +867,7 @@ mod tests {
         let (client, server) = tokio::io::duplex(4096);
         let (server_in, server_out) = tokio::io::split(server);
         let session = tokio::spawn(async move {
-            serve(handler, LineTransport::new(server_in, server_out))
-                .await
-                .unwrap();
+            serve(handler, server_in, server_out).await.unwrap();
         });
 
         let (client_in, mut client_out) = tokio::io::split(client);
