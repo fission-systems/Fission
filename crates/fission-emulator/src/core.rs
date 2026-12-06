@@ -4958,6 +4958,7 @@ mod tests {
     fn checkpoint_replay_imports_complete_archive_input_history() {
         let mut emulator = fixture_emulator();
         emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
         let checkpoint =
             EmulatorCheckpoint::from_bytes(&emulator.ttd_checkpoint().to_bytes().unwrap()).unwrap();
         let event = ExternalInputEvent {
@@ -4966,30 +4967,18 @@ mod tests {
             request_len: 1,
             result: ExternalInputResult::Bytes(vec![b'x']),
         };
-        let archive = TraceArchive::with_history(
-            fission_ttd::TraceManifest {
-                binary_sha256: None,
+        assert!(emulator.ttd.record_external_input(event));
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+        let archive = emulator
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
                 architecture: Some(emulator.arch.name.to_string()),
-                operating_system: None,
+                operating_system: Some("linux".to_string()),
                 backend: "fission-emulator".to_string(),
-            },
-            vec![fission_ttd::ExecutionSnapshot::new(
-                1,
-                RegisterState::at(0),
-                0,
-            )],
-            vec![event],
-            TraceCompleteness {
-                retained_range: Some((1, 1)),
-                retained_snapshots: Some(1),
-                evicted_snapshots: Some(0),
-                retained_external_inputs: Some(1),
-                evicted_external_inputs: Some(0),
-                retained_backend_states: None,
-            },
-        )
-        .unwrap()
-        .with_recording_id(checkpoint.recording_id.unwrap());
+            })
+            .unwrap();
+        assert_eq!(archive.backend_state_coverage_complete(), Some(true));
 
         let mismatched = archive
             .clone()
@@ -5008,6 +4997,7 @@ mod tests {
                 .contains("without consuming the recorded external input")
         );
         assert_eq!(emulator.ttd.external_inputs(), archive.external_inputs());
+        assert_eq!(emulator.ttd_runtime_snapshots.len(), 2);
     }
 
     /// Counts translation-block entries, so a test can tell how far a run got.
