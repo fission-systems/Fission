@@ -1982,6 +1982,20 @@ mod tests {
             select_elf_load_spec(EM_SPU, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("CellSPU ELF");
         assert_eq!(spu.pair.language_id.as_str(), "SPU:BE:32:default");
 
+        // The ELF32 container of any 16-bit language goes through the same
+        // retry, not just RL78's: Ghidra's opinions put AVR8 and MSP430
+        // (both executable before the import) in ELF32 with size 16, and
+        // these ELFs selected nothing before. A 32-bit selection that
+        // already succeeds is never retried.
+        const EM_AVR: u16 = 83;
+        const EM_MSP430: u16 = 105;
+        let (_, avr) =
+            select_elf_load_spec(EM_AVR, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("AVR ELF");
+        assert_eq!(avr.pair.language_id.as_str(), "avr8:LE:16:default");
+        let (_, msp430) =
+            select_elf_load_spec(EM_MSP430, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("MSP430 ELF");
+        assert_eq!(msp430.pair.language_id.as_str(), "TI_MSP430:LE:16:default");
+
         assert!(matches!(
             select_elf_load_spec(EM_LM32, ELFCLASS32, ELFDATA2MSB, 0, 0),
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
