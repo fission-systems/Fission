@@ -938,7 +938,7 @@ impl<'a> PreviewBuilder<'a> {
     /// branch block before its conditional branch, the other in the arm that
     /// branch enters, the arm entered only from the branch and leaving only
     /// to the call's block, which the branch's other edge also reaches.
-    fn conditional_overwrite_shapes(
+    pub(in crate::midend::builder) fn conditional_overwrite_shapes(
         &self,
         reached_defs: &[LoweringSite],
         call_block_idx: usize,
@@ -991,7 +991,7 @@ impl<'a> PreviewBuilder<'a> {
     /// entered only from the branch and leaves only to the call's block, which
     /// the branch's other edge also reaches directly, so the branch condition
     /// decides which write the call sees.
-    fn triangle_select_arg(
+    pub(in crate::midend::builder) fn triangle_select_arg(
         &mut self,
         reached_defs: &[LoweringSite],
         call_block_idx: usize,

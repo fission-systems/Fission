@@ -177,6 +177,29 @@ impl SsaEmissionPlan {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// The branch conditions the prelude lowered for per-edge copy snapshots
+    /// (`bVarN = condition` is emitted from them).
+    pub(super) fn ssa_conditional_edge_conditions(&self) -> Vec<(usize, PreHirExpr)> {
+        self.ssa_emission
+            .conditional_edges
+            .iter()
+            .map(|(&block, copies)| (block, copies.condition.clone()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_conditional_edge(&mut self, block: usize, condition: PreHirExpr) {
+        self.ssa_emission.conditional_edges.insert(
+            block,
+            SsaConditionalCopies {
+                condition,
+                snapshot: "bVarTest".to_string(),
+                true_successor: 0,
+                false_successor: 0,
+            },
+        );
+    }
+
     pub(super) fn ssa_conditional_snapshot(&self, block: usize) -> Option<&str> {
         self.ssa_emission
             .conditional_edges

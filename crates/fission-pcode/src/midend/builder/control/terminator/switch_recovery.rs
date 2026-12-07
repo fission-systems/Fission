@@ -332,6 +332,7 @@ impl<'a> PreviewBuilder<'a> {
             // the dispatch had, and a dispatch with a selector and no targets
             // lowers to a bare `return`.
             None if self.branchind_jump_table_targets.contains_key(&block_key) => {
+                self.debug_assert_cached_expr_at_own_block(idx);
                 self.branchind_jump_table_exprs.get(&block_key).cloned()
             }
             // A relative table (`base + table[idx]`) is not decoded into
@@ -341,13 +342,15 @@ impl<'a> PreviewBuilder<'a> {
             // first arm: reusing a remembered absolute table on successors
             // alone re-lowered the same dispatch without end on a Thumb
             // `table[idx] & ~1` dispatch.
-            None if self.pcode_block_has_successors(idx) => self
-                .branchind_jump_table_exprs
-                .get(&block_key)
-                .filter(|expr| {
-                    super::super::switch_table::is_relative_table_surface(expr, &self.options)
-                })
-                .cloned(),
+            None if self.pcode_block_has_successors(idx) => {
+                self.debug_assert_cached_expr_at_own_block(idx);
+                self.branchind_jump_table_exprs
+                    .get(&block_key)
+                    .filter(|expr| {
+                        super::super::switch_table::is_relative_table_surface(expr, &self.options)
+                    })
+                    .cloned()
+            }
             None => None,
         };
 
@@ -1171,6 +1174,22 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// A cached dispatch expression is returned without lowering, so it
+    /// replays none of the join-web reads it made (V5). That is sound only
+    /// while it is consumed at the dispatch block's own terminator: a caller
+    /// elsewhere must replay the reads first.
+    fn debug_assert_cached_expr_at_own_block(&self, idx: usize) {
+        debug_assert!(
+            self.join_web.applied_is_empty()
+                || self
+                    .join_web
+                    .pin
+                    .or(self.placement_site)
+                    .is_none_or(|site| site.block_idx == self.pcode_block_idx(idx)),
+            "a cached dispatch expression is used away from its block"
+        );
+    }
+
     pub(super) fn recover_selector_expr_from_predecessors(
         &mut self,
         idx: usize,
@@ -1179,6 +1198,7 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<PreHirExpr> {
         let cache_key = (idx, selector_alias.space_id, selector_alias.offset);
         if let Some(cached) = self.selector_representatives.get(&cache_key) {
+            self.debug_assert_cached_expr_at_own_block(idx);
             return Some(cached.clone());
         }
 

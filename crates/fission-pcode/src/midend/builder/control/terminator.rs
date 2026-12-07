@@ -1913,7 +1913,9 @@ impl<'a> PreviewBuilder<'a> {
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
         if let Some(cached) = self.terminator_cache.get(&idx) {
-            return Ok(cached.clone());
+            let cached = cached.clone();
+            self.replay_terminator_web_reads(idx);
+            return Ok(cached);
         }
         let web_reads_before = self.join_web.web_reads;
 
@@ -2630,6 +2632,43 @@ impl<'a> PreviewBuilder<'a> {
         Ok(lowered)
     }
 
+    /// A terminator served from `terminator_cache` was lowered at its own
+    /// branch; reused anywhere else it carries the web reads it made then
+    /// (V5). The placement is the pin or the outermost site being lowered; a
+    /// hit with no placement at all (a top-level call) places nothing and is
+    /// not recorded.
+    pub(in crate::midend::builder) fn replay_terminator_web_reads(&mut self, idx: usize) {
+        if !self.join_web.terminator_web_reads.contains(&idx) {
+            return;
+        }
+        let Some(placed) = self.join_web.pin.or(self.placement_site) else {
+            return;
+        };
+        let pcode_idx = self.pcode_block_idx(idx);
+        let term_idx = self
+            .pcode
+            .blocks
+            .get(pcode_idx)
+            .and_then(|block| self.block_terminator_index(block));
+        let record = crate::midend::builder::join_web::JoinWebPlacement {
+            read: term_idx.map(|op_idx| LoweringSite {
+                block_idx: pcode_idx,
+                op_idx,
+            }),
+            placed: Some(placed),
+            web: 0,
+        };
+        if record.read != record.placed {
+            if self.join_web_placement_declines(&record) {
+                self.join_web_abort(
+                    crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                    &record,
+                );
+            }
+            self.join_web.placements.push(record);
+        }
+    }
+
     pub(in crate::midend::builder) fn lower_cbranch_condition_for_block(
         &mut self,
         idx: usize,
@@ -2640,32 +2679,7 @@ impl<'a> PreviewBuilder<'a> {
             } = cached
             {
                 let result = (*true_target, cond.clone());
-                // A cached condition was lowered at its branch; reused here it
-                // carries the web reads it made then (V5).
-                if self.join_web.terminator_web_reads.contains(&idx) {
-                    let term_idx = self
-                        .pcode
-                        .blocks
-                        .get(idx)
-                        .and_then(|block| self.block_terminator_index(block));
-                    let record = crate::midend::builder::join_web::JoinWebPlacement {
-                        read: term_idx.map(|op_idx| LoweringSite {
-                            block_idx: idx,
-                            op_idx,
-                        }),
-                        placed: self.join_web.pin.or(self.placement_site),
-                        web: 0,
-                    };
-                    if record.read != record.placed {
-                        if self.join_web_placement_declines(&record) {
-                            self.join_web_abort(
-                                crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
-                                &record,
-                            );
-                        }
-                        self.join_web.placements.push(record);
-                    }
-                }
+                self.replay_terminator_web_reads(idx);
                 return Some(result);
             }
         }

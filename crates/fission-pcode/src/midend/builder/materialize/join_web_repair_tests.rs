@@ -1094,7 +1094,7 @@ fn a_merge_select_lowered_past_a_later_write_declines_the_rebuild() {
         "the synthesizer's read of the web register was recorded"
     );
     assert_eq!(
-        fresh.join_web.aborted,
+        fresh.join_web.aborted.get(),
         Some(JoinWebRepairFailure::Reevaluation),
         "the rebuild stopped at the violation"
     );
@@ -1116,6 +1116,165 @@ fn a_merge_select_lowered_past_a_later_write_declines_the_rebuild() {
     let _ = seed;
 }
 
+/// A branch block that writes the call argument `r0` and branches on `lr`,
+/// an arm that overwrites `r0` and rewrites `lr`, and the call block both
+/// reach: the call argument is a select on the branch's cached condition.
+fn call_argument_triangle_on_a_web_condition() -> PcodeFunction {
+    let mut pcode = reevaluated_across_a_later_write();
+    let r0 = reg(0x20);
+    pcode.blocks[3].successors = vec![4, 6];
+    pcode.blocks[3].ops[0] = mk(
+        0x70,
+        0x3000,
+        PcodeOpcode::Copy,
+        Some(r0.clone()),
+        vec![Varnode::constant(0, 4)],
+    );
+    pcode.blocks[3].ops[1].inputs[0] = reg(LR);
+    pcode.blocks[3].ops[2].inputs[0] = Varnode::constant(0x5000, 8);
+    pcode.blocks[4].ops.insert(
+        0,
+        mk(
+            0x76,
+            0x4000,
+            PcodeOpcode::Copy,
+            Some(r0),
+            vec![Varnode::constant(1, 4)],
+        ),
+    );
+    pcode.blocks[5] = blk(
+        5,
+        0x4800,
+        Vec::new(),
+        vec![mk(
+            0x74,
+            0x4800,
+            PcodeOpcode::Return,
+            None,
+            vec![Varnode::constant(0, 4)],
+        )],
+    );
+    let ops = &mut pcode.blocks[6].ops;
+    ops[0] = ops[1].clone();
+    ops[1] = mk(
+        0x83,
+        0x5004,
+        PcodeOpcode::Call,
+        None,
+        vec![Varnode::constant(0x7000, 4)],
+    );
+    pcode
+}
+
+#[test]
+fn a_triangle_select_on_a_cached_web_condition_declines_the_rebuild() {
+    // `triangle_select_arg` takes the branch's condition from
+    // `lower_block_terminator`, which serves it from `terminator_cache`: the
+    // condition reads `lr` at block 3, and is placed at the call in block 6
+    // past block 4's write of `lr`. (A full-pipeline ARM fixture with a
+    // recovered call argument was not feasible: `r0` is either SSA-owned or
+    // folded into the call's use, and the triangle path is not reached; the
+    // consumer is driven at the call site of a real rebuild instead.)
+    let pcode = call_argument_triangle_on_a_web_condition();
+    let (mut fresh, _seed) = rebuilt_builder(&pcode);
+    assert_eq!(
+        fresh.join_web.aborted.get(),
+        None,
+        "the rebuild itself is clean"
+    );
+    // The body lowering lowered (and cached) the branch at its own site.
+    fresh.lower_block_terminator(3).expect("branch block");
+    assert!(fresh.terminator_cache.contains_key(&3));
+    assert!(fresh.join_web.terminator_web_reads.contains(&3));
+    assert_eq!(fresh.join_web.aborted.get(), None);
+    let defs = [
+        LoweringSite {
+            block_idx: 3,
+            op_idx: 0,
+        },
+        LoweringSite {
+            block_idx: 4,
+            op_idx: 0,
+        },
+    ];
+    let call = LoweringSite {
+        block_idx: 6,
+        op_idx: 1,
+    };
+    assert_eq!(fresh.conditional_overwrite_shapes(&defs, 6).len(), 1);
+    // The replay aborts the rebuild before the arms are lowered, so the
+    // select is not produced.
+    let arg = fresh.with_lowering_site(call, |this| this.triangle_select_arg(&defs, 6));
+    assert!(arg.is_none());
+    assert_eq!(
+        fresh.join_web.aborted.get(),
+        Some(JoinWebRepairFailure::Reevaluation),
+        "the cached condition's web read is replayed at the call"
+    );
+}
+
+#[test]
+fn a_conditional_copy_snapshot_that_reads_a_web_register_declines_the_rebuild() {
+    // The edge-copy emitter keeps the condition the prelude lowered, before
+    // any web was named. A block whose snapshot condition reads the web's
+    // register (here `lr`, the name it had in the first lowering) cannot be
+    // repaired: the rebuilt leaf no longer writes that name.
+    let pcode = reevaluated_across_a_later_write();
+    let plant = |condition: PreHirExpr, block: usize| {
+        crate::midend::builder::join_web::PRE_PREPARE_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |builder| {
+                // What lowering the block in the prelude records for the
+                // hardware name its leaf claimed.
+                crate::midend::builder::record_register_origin("lr", LR, 4);
+                builder.insert_test_conditional_edge(block, condition.clone());
+            }));
+        });
+        let result = runs(&pcode);
+        crate::midend::builder::join_web::PRE_PREPARE_HOOK.with(|slot| *slot.borrow_mut() = None);
+        result
+    };
+    // Control: a snapshot that mentions nothing of the web leaves the repair.
+    assert_eq!(plant(var("c"), 5).stats.join_web_repaired_count, 1);
+    // The condition reads the web register by its old name.
+    let reads = plant(var("lr"), 5);
+    assert_eq!(reads.stats.join_web_repaired_count, 0);
+    assert_eq!(reads.first, reads.last);
+    // The snapshot's block holds a web leaf (block 4 rewrites `lr`).
+    let leaf = plant(var("c"), 4);
+    assert_eq!(leaf.stats.join_web_repaired_count, 0);
+}
+
+#[test]
+fn an_isolated_structuring_fork_cannot_hide_a_violation_or_its_web_reads() {
+    use fission_midend_structuring::StructuringHost;
+    let (mut fresh, _seed) = rebuilt_builder(&reevaluated_across_a_later_write());
+    fresh.join_web.aborted.set(None);
+    assert!(!fresh.join_web.terminator_web_reads.contains(&77));
+    let read_site = LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    };
+    // A fork whose body is adopted: the web reads it made are kept.
+    let adopted = fresh.lower_isolated(|fork| {
+        fork.join_web.terminator_web_reads.insert(77);
+        fork.join_web.web_reads += 1;
+        Ok(Some(()))
+    });
+    assert!(matches!(adopted, Ok(Some(()))));
+    assert!(fresh.join_web.terminator_web_reads.contains(&77));
+    // A fork that is declined and dropped still aborts the rebuild.
+    assert_eq!(fresh.join_web.aborted.get(), None);
+    let declined: Result<Option<()>, _> = fresh.lower_isolated(|fork| {
+        fork.join_web_abort(JoinWebRepairFailure::Reevaluation, &read_site);
+        Ok(None)
+    });
+    assert!(matches!(declined, Ok(None)));
+    assert_eq!(
+        fresh.join_web.aborted.get(),
+        Some(JoinWebRepairFailure::Reevaluation)
+    );
+}
+
 #[test]
 fn a_cached_select_condition_reading_the_web_is_recorded_at_the_merge() {
     // Only the select's condition reads the web (`lr == 5` at block 3's
@@ -1127,7 +1286,7 @@ fn a_cached_select_condition_reading_the_web_is_recorded_at_the_merge() {
     pcode.blocks[3].ops[1].inputs[0] = reg(LR);
     let (fresh, _seed) = rebuilt_builder(&pcode);
     assert_eq!(
-        fresh.join_web.aborted,
+        fresh.join_web.aborted.get(),
         Some(JoinWebRepairFailure::Reevaluation)
     );
 }
@@ -1157,21 +1316,24 @@ fn a_write_at_the_reads_own_operation_lies_between_read_and_placement() {
 
 #[test]
 fn a_web_read_placed_at_an_unknown_site_declines_the_rebuild() {
-    let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
-    fresh
-        .join_web
-        .placements
-        .push(crate::midend::builder::join_web::JoinWebPlacement {
-            read: Some(LoweringSite {
-                block_idx: 3,
-                op_idx: 0,
-            }),
-            placed: None,
-            web: 0,
-        });
+    // Through the read hook: a read of a web value lowered at a known site
+    // while no outermost site is set has an unknown placement.
+    let (mut fresh, _seed) = rebuilt_builder(&reevaluated_across_a_later_write());
+    fresh.join_web.aborted.set(None);
+    fresh.join_web.placements.clear();
+    let name = fresh.join_web.applied[0].name.clone();
+    fresh.current_lowering_site = Some(LoweringSite {
+        block_idx: 3,
+        op_idx: 1,
+    });
+    fresh.placement_site = None;
+    fresh.join_web.pin = None;
+    fresh.note_join_web_read_result(&reg(LR), &Ok(PreHirExpr::Var(name)));
+    assert_eq!(fresh.join_web.placements.len(), 1);
+    assert_eq!(fresh.join_web.placements[0].placed, None);
     assert_eq!(
-        fresh.validate_join_web_repair(&seed),
-        Err(JoinWebRepairFailure::Reevaluation)
+        fresh.join_web.aborted.get(),
+        Some(JoinWebRepairFailure::Reevaluation)
     );
 }
 
@@ -1233,7 +1395,7 @@ fn a_real_lowered_read_that_misses_the_web_name_discards_the_rebuild() {
     );
     // The leak already decides the discard: lowering stops reading registers.
     assert_eq!(
-        fresh.join_web.aborted,
+        fresh.join_web.aborted.get(),
         Some(JoinWebRepairFailure::Validation)
     );
     assert!(

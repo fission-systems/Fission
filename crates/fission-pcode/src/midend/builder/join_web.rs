@@ -245,8 +245,11 @@ pub(super) struct JoinWebState {
     /// Reads of a web value the hook matched (a counter, never reset).
     pub(super) web_reads: usize,
     /// Rebuild only: the first violation that already decides the discard.
-    /// Lowering stops reading registers once it is set.
-    pub(super) aborted: Option<JoinWebRepairFailure>,
+    /// Lowering stops reading registers once it is set. Shared by every clone
+    /// of the builder, so a violation raised in an isolated structuring fork
+    /// (even one that is dropped) aborts the rebuild it belongs to; the
+    /// rebuild gets a cell of its own.
+    pub(super) aborted: std::rc::Rc<std::cell::Cell<Option<JoinWebRepairFailure>>>,
     /// Blocks whose branch condition, when it was lowered, read a web value:
     /// a cached condition reused at another site carries those reads.
     pub(super) terminator_web_reads: BTreeSet<usize>,
@@ -854,11 +857,14 @@ impl<'a> PreviewBuilder<'a> {
             (other, _) => mentions_reader_name(other),
         };
         if leaked {
-            self.join_web.leaks.push((key, format!("{expr:?}")));
-            self.join_web_abort(
-                JoinWebRepairFailure::Validation,
-                &(key, format!("{expr:?}")),
-            );
+            // The text is only read by the diagnostics.
+            let text = if join_web_diag_enabled() {
+                format!("{expr:?}")
+            } else {
+                String::new()
+            };
+            self.join_web_abort(JoinWebRepairFailure::Validation, &(key, &text));
+            self.join_web.leaks.push((key, text));
         }
     }
 
@@ -914,6 +920,12 @@ impl<'a> PreviewBuilder<'a> {
         let Some(seed) = self.join_web.seed.clone() else {
             return true;
         };
+        #[cfg(test)]
+        PRE_PREPARE_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook(self);
+            }
+        });
         // Shared with the builder (an `Rc`), so this is a pointer copy.
         let ssa = std::rc::Rc::clone(&self.scalar_ssa);
         let graph = JoinWebGraph::new(&ssa);
@@ -1004,6 +1016,56 @@ impl<'a> PreviewBuilder<'a> {
                     .map(|(_, reader)| reader.clone())
                     .collect(),
             });
+        }
+        // A per-edge copy snapshot (`bVarN = condition`) keeps the condition
+        // the prelude lowered, before any web was named: it would read the
+        // old name of a register a web leaf no longer writes under it. A
+        // block that holds a web leaf, or whose condition mentions a variable
+        // of a web's storage, is not repairable.
+        let origins = snapshot_register_origins();
+        for (block, condition) in self.ssa_conditional_edge_conditions() {
+            let holds_leaf = applied
+                .iter()
+                .any(|web| web.leaves.iter().any(|leaf| leaf.block as usize == block));
+            // The prelude also materialized the block's own operations; one
+            // that touches a web's storage was named before the web was.
+            let touches_web = self.pcode.blocks.get(block).is_some_and(|pcode_block| {
+                pcode_block.ops.iter().any(|op| {
+                    op.output.iter().chain(op.inputs.iter()).any(|vn| {
+                        !vn.is_constant
+                            && is_register_space_id(vn.space_id)
+                            && applied.iter().any(|web| {
+                                storages_overlap(
+                                    web.storage,
+                                    SsaStorageKey {
+                                        space_id: vn.space_id,
+                                        offset: vn.offset,
+                                        size: vn.size,
+                                    },
+                                )
+                            })
+                    })
+                })
+            });
+            let mut vars = HashSet::default();
+            Self::collect_var_names_in_expr(&condition, &mut vars);
+            let reads_web = vars.iter().any(|name| {
+                origins.get(name).is_some_and(|&(offset, size)| {
+                    applied.iter().any(|web| {
+                        storages_overlap(
+                            web.storage,
+                            SsaStorageKey {
+                                space_id: web.storage.space_id,
+                                offset,
+                                size,
+                            },
+                        )
+                    })
+                })
+            });
+            if holds_leaf || touches_web || reads_web {
+                return join_web_decline_note("prepare#6");
+            }
         }
         self.terminator_cache.clear();
         self.lowered_block_stmts_cache.clear();
@@ -1130,10 +1192,12 @@ impl<'a> PreviewBuilder<'a> {
         reason: JoinWebRepairFailure,
         detail: &dyn std::fmt::Debug,
     ) {
-        if self.join_web.aborted.is_none() && join_web_diag_enabled() {
+        if self.join_web.aborted.get().is_none() && join_web_diag_enabled() {
             eprintln!("[JOINWEB] rebuild stopped ({reason:?}): {detail:?}");
         }
-        self.join_web.aborted.get_or_insert(reason);
+        if self.join_web.aborted.get().is_none() {
+            self.join_web.aborted.set(Some(reason));
+        }
     }
 
     /// Rebuild only: V1-V5 and V8 against the first lowering's `seed`.
@@ -1804,7 +1868,15 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-// Test seam: runs right after the first lowering, so a test can leave counts
+// Test seam: edits the builder at the start of the rebuild's emission plan,
+// where a prelude product (a conditional-copy snapshot) can be planted.
+#[cfg(test)]
+thread_local! {
+    pub(super) static PRE_PREPARE_HOOK: std::cell::RefCell<Option<Box<dyn Fn(&mut PreviewBuilder<'_>)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// Test seam: runs right after so a test can leave counts
 // in the per-thread channels the way a real first lowering does.
 #[cfg(test)]
 thread_local! {
@@ -1815,17 +1887,29 @@ thread_local! {
 /// The builder as it stood after the first lowering's prelude (heritage,
 /// call-result priming and the SSA emission plan), and the register origins
 /// recorded up to there. A rebuild resumes from it instead of repeating the
-/// prelude: it is a pure function of the p-code and the options, so the
-/// state is the one a fresh builder reaches.
+/// prelude. The prelude is a function of the p-code and the options, but it
+/// ran without the seed, so each product the rebuild reuses must not depend on
+/// the names the webs get or the hardware names their leaves claimed:
+///
+/// - heritage and scalar SSA: built from the p-code alone;
+/// - call-result priming: names call results, never a web's register (a web
+///   register is a phi register the plan does not own, and prime only binds
+///   call outputs);
+/// - the SSA emission bindings: only storages the plan owns, which a web's
+///   storage is not (`prepare#5` declines a web value that has a binding);
+/// - `terminator_cache`, `lowered_block_stmts_cache` and the caches that
+///   depend on materialization: cleared by `prepare_join_web_emission`;
+/// - the conditional-copy plan (`conditional_edges`) and the materializations
+///   `prepare_ssa_conditional_copies` made while lowering those blocks: these
+///   do depend on the names of web storage, so `prepare_join_web_emission`
+///   declines the rebuild when such a block touches a web's storage or its
+///   snapshot condition names a variable of one (`prepare#6`).
 pub(super) struct JoinWebCheckpoint<'a> {
     pub(super) builder: PreviewBuilder<'a>,
     pub(super) origins: HashMap<String, (u64, u32)>,
 }
 
 impl<'a> PreviewBuilder<'a> {
-    /// Whether the function has a phi of a register the SSA emission plan does
-    /// not own: the precondition of every join web. Cheap, and false for most
-    /// functions, so only a function that can have a web keeps a checkpoint.
     /// Run `f` with statements placed at `site` instead of at the outermost
     /// lowering site: a synthesizer that lowers values at their own sites and
     /// emits the statement elsewhere (merge bindings at the head of the merge
@@ -1841,10 +1925,35 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
+    /// Take what an isolated structuring fork recorded about the web reads of
+    /// the statements it lowered, when its body is adopted. The fork started
+    /// as a clone, so its records are a superset of this builder's.
+    pub(in crate::midend) fn absorb_join_web_fork(&mut self, fork: &PreviewBuilder<'_>) {
+        let (own, theirs) = (&mut self.join_web, &fork.join_web);
+        for (key, read) in &theirs.reads {
+            own.reads.entry(*key).or_insert_with(|| read.clone());
+        }
+        if theirs.leaf_reads.len() >= own.leaf_reads.len() {
+            own.leaf_reads = theirs.leaf_reads.clone();
+        }
+        if theirs.placements.len() >= own.placements.len() {
+            own.placements = theirs.placements.clone();
+        }
+        if theirs.leaks.len() >= own.leaks.len() {
+            own.leaks = theirs.leaks.clone();
+        }
+        own.terminator_web_reads
+            .extend(theirs.terminator_web_reads.iter().copied());
+        own.web_reads = own.web_reads.max(theirs.web_reads);
+    }
+
     pub(in crate::midend) fn disable_join_web_repair(&mut self) {
         self.join_web.repair_disabled = true;
     }
 
+    /// Whether the function has a phi of a register the SSA emission plan does
+    /// not own: the precondition of every join web. Cheap, and false for most
+    /// functions, so only a function that can have a web keeps a checkpoint.
     pub(super) fn join_web_may_apply(&self) -> bool {
         self.scalar_ssa.phis.values().flatten().any(|phi| {
             is_register_space_id(phi.storage.space_id)
@@ -1946,6 +2055,7 @@ impl<'a> PreviewBuilder<'a> {
                         record_register_origin(name, origin.0, origin.1);
                     }
                     let mut fresh = checkpoint.builder;
+                    fresh.join_web.aborted = Default::default();
                     fresh.join_web.seed = Some(seed.clone());
                     (fresh, true)
                 }
@@ -1975,7 +2085,7 @@ impl<'a> PreviewBuilder<'a> {
                 });
             }
             let second_origins = take_register_origins();
-            let verdict = if let Some(reason) = fresh.join_web.aborted {
+            let verdict = if let Some(reason) = fresh.join_web.aborted.get() {
                 Err(reason)
             } else {
                 match (&second, &first) {

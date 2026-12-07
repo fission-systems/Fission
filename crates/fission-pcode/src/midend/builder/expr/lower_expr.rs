@@ -641,7 +641,7 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        if self.join_web.aborted.is_some() {
+        if self.join_web.aborted.get().is_some() {
             // A join-web rebuild that is already discarded: stop lowering.
             return Err(MlilPreviewError::UnsupportedPattern(
                 "join web rebuild discarded",
