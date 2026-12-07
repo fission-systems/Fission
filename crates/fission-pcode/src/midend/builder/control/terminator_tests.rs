@@ -2611,8 +2611,7 @@ fn signed_greater_branch_after_destructive_sub_reads_the_input() {
 /// statements, so the condition used to be rebuilt from the definition's
 /// source -- the slot -- after the store had already overwritten it, and the
 /// loop tested the decremented value.
-#[test]
-fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
+fn post_decrement_loop() -> (PcodeFunction, MlilPreviewOptions) {
     let reg = |offset: u64, size: u32| Varnode {
         space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
         offset,
@@ -2652,7 +2651,7 @@ fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
     let entry = PcodeBasicBlock {
         index: 0,
         start_address: 0x1000,
-        successors: vec![1],
+        successors: vec![2],
         ops: vec![
             next(
                 PcodeOpcode::Copy,
@@ -2676,106 +2675,114 @@ fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
                 PcodeOpcode::Branch,
                 0x1003,
                 None,
-                vec![Varnode::constant(0x1010, 8)],
+                vec![Varnode::constant(0x1020, 8)],
             ),
         ],
     };
     let header = PcodeBasicBlock {
-        index: 1,
-        start_address: 0x1010,
-        successors: vec![2, 3],
+        index: 2,
+        start_address: 0x1020,
+        successors: vec![1, 3],
         ops: vec![
             next(
                 PcodeOpcode::IntAdd,
-                0x1010,
+                0x1020,
                 Some(slot_addr(0x200)),
                 vec![rbp.clone(), Varnode::constant(-0x14, 8)],
             ),
             next(
                 PcodeOpcode::Load,
-                0x1010,
+                0x1020,
                 Some(eax.clone()),
                 vec![ram.clone(), slot_addr(0x200)],
             ),
             next(PcodeOpcode::IntZExt, 0x1010, Some(rax), vec![eax.clone()]),
             next(
                 PcodeOpcode::IntAdd,
-                0x1013,
+                0x1023,
                 Some(edx.clone()),
                 vec![eax.clone(), Varnode::constant(-1, 4)],
             ),
             next(
                 PcodeOpcode::IntAdd,
-                0x1016,
+                0x1026,
                 Some(slot_addr(0x210)),
                 vec![rbp.clone(), Varnode::constant(-0x14, 8)],
             ),
             next(
                 PcodeOpcode::Store,
-                0x1016,
+                0x1026,
                 None,
                 vec![ram.clone(), slot_addr(0x210), edx],
             ),
             next(
                 PcodeOpcode::IntAnd,
-                0x1019,
+                0x1029,
                 Some(unique(0x220, 4)),
                 vec![eax.clone(), eax],
             ),
             next(
                 PcodeOpcode::IntSLess,
-                0x1019,
+                0x1029,
                 Some(sf.clone()),
                 vec![unique(0x220, 4), Varnode::constant(0, 4)],
             ),
             next(
                 PcodeOpcode::IntEqual,
-                0x1019,
+                0x1029,
                 Some(zf.clone()),
                 vec![unique(0x220, 4), Varnode::constant(0, 4)],
             ),
             next(
                 PcodeOpcode::Copy,
-                0x1019,
+                0x1029,
                 Some(of.clone()),
                 vec![Varnode::constant(0, 1)],
             ),
             next(
                 PcodeOpcode::BoolNegate,
-                0x101b,
+                0x102b,
                 Some(unique(0x230, 1)),
                 vec![zf],
             ),
             next(
                 PcodeOpcode::IntEqual,
-                0x101b,
+                0x102b,
                 Some(unique(0x240, 1)),
                 vec![of, sf],
             ),
             next(
                 PcodeOpcode::BoolAnd,
-                0x101b,
+                0x102b,
                 Some(unique(0x250, 1)),
                 vec![unique(0x230, 1), unique(0x240, 1)],
             ),
             next(
                 PcodeOpcode::CBranch,
-                0x101b,
+                0x102b,
                 None,
-                vec![Varnode::constant(0x1020, 8), unique(0x250, 1)],
+                vec![Varnode::constant(0x1010, 8), unique(0x250, 1)],
             ),
         ],
     };
     let body = PcodeBasicBlock {
-        index: 2,
-        start_address: 0x1020,
-        successors: vec![1],
-        ops: vec![next(
-            PcodeOpcode::Branch,
-            0x1020,
-            None,
-            vec![Varnode::constant(0x1010, 8)],
-        )],
+        index: 1,
+        start_address: 0x1010,
+        successors: vec![2],
+        ops: vec![
+            next(
+                PcodeOpcode::IntAdd,
+                0x1010,
+                Some(slot_addr(0x300)),
+                vec![rbp.clone(), Varnode::constant(-0x8, 8)],
+            ),
+            next(
+                PcodeOpcode::Store,
+                0x1010,
+                None,
+                vec![ram.clone(), slot_addr(0x300), Varnode::constant(1, 4)],
+            ),
+        ],
     };
     let exit = PcodeBasicBlock {
         index: 3,
@@ -2789,7 +2796,7 @@ fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
         )],
     };
     let pcode = PcodeFunction {
-        blocks: vec![entry, header, body, exit],
+        blocks: vec![entry, body, header, exit],
     };
     let options = preview_options_with_cspec(MlilPreviewOptions {
         pe_x64_only: false,
@@ -2809,11 +2816,17 @@ fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
         calling_convention: CallingConvention::SystemVAmd64,
         ..Default::default()
     });
+    (pcode, options)
+}
+
+#[test]
+fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
+    let (pcode, options) = post_decrement_loop();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
 
-    let terminator = builder.lower_block_terminator(1).expect("lower terminator");
+    let terminator = builder.lower_block_terminator(2).expect("lower terminator");
     let header_stmts = builder
-        .lower_block_stmts(&pcode.blocks[1])
+        .lower_block_stmts(&pcode.blocks[2])
         .expect("lower header statements");
     let fission_midend_structuring::LoweredTerminator::Cond { cond, .. } = terminator else {
         panic!("expected a conditional terminator, got {terminator:?}");
@@ -2833,4 +2846,36 @@ fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
         !format!("{cond:?}").contains(&format!("Var({slot:?})")),
         "the loop test reads `{slot}` after the block overwrote it: {cond:?}\n{header_stmts:?}"
     );
+}
+
+/// The same loop end to end: the condition of the printed loop reads the copy
+/// of `n` taken before the decrement.
+#[test]
+fn a_post_decrement_loop_prints_the_test_of_the_value_before_the_decrement() {
+    let (pcode, options) = post_decrement_loop();
+    let code = render_mlil_preview(&pcode, "post_decrement", 0x1000, &options).expect("render");
+    let copy = code
+        .lines()
+        .position(|line| line.contains("= local_"))
+        .unwrap_or_else(|| panic!("no copy of the slot before the decrement:\n{code}"));
+    let lines: Vec<&str> = code.lines().collect();
+    let snapshot = lines[copy].split('=').next().unwrap().trim().to_string();
+    assert!(
+        code.contains(&format!("{snapshot} <= 0")) || code.contains(&format!("0 < {snapshot}")),
+        "the loop must test `{snapshot}`, the value read before the store:\n{code}"
+    );
+}
+
+/// When the statements cannot be lowered first (here: the block is already
+/// being retried by an enclosing call), a condition that reads storage its
+/// block rewrote is refused, not returned and not cached.
+#[test]
+fn a_terminator_that_cannot_be_retried_is_declined_not_returned_stale() {
+    let (pcode, options) = post_decrement_loop();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.terminator_retry_blocks.insert(2);
+
+    assert!(builder.lower_block_terminator(2).is_err());
+    assert!(builder.terminator_cache.get(&2).is_none());
+    assert!(builder.lower_cbranch_condition_for_block(2).is_none());
 }

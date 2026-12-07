@@ -378,6 +378,7 @@ impl<'a> PreviewBuilder<'a> {
             x86_branch_recovery_attempts: 0,
             stale_slot_read_in_terminator: false,
             lowering_terminator: false,
+            terminator_retry_blocks: HashSet::default(),
             address_to_index,
             block_target_keys,
             target_key_to_index,

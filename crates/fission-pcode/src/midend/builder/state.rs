@@ -68,11 +68,14 @@ pub(crate) struct PreviewBuilder<'a> {
         RefCell<BuilderCacheMap<VarnodeKey, std::rc::Rc<[VarnodeKey]>>>,
     pub(crate) terminator_cache: BuilderCacheMap<usize, LoweredTerminator>,
     pub(crate) x86_branch_recovery_attempts: usize,
-    /// Set while lowering a terminator whose condition was rebuilt from a stack
-    /// slot that the same block rewrites before the terminator.
+    /// Set, while a terminator is lowered, when its condition was rebuilt from
+    /// a stack slot, register or flag that the same block rewrites before it.
     pub(crate) stale_slot_read_in_terminator: bool,
     /// True while `lower_block_terminator` lowers a terminator's operands.
     pub(crate) lowering_terminator: bool,
+    /// Blocks whose terminator is being lowered a second time, after their
+    /// statements; bounds the retry when blocks ask for each other.
+    pub(crate) terminator_retry_blocks: HashSet<usize>,
     pub(crate) address_to_index: HashMap<u64, usize>,
     pub(crate) block_target_keys: Vec<u64>,
     pub(crate) target_key_to_index: HashMap<u64, usize>,
