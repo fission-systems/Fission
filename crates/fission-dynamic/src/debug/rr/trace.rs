@@ -399,12 +399,7 @@ impl RRDebugger {
         self.gdb_process = Some(child);
         self.trace_dir = Some(trace_path);
         self.state = RRState::Replaying;
-
-        self.send_command("set confirm off")?;
-        self.send_command("set pagination off")?;
-        self.detect_target_arch();
-
-        Ok(())
+        self.initialize_replay()
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -541,6 +536,21 @@ impl RRDebugger {
                 }
             }
         }
+    }
+
+    /// Finish GDB setup after the replay process has been installed.
+    /// A failed setup must not leave a half-connected child behind.
+    #[cfg(any(target_os = "linux", test))]
+    fn initialize_replay(&mut self) -> Result<(), String> {
+        let setup = self
+            .send_command("set confirm off")
+            .and_then(|_| self.send_command("set pagination off"));
+        if let Err(error) = setup {
+            self.disconnect();
+            return Err(error);
+        }
+        self.detect_target_arch();
+        Ok(())
     }
 
     /// Parse register state from GDB/MI response
@@ -1160,6 +1170,21 @@ mod tests {
         rr.process_response_state(&stopped_at("7"));
         assert_eq!(rr.timeline_range(), Some((0, 7)));
         assert_eq!(rr.step_count(), 7);
+    }
+
+    #[test]
+    fn failed_rr_replay_initialization_disconnects_the_partial_session() {
+        let mut rr = RRDebugger::new();
+        rr.state = RRState::Replaying;
+        rr.trace_dir = Some(std::env::temp_dir());
+        rr.current_position = 42;
+        rr.max_position = 42;
+
+        assert_eq!(rr.initialize_replay().unwrap_err(), "No GDB process");
+        assert_eq!(rr.state(), RRState::Disconnected);
+        assert!(rr.trace_dir.is_none());
+        assert_eq!(rr.timeline_range(), None);
+        assert_eq!(rr.step_count(), 0);
     }
 
     #[test]
