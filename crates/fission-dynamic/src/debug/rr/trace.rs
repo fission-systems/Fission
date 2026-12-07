@@ -48,6 +48,30 @@ fn response_ends_read(resp: &MiResponse, token: u32) -> bool {
     }
 }
 
+/// Reject commands that GDB answered with `^error`, and commands whose
+/// response stream ended before a matching result or stop event arrived.
+fn validate_command_response(responses: &[MiResponse], completed: bool) -> Result<(), String> {
+    if !completed {
+        return Err("GDB/MI closed stdout before the command completed".to_string());
+    }
+
+    if let Some(MiResponse::Result { results, .. }) = responses
+        .iter()
+        .find(|response| matches!(response, MiResponse::Result { class, .. } if class == "error"))
+    {
+        let message = results
+            .get("msg")
+            .and_then(|value| match value {
+                MiValue::Const(message) => Some(message.as_str()),
+                _ => None,
+            })
+            .unwrap_or("GDB/MI command failed");
+        return Err(message.to_string());
+    }
+
+    Ok(())
+}
+
 /// RR debugger state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RRState {
@@ -421,9 +445,11 @@ impl RRDebugger {
         // Records kept from the previous read come first.
         let carried: Vec<MiResponse> = self.pending_responses.drain(..).collect();
         if self.consume_batch(carried, &mut responses) {
+            validate_command_response(&responses, true)?;
             return Ok(responses);
         }
 
+        let mut completed = false;
         loop {
             let mut line = String::new();
             let Some(reader) = self.gdb_reader.as_mut() else {
@@ -435,6 +461,7 @@ impl RRDebugger {
                     self.mi_parser.feed(&line);
                     let parsed = self.mi_parser.parse();
                     if self.consume_batch(parsed, &mut responses) {
+                        completed = true;
                         break;
                     }
                 }
@@ -442,6 +469,7 @@ impl RRDebugger {
             }
         }
 
+        validate_command_response(&responses, completed)?;
         Ok(responses)
     }
 
@@ -1018,6 +1046,30 @@ mod tests {
             },
             1
         ));
+    }
+
+    #[test]
+    fn command_response_validation_rejects_gdb_errors_and_incomplete_streams() {
+        let mut results = HashMap::new();
+        results.insert(
+            "msg".to_string(),
+            MiValue::Const("cannot seek to requested event".to_string()),
+        );
+        let error = MiResponse::Result {
+            token: Some(1),
+            class: "error".to_string(),
+            results,
+        };
+
+        assert_eq!(
+            validate_command_response(&[error], true).unwrap_err(),
+            "cannot seek to requested event"
+        );
+        assert_eq!(
+            validate_command_response(&[result_record("running")], false).unwrap_err(),
+            "GDB/MI closed stdout before the command completed"
+        );
+        assert!(validate_command_response(&[result_record("done")], true).is_ok());
     }
 
     fn result_with_token(token: Option<u32>, class: &str) -> MiResponse {
