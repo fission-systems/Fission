@@ -2,6 +2,7 @@ use crate::arch::ArchInfo;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::pcode::state::MachineState;
 use crate::snapshot::EmulatorSnapshot;
+use crate::sym::GuestRuntimeState;
 use crate::trace::{ExecutionTrace, TraceEntry};
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
@@ -143,14 +144,41 @@ pub struct Emulator {
     /// purpose, because a real terminal cannot be made to return `EINTR` or
     /// `EIO` on demand.
     pub(crate) host_stdin_reader: Option<Box<dyn std::io::Read + Send>>,
+    /// Bytes the guest has taken from host standard input. A host stream cannot
+    /// be rewound, so a TTD seek that would replay a read that already
+    /// consumed host bytes is refused (see [`Emulator::ttd_seek`]).
+    pub(crate) host_stdin_consumed: u64,
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
+    /// Emulator-owned runtime state paired with each retained instruction
+    /// snapshot (keyed by step), so a seek restores more than registers and
+    /// memory. VFS file buffers are shared copy-on-write with these copies.
+    ttd_runtime_snapshots: BTreeMap<u64, TtdRuntimeEntry>,
+    /// Retained heap buffers across `ttd_runtime_snapshots`: identity -> (length, holders).
+    ttd_runtime_buffers: std::collections::HashMap<usize, (usize, usize)>,
+    /// Bytes the retained runtime snapshots hold (distinct buffers + overhead).
+    ttd_runtime_bytes: usize,
+    ttd_runtime_budget: usize,
     /// Interval at which to record full snapshots for TTD (0 = disabled).
     pub ttd_snapshot_interval: u64,
     /// Instruction count at the last snapshot taken or restored, so a block
     /// that steps over an interval boundary still owes the snapshot.
     ttd_last_snapshot_inst: u64,
+    /// Set only while a `ttd_seek` runs forward. (1) A stop at the
+    /// instruction budget on a magic (HLE) stub does not end the run until the
+    /// stub has been dispatched: an HLE event retires no instruction, so a
+    /// budget of N stops *before* the stub the unbounded run goes on to
+    /// dispatch at the same step N, and the seek must return the machine the
+    /// unbounded run has. (2) A signal pending at the budget stop is not
+    /// delivered: an unbounded run delivers it at a translation-block
+    /// boundary, which a budget cut inside a block is not, so delivering it
+    /// there would be a machine no straight run has (`ttd_run_forward_to`
+    /// refuses the seek instead).
+    ttd_seek_run: bool,
+    /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
+    /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
+    pub seek_settle_dispatch_limit: u64,
     /// Simulated tick counter used for time-related HLE APIs.
     pub tick_count: u64,
     /// How many times `RDTSC` has been read, which is what keeps two
@@ -241,7 +269,7 @@ pub struct Emulator {
     /// Decoding it in the language's default ARM mode does not fail loudly --
     /// ARM has an encoding for nearly every 32-bit word -- so the emulator
     /// executed plausible nonsense instead.
-    decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
@@ -358,6 +386,53 @@ pub struct SymBranch {
     pub alt_rel_idx: Option<usize>,
     pub alt_addr: Option<u64>,
 }
+
+/// How many bytes of runtime state (simulated file buffers, stdin) the
+/// recorder may retain across all snapshots before the oldest are evicted.
+/// The count bound alone (`max_snapshots`) lets an output-heavy guest recorded
+/// every instruction hold a full copy of its stdout per snapshot.
+pub const DEFAULT_TTD_RUNTIME_BUDGET_BYTES: usize = 256 << 20;
+
+/// How many HLE stubs a seek dispatches in a row, with the instruction budget
+/// spent and no instruction between them, before it gives up
+/// ([`TtdSeekRefused::HleSettleUnbounded`]). A seek settles the zero-instruction
+/// calls at its target step; a legitimate chain (a lazy PLT binding that lands
+/// on a stub) is a handful long, while a guest that hands control from stub to
+/// stub forever (`__libc_start_main` with its own stub as `main`, a crafted
+/// `jmp_buf`, an `_initterm` table of stubs) would otherwise spin until the
+/// deadline, or for ever with none.
+pub const SEEK_SETTLE_DISPATCH_LIMIT: u64 = 1024;
+
+/// Emulator-owned state that a TTD seek puts back together with the
+/// registers and memory deltas of the snapshot it lands on.
+///
+/// This is [`GuestRuntimeState`] -- the same field list a concolic checkpoint
+/// restores, including the OS layer's private state (Linux task scheduler,
+/// Windows heap/threads/import table) -- plus the guest page map. A seek that
+/// restored only some of it would report success for a machine no straight
+/// run ever had: a rewound `brk` with a later allocator cursor hands a
+/// replayed `malloc` another pointer.
+///
+/// When the OS layer cannot capture (several Linux tasks, active lazy PLT
+/// binding) the entry records why, and a seek to it is refused.
+///
+/// Not captured, because it is analysis state and not guest state: the taint
+/// hit log and control scopes, the solver's node history, metrics, observers.
+/// Host standard input cannot be rewound; a seek that would have to replay a
+/// read of it is refused (`host_stdin_consumed`).
+struct TtdRuntimeSnapshot {
+    runtime: GuestRuntimeState,
+    /// Shared with the previous snapshot while the guest has not touched it.
+    stdin: Option<Arc<Vec<u8>>>,
+    page_map: crate::pcode::page_map::PageMap,
+    /// The heap buffers this snapshot keeps alive, by identity and length. A
+    /// buffer shared copy-on-write with another snapshot is one buffer.
+    buffers: Vec<(usize, usize)>,
+    /// Bytes held that are not shared buffers (page map, tables), estimated.
+    overhead: usize,
+}
+
+type TtdRuntimeEntry = Result<Arc<TtdRuntimeSnapshot>, String>;
 
 /// Taint inputs captured before the interpreter mutates output varnodes.
 #[derive(Debug, Clone)]
@@ -540,10 +615,17 @@ impl Emulator {
             stdin_buffer: None,
             host_stdin: false,
             host_stdin_reader: None,
+            host_stdin_consumed: 0,
             host_stdout: true,
             ttd: TTDRecorder::new(),
+            ttd_runtime_snapshots: BTreeMap::new(),
+            ttd_runtime_buffers: std::collections::HashMap::new(),
+            ttd_runtime_bytes: 0,
+            ttd_runtime_budget: DEFAULT_TTD_RUNTIME_BUDGET_BYTES,
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
+            ttd_seek_run: false,
+            seek_settle_dispatch_limit: SEEK_SETTLE_DISPATCH_LIMIT,
             tick_count: 0,
             tsc_reads: 0,
             sym_events: Vec::new(),
@@ -828,6 +910,29 @@ impl Emulator {
                 self.signals.pending
             );
         }
+    }
+
+    /// Deliver every deliverable pending signal, in Linux's order
+    /// ([`crate::os::linux::signal::SignalState::peek_deliverable`]:
+    /// synchronous signals first, then the lowest number), the way Linux does
+    /// on the way back to user mode: a handler frame is built for
+    /// one, and a second one that is still deliverable is delivered before the
+    /// first handler's first instruction (its frame returns to the handler's
+    /// entry). Returns `Ok(false)` when delivery halted the process.
+    ///
+    /// This is the one place the run loop delivers, and it does so at every
+    /// instruction boundary a signal can have become deliverable at: the
+    /// interpreter ends a block right after an instruction that left one
+    /// deliverable, so where a signal is delivered is a property of the guest
+    /// and not of where translation blocks, breakpoints, single steps or
+    /// instruction budgets happen to end.
+    pub fn deliver_pending_signals(&mut self) -> Result<bool> {
+        while self.signals.peek_deliverable().is_some() {
+            if !self.process_pending_signals()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Deliver at most one pending unblocked signal. May rewrite PC or halt.
@@ -1976,7 +2081,10 @@ impl Emulator {
         let mut interrupted = 0usize;
         loop {
             match self.host_stdin_read_raw(buf) {
-                Ok(n) if n <= buf.len() => return Ok(n),
+                Ok(n) if n <= buf.len() => {
+                    self.host_stdin_consumed = self.host_stdin_consumed.saturating_add(n as u64);
+                    return Ok(n);
+                }
                 Ok(n) => {
                     // `Read` promises `n <= buf.len()`; a reader that breaks it
                     // has not told us which bytes are real.
@@ -2014,7 +2122,7 @@ impl Emulator {
         // Keep VFS fd 0 in sync so `sys_read` (not only libc read) sees the mock.
         if let Some(ref bytes) = self.stdin_buffer {
             if let Some(f) = self.vfs.files.get_mut(&0) {
-                f.content = bytes.clone();
+                f.content = std::sync::Arc::new(bytes.clone());
                 f.cursor = 0;
             }
         }
@@ -2029,7 +2137,7 @@ impl Emulator {
     pub fn seed_stdin(&mut self, data: &[u8]) {
         self.stdin_buffer = Some(data.to_vec());
         if let Some(f) = self.vfs.files.get_mut(&0) {
-            f.content = data.to_vec();
+            f.content = std::sync::Arc::new(data.to_vec());
             f.cursor = 0;
         }
     }
@@ -2489,6 +2597,18 @@ impl Emulator {
         }
     }
 
+    /// Where the register called `name` lives (space, offset, size), ignoring
+    /// ASCII case: an exact hit first, the linear scan only for a name spelled
+    /// in another case.
+    fn lookup_register(&self, name: &str) -> Option<(u64, u64, u32)> {
+        self.register_map.get(name).copied().or_else(|| {
+            self.register_map
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(name))
+                .map(|(_, slot)| *slot)
+        })
+    }
+
     /// Write one register from a snapshot, whatever its width.
     ///
     /// `write_register_u64` refuses anything wider than eight bytes, which is
@@ -2496,10 +2616,7 @@ impl Emulator {
     /// left in them.
     fn restore_register(&mut self, name: &str, value: &fission_ttd::RegisterValue) -> Result<()> {
         let (space, offset, size) = self
-            .register_map
-            .iter()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-            .map(|(_, v)| *v)
+            .lookup_register(name)
             .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
         let mut bytes = value.to_bytes();
         bytes.resize(size as usize, 0);
@@ -2645,11 +2762,14 @@ impl Emulator {
     /// changed machine never made.
     ///
     /// A machine that was only sought (not changed) keeps its future: the
-    /// replay is then exact, which re-execution is not -- the OS layer's own
-    /// state (the allocator, open files) is not in a snapshot and has
-    /// already moved on.
+    /// replay is then exact, which re-execution is not. Every snapshot also
+    /// carries the emulator's runtime state (`TtdRuntimeSnapshot`: files,
+    /// stdin, allocator cursor, OS-layer state, ...), so the replay starts
+    /// from the machine the snapshot was taken of.
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
+        let inst_count = self.inst_count;
+        self.prune_ttd_runtime(0, inst_count);
     }
 
     /// Run from the current state until `target_step` instructions have
@@ -2661,7 +2781,18 @@ impl Emulator {
         pause_recording: bool,
     ) -> Result<RunOutcome> {
         if target_step == self.inst_count {
-            return Ok(RunOutcome::Stepped);
+            if self.halt_requested {
+                return Ok(self.halted_outcome());
+            }
+            if !self.pc_is_hle_stub() && self.signals.peek_deliverable().is_none() {
+                return Ok(RunOutcome::Stepped);
+            }
+            // At the target on a stub: the unbounded run dispatches it at
+            // this step, so the machine at the step is the one after it.
+            // With a signal deliverable: an unbounded run delivers it before
+            // the next instruction, so the machine at the step is the one
+            // after the delivery. Either way the run below settles it (it
+            // retires no instruction: the budget is already spent).
         }
         let saved_max = self.max_inst;
         let saved_ttd_interval = self.ttd_snapshot_interval;
@@ -2675,7 +2806,9 @@ impl Emulator {
         }
         self.halt_requested = false;
         self.sym_stop_requested = false;
+        self.ttd_seek_run = true;
         let result = self.resume();
+        self.ttd_seek_run = false;
         self.max_inst = saved_max;
         self.ttd_snapshot_interval = saved_ttd_interval;
         if !self.halt_requested {
@@ -2685,12 +2818,19 @@ impl Emulator {
             self.sym_stop_requested = saved_sym_stop;
         }
 
-        let outcome = result.map_err(|error| TtdSeekIncomplete {
-            requested_step: target_step,
-            reached_step: self.inst_count,
-            pc: self.pc,
-            reason: format!("execution failed: {error:#}"),
-            outcome: None,
+        let outcome = result.map_err(|error| -> anyhow::Error {
+            // A typed refusal from inside the run keeps its type.
+            if error.downcast_ref::<TtdSeekRefused>().is_some() {
+                return error;
+            }
+            TtdSeekIncomplete {
+                requested_step: target_step,
+                reached_step: self.inst_count,
+                pc: self.pc,
+                reason: format!("execution failed: {error:#}"),
+                outcome: None,
+            }
+            .into()
         })?;
         if self.inst_count != target_step {
             return Err(TtdSeekIncomplete {
@@ -2698,6 +2838,30 @@ impl Emulator {
                 reached_step: self.inst_count,
                 pc: self.pc,
                 reason: format!("execution stopped with {outcome:?}"),
+                outcome: Some(outcome),
+            }
+            .into());
+        }
+
+        // A Ctrl+C or a deadline is checked before the loop settles anything,
+        // so it can end the run at the target with a stub undispatched or a
+        // signal undelivered: not the machine a straight run has there.
+        if outcome == RunOutcome::Interrupted
+            && (self.pc_is_hle_stub() || self.signals.peek_deliverable().is_some())
+        {
+            return Err(TtdSeekIncomplete {
+                requested_step: target_step,
+                reached_step: self.inst_count,
+                pc: self.pc,
+                reason: format!(
+                    "interrupted at the target before the machine settled ({}); \
+                     the seek is not complete",
+                    if self.pc_is_hle_stub() {
+                        "an HLE call is yet to be dispatched"
+                    } else {
+                        "a signal is yet to be delivered"
+                    }
+                ),
                 outcome: Some(outcome),
             }
             .into());
@@ -2712,6 +2876,37 @@ impl Emulator {
         })
     }
 
+    /// Whether the program counter is on a magic stub whose HLE the run loop
+    /// has yet to dispatch.
+    fn pc_is_hle_stub(&self) -> bool {
+        self.pc >= self.magic_range.0 && self.pc < self.magic_range.1
+    }
+
+    /// Whether a seek's run has spent its budget and stands on an HLE stub it
+    /// still has to dispatch. Such a run settles the call before it stops for
+    /// anything else: a breakpoint on the stub, a watchpoint the instruction
+    /// that reached the stub tripped, or a symbolic-gate stop would otherwise
+    /// end it at the target with the machine unsettled, and a second seek to
+    /// the same step would settle it and answer with another machine. The
+    /// watch hit and the gate request stay recorded
+    /// ([`Self::last_watch_hit`], the gate flag) for the debugger to read.
+    fn seek_is_settling(&self) -> bool {
+        self.ttd_seek_run
+            && self.pc_is_hle_stub()
+            && self.max_inst.is_some_and(|l| self.inst_count >= l)
+    }
+
+    /// How a halted machine reports its stop, the way `run_inner` does:
+    /// `ProcessExited` if the guest exited (an exit code or a fatal signal),
+    /// `Halted` otherwise.
+    pub fn halted_outcome(&self) -> RunOutcome {
+        if self.exit_code.is_some() || self.exit_signal.is_some() {
+            RunOutcome::ProcessExited
+        } else {
+            RunOutcome::Halted
+        }
+    }
+
     /// Record a time-travel snapshot of the machine as it is now: the
     /// registers, and the memory writes since the previous snapshot. The run
     /// loop calls this every recording interval; a debugger calls it once at
@@ -2721,16 +2916,195 @@ impl Emulator {
         if !self.ttd.is_recording() {
             return;
         }
+        // A second snapshot at a step that has one would replace it, and the
+        // replacement holds only the writes since the first: the ones the
+        // first recorded would be lost, and a rewind across them would leave
+        // them in memory. The recorder's way to add to a step is the hand-
+        // change path, which keeps the snapshot's deltas.
+        if self.ttd.get_snapshot(self.inst_count).is_some() {
+            self.ttd_commit_hand_change();
+            return;
+        }
         self.ttd_last_snapshot_inst = self.inst_count;
         let regs = self.register_state();
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_runtime_state();
         tracing::trace!(
             "TTD: recorded step {} at PC=0x{:X}",
             self.inst_count,
             self.pc
         );
+    }
+
+    /// Pair the snapshot just recorded at the current step with the
+    /// emulator's runtime state, and drop the state of snapshots the
+    /// recorder no longer holds (evicted from the front, truncated from the
+    /// back). Runtime state is also bounded by bytes: past
+    /// [`Self::ttd_runtime_budget_bytes`] the oldest snapshots are evicted
+    /// from the recorder too, so a rewind never lands on a snapshot whose
+    /// state was dropped.
+    fn record_ttd_runtime_state(&mut self) {
+        if self.ttd.step_range().is_none() {
+            self.prune_ttd_runtime(u64::MAX, 0);
+            return;
+        }
+        if self.ttd.get_snapshot(self.inst_count).is_some() {
+            let previous = self
+                .ttd_runtime_snapshots
+                .range(..self.inst_count)
+                .next_back()
+                .and_then(|(_, entry)| entry.as_ref().ok().cloned());
+            let entry: TtdRuntimeEntry = self
+                .capture_ttd_runtime(previous.as_deref())
+                .map(Arc::new)
+                .map_err(|error| format!("{error:#}"));
+            if let Ok(snapshot) = &entry {
+                self.account_ttd_runtime(snapshot, true);
+            }
+            if let Some(Ok(replaced)) = self.ttd_runtime_snapshots.insert(self.inst_count, entry) {
+                self.account_ttd_runtime(&replaced, false);
+            }
+        }
+        if let Some((first, last)) = self.ttd.step_range() {
+            self.prune_ttd_runtime(first, last);
+        }
+        while self.ttd_runtime_bytes > self.ttd_runtime_budget
+            && self.ttd.snapshot_count() > 1
+            && self.ttd.evict_oldest()
+        {
+            if let Some((first, last)) = self.ttd.step_range() {
+                self.prune_ttd_runtime(first, last);
+            }
+        }
+    }
+
+    /// Drop runtime state outside `first..=last`, the steps the recorder holds.
+    fn prune_ttd_runtime(&mut self, first: u64, last: u64) {
+        let doomed: Vec<u64> = self
+            .ttd_runtime_snapshots
+            .keys()
+            .copied()
+            .filter(|step| *step < first || *step > last)
+            .collect();
+        for step in doomed {
+            if let Some(Ok(snapshot)) = self.ttd_runtime_snapshots.remove(&step) {
+                self.account_ttd_runtime(&snapshot, false);
+            }
+        }
+    }
+
+    /// Count (`add`) or release a snapshot's bytes. A buffer several
+    /// snapshots share counts once, while any of them is retained.
+    fn account_ttd_runtime(&mut self, snapshot: &TtdRuntimeSnapshot, add: bool) {
+        for &(id, len) in &snapshot.buffers {
+            if add {
+                let held = self.ttd_runtime_buffers.entry(id).or_insert((len, 0));
+                if held.1 == 0 {
+                    self.ttd_runtime_bytes = self.ttd_runtime_bytes.saturating_add(len);
+                }
+                held.1 += 1;
+            } else if let Some(held) = self.ttd_runtime_buffers.get_mut(&id) {
+                held.1 -= 1;
+                if held.1 == 0 {
+                    self.ttd_runtime_bytes = self.ttd_runtime_bytes.saturating_sub(held.0);
+                    self.ttd_runtime_buffers.remove(&id);
+                }
+            }
+        }
+        self.ttd_runtime_bytes = if add {
+            self.ttd_runtime_bytes.saturating_add(snapshot.overhead)
+        } else {
+            self.ttd_runtime_bytes.saturating_sub(snapshot.overhead)
+        };
+    }
+
+    /// Bytes of runtime state (file buffers, stdin, tables) the retained TTD
+    /// snapshots hold; buffers shared between snapshots count once.
+    pub fn ttd_runtime_retained_bytes(&self) -> usize {
+        self.ttd_runtime_bytes
+    }
+
+    /// The bound on [`Self::ttd_runtime_retained_bytes`]. Recording past it
+    /// evicts the oldest snapshots, as the snapshot-count bound does.
+    pub fn ttd_runtime_budget_bytes(&self) -> usize {
+        self.ttd_runtime_budget
+    }
+
+    pub fn set_ttd_runtime_budget_bytes(&mut self, bytes: usize) {
+        self.ttd_runtime_budget = bytes;
+    }
+
+    /// The runtime state at this step, or the reason there is none.
+    /// `previous` is the snapshot before, whose stdin buffer is shared when
+    /// the guest has not touched it.
+    fn capture_ttd_runtime(
+        &self,
+        previous: Option<&TtdRuntimeSnapshot>,
+    ) -> Result<TtdRuntimeSnapshot> {
+        let stdin = match self.stdin_buffer.as_ref() {
+            None => None,
+            Some(now) => Some(
+                match previous
+                    .and_then(|p| p.stdin.as_ref())
+                    .filter(|p| ***p == *now)
+                {
+                    Some(shared) => Arc::clone(shared),
+                    None => Arc::new(now.clone()),
+                },
+            ),
+        };
+        let runtime = GuestRuntimeState::capture_with(self, None)?;
+        let page_map = self.state.page_map.clone();
+        // The seeded images (the loaded program, the files the guest may open)
+        // are immutable and shared with the live VFS, so a snapshot does not
+        // add to them: counting them charged every snapshot for the program
+        // itself and left an image over the budget one snapshot of history.
+        // A file buffer is charged only once the guest has written it and it
+        // is no longer one of those.
+        let seeded: std::collections::HashSet<usize> = self
+            .vfs
+            .path_seeds
+            .values()
+            .map(|seed| Arc::as_ptr(seed) as usize)
+            .collect();
+        let mut buffers: Vec<(usize, usize)> = runtime
+            .vfs
+            .files
+            .values()
+            .map(|file| (Arc::as_ptr(&file.content) as usize, file.content.len()))
+            .filter(|(id, _)| !seeded.contains(id))
+            .chain(
+                stdin
+                    .iter()
+                    .map(|buffer| (Arc::as_ptr(buffer) as usize, buffer.len())),
+            )
+            .collect();
+        // A path seed stored under two names is one buffer.
+        buffers.sort_unstable();
+        buffers.dedup();
+        let overhead = 4096
+            + runtime.approx_unshared_bytes(self)
+            + page_map.mappings().len() * 64
+            + runtime.vfs.files.len() * 128
+            + runtime.vfs.path_seeds.len() * 64;
+        Ok(TtdRuntimeSnapshot {
+            runtime,
+            stdin,
+            page_map,
+            buffers,
+            overhead,
+        })
+    }
+
+    /// Put a captured runtime state back. The OS layer goes first and can
+    /// refuse; nothing has moved when it does.
+    fn restore_ttd_runtime(&mut self, snapshot: &TtdRuntimeSnapshot) -> Result<()> {
+        snapshot.runtime.restore(self)?;
+        self.stdin_buffer = snapshot.stdin.as_deref().cloned();
+        self.state.page_map = snapshot.page_map.clone();
+        Ok(())
     }
 
     /// The memory and shadow writes traced since the last snapshot, as the
@@ -2782,19 +3156,81 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_runtime_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
 
     /// Seek the TTD timeline to a given instruction step index.
     ///
     /// 1. Restore the nearest snapshot at or before `target_step` (registers +
-    ///    forward memory/shadow deltas recorded with that snapshot).
+    ///    forward memory/shadow deltas recorded with that snapshot, and the
+    ///    runtime state captured with it: VFS, stdin, clocks, exit/halt
+    ///    state, guest page map). Refusals -- no snapshot at or before the
+    ///    target, no runtime state for it, a register the language does not
+    ///    name -- are decided before anything is mutated.
     /// 2. If still short of `target_step`, **recompute** by running with
     ///    `max_inst` set to the remaining steps.
+    ///
+    /// A seek restores or reaches the one machine a straight run from the
+    /// start has at `target_step`, or returns an error ([`TtdSeekRefused`],
+    /// [`TtdSeekIncomplete`]); it never returns `Ok` with another machine. At
+    /// a step where the guest halted or exited, the halted machine is
+    /// restored from the snapshot the halting run recorded, and a halt leaves
+    /// the program counter just past the halting instruction however the run
+    /// was bounded. A target past that step is refused before anything moves
+    /// ([`TtdSeekRefused::BeyondProgramExit`]); a replay that ends in a halt
+    /// with no snapshot of it is refused ([`TtdSeekRefused::HaltedAtTarget`]).
+    ///
+    /// The machine "at step N" is the one after any zero-instruction HLE
+    /// call at N has been dispatched (an unbounded run dispatches it on
+    /// reaching N; a budget stops before it), so a forward seek, a replay and
+    /// a restore whose snapshot sits on a stub all settle that call before
+    /// returning. A seek that lands on the halted step returns what a run
+    /// reports for it ([`RunOutcome::ProcessExited`] if the guest exited,
+    /// [`RunOutcome::Halted`] otherwise), never `Stepped`.
+    ///
+    /// A signal is delivered at the instruction boundary after the
+    /// instruction that made it deliverable (a guest `kill`/`tgkill`, an
+    /// `rt_sigprocmask` that unblocks one, a task switch), on every path:
+    /// the interpreter ends a block right there, so the delivery point does
+    /// not depend on block layout, breakpoints, single steps, instruction
+    /// budgets or the state of the block cache. The machine at step N
+    /// therefore includes the delivery of a signal the N-th instruction
+    /// raised, and a seek's budget stop can neither precede nor follow it.
+    /// Every deliverable signal is delivered at that boundary, in Linux's
+    /// `next_signal` order: synchronous signals first, then the lowest number
+    /// ([`Self::deliver_pending_signals`]).
+    ///
+    /// No run except an [`RunOutcome::Interrupted`] one stops with a signal
+    /// deliverable: a debugger step onto an HLE stub delivers what the stub
+    /// left deliverable before it stops, and a seek whose target is the
+    /// current step delivers, then answers. An interrupt or deadline that
+    /// ends the seek at the target with a stub undispatched or a signal
+    /// undelivered is [`TtdSeekIncomplete`], not Ok.
+    ///
+    /// A breakpoint, a watchpoint hit or a symbolic-gate stop never ends a
+    /// seek with a stub at the target undispatched: the seek settles the
+    /// call first (one dispatch bound for the whole chain) and answers with
+    /// the settled machine, so a repeated seek to the step answers the same.
+    /// The watch hit stays readable through [`Self::last_watch_hit`], but a
+    /// seek that settled a stub answers [`RunOutcome::Stepped`] rather than
+    /// the hit, since the hit's program counter is the stub it dispatched.
+    ///
+    /// Once its budget is spent a seek dispatches the HLE stub it stands on;
+    /// a chain of more than [`SEEK_SETTLE_DISPATCH_LIMIT`] stubs with no
+    /// instruction between is refused
+    /// ([`TtdSeekRefused::HleSettleUnbounded`]) and the machine is left where
+    /// the chain was cut.
     ///
     /// If recomputation stops early, the machine is left at the actual state
     /// it reached. The error is [`TtdSeekIncomplete`] and includes that step,
     /// PC, and stop or execution-error reason; the seek is not rolled back.
+    ///
+    /// A restore that fails after the preflight (a memory write the recorder
+    /// cannot put back) likewise leaves the machine partly restored: the
+    /// registers and runtime state are already the snapshot's and the memory
+    /// is not. The machine is then not a state any run had; seek again, which
+    /// restores from a snapshot afresh.
     pub fn ttd_seek(&mut self, target_step: u64) -> Result<RunOutcome> {
         // Forward with no recorded future to replay -- none was recorded yet,
         // or it was discarded because the machine was changed by hand
@@ -2806,8 +3242,23 @@ impl Emulator {
             .iter()
             .any(|s| s.step_index > self.inst_count && s.step_index <= target_step);
         if target_step >= self.inst_count && !has_recorded_future {
+            // A machine that already halted has no later step: running it on
+            // would execute what the program never reached.
+            if self.halt_requested && target_step > self.inst_count {
+                return Err(TtdSeekRefused::BeyondProgramExit {
+                    halt_step: self.inst_count,
+                    target_step,
+                }
+                .into());
+            }
             return self.ttd_run_forward_to(target_step, false);
         }
+        // Preflight: everything that can refuse the seek is checked before
+        // the machine is touched, so a refused seek leaves it where it was
+        // (a half-applied restore is a state that never ran).
+        let Some((oldest, _)) = self.ttd.step_range() else {
+            return Err(TtdSeekRefused::NoSnapshotRetained { target_step }.into());
+        };
         let snapshot = self
             .ttd
             .get_snapshot(target_step)
@@ -2822,29 +3273,75 @@ impl Emulator {
             .cloned();
 
         let Some(snap) = snapshot else {
-            anyhow::bail!(
-                "No TTD snapshot available at or before step {}",
-                target_step
-            );
+            return Err(TtdSeekRefused::BeforeRetainedHistory {
+                target_step,
+                oldest,
+            }
+            .into());
         };
+        let runtime = match self.ttd_runtime_snapshots.get(&snap.step_index) {
+            Some(Ok(runtime)) => Arc::clone(runtime),
+            Some(Err(reason)) => {
+                return Err(TtdSeekRefused::RuntimeStateNotCaptured {
+                    step: snap.step_index,
+                    reason: reason.clone(),
+                }
+                .into());
+            }
+            None => {
+                return Err(TtdSeekRefused::RuntimeStateMissing {
+                    step: snap.step_index,
+                }
+                .into());
+            }
+        };
+        // A snapshot of the halted machine is the last step there is.
+        if runtime.runtime.halt_requested && target_step > snap.step_index {
+            return Err(TtdSeekRefused::BeyondProgramExit {
+                halt_step: snap.step_index,
+                target_step,
+            }
+            .into());
+        }
+        // Host standard input is a stream; bytes the guest took from it after
+        // the snapshot are gone, and the replay would read what follows them.
+        if self.host_stdin_consumed != runtime.runtime.host_stdin_consumed {
+            return Err(TtdSeekRefused::HostStdinConsumed {
+                step: snap.step_index,
+                bytes: self
+                    .host_stdin_consumed
+                    .saturating_sub(runtime.runtime.host_stdin_consumed),
+            }
+            .into());
+        }
+        // Every register the snapshot names, resolved once.
+        let mut registers = Vec::with_capacity(snap.registers.len());
+        for (name, value) in snap.registers.iter_all() {
+            let Some(slot) = self.lookup_register(name) else {
+                return Err(TtdSeekRefused::UnknownRegister {
+                    step: snap.step_index,
+                    register: name.to_string(),
+                }
+                .into());
+            };
+            registers.push((slot, value));
+        }
 
         // Where the machine is now, before the restore moves the counter.
         let came_from = self.inst_count;
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
+        self.restore_ttd_runtime(&runtime)?;
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
         // the sixteen x86-64 general-purpose registers, so on any other
         // architecture the first write failed and the seek returned an error
         // -- the recorder had stored snapshots that could never be restored.
-        let restored: Vec<(String, fission_ttd::RegisterValue)> = snap
-            .registers
-            .iter_all()
-            .map(|(name, value)| (name.to_string(), value.clone()))
-            .collect();
-        for (name, value) in restored {
-            self.restore_register(&name, &value)?;
+        for ((space, offset, size), value) in registers {
+            let mut bytes = value.to_bytes();
+            bytes.resize(size as usize, 0);
+            self.state.write_space(space, offset, &bytes)?;
         }
         self.pc = snap.registers.pc;
         self.inst_count = snap.step_index;
@@ -2856,7 +3353,20 @@ impl Emulator {
         let enforce = std::mem::replace(&mut self.state.enforce_page_faults, false);
         let restored = self.ttd_restore_memory(&snap, came_from);
         self.state.enforce_page_faults = enforce;
-        restored?;
+        // The rewind wrote old bytes through `write_space`, which does not
+        // tell the block cache: a block decoded from self-modified code, a
+        // different ISA mode or a mapping the page map no longer has would
+        // run on. Flushed whether or not the memory restore succeeded -- the
+        // machine has moved either way.
+        self.block_cache.flush_all();
+        restored.map_err(|error| {
+            error.context(format!(
+                "restoring memory for step {} failed after the registers and runtime \
+                 state were restored: the machine is partly restored and is not at \
+                 any recorded step",
+                snap.step_index
+            ))
+        })?;
 
         tracing::info!(
             "TTD: Restored to step {} (PC=0x{:X})",
@@ -2865,8 +3375,18 @@ impl Emulator {
         );
 
         // Recompute remaining guest instructions to reach target_step.
-        if self.inst_count < target_step {
+        // A snapshot taken at a step whose program counter is on a stub is
+        // the machine before that stub's HLE; the machine at the step is the
+        // one after it, so that is settled too.
+        if self.inst_count < target_step || (!self.halt_requested && self.pc_is_hle_stub()) {
             let outcome = self.ttd_run_forward_to(target_step, true)?;
+            if self.halt_requested {
+                return Err(TtdSeekRefused::HaltedAtTarget {
+                    step: target_step,
+                    pc: self.pc,
+                }
+                .into());
+            }
             tracing::info!(
                 "TTD: recomputed to step {} (target {}, outcome {outcome:?}, PC=0x{:X})",
                 self.inst_count,
@@ -2874,6 +3394,10 @@ impl Emulator {
                 self.pc
             );
             return Ok(outcome);
+        }
+        // Restored onto the halted machine: report the halt as a run does.
+        if self.halt_requested {
+            return Ok(self.halted_outcome());
         }
         Ok(RunOutcome::Stepped)
     }
@@ -3371,13 +3895,15 @@ impl Emulator {
                 Ok(!self.halt_requested)
             }
             InterpExit::Halt => {
-                // Leave `pc` past the whole block, not at the instruction that
-                // halted. Which is more *useful* is arguable -- the halting
-                // instruction says more -- but it is the answer the emulator
-                // has always given, and callers read it.
-                if let Some(last) = insns.last() {
-                    self.pc = last.pc.wrapping_add(u64::from(last.len));
-                }
+                // Leave `pc` just past the instruction that halted. It used to
+                // be past the last instruction of the slice that ran, which
+                // is the halting instruction only when it ends the slice: a
+                // whole block, an instruction-budget tail and a debugger's
+                // single step then left three different program counters for
+                // one halted machine, and a seek to the halted step answered
+                // with whichever run reached it. The halting instruction is
+                // the same instruction however the run was cut.
+                self.pc = self.current_instruction_fallthrough();
                 Ok(false)
             }
         }
@@ -3416,6 +3942,7 @@ impl Emulator {
         self.pcode_budget_pc = None;
         self.watch_hit = None;
         let mut started = false;
+        let mut seek_settle_dispatches = 0u64;
         let outcome = loop {
             if IS_INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!("Execution interrupted by Ctrl+C (SIGINT). Halting safely.");
@@ -3430,6 +3957,28 @@ impl Emulator {
                     }
                     break RunOutcome::Interrupted;
                 }
+            }
+            // A signal made deliverable by something that retired no
+            // instruction (a zero-instruction HLE call, a task switch) or by
+            // the host before the run: delivered before the next instruction,
+            // as on return to user mode.
+            let frames_before = self.signals.frames.len();
+            if self.signals.pending != 0
+                && !self.halt_requested
+                && !self.deliver_pending_signals()?
+            {
+                break if self.exit_signal.is_some() {
+                    RunOutcome::ProcessExited
+                } else {
+                    RunOutcome::LoopExit
+                };
+            }
+            // A delivery that entered a handler arrived at its entry: that is
+            // a new address, not the one a `continue` from a breakpoint is
+            // leaving, so a breakpoint on the handler entry is honoured even
+            // on this run's first iteration.
+            if self.signals.frames.len() > frames_before {
+                started = true;
             }
             if let Some(target) = stop_pc {
                 if self.pc == target {
@@ -3450,11 +3999,11 @@ impl Emulator {
             // rather than after the first executed instruction, so an
             // iteration that only rewrites the PC (an HLE `JumpTo`) still
             // arms it.
-            if started && self.is_breakpoint(self.pc) {
+            if started && !self.seek_is_settling() && self.is_breakpoint(self.pc) {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
             started = true;
-            if self.sym_stop_requested {
+            if self.sym_stop_requested && !self.seek_is_settling() {
                 tracing::debug!(
                     "Symbolic gate stop at PC=0x{:X} ({} events)",
                     self.pc,
@@ -3464,7 +4013,7 @@ impl Emulator {
             }
 
             if let Some(limit) = self.max_inst {
-                if self.inst_count >= limit {
+                if self.inst_count >= limit && !(self.ttd_seek_run && self.pc_is_hle_stub()) {
                     tracing::warn!("Instruction limit ({}) reached. Halting.", limit);
                     break RunOutcome::HitBudget;
                 }
@@ -3502,6 +4051,19 @@ impl Emulator {
 
             // ── HLE Trap Check (before fetch/compile — magic is not code) ────
             if self.pc >= self.magic_range.0 && self.pc < self.magic_range.1 {
+                // A seek whose budget is spent keeps dispatching the stubs it
+                // stands on (see the budget check above); bound the chain.
+                if self.ttd_seek_run && self.max_inst.is_some_and(|l| self.inst_count >= l) {
+                    seek_settle_dispatches += 1;
+                    if seek_settle_dispatches > self.seek_settle_dispatch_limit {
+                        return Err(TtdSeekRefused::HleSettleUnbounded {
+                            step: self.inst_count,
+                            pc: self.pc,
+                            dispatches: seek_settle_dispatches - 1,
+                        }
+                        .into());
+                    }
+                }
                 let magic = self.pc;
                 let func_name = {
                     let opt = self.os.resolve_stub(&self.binary, magic);
@@ -3540,6 +4102,22 @@ impl Emulator {
                         self.pc = pc;
                     }
                 }
+                // A stub that leaves a signal deliverable (a raise, a task
+                // switch to a task with one pending) delivers it before any
+                // stop, as the loop-top delivery would for a run that went
+                // on: a debugger step onto a stub must not stop with a
+                // signal undelivered, or the machine it stops at is one no
+                // unbounded run has.
+                if self.signals.pending != 0
+                    && !self.halt_requested
+                    && !self.deliver_pending_signals()?
+                {
+                    break if self.exit_signal.is_some() {
+                        RunOutcome::ProcessExited
+                    } else {
+                        RunOutcome::LoopExit
+                    };
+                }
                 if self.single_step {
                     break RunOutcome::Stepped;
                 }
@@ -3572,8 +4150,10 @@ impl Emulator {
                 };
             }
 
-            // ── Pending Linux signals (between TBs) ───────────────────────────
-            if !self.process_pending_signals()? {
+            // ── Pending Linux signals: the instruction boundary the block
+            // ended at (the interpreter ends a block right after an
+            // instruction that left a signal deliverable) ────────────────────
+            if !self.deliver_pending_signals()? {
                 break if self.exit_signal.is_some() {
                     RunOutcome::ProcessExited
                 } else {
@@ -3583,7 +4163,9 @@ impl Emulator {
             if self.halt_requested {
                 break RunOutcome::Halted;
             }
-            if let Some(hit) = self.watch_hit {
+            if let Some(hit) = self.watch_hit
+                && !self.seek_is_settling()
+            {
                 break RunOutcome::HitWatchpoint(hit);
             }
             if self.single_step {
@@ -3604,6 +4186,23 @@ impl Emulator {
                 self.record_ttd_snapshot();
             }
         };
+        // The machine a run halts at is a step too: a seek to it restores
+        // the halted machine instead of replaying (a replay would run on
+        // past the exit). Recorded whenever the run halts, even where an
+        // interval snapshot already sits at this step: a halt that retires no
+        // instruction (an HLE exit) leaves the step and the program counter
+        // as they were, so the earlier snapshot is the machine *before* the
+        // exit. Recording over it merges (`record_ttd_snapshot` keeps its
+        // memory writes) and replaces the registers and runtime state with
+        // the halted ones, so the answer does not depend on where the
+        // interval fell.
+        if self.ttd_snapshot_interval > 0
+            && self.ttd.is_recording()
+            && matches!(outcome, RunOutcome::Halted | RunOutcome::ProcessExited)
+            && self.halt_requested
+        {
+            self.record_ttd_snapshot();
+        }
         if self.ttd.is_recording() {
             let stats = self.ttd.stats();
             tracing::info!(
@@ -3772,6 +4371,80 @@ pub enum RunOutcome {
     HitWatchpoint(WatchHit),
 }
 
+/// Why [`Emulator::ttd_seek`] declined to restore a step. A seek returns `Ok`
+/// only when the machine equals what a straight run would have at that step;
+/// every case it cannot promise that for is one of these, carried in the
+/// `anyhow` chain so a caller can `downcast_ref` it instead of matching text.
+///
+/// All but [`Self::HaltedAtTarget`] are decided before the machine is touched.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TtdSeekRefused {
+    /// The recorder holds no snapshot at all.
+    #[error("No TTD snapshot is retained, so step {target_step} cannot be restored")]
+    NoSnapshotRetained { target_step: u64 },
+    /// The target is older than the oldest retained snapshot (evicted by the
+    /// count or byte bound, or never recorded).
+    #[error(
+        "No TTD snapshot available at or before step {target_step} (oldest retained: {oldest})"
+    )]
+    BeforeRetainedHistory { target_step: u64, oldest: u64 },
+    /// The runtime state at the snapshot could not be captured (several Linux
+    /// tasks, lazy PLT binding, ...).
+    #[error(
+        "TTD snapshot at step {step} cannot be restored: the emulator's runtime \
+         state could not be captured there ({reason})"
+    )]
+    RuntimeStateNotCaptured { step: u64, reason: String },
+    /// The recorder holds a snapshot the emulator did not pair with state.
+    #[error(
+        "TTD snapshot at step {step} has no emulator runtime state \
+         (VFS, stdin, allocator, OS layer, page map) to restore"
+    )]
+    RuntimeStateMissing { step: u64 },
+    /// The guest consumed host stdin since the snapshot; a replay cannot
+    /// read those bytes again.
+    #[error(
+        "step {step} cannot be restored: the guest has read {bytes} byte(s) of host stdin \
+         since that snapshot and a replay cannot read them again"
+    )]
+    HostStdinConsumed { step: u64, bytes: u64 },
+    /// The snapshot names a register this language's map does not have.
+    #[error(
+        "TTD snapshot at step {step} names register `{register}`, which this \
+         language's register map does not have"
+    )]
+    UnknownRegister { step: u64, register: String },
+    /// The replay reached the target by the guest halting or exiting there,
+    /// and no snapshot holds the halted machine (it was evicted, or the run
+    /// that halted did not record). The halted machine is the one thing a
+    /// seek restores rather than recomputes, so a replay that ends in a halt
+    /// is not taken for it. The machine is left at the replayed state.
+    #[error(
+        "step {step} is where the guest halted (pc 0x{pc:X}) and no snapshot \
+         holds the halted machine; a replay is not accepted for it"
+    )]
+    HaltedAtTarget { step: u64, pc: u64 },
+    /// The seek's instruction budget was spent and the guest kept handing
+    /// control from one HLE stub to the next, no instruction in between, past
+    /// [`SEEK_SETTLE_DISPATCH_LIMIT`] dispatches. No machine at the target
+    /// can be named: the stubs never settle. The machine is left where the
+    /// chain was cut.
+    #[error(
+        "step {step}: the guest dispatched {dispatches} HLE stubs in a row with no \
+         instruction between them (pc 0x{pc:X}); the call at this step does not settle"
+    )]
+    HleSettleUnbounded { step: u64, pc: u64, dispatches: u64 },
+    /// The target is past the step where the guest halted or exited. A
+    /// straight run stops there, so no run has a machine at the target, and
+    /// executing on from the halted machine would run code the program never
+    /// reached. Decided before anything moves.
+    #[error(
+        "step {target_step} is past the step where the guest halted ({halt_step}); \
+         the program does not run that far"
+    )]
+    BeyondProgramExit { halt_step: u64, target_step: u64 },
+}
+
 /// A TTD seek whose execution did not reach the requested instruction count.
 ///
 /// The machine is left at `reached_step`; a partial seek is not rolled back.
@@ -3796,6 +4469,10 @@ impl TtdBackend for Emulator {
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Partial,
             reverse_continue: CapabilitySupport::Unsupported,
+            // Registers, memory/shadow deltas, the guest runtime state and
+            // the OS layer's state are restored, and a seek that cannot be
+            // exact is refused. Partial because taint hit logs, solver node
+            // history and metrics are analysis state that is not rewound.
             state_restore: CapabilitySupport::Partial,
             // The emulator can recompute deterministic instructions, but it
             // does not record arbitrary host/device inputs for exact replay.
@@ -3816,6 +4493,10 @@ mod tests {
     use super::*;
 
     fn fixture_emulator() -> Emulator {
+        fixture_emulator_with(Box::new(crate::os::LinuxEnv::new()))
+    }
+
+    fn fixture_emulator_with(os: Box<dyn OsEnvironment>) -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("testdata/x64_static_printf_malloc.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
@@ -3835,17 +4516,32 @@ mod tests {
             Some(&binary),
         )
         .expect("arch");
-        let mut emu = Emulator::new(
-            state,
-            binary,
-            sleigh,
-            arch,
-            Box::new(crate::os::LinuxEnv::new()),
-        )
-        .expect("emu")
-        .with_max_inst(Some(1000));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, os)
+            .expect("emu")
+            .with_max_inst(Some(1000));
         emu.apply_linux_image(info).expect("image");
         emu
+    }
+
+    /// An emulator that records on demand only (the interval is never
+    /// reached), with a snapshot at step 0.
+    fn hand_recorded_emulator() -> Emulator {
+        let mut emu = fixture_emulator().with_ttd(u64::MAX);
+        emu.record_ttd_snapshot();
+        emu
+    }
+
+    /// The guest writes `bytes` to stdout, one instruction retires, and a
+    /// snapshot is taken: what `--ttd-record 1` does to an output-heavy guest.
+    fn write_stdout_and_snapshot(emu: &mut Emulator, bytes: usize) {
+        emu.vfs
+            .files
+            .get_mut(&1)
+            .expect("stdout")
+            .write(&vec![7u8; bytes])
+            .expect("write");
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
     }
 
     #[test]
@@ -3954,5 +4650,371 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Run the fixture with recording on, then plant a snapshot at a later
+    /// step whose registers name `bogus` and whose runtime state is the
+    /// emulator's own, so the only thing wrong with it is the register.
+    fn emulator_with_unrestorable_snapshot() -> (Emulator, u64) {
+        let mut emu = fixture_emulator().with_ttd(50).with_max_inst(Some(400));
+        let _ = emu.run();
+        let step = emu.inst_count + 5;
+        let mut registers = emu.register_state();
+        registers.set("NOT_A_REGISTER_OF_THIS_LANGUAGE", 1);
+        emu.ttd
+            .record_step_with_memory(step, registers, 0, Vec::new(), Vec::new());
+        let runtime = emu.capture_ttd_runtime(None).expect("capture");
+        emu.account_ttd_runtime(&runtime, true);
+        emu.ttd_runtime_snapshots
+            .insert(step, Ok(Arc::new(runtime)));
+        (emu, step)
+    }
+
+    /// A snapshot naming a register the language does not have cannot be
+    /// restored. That is found before anything is written, not after the
+    /// first registers, the VFS and the page map already were.
+    #[test]
+    fn a_seek_naming_an_unknown_register_is_refused_before_anything_moves() {
+        let (mut emu, step) = emulator_with_unrestorable_snapshot();
+        let (pc, inst_count) = (emu.pc, emu.inst_count);
+        let rax = emu.read_register_u64("RAX").expect("RAX");
+        emu.tick_count = 0xfeed;
+
+        let error = emu
+            .ttd_seek(step)
+            .expect_err("seek to an unrestorable snapshot");
+        assert!(
+            error
+                .to_string()
+                .contains("NOT_A_REGISTER_OF_THIS_LANGUAGE"),
+            "{error:#}"
+        );
+        assert_eq!((emu.pc, emu.inst_count), (pc, inst_count));
+        assert_eq!(emu.read_register_u64("RAX").expect("RAX"), rax);
+        assert_eq!(
+            emu.tick_count, 0xfeed,
+            "the runtime state was restored before the register was found wanting"
+        );
+    }
+
+    /// Runtime state is bounded by bytes, not only by snapshot count. A guest
+    /// that writes stdout between snapshots holds a distinct copy of the
+    /// buffer in each (copy-on-write copies it on the first write after a
+    /// snapshot); recorded every instruction that is the sum of all prefixes.
+    /// Past the budget the oldest snapshots go -- from the recorder too, so a
+    /// seek is refused as "before the retained history" and never lands on a
+    /// snapshot without its state.
+    #[test]
+    fn runtime_state_is_bounded_by_bytes_and_evicts_oldest_first() {
+        let mut emu = hand_recorded_emulator();
+        // The machine's own seeded image is held once by every snapshot;
+        // the bound under test is the room above it.
+        let budget = emu.ttd_runtime_retained_bytes() + (256 << 10);
+        emu.set_ttd_runtime_budget_bytes(budget);
+        for _ in 0..60 {
+            write_stdout_and_snapshot(&mut emu, 1 << 10);
+            assert!(
+                emu.ttd_runtime_retained_bytes() <= budget || emu.ttd.snapshot_count() == 1,
+                "retained {} bytes past a budget of {budget}",
+                emu.ttd_runtime_retained_bytes()
+            );
+        }
+        let retained: Vec<u64> = emu.ttd.snapshots().iter().map(|s| s.step_index).collect();
+        assert!(
+            retained.len() > 1 && retained.len() < 61,
+            "{} snapshots retained",
+            retained.len()
+        );
+        assert!(retained[0] > 0, "nothing was evicted");
+        // The byte budget evicts through the recorder, so the recorder's
+        // completeness must say history was dropped.
+        let completeness = emu.ttd.ttd_completeness();
+        assert_eq!(
+            completeness.evicted_snapshots,
+            Some(61 - retained.len() as u64),
+            "byte-budget evictions are not counted"
+        );
+        assert_eq!(
+            completeness.emitted_snapshot_history_retained(),
+            Some(false)
+        );
+        let held: Vec<u64> = emu.ttd_runtime_snapshots.keys().copied().collect();
+        assert_eq!(held, retained, "runtime state and recorder disagree");
+
+        let (oldest, newest) = (retained[0], *retained.last().unwrap());
+        let error = emu.ttd_seek(oldest - 1).expect_err("before the history");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("oldest retained: {oldest}")),
+            "{error:#}"
+        );
+        emu.ttd_seek(oldest).expect("the oldest retained step");
+        emu.ttd_seek(newest).expect("the newest step");
+    }
+
+    /// A stdin buffer the guest has not touched is shared between snapshots,
+    /// not deep-copied into each.
+    #[test]
+    fn an_untouched_stdin_buffer_is_held_once_across_snapshots() {
+        let mut emu = hand_recorded_emulator();
+        emu.stdin_buffer = Some(vec![1u8; 1 << 20]);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let after_one = emu.ttd_runtime_retained_bytes();
+        for _ in 0..9 {
+            emu.step_instruction().expect("step");
+            emu.record_ttd_snapshot();
+        }
+        let growth = emu.ttd_runtime_retained_bytes() - after_one;
+        assert!(
+            growth < 256 << 10,
+            "nine more snapshots of an unchanged 1 MiB stdin held {growth} more bytes"
+        );
+        // And a buffer the guest drained is a new one, restored as it was.
+        let drained = emu.guest_stdin(1000);
+        assert_eq!(drained.len(), 1000);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let step = emu.inst_count;
+        emu.guest_stdin(1000);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(
+            emu.stdin_buffer.as_ref().map(Vec::len),
+            Some((1 << 20) - 1000)
+        );
+    }
+
+    /// Host standard input is a stream. Bytes the guest took after a snapshot
+    /// are gone, and a replay from that snapshot would read the bytes that
+    /// follow them: not the machine a straight run had.
+    #[test]
+    fn a_seek_over_a_host_stdin_read_is_refused_and_moves_nothing() {
+        let mut emu = hand_recorded_emulator();
+        emu.host_stdin = true;
+        emu.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"abcdefgh".to_vec())));
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let before_read = emu.inst_count;
+        let mut buf = [0u8; 4];
+        assert_eq!(emu.read_host_stdin(&mut buf).expect("read"), 4);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let after_read = emu.inst_count;
+        let (pc, tick) = (emu.pc, emu.tick_count);
+
+        let error = emu
+            .ttd_seek(before_read)
+            .expect_err("a replay cannot re-read host stdin");
+        assert!(error.to_string().contains("host stdin"), "{error:#}");
+        assert_eq!(
+            (emu.inst_count, emu.pc, emu.tick_count),
+            (after_read, pc, tick)
+        );
+
+        // Positive control: a snapshot taken after the read is restorable.
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(after_read).expect("seek to after the read");
+    }
+
+    /// An OS layer that cannot capture its state (here: lazy PLT binding in
+    /// flight) makes the snapshot unrestorable, and the refusal says why.
+    #[test]
+    fn a_snapshot_whose_os_state_could_not_be_captured_is_refused_with_the_reason() {
+        let linux = crate::os::LinuxEnv::new();
+        *linux.plt_lazy.lock().unwrap() = Some(crate::os::linux::dynlink::PltLazyTable::default());
+        let mut emu = fixture_emulator_with(Box::new(linux)).with_ttd(u64::MAX);
+        emu.record_ttd_snapshot();
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let (pc, inst) = (emu.pc, emu.inst_count);
+        let error = emu.ttd_seek(0).expect_err("unrestorable snapshot");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("could not be captured") && text.contains("lazy PLT"),
+            "{text}"
+        );
+        assert_eq!((emu.pc, emu.inst_count), (pc, inst));
+    }
+
+    /// The ISA mode the decoder lifts in is state the guest changes (an
+    /// interworking branch). A rewind that left it at the later mode would
+    /// replay Thumb code as ARM.
+    #[test]
+    fn a_seek_restores_the_decoders_isa_mode() {
+        use fission_sleigh::runtime::PackedContextOverride;
+        let early = Some(PackedContextOverride::new(0, 1));
+        let late = Some(PackedContextOverride::new(1, 1));
+        let mut emu = hand_recorded_emulator();
+        emu.step_instruction().expect("step");
+        // The modes are labels here, not real x86 context: set around the
+        // snapshots only, so no instruction is decoded under them.
+        let genuine = emu.decode_context;
+        emu.decode_context = early;
+        emu.ttd_commit_hand_change();
+        let step = emu.inst_count;
+        emu.decode_context = genuine;
+        emu.step_instruction().expect("step");
+        emu.decode_context = late;
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(emu.decode_context, early);
+    }
+
+    /// Measurement, not a gate: bytes retained for a guest that writes
+    /// `total` of stdout in 64 KiB chunks with a snapshot after each, under
+    /// no byte bound (what the count bound alone gave) and the default one.
+    /// `cargo test -p fission-emulator measure_runtime_retention -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn measure_runtime_retention() {
+        for total_mb in [1usize, 4, 10] {
+            for (label, budget) in [
+                ("count bound only", usize::MAX),
+                ("default byte budget", DEFAULT_TTD_RUNTIME_BUDGET_BYTES),
+            ] {
+                let mut emu = hand_recorded_emulator();
+                emu.set_ttd_runtime_budget_bytes(budget);
+                for _ in 0..(total_mb * 16) {
+                    write_stdout_and_snapshot(&mut emu, 64 << 10);
+                }
+                eprintln!(
+                    "stdout {total_mb} MB, {label}: {} snapshots, {:.1} MiB retained",
+                    emu.ttd.snapshot_count(),
+                    emu.ttd_runtime_retained_bytes() as f64 / (1 << 20) as f64
+                );
+            }
+        }
+    }
+
+    /// The runtime state kept beside the snapshots follows the recorder: it
+    /// is dropped with snapshots the recorder evicts and with the future a
+    /// hand change discards, or it grows for the life of the session.
+    #[test]
+    fn runtime_state_is_kept_only_for_retained_snapshots() {
+        let mut emu = fixture_emulator().with_max_inst(Some(1500));
+        emu.ttd = TTDRecorder::with_max_snapshots(4);
+        emu.ttd.start_recording();
+        emu = emu.with_ttd(25);
+        let _ = emu.run();
+        assert_eq!(emu.ttd.snapshot_count(), 4, "fixture must hit the bound");
+        assert!(emu.ttd.evicted_snapshot_count() > 0);
+        let retained: Vec<u64> = emu.ttd.snapshots().iter().map(|s| s.step_index).collect();
+        let held: Vec<u64> = emu.ttd_runtime_snapshots.keys().copied().collect();
+        assert_eq!(held, retained);
+
+        let keep = retained[1];
+        emu.ttd_seek(keep).expect("seek back");
+        emu.ttd_discard_future();
+        let held: Vec<u64> = emu.ttd_runtime_snapshots.keys().copied().collect();
+        let retained: Vec<u64> = emu.ttd.snapshots().iter().map(|s| s.step_index).collect();
+        assert_eq!(held, retained);
+        assert!(held.iter().all(|step| *step <= keep));
+    }
+    /// The seeded images are shared with the live VFS and are not what the
+    /// byte budget bounds: a program larger than the budget used to leave
+    /// one snapshot of history.
+    #[test]
+    fn a_seeded_image_over_the_budget_does_not_evict_history() {
+        let mut emu = hand_recorded_emulator();
+        emu.vfs
+            .path_seeds
+            .insert("/big-image".into(), Arc::new(vec![1u8; 4 << 20]));
+        emu.set_ttd_runtime_budget_bytes(1 << 20);
+        for _ in 0..5 {
+            emu.step_instruction().expect("step");
+            emu.record_ttd_snapshot();
+        }
+        assert_eq!(
+            emu.ttd.snapshot_count(),
+            6,
+            "a 4 MiB seeded image evicted history under a 1 MiB budget \
+             ({} bytes retained)",
+            emu.ttd_runtime_retained_bytes()
+        );
+        assert!(emu.ttd_runtime_retained_bytes() < 1 << 20);
+    }
+
+    /// The per-snapshot clones of the OS layer and the interpreter's tables
+    /// count toward the budget, not only the file buffers.
+    #[test]
+    fn tables_cloned_into_each_snapshot_count_toward_the_budget() {
+        let mut emu = hand_recorded_emulator();
+        let before = emu.ttd_runtime_retained_bytes();
+        for tid in 0..20_000u64 {
+            emu.blocked_syscall_events.insert(tid, tid);
+        }
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let held = emu.ttd_runtime_retained_bytes() - before;
+        assert!(
+            held >= 20_000 * 32,
+            "20k blocked-syscall entries cost {held} bytes"
+        );
+        // And that makes the byte bound evict when they pile up.
+        emu.set_ttd_runtime_budget_bytes(emu.ttd_runtime_retained_bytes() + (1 << 20));
+        for _ in 0..8 {
+            emu.step_instruction().expect("step");
+            emu.record_ttd_snapshot();
+        }
+        assert!(emu.ttd.snapshot_count() < 10, "nothing was evicted");
+    }
+
+    /// The symbolic-stdin budget counts bytes the guest's reads marked; a
+    /// replay marks them again, so the count travels with the snapshot.
+    #[test]
+    fn a_seek_restores_the_symbolic_stdin_count() {
+        let mut emu = hand_recorded_emulator();
+        emu.step_instruction().expect("step");
+        emu.symbolic_stdin_bytes = 7;
+        emu.ttd_commit_hand_change();
+        let step = emu.inst_count;
+        emu.step_instruction().expect("step");
+        emu.symbolic_stdin_bytes = 99;
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(emu.symbolic_stdin_bytes, 7);
+    }
+
+    /// A path checkpoint taken in another ISA mode flushes the block cache
+    /// even when the caller keeps translations: the cache is keyed by
+    /// address, and an address decodes differently in the other mode.
+    #[test]
+    fn restoring_a_checkpoint_in_another_isa_mode_flushes_kept_translations() {
+        use crate::sym::state::ConcolicPathState;
+        use fission_sleigh::runtime::PackedContextOverride;
+        let mut emu = fixture_emulator();
+        let genuine = emu.decode_context;
+        // A label, set only around the capture: nothing decodes under it.
+        emu.decode_context = Some(PackedContextOverride::new(1, 1));
+        let checkpoint = ConcolicPathState::capture(&emu).expect("capture");
+        emu.decode_context = genuine;
+        emu.run().expect("run");
+        assert!(!emu.block_cache.is_empty(), "the run cached nothing");
+
+        checkpoint
+            .restore_keeping_translations(&mut emu)
+            .expect("restore");
+        assert_eq!(emu.decode_context, Some(PackedContextOverride::new(1, 1)));
+        assert!(
+            emu.block_cache.is_empty(),
+            "blocks decoded in the other ISA mode survived the restore"
+        );
+
+        // Positive control: the same mode keeps what it decoded.
+        emu.decode_context = genuine;
+        let same = ConcolicPathState::capture(&emu).expect("capture");
+        emu.run().expect("run");
+        let cached = emu.block_cache.len();
+        assert!(cached > 0);
+        same.restore_keeping_translations(&mut emu)
+            .expect("restore");
+        assert!(
+            emu.block_cache.len() > 0,
+            "an unchanged mode flushed everything"
+        );
     }
 }

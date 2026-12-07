@@ -176,7 +176,82 @@ impl Default for WindowsEnv {
     }
 }
 
+/// Everything [`WindowsEnv`] holds that a run changes: the heap, the import
+/// table (`GetProcAddress` adds trampolines), `_initterm` re-entry cursors,
+/// the CRT data page's addresses and the cooperative threads. A TTD seek
+/// puts all of it back, so a replayed `HeapAlloc` returns the pointer the
+/// straight run got and a replayed thread switch picks the same thread.
+#[derive(Debug)]
+struct WindowsEnvSnapshot {
+    heap: DummyHeap,
+    imports: ImportTable,
+    initterm: Vec<InitTermCall>,
+    crt_globals: Option<CrtGlobals>,
+    threads: WindowsThreads,
+}
+
 impl OsEnvironment for WindowsEnv {
+    fn capture_concolic_state(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
+        Ok(Some(std::sync::Arc::new(WindowsEnvSnapshot {
+            heap: self.heap.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            imports: self
+                .imports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            initterm: self
+                .initterm
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            crt_globals: *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()),
+            threads: self
+                .threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        })))
+    }
+
+    fn concolic_state_bytes(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> usize {
+        snapshot
+            .downcast_ref::<WindowsEnvSnapshot>()
+            .map_or(0, |saved| {
+                std::mem::size_of::<WindowsEnvSnapshot>()
+                    + saved.heap.allocations.len() * 48
+                    + saved.imports.approx_bytes()
+                    + saved.initterm.len() * std::mem::size_of::<InitTermCall>()
+                    + saved.threads.approx_bytes()
+            })
+    }
+
+    fn describe_concolic_state(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
+        match snapshot.downcast_ref::<WindowsEnvSnapshot>() {
+            Some(saved) => format!("{saved:?}"),
+            None => "mismatched snapshot type".to_string(),
+        }
+    }
+
+    fn restore_concolic_state(
+        &self,
+        snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<()> {
+        let Some(any) = snapshot else {
+            anyhow::bail!("missing WindowsEnv state snapshot during restore");
+        };
+        let Some(saved) = any.downcast_ref::<WindowsEnvSnapshot>() else {
+            anyhow::bail!("mismatched OS state snapshot type for WindowsEnv");
+        };
+        *self.heap.lock().unwrap_or_else(|e| e.into_inner()) = saved.heap.clone();
+        *self.imports.lock().unwrap_or_else(|e| e.into_inner()) = saved.imports.clone();
+        *self.initterm.lock().unwrap_or_else(|e| e.into_inner()) = saved.initterm.clone();
+        *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = saved.crt_globals;
+        *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = saved.threads.clone();
+        Ok(())
+    }
+
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
         // The data page has to exist before the IAT is written, because some
         // of those slots point into it.
@@ -2823,7 +2898,7 @@ mod guest_size_tests {
         handle_write_console_w(&mut emu).expect("WriteConsoleW");
         assert_eq!(emu.read_register_u64("rax").unwrap(), 1);
         assert_eq!(emu.state.read_space(ram, written, 4).unwrap(), [2, 0, 0, 0]);
-        assert_eq!(emu.vfs.files[&1].content, b"hi");
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"hi");
     }
 }
 
@@ -3103,5 +3178,77 @@ mod win32_abi_tests {
             "heap allocation 0x{ptr:x} collided with image_info path region"
         );
         assert!(emu.state.page_map.is_mapped(ptr));
+    }
+}
+
+#[cfg(test)]
+mod concolic_state_tests {
+    use super::*;
+
+    /// What a TTD seek relies on for a Windows guest: put the environment back
+    /// and the same calls give the same answers. The allocator cursor, the
+    /// `_initterm` cursors and the thread table all moved in between.
+    #[test]
+    fn a_restored_windows_environment_repeats_its_allocations_and_cursors() {
+        let env = WindowsEnv::new();
+        let saved = env
+            .capture_concolic_state()
+            .expect("capture")
+            .expect("a Windows snapshot");
+
+        let first = env.heap.lock().unwrap().alloc(48);
+        let second = env.heap.lock().unwrap().alloc(48);
+        assert_ne!(first, second);
+        env.initterm.lock().unwrap().push(InitTermCall {
+            cursor: 1,
+            end: 2,
+            caller_return: 3,
+            entry_sp: 4,
+        });
+        env.imports.lock().unwrap().clear();
+
+        env.restore_concolic_state(Some(&*saved)).expect("restore");
+        assert_eq!(
+            env.heap.lock().unwrap().alloc(48),
+            first,
+            "a replayed HeapAlloc returned another pointer"
+        );
+        assert!(
+            env.initterm.lock().unwrap().is_empty(),
+            "an _initterm cursor from the abandoned future survived"
+        );
+    }
+
+    /// The byte budget sees what a Windows snapshot holds, and a content
+    /// fingerprint tells two heaps apart (an opaque "has state" did not).
+    #[test]
+    fn a_windows_snapshot_reports_its_size_and_content() {
+        let env = WindowsEnv::new();
+        let empty = env.capture_concolic_state().unwrap().unwrap();
+        for _ in 0..1000 {
+            env.heap.lock().unwrap().alloc(48);
+        }
+        let full = env.capture_concolic_state().unwrap().unwrap();
+        assert!(
+            env.concolic_state_bytes(&*full) >= env.concolic_state_bytes(&*empty) + 1000 * 32,
+            "1000 allocations were not counted"
+        );
+        assert_ne!(
+            env.describe_concolic_state(&*empty),
+            env.describe_concolic_state(&*full)
+        );
+        assert_eq!(
+            env.describe_concolic_state(&*full),
+            env.describe_concolic_state(&*env.capture_concolic_state().unwrap().unwrap()),
+            "the same state fingerprints differently"
+        );
+    }
+
+    #[test]
+    fn another_environments_snapshot_is_refused() {
+        let env = WindowsEnv::new();
+        let foreign: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(0u32);
+        assert!(env.restore_concolic_state(Some(&*foreign)).is_err());
+        assert!(env.restore_concolic_state(None).is_err());
     }
 }

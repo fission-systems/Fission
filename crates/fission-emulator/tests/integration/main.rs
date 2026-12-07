@@ -50,6 +50,7 @@ mod rdtsc_userop;
 mod reference_conformance;
 mod self_loop_fast_path;
 mod shadow_prop_unit;
+mod signal_delivery_point;
 mod simd_register_contract;
 mod smoke_concolic_branch;
 mod smoke_dyn_aarch64;
