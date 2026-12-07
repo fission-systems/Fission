@@ -507,11 +507,10 @@ fn stmt_writes_memory(s: &PreHirStmt) -> bool {
     }
 }
 
-/// Aliases whose destination is a wider integer than a narrow *unsigned*
-/// source variable: the copy zero-extended, which C's assignment conversion
-/// does implicitly. Maps the destination to the unsigned type of its own
-/// width, so a cast applied to the destination can keep saying
-/// "zero-extended" after the source replaces it.
+/// Aliases `dst = src` between integer variables of different widths: maps
+/// `dst` to the type of the conversion the assignment performed implicitly
+/// (see `copy_conversion_view`), so a cast applied to `dst` can keep saying
+/// so after `src` replaces it.
 type ZextViews = HashMap<String, NirType>;
 
 fn subst_expr(
@@ -527,21 +526,28 @@ fn subst_expr(
             return;
         }
     }
-    // `(T)dst` where `dst = narrow_unsigned_var`: substituting the bare source
-    // leaves `(T)narrow_unsigned_var`. In this IR a widening cast's
-    // destination signedness names the extension, so a signed `T` over an
-    // unsigned source reads as a sign extension of a value the machine
-    // zero-extended (and the late extension canonicalizer rewrites it into
-    // one: `(int)(short)param_1`). Keep the zero extension explicit.
-    if let PreHirExpr::Cast { expr: inner, .. } = e
+    // `(T)dst` where `dst = src` converts between integer widths: the
+    // assignment extended (by `src`'s signedness) or truncated (to `dst`'s
+    // type). Substituting the bare `src` leaves `(T)src`, and in this IR a
+    // widening cast's destination signedness names the extension, so the late
+    // extension canonicalizer would re-read the cast by `T` instead
+    // (`(int)(short)param_1` for a zero-extended `ushort`). Keep the
+    // conversion explicit.
+    if let PreHirExpr::Cast { ty, expr: inner } = e
         && let PreHirExpr::Var(n) = inner.as_ref()
         && let Some(rep) = map.get(n)
         && let Some(view) = views.get(n)
     {
-        **inner = PreHirExpr::Cast {
+        let converted = PreHirExpr::Cast {
             ty: view.clone(),
             expr: Box::new(rep.clone()),
         };
+        // `(T)(T)src` is `(T)src`.
+        if ty == view {
+            *e = converted;
+        } else {
+            **inner = converted;
+        }
         *changed = true;
         return;
     }
@@ -683,10 +689,12 @@ fn writes_of(s: &PreHirStmt, out: &mut HashSet<String>) {
     }
 }
 
-/// For `dst = src` where `src` is a variable of a narrow unsigned integer type
-/// and `dst` a wider integer: the unsigned type of `dst`'s width, the explicit
-/// spelling of the zero extension the assignment performs. `None` otherwise.
-fn zero_extending_copy_view(
+/// For `dst = src` between integer variables of different widths: the type of
+/// the conversion the assignment performs, spelled as a cast over `src`.
+/// Widening extends by the *source's* signedness (C converts by the source
+/// type), narrowing truncates to `dst`'s own type. `None` for same-width
+/// copies, non-integer types and non-variable sources, which need no view.
+fn copy_conversion_view(
     dst: &str,
     rhs: &PreHirExpr,
     types: &HashMap<String, NirType>,
@@ -697,20 +705,27 @@ fn zero_extending_copy_view(
     let (
         NirType::Int {
             bits: dst_bits,
-            signed: _,
+            signed: dst_signed,
         },
         NirType::Int {
             bits: src_bits,
-            signed: false,
+            signed: src_signed,
         },
     ) = (types.get(dst)?, types.get(src.as_str())?)
     else {
         return None;
     };
-    (src_bits < dst_bits).then_some(NirType::Int {
-        bits: *dst_bits,
-        signed: false,
-    })
+    match src_bits.cmp(dst_bits) {
+        std::cmp::Ordering::Less => Some(NirType::Int {
+            bits: *dst_bits,
+            signed: *src_signed,
+        }),
+        std::cmp::Ordering::Greater => Some(NirType::Int {
+            bits: *dst_bits,
+            signed: *dst_signed,
+        }),
+        std::cmp::Ordering::Equal => None,
+    }
 }
 
 fn run(
@@ -867,7 +882,7 @@ fn run(
             }
             views.remove(dst);
             if is_pure_copyable(rhs) {
-                if let Some(view) = zero_extending_copy_view(dst, rhs, types) {
+                if let Some(view) = copy_conversion_view(dst, rhs, types) {
                     views.insert(dst.clone(), view);
                 }
                 map.insert(dst.clone(), rhs.clone());
@@ -1059,46 +1074,124 @@ mod tests {
     /// still say so. A bare `(int)narrow` reads as a sign extension and the
     /// late extension canonicalizer turns it into `(int)(short)narrow`,
     /// which `Sar` then shifts sign bits into.
-    #[test]
-    fn zero_extending_alias_keeps_its_extension_under_a_signed_cast() {
+    /// Run `xVar1 = narrow; out = <outer>(xVar1)`, the alias fold, then the
+    /// late extension canonicalizer; return the surviving statement.
+    fn alias_then_canonicalize(dst: NirType, src: NirType, outer: NirType, shift: bool) -> String {
         let mut xvar = temp("xVar1");
-        xvar.ty = int_ty(32, true);
+        xvar.ty = dst;
         let mut narrow = local("narrow");
-        narrow.ty = int_ty(16, false);
+        narrow.ty = src;
         let mut out = local("out");
-        out.ty = int_ty(32, true);
-        let sar = PreHirExpr::Binary {
-            op: PreHirBinaryOp::Sar,
-            lhs: Box::new(PreHirExpr::Cast {
-                ty: int_ty(32, true),
-                expr: Box::new(var("xVar1")),
-            }),
-            rhs: Box::new(PreHirExpr::Const(8, int_ty(32, true))),
-            ty: int_ty(32, true),
+        out.ty = outer.clone();
+        let cast = PreHirExpr::Cast {
+            ty: outer.clone(),
+            expr: Box::new(var("xVar1")),
+        };
+        let rhs = if shift {
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sar,
+                lhs: Box::new(cast),
+                rhs: Box::new(PreHirExpr::Const(8, int_ty(32, true))),
+                ty: outer,
+            }
+        } else {
+            cast
         };
         let mut f = func(
             vec![xvar, narrow, out],
-            vec![set("xVar1", var("narrow")), set("out", sar)],
+            vec![set("xVar1", var("narrow")), set("out", rhs)],
         );
         assert!(propagate_copies_in_runs(&mut f));
-        // The late canonicalizer must leave the zero extension alone.
         crate::cleanup::canonicalize_extension_binding_casts_over_variables(&mut f);
-        let PreHirStmt::Assign { rhs, .. } = &f.body[0] else {
-            panic!("{}", render(&f));
-        };
-        let PreHirExpr::Binary { lhs, .. } = rhs else {
-            panic!("{}", render(&f));
-        };
-        let PreHirExpr::Cast { expr: inner, .. } = lhs.as_ref() else {
-            panic!("{}", render(&f));
-        };
-        match inner.as_ref() {
-            PreHirExpr::Cast { ty, expr: source } => {
-                assert_eq!(*ty, int_ty(32, false), "{}", render(&f));
-                assert_eq!(**source, var("narrow"), "{}", render(&f));
-            }
-            other => panic!("expected an explicit zero extension, got {other:?}"),
-        }
+        assert_eq!(f.body.len(), 1, "{}", render(&f));
+        render(&f)
+    }
+
+    fn cast_of_narrow(bits: u32, signed: bool) -> String {
+        format!("Cast {{ ty: Int {{ bits: {bits}, signed: {signed} }}, expr: Var(\"narrow\") }}")
+    }
+
+    /// `xVar1:int = narrow:ushort; (int)xVar1 >> 8`: the assignment
+    /// zero-extends, so the cast must not become `(int)(short)narrow`.
+    #[test]
+    fn zero_extending_alias_keeps_its_extension_under_a_signed_cast() {
+        let r =
+            alias_then_canonicalize(int_ty(32, true), int_ty(16, false), int_ty(32, true), true);
+        assert!(r.contains(&cast_of_narrow(32, false)), "{r}");
+        assert!(!r.contains("bits: 16, signed: true"), "{r}");
+    }
+
+    /// Negative control: `xVar1:int = narrow:short` sign-extends, and that
+    /// stays a sign extension.
+    #[test]
+    fn sign_extending_alias_stays_a_sign_extension_under_sar() {
+        let r = alias_then_canonicalize(int_ty(32, true), int_ty(16, true), int_ty(32, true), true);
+        assert!(r.contains(&cast_of_narrow(32, true)), "{r}");
+        assert!(!r.contains("signed: false"), "{r}");
+    }
+
+    /// `xVar1:int = narrow:short; (uint)xVar1`: sign-extended to 32 bits, then
+    /// reinterpreted. Must not become `(uint)(ushort)narrow`.
+    #[test]
+    fn sign_extending_alias_under_an_unsigned_cast_is_not_zero_extended() {
+        let r =
+            alias_then_canonicalize(int_ty(32, true), int_ty(16, true), int_ty(32, false), false);
+        assert!(r.contains(&cast_of_narrow(32, true)), "{r}");
+        assert!(!r.contains("bits: 16, signed: false"), "{r}");
+    }
+
+    /// `xVar1:int = narrow:short; (ulong)xVar1` keeps bits 16..31 of a
+    /// negative value: the 32-bit sign extension survives under the widening.
+    #[test]
+    fn sign_extending_alias_under_a_wider_cast_keeps_the_32_bit_value() {
+        let r =
+            alias_then_canonicalize(int_ty(32, true), int_ty(16, true), int_ty(64, false), false);
+        assert!(r.contains(&cast_of_narrow(32, true)), "{r}");
+        assert!(!r.contains("bits: 16, signed: false"), "{r}");
+    }
+
+    /// Narrowing alias `xVar1:schar = narrow:ushort; (int)xVar1`: the 8-bit
+    /// truncation is part of the value and must stay.
+    #[test]
+    fn narrowing_alias_keeps_its_truncation_under_a_cast() {
+        let r =
+            alias_then_canonicalize(int_ty(8, true), int_ty(16, false), int_ty(32, true), false);
+        assert!(r.contains(&cast_of_narrow(8, true)), "{r}");
+        assert!(!r.contains("bits: 16, signed: true"), "{r}");
+    }
+
+    /// The outer cast already is the conversion: no `(uint)(uint)narrow`.
+    #[test]
+    fn a_cast_equal_to_the_conversion_gets_no_second_layer() {
+        let r = alias_then_canonicalize(
+            int_ty(32, true),
+            int_ty(16, false),
+            int_ty(32, false),
+            false,
+        );
+        assert_eq!(r.matches("Cast").count(), 1, "{r}");
+        assert!(r.contains(&cast_of_narrow(32, false)), "{r}");
+    }
+
+    /// Same-width and non-cast uses get no view: the bare source replaces the
+    /// alias exactly as before.
+    #[test]
+    fn same_width_and_non_cast_uses_are_plain_substitution() {
+        let mut xvar = temp("xVar1");
+        xvar.ty = int_ty(32, true);
+        let mut narrow = local("narrow");
+        narrow.ty = int_ty(32, false);
+        let mut out = local("out");
+        out.ty = int_ty(32, true);
+        let mut f = func(
+            vec![xvar, narrow, out],
+            vec![
+                set("xVar1", var("narrow")),
+                set("out", add(var("xVar1"), k(1))),
+            ],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        assert!(!render(&f).contains("Cast"), "{}", render(&f));
     }
 
     /// The split address computation Glaurung's module doc names:
