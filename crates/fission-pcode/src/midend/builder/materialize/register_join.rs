@@ -445,6 +445,17 @@ impl<'a> PreviewBuilder<'a> {
         let output_key = VarnodeKey::from(output);
         for prior_idx in (0..op_idx).rev() {
             let prior_op = &block.ops[prior_idx];
+            // An op that lists no output but defines registers its p-code
+            // never names ends the search: a call destroys the registers the
+            // ABI does not preserve, and a user-defined op (a syscall,
+            // `int 0x80`) leaves its result in the return register. Nothing
+            // before it is the default the guarded write selects against.
+            if prior_op.output.is_none()
+                && (prior_op.opcode == PcodeOpcode::CallOther
+                    || self.call_clobbers_register_varnode(output, prior_op))
+            {
+                return None;
+            }
             let Some(prior_out) = prior_op.output.as_ref() else {
                 continue;
             };
@@ -492,15 +503,13 @@ impl<'a> PreviewBuilder<'a> {
                 .materialized_vns
                 .get(&MaterializedVarnodeKey::new(prior_out, prior_op))
                 .cloned()?;
-            // The width that matters is the one the variable is declared at,
-            // not the varnode that wrote it: a 32-bit definition bound to a
-            // 64-bit variable sign-extends where the machine zero-extends.
             let mut widen_to_bytes = None;
             if require_same_width {
-                // The declared width of the shared variable is what counts as
-                // well as the writing varnode's: a 64-bit write into a 32-bit
-                // variable truncates it, a 32-bit write into a 64-bit one
-                // extends it.
+                // The width that matters is the one the variable is declared
+                // at as well as the writing varnode's: a 64-bit write into a
+                // 32-bit variable truncates it, and a 32-bit write into a
+                // 64-bit one extends it (sign-extends where the machine
+                // zero-extends).
                 let binding_width = match self.temps.get(&name).map(|binding| &binding.ty) {
                     Some(NirType::Int { bits, .. }) => Some(bits / 8),
                     _ => None,

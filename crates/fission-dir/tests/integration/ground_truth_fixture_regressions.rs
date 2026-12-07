@@ -157,9 +157,10 @@ fn cmov_default_value_reaches_the_join() {
 }
 
 /// `widen_mul` / `widen_add` (`mov eax, 3; cmovl eax, edi; imul rax, rdx`): the
-/// machine zero-extends the guarded 32-bit value, and the default is a 64-bit
-/// constant copy. Sharing one variable between the two sign-extended the guarded
-/// value (86 wrong results). These stay `Diverged` for the older reason (the
+/// machine zero-extends the guarded 32-bit value, and the default is the 32-bit
+/// constant `mov eax, 3`, whose p-code is a 32-bit copy that the register's
+/// 64-bit variable then holds. Sharing one variable between the two
+/// sign-extended the guarded value (86 wrong results). These stay `Diverged` for the older reason (the
 /// default is not yet carried to the join, so the HIR reads an unassigned local),
 /// but no run may compute a value that disagrees with the machine.
 #[test]

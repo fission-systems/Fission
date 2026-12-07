@@ -1626,8 +1626,11 @@ impl<'a> PreviewBuilder<'a> {
             &lhs_name,
         );
         // A guarded write narrower than the variable it joins is zero-extended
-        // into it, as the machine's 32-bit write is: a signed source would
-        // sign-extend into bytes a wider read could observe.
+        // into it, as the machine's 32-bit write is. The bytes above the write
+        // are never observed (`guarded_write_observed_only_at_its_own_width`),
+        // but the variable is declared wider and a bare signed source would
+        // sign-extend into it where the machine zero-extends, changing the
+        // value of the variable itself.
         let rhs = match guarded_join_widen_to {
             Some(bytes) if bytes > output.size => {
                 let unsigned = |bytes: u32| NirType::Int {
@@ -1660,6 +1663,8 @@ impl<'a> PreviewBuilder<'a> {
 #[path = "mod_tests.rs"]
 mod materialize_tests;
 
+#[cfg(test)]
+mod cmov_default_join_tests;
 #[cfg(test)]
 mod join_web_repair_tests;
 #[cfg(test)]
