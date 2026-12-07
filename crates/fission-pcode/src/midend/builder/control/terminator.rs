@@ -1912,6 +1912,11 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
+        if self.join_web.aborted.get().is_some() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         if let Some(cached) = self.terminator_cache.get(&idx) {
             let cached = cached.clone();
             self.replay_terminator_web_reads(idx);
@@ -2690,6 +2695,9 @@ impl<'a> PreviewBuilder<'a> {
         &mut self,
         idx: usize,
     ) -> Option<(u64, PreHirExpr)> {
+        if self.join_web.aborted.get().is_some() {
+            return None;
+        }
         if let Some(cached) = self.terminator_cache.get(&idx) {
             if let LoweredTerminator::Cond {
                 cond, true_target, ..
@@ -2781,34 +2789,53 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        match self.lower_varnode(vn, visiting) {
-            Ok(expr) => Ok(expr),
-            Err(err) => {
-                let Some((_, op)) = self.lookup_def_site(vn) else {
-                    return Err(err);
-                };
-                match op.opcode {
-                    PcodeOpcode::Copy
-                    | PcodeOpcode::Cast
-                    | PcodeOpcode::IntZExt
-                    | PcodeOpcode::IntSExt
-                        if op.inputs.len() == 1 =>
+        const MAX_WRAPPER_PEEL_DEPTH: usize = 32;
+        let mut current = vn.clone();
+        let mut seen_defs: HashSet<(LoweringSite, VarnodeKey)> = HashSet::default();
+        for _ in 0..MAX_WRAPPER_PEEL_DEPTH {
+            match self.lower_varnode(&current, visiting) {
+                Ok(expr) => return Ok(expr),
+                Err(err) => {
+                    // An aborted join-web rebuild or exhausted work budget is fatal:
+                    // peeling wrappers cannot recover it and would spin forever when
+                    // `lookup_def_site(vn)` resolves back onto a wider self-extension
+                    // (e.g. `RAX = IntZExt(EAX)`).
+                    if self.join_web.aborted.get().is_some()
+                        || matches!(err, MlilPreviewError::BudgetExhausted(_))
                     {
-                        self.lower_wrapped_varnode(&op.inputs[0], visiting)
+                        return Err(err);
                     }
-                    PcodeOpcode::IntAdd | PcodeOpcode::IntSub if op.inputs.len() == 2 => {
-                        if const_offset(&op.inputs[0]) == Some(0) {
-                            self.lower_wrapped_varnode(&op.inputs[1], visiting)
-                        } else if const_offset(&op.inputs[1]) == Some(0) {
-                            self.lower_wrapped_varnode(&op.inputs[0], visiting)
-                        } else {
-                            Err(err)
+                    let Some((def_site, op)) = self.lookup_def_site(&current) else {
+                        return Err(err);
+                    };
+                    if !seen_defs.insert((def_site, VarnodeKey::from(&current))) {
+                        return Err(err);
+                    }
+                    let next = match op.opcode {
+                        PcodeOpcode::Copy
+                        | PcodeOpcode::Cast
+                        | PcodeOpcode::IntZExt
+                        | PcodeOpcode::IntSExt
+                            if op.inputs.len() == 1 =>
+                        {
+                            &op.inputs[0]
                         }
-                    }
-                    _ => Err(err),
+                        PcodeOpcode::IntAdd | PcodeOpcode::IntSub if op.inputs.len() == 2 => {
+                            if const_offset(&op.inputs[0]) == Some(0) {
+                                &op.inputs[1]
+                            } else if const_offset(&op.inputs[1]) == Some(0) {
+                                &op.inputs[0]
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                        _ => return Err(err),
+                    };
+                    current = next.clone();
                 }
             }
         }
+        self.lower_varnode(&current, visiting)
     }
 
     fn branch_cond_too_complex(expr: &PreHirExpr) -> bool {
