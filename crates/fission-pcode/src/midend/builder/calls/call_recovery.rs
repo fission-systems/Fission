@@ -1920,11 +1920,23 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// `esp = esp ± c`: the signed change to the stack pointer, if `op` is one.
+    ///
+    /// The lifter writes `[esp + k]` as `IntAdd(const k, esp)` and `add esp, k`
+    /// as `IntAdd(esp, const k)`; an add is commutative, so either operand
+    /// order is read. A subtraction is `esp - k` only.
     fn x86_32_esp_constant_adjustment(&self, op: &PcodeOp) -> Option<i64> {
-        if op.inputs.len() < 2 || !self.is_x86_32_esp(&op.inputs[0]) {
+        if op.inputs.len() < 2 {
             return None;
         }
-        let constant = &op.inputs[1];
+        let constant = if self.is_x86_32_esp(&op.inputs[0]) {
+            &op.inputs[1]
+        } else if matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd)
+            && self.is_x86_32_esp(&op.inputs[1])
+        {
+            &op.inputs[0]
+        } else {
+            return None;
+        };
         if !constant.is_constant {
             return None;
         }
@@ -1937,7 +1949,7 @@ impl<'a> PreviewBuilder<'a> {
             raw
         };
         match op.opcode {
-            PcodeOpcode::IntAdd => Some(value),
+            PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd => Some(value),
             PcodeOpcode::IntSub => value.checked_neg(),
             _ => None,
         }
@@ -2092,7 +2104,13 @@ impl<'a> PreviewBuilder<'a> {
     /// This is the one place that decides which stores are arguments: recovery
     /// lowers exactly these, and `x86_32_store_is_esp_staged_call_arg` hides
     /// exactly the staged ones from the printed body. A store the plan leaves
-    /// out stays printed, so no store is ever consumed without being emitted.
+    /// out stays printed.
+    ///
+    /// Not guaranteed: an argument the plan lists can still be dropped after
+    /// it, by a declared prototype or `cap_x86_32_stack_args_at_callee_reach`
+    /// here, or by normalize's known-API arity pruning
+    /// (`prune_known_api_call_args`), and the store behind a dropped argument
+    /// is hidden but not printed. That predates the plan.
     fn x86_32_outgoing_arg_plan(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2560,29 +2578,10 @@ impl<'a> PreviewBuilder<'a> {
         if ptr_size <= 0 || store.opcode != PcodeOpcode::Store || store.inputs.len() < 3 {
             return None;
         }
-        let displacement = match self.x86_32_esp_relative_store_displacement(block, store_idx) {
-            Some(displacement) => displacement,
-            None => match self
-                .resolve_stack_address_from_memory_op(store)
-                .or_else(|| {
-                    let ptr = store.inputs.get(1)?;
-                    for prev in block.ops[..store_idx].iter().rev() {
-                        if prev.address != store.address {
-                            break;
-                        }
-                        if prev.output.as_ref() != Some(ptr) {
-                            continue;
-                        }
-                        if matches!(prev.opcode, PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd) {
-                            return resolve_add_op_stack_address(self, prev);
-                        }
-                    }
-                    self.resolve_stack_address(ptr)
-                }) {
-                Some((StackBase::Rsp, offset)) => offset,
-                _ => return None,
-            },
-        };
+        // Read from the p-code of the store's own instruction alone, never from
+        // the lowering site: recovery (at the call) and the hider (at the
+        // store) must name the same slot.
+        let displacement = self.x86_32_esp_relative_store_displacement(block, store_idx)?;
         // Stack pointer at the store minus the stack pointer at the call.
         let mut depth: i64 = 0;
         for op in &block.ops[store_idx + 1..call_idx] {

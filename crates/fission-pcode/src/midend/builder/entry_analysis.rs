@@ -414,23 +414,27 @@ pub(super) fn infer_entry_stack_layout(
     )
 }
 
-/// Whether `infer_entry_stack_layout` modelled every write to the stack pointer
-/// in the entry block, so that its per-site table names the true stack-pointer
-/// offset at each op of that block.
+/// The last op index of the entry block up to which `infer_entry_stack_layout`
+/// names the true stack-pointer offset at each site (`usize::MAX`: the whole
+/// block).
 ///
 /// The table follows the writes it recognises (`sub sp, k`, `add sp, k`, a
-/// push or pop as one of those). A write it does not (`and esp, -16`, a `ldm`
-/// or `pop` that loads the stack pointer, `sub esp, eax` with no known
-/// constant, or any stack-pointer arithmetic on an ISA whose stack pointer the
-/// tracker does not name) leaves every later site of the block reading a
-/// stale offset, and an address built from it (`mov r, sp`) would point at the
-/// wrong slot.
-pub(super) fn entry_stack_pointer_writes_are_tracked(
+/// push or pop as one of those). It stops being exact after:
+/// - a write it does not model (`and esp, -16`, a `ldm`/`pop` that loads the
+///   stack pointer, `sub esp, eax` with no constant, any stack-pointer
+///   arithmetic on an ISA whose stack pointer the tracker does not name);
+/// - a call: the callee may pop its own arguments (stdcall `ret n`) or
+///   adjust the pointer by an amount the call does not show
+///   (`__alloca_probe`), and the table counts none of it.
+///
+/// An address built from a later site (`mov r, sp`) would point at the wrong
+/// slot.
+pub(super) fn entry_stack_pointer_exact_through(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
-) -> bool {
+) -> usize {
     let Some(entry) = pcode.blocks.first() else {
-        return false;
+        return 0;
     };
     let register_namer = RegisterNamer::from_options(options);
     let tracked_name = |vn: &Varnode| {
@@ -447,20 +451,30 @@ pub(super) fn entry_stack_pointer_writes_are_tracked(
                 None => tracked_name(vn),
             }
     };
-    entry.ops.iter().all(|op| {
+    for (idx, op) in entry.ops.iter().enumerate() {
+        if matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        ) {
+            return idx;
+        }
         let Some(output) = op.output.as_ref().filter(|output| is_stack_pointer(output)) else {
-            return true;
+            continue;
         };
         // The forms the tracker above models: `sp = sp - const` (a push, a
         // `sub`) and `sp = sp + const` (a pop, an `add`).
-        matches!(
+        let modelled = matches!(
             op.opcode,
             PcodeOpcode::IntSub | PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd
         ) && tracked_name(output)
             && op.inputs.len() == 2
             && tracked_name(&op.inputs[0])
-            && const_offset(&op.inputs[1]).is_some()
-    })
+            && const_offset(&op.inputs[1]).is_some();
+        if !modelled {
+            return idx;
+        }
+    }
+    usize::MAX
 }
 
 /// Propagate the run-time stack pointer's byte coordinate from the entry of a

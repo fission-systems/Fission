@@ -341,8 +341,8 @@ impl<'a> PreviewBuilder<'a> {
             rbp_frame_bias,
             rsp_prologue_delta_table,
         ) = entry_analysis::infer_entry_stack_layout(pcode, options, type_context);
-        let rsp_entry_tracking_exact =
-            entry_analysis::entry_stack_pointer_writes_are_tracked(pcode, options);
+        let rsp_entry_exact_through =
+            entry_analysis::entry_stack_pointer_exact_through(pcode, options);
         let rsp_frame_coordinate_table = entry_analysis::infer_frame_relative_rsp_offsets(
             pcode,
             options,
@@ -440,7 +440,7 @@ impl<'a> PreviewBuilder<'a> {
             entry_frame_pointer_established,
             rbp_frame_bias,
             rsp_prologue_delta_table,
-            rsp_entry_tracking_exact,
+            rsp_entry_exact_through,
             rsp_frame_coordinate_table,
             linear_exit_cache: BuilderCacheMap::default(),
             linear_body_cache: BuilderCacheMap::default(),

@@ -2009,55 +2009,83 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
-    /// `mov r, esp; add r, k` (or `sub`): the stack-pointer copy lowers to
-    /// the address of a local (`is_copy_of_stack_pointer`), and a byte
-    /// constant added to it is a byte offset from that address. Left to the
-    /// generic add, the typed address counts elements: `&local_8 + 4` is 16
-    /// bytes up from a `uint`, where `add r, 4` meant 4.
+    /// `mov r, esp; add r, k; add r, k2; ...` (or `sub`): the stack-pointer
+    /// copy lowers to the address of a local (`is_copy_of_stack_pointer`), and
+    /// the byte constants added to it, however many instructions they take,
+    /// are one byte offset from that address. Left to the generic add, the
+    /// typed address counts elements: `&local_8 + 4` is 16 bytes up from a
+    /// `uint`, where `add r, 4` meant 4.
     pub(in crate::midend::builder) fn stack_pointer_copy_plus_constant(
         &mut self,
         op: &PcodeOp,
     ) -> Option<PreHirExpr> {
+        const MAX_CHAIN: usize = 16;
         if !matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::IntSub)
-            || op.inputs.len() != 2
             || self.stack_frame_backing.is_some()
         {
             return None;
         }
-        let (register, delta) = match (const_offset(&op.inputs[0]), const_offset(&op.inputs[1])) {
-            (_, Some(delta)) if !op.inputs[0].is_constant => (
+        let (mut register, mut delta) = Self::register_plus_constant(op)?;
+        if !self.output_is_used_as_a_value(op) {
+            return None;
+        }
+        let mut site = self.current_lowering_site?;
+        // Follow `r = r' + k` back to the copy of the stack pointer, summing
+        // the constants; any other definition on the way ends the chain.
+        for _ in 0..MAX_CHAIN {
+            if !is_register_varnode(register) {
+                return None;
+            }
+            let (def_site, def_op) = self.lookup_def_site_at(register, Some(site))?;
+            if self.copy_of_stack_pointer_at(def_op, def_site) {
+                let (_, copy_offset) = self.resolve_stack_address_of_op(
+                    def_op,
+                    Some(def_site),
+                    &mut HashSet::default(),
+                )?;
+                let offset = copy_offset.checked_add(delta)?;
+                if let Some(address) = self.local_address_at_offset(offset) {
+                    return Some(address);
+                }
+                // No local covers the new offset: stay a byte offset from the
+                // one the copy named.
+                let (start, slot) = self.stack_slot_covering(copy_offset)?;
+                return Some(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::AddressOfLocal(slot.name.clone())),
+                    offset: (copy_offset - start).checked_add(delta)?,
+                });
+            }
+            if !matches!(def_op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::IntSub) {
+                return None;
+            }
+            let (next, step) = Self::register_plus_constant(def_op)?;
+            delta = delta.checked_add(step)?;
+            register = next;
+            site = def_site;
+        }
+        None
+    }
+
+    /// `op` as `register + constant`: the register operand and the signed
+    /// constant it is offset by (the constant is negated for a subtraction).
+    fn register_plus_constant(op: &PcodeOp) -> Option<(&Varnode, i64)> {
+        if op.inputs.len() != 2 {
+            return None;
+        }
+        match (const_offset(&op.inputs[0]), const_offset(&op.inputs[1])) {
+            (_, Some(delta)) if !op.inputs[0].is_constant => Some((
                 &op.inputs[0],
                 if op.opcode == PcodeOpcode::IntSub {
                     delta.checked_neg()?
                 } else {
                     delta
                 },
-            ),
+            )),
             (Some(delta), _) if op.opcode == PcodeOpcode::IntAdd && !op.inputs[1].is_constant => {
-                (&op.inputs[1], delta)
+                Some((&op.inputs[1], delta))
             }
-            _ => return None,
-        };
-        if !is_register_varnode(register) || !self.output_is_used_as_a_value(op) {
-            return None;
+            _ => None,
         }
-        let (def_site, def_op) = self.lookup_def_site_at(register, self.current_lowering_site)?;
-        if !self.copy_of_stack_pointer_at(def_op, def_site) {
-            return None;
-        }
-        let (_, copy_offset) =
-            self.resolve_stack_address_of_op(def_op, Some(def_site), &mut HashSet::default())?;
-        let offset = copy_offset.checked_add(delta)?;
-        if let Some(address) = self.local_address_at_offset(offset) {
-            return Some(address);
-        }
-        // No local covers the new offset: stay a byte offset from the one the
-        // copy named.
-        let (start, slot) = self.stack_slot_covering(copy_offset)?;
-        Some(PreHirExpr::PtrOffset {
-            base: Box::new(PreHirExpr::AddressOfLocal(slot.name.clone())),
-            offset: (copy_offset - start).checked_add(delta)?,
-        })
     }
 
     /// `mov reg, esp`: a copy of the stack pointer itself, the address of the
@@ -2069,8 +2097,8 @@ impl<'a> PreviewBuilder<'a> {
     /// and the registers a callee preserves.
     ///
     /// The copy names a slot only where the stack pointer's offset is known:
-    /// the entry block, every write to the pointer in it modelled by the
-    /// per-site table. Anywhere else the offset is a guess (an ISA the tracker
+    /// the entry block, up to the first write to the pointer the per-site
+    /// table does not model or call whose effect on it is unknown. Anywhere else the offset is a guess (an ISA the tracker
     /// does not follow reads `0` after `add sp, sp, #8`), and the slot an
     /// address names would be off by the bytes the pointer moved.
     fn is_copy_of_stack_pointer(&self, op: &PcodeOp) -> bool {
@@ -2079,8 +2107,8 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     fn copy_of_stack_pointer_at(&self, op: &PcodeOp, site: LoweringSite) -> bool {
-        self.rsp_entry_tracking_exact
-            && site.block_idx == 0
+        site.block_idx == 0
+            && site.op_idx <= self.rsp_entry_exact_through
             && self.rsp_prologue_delta_table.contains_key(&site)
             && op.opcode == PcodeOpcode::Copy
             && op

@@ -265,7 +265,7 @@ fn load_esp(address: u64, dest: Varnode, disp: i64) -> Vec<PcodeOp> {
             (
                 PcodeOpcode::IntAdd,
                 Some(uniq(0x7600 + address, 4)),
-                vec![esp(), cst(disp, 4)],
+                vec![cst(disp, 4), esp()],
             ),
             (
                 PcodeOpcode::Load,
@@ -287,7 +287,7 @@ fn store_esp(address: u64, disp: i64, src: Varnode) -> Vec<PcodeOp> {
         ops.push((
             PcodeOpcode::IntAdd,
             Some(uniq(0x7600 + address, 4)),
-            vec![esp(), cst(disp, 4)],
+            vec![cst(disp, 4), esp()],
         ));
         uniq(0x7600 + address, 4)
     };
@@ -727,4 +727,129 @@ fn a_constant_added_to_a_stack_pointer_copy_is_a_byte_offset() {
         "a byte offset, not an element count: {rendered}"
     );
     assert!(!call.contains("&local_8 + 4"), "{rendered}");
+}
+
+/// `mov eax, esp` after a call: the callee may have popped its own arguments
+/// (stdcall `ret n`) or moved `esp` by an amount the call does not show, and
+/// the per-site table counts none of it, so the copy names no slot.
+#[test]
+fn a_copy_of_the_stack_pointer_after_a_call_is_not_a_local_address() {
+    let rendered = render_single_block(vec![
+        load_esp(0x400ff0, reg(0x4, 4), 4),
+        load_esp(0x400ff4, reg(0x8, 4), 8),
+        ops_at(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(8, 4)])],
+        ),
+        store_esp(0x401003, 0, reg(0x4, 4)),
+        store_esp(0x401006, 4, reg(0x8, 4)),
+        call(0x401009, 5, 0x401200),
+        ops_at(
+            0x40100e,
+            vec![(PcodeOpcode::Copy, Some(eax()), vec![esp()])],
+        ),
+        push(0x401010, eax(), 0x41800),
+        call(0x401011, 5, 0x401100),
+        release_stack(0x401016, 4),
+        load_esp(0x401019, eax(), 0),
+        release_stack(0x40101d, 8),
+        double_and_return(0x401020),
+    ]);
+    assert!(
+        !rendered.contains("&local"),
+        "the stack pointer after a call is not known: {rendered}"
+    );
+}
+
+/// The same copy in a block after the entry block: the per-site table covers
+/// the entry block only, so a later block's `esp` offset is a guess.
+#[test]
+fn a_copy_of_the_stack_pointer_outside_the_entry_block_is_not_a_local_address() {
+    let mut func = PcodeFunction {
+        blocks: vec![
+            block(
+                0,
+                vec![
+                    load_esp(0x400ff0, reg(0x4, 4), 4),
+                    load_esp(0x400ff4, reg(0x8, 4), 8),
+                    push(0x401000, reg(0x4, 4), 0x41600),
+                    push(0x401001, reg(0x8, 4), 0x41700),
+                    ops_at(
+                        0x401002,
+                        vec![(PcodeOpcode::Branch, None, vec![cst(0x401010, 4)])],
+                    ),
+                ],
+            ),
+            block(
+                1,
+                vec![
+                    ops_at(
+                        0x401010,
+                        vec![(PcodeOpcode::Copy, Some(eax()), vec![esp()])],
+                    ),
+                    push(0x401012, eax(), 0x41800),
+                    call(0x401013, 5, 0x401100),
+                    release_stack(0x401018, 12),
+                    double_and_return(0x40101b),
+                ],
+            ),
+        ],
+    };
+    func.blocks[0].successors = vec![1];
+    for (seq, op) in func
+        .blocks
+        .iter_mut()
+        .flat_map(|b| b.ops.iter_mut())
+        .enumerate()
+    {
+        op.seq_num = seq as u32;
+    }
+    let rendered = render(&func);
+    assert!(
+        !rendered.contains("&local"),
+        "a later block's stack pointer is not tracked: {rendered}"
+    );
+}
+
+/// `mov eax, esp; add eax, 12; add eax, -4; push eax`: the constants add up
+/// to one byte offset (`esp + 8`), however many instructions they take.
+#[test]
+fn a_chain_of_constants_added_to_a_stack_pointer_copy_is_one_byte_offset() {
+    let rendered = render_single_block(vec![
+        load_esp(0x400ff0, reg(0x4, 4), 4),
+        load_esp(0x400ff4, reg(0x8, 4), 8),
+        ops_at(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(12, 4)])],
+        ),
+        store_esp(0x401003, 0, reg(0x4, 4)),
+        store_esp(0x401006, 4, reg(0x8, 4)),
+        store_esp(0x401009, 8, reg(0x8, 4)),
+        ops_at(
+            0x40100c,
+            vec![(PcodeOpcode::Copy, Some(eax()), vec![esp()])],
+        ),
+        ops_at(
+            0x40100e,
+            vec![(PcodeOpcode::IntAdd, Some(eax()), vec![eax(), cst(12, 4)])],
+        ),
+        ops_at(
+            0x401011,
+            vec![(PcodeOpcode::IntAdd, Some(eax()), vec![eax(), cst(-4, 4)])],
+        ),
+        push(0x401014, eax(), 0x41800),
+        call(0x401015, 5, 0x401100),
+        release_stack(0x40101a, 4),
+        load_esp(0x40101d, eax(), 8),
+        release_stack(0x401021, 12),
+        double_and_return(0x401024),
+    ]);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("(&local_4)"),
+        "esp + 8 is the third slot, `&local_4`: {rendered}"
+    );
 }

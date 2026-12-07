@@ -863,24 +863,6 @@ impl<'a> PreviewBuilder<'a> {
         }
         let lhs = self.lower_varnode(&op.inputs[0], visiting)?;
         let rhs = self.lower_varnode(&op.inputs[1], visiting)?;
-        // A byte constant added to the address of a local is a byte offset
-        // into it. As a bare `+` on the typed address it would count elements
-        // (`&local_8 + 4` reads 16 bytes up from a `uint`).
-        let address_plus_constant = match (
-            op.opcode,
-            const_offset(&op.inputs[0]),
-            const_offset(&op.inputs[1]),
-        ) {
-            (PcodeOpcode::IntAdd, _, Some(delta)) => local_address_plus_bytes(&lhs, delta),
-            (PcodeOpcode::IntAdd, Some(delta), _) => local_address_plus_bytes(&rhs, delta),
-            (PcodeOpcode::IntSub, _, Some(delta)) => delta
-                .checked_neg()
-                .and_then(|delta| local_address_plus_bytes(&lhs, delta)),
-            _ => None,
-        };
-        if let Some(address) = address_plus_constant {
-            return Ok(address);
-        }
         let lhs = self.opaque_integer_operand_view(lhs, &op.inputs[0], op.opcode);
         let rhs = self.opaque_integer_operand_view(rhs, &op.inputs[1], op.opcode);
         self.note_operand_metatypes(op.opcode, &[&lhs, &rhs]);
@@ -1385,27 +1367,4 @@ pub(super) fn coerce_float_const_operand(expr: PreHirExpr, vn: &Varnode) -> PreH
         return PreHirExpr::Const(bits, float_type_from_size(vn.size));
     }
     expr
-}
-
-/// `address + delta` when `address` is the address of a local, or a byte
-/// offset into one: the same local at the summed byte offset.
-fn local_address_plus_bytes(address: &PreHirExpr, delta: i64) -> Option<PreHirExpr> {
-    let (base, offset) = match address {
-        PreHirExpr::AddressOfLocal(_) => (address.clone(), 0_i64),
-        PreHirExpr::PtrOffset { base, offset }
-            if matches!(**base, PreHirExpr::AddressOfLocal(_)) =>
-        {
-            ((**base).clone(), *offset)
-        }
-        _ => return None,
-    };
-    let offset = offset.checked_add(delta)?;
-    Some(if offset == 0 {
-        base
-    } else {
-        PreHirExpr::PtrOffset {
-            base: Box::new(base),
-            offset,
-        }
-    })
 }
