@@ -546,11 +546,6 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    /// Give an opaque wide value the scalar view required by an
-    /// integer p-code operand. `NirType::Aggregate { fields: [] }` is the
-    /// builder's byte-storage fallback; using its variable directly in C
-    /// arithmetic would apply an operator to a struct rather than to
-    /// the represented bits.
     /// `IntSExt` widens the sign bit of its input. A `Cast` to a wider signed type
     /// extends according to the *source expression's* signedness (C semantics), so
     /// an operand typed unsigned (a 32-bit constant with bit 31 set, a `uint`
@@ -573,6 +568,11 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    /// Give an opaque wide value the scalar view required by an
+    /// integer p-code operand. `NirType::Aggregate { fields: [] }` is the
+    /// builder's byte-storage fallback; using its variable directly in C
+    /// arithmetic would apply an operator to a struct rather than to
+    /// the represented bits.
     fn opaque_integer_operand_view(
         &self,
         expr: PreHirExpr,
