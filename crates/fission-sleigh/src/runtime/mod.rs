@@ -3522,6 +3522,55 @@ mod tests {
     }
 
     #[test]
+    fn flowing_context_conflict_at_a_join_takes_the_last_predecessor() {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+            .expect("missing 65816 entry spec");
+        let compiled =
+            crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+        let wdc = RuntimeSleighFrontend {
+            language: "65816:LE:16:default".to_string(),
+            entry,
+            status: RuntimeFrontendStatus::ExecutableCandidate,
+            engine: Some(ExecutionEngineKey::CompiledTable),
+            compiled: Some(std::sync::Arc::new(compiled)),
+        };
+        //   0x200: e2 30     SEP #$30   flows ctx_MF=1
+        //   0x202: 90 03     BCC 0x207  join path A: ctx_MF=1
+        //   0x204: c2 30     REP #$30   flows ctx_MF=0
+        //   0x206: ea        NOP        join path B: ctx_MF=0
+        //   0x207: a9 34 12  LDA #imm   2 bytes under ctx_MF=1, 3 under 0
+        //   0x20a: 60 60     RTS
+        let bytes = [
+            0xe2, 0x30, 0x90, 0x03, 0xc2, 0x30, 0xea, 0xa9, 0x34, 0x12, 0x60, 0x60,
+        ];
+        let lifted = wdc
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                0x200,
+                DecodeContract::decomp_function(32),
+                &DecodeMemoryContext::default(),
+                None,
+            )
+            .expect("lift 65816 CFG");
+        // The branch target is queued before the fall-through, so path A is
+        // processed first and path B, through REP and NOP, last: its
+        // ctx_MF=0 wins and the join decodes as a 16-bit LDA.
+        assert_eq!(lifted.instruction_lengths.get(&0x206).copied(), Some(1));
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x207).copied(),
+            Some(3),
+            "the last predecessor's flowed ctx_MF=0 decides the join"
+        );
+        assert_eq!(lifted.instruction_lengths.get(&0x20a).copied(), Some(1));
+        // The 2-byte decode from path A does not survive as a second
+        // instruction stream.
+        assert!(!lifted.instruction_lengths.contains_key(&0x209));
+    }
+
+    #[test]
     fn flowing_context_commits_propagate_across_65816_sep_and_rep_without_leaking_noflow() {
         let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
         let entry = entries

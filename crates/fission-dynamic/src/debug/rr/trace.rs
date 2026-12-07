@@ -14,6 +14,9 @@ use crate::debug::timeline::ExecutionSnapshot;
 use crate::debug::traits::TimeTravelDebugger;
 use crate::debug::types::RegisterState;
 use fission_core::{FissionError, Result as FissionResult};
+use fission_ttd::{
+    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 
 /// One line of GDB/MI input: the token, then the command exactly as the caller
 /// wrote it. GDB/MI takes both MI commands (`-exec-continue`) and CLI commands
@@ -686,6 +689,35 @@ impl TimeTravelDebugger for RRDebugger {
     }
 }
 
+impl TtdBackend for RRDebugger {
+    fn ttd_capabilities(&self) -> TtdCapabilities {
+        TtdCapabilities {
+            position_kind: TimelinePositionKind::NativeTrace,
+            // rr creates traces through its external record command; this
+            // debugger instance is used to replay an already-created trace.
+            recording: CapabilitySupport::Partial,
+            // seek, state_restore and deterministic_replay stay Partial until
+            // the adapter's false-success paths are fixed: it ignores GDB/MI
+            // `^error` replies, and it labels the requested event instead of
+            // the event actually reached. They move to Available only then.
+            seek: CapabilitySupport::Partial,
+            reverse_step: CapabilitySupport::Available,
+            reverse_continue: CapabilitySupport::Available,
+            state_restore: CapabilitySupport::Partial,
+            deterministic_replay: CapabilitySupport::Partial,
+            // The current adapter exposes register snapshots, not indexed
+            // memory/shadow deltas or provenance queries.
+            memory_history: CapabilitySupport::Unsupported,
+            shadow_history: CapabilitySupport::Unsupported,
+            external_inputs: CapabilitySupport::Available,
+        }
+    }
+
+    fn ttd_completeness(&self) -> TraceCompleteness {
+        TraceCompleteness::unknown()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -702,6 +734,37 @@ mod tests {
         let rr = RRDebugger::new();
         assert_eq!(rr.state(), RRState::Disconnected);
         assert_eq!(rr.arch(), RRArch::X86_64);
+    }
+
+    #[test]
+    fn rr_reports_native_replay_and_unknown_snapshot_retention() {
+        let rr = RRDebugger::new();
+        let capabilities = rr.ttd_capabilities();
+        assert_eq!(
+            capabilities.position_kind,
+            TimelinePositionKind::NativeTrace
+        );
+        assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
+        assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
+
+        let completeness = rr.ttd_completeness();
+        assert_eq!(completeness.evicted_snapshots, None);
+        assert_eq!(completeness.emitted_snapshot_history_retained(), None);
+    }
+
+    /// The adapter ignores GDB/MI `^error` replies and labels the requested
+    /// event rather than the one actually reached, so a seek can report
+    /// success without having landed. Until that is fixed it must not claim
+    /// Available for these three; update this test together with the fix.
+    #[test]
+    fn rr_reports_seek_restore_replay_as_partial() {
+        let capabilities = RRDebugger::new().ttd_capabilities();
+        assert_eq!(capabilities.seek, CapabilitySupport::Partial);
+        assert_eq!(capabilities.state_restore, CapabilitySupport::Partial);
+        assert_eq!(
+            capabilities.deterministic_replay,
+            CapabilitySupport::Partial
+        );
     }
 
     #[test]

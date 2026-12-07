@@ -18,6 +18,15 @@ const MAX_ARGS: usize = 1024;
 const MAX_LOCALS: usize = 8192;
 const MAX_STACK: usize = 1024;
 const MAX_MEMORY_MATERIALIZED_BYTES: u64 = 16 * 1024 * 1024;
+/// `.table` is materialized like `.memory`: an element offset is any u32,
+/// so a few bytes of input can name millions of slots.
+const MAX_TABLE_MATERIALIZED_BYTES: u64 = 16 * 1024 * 1024;
+/// Lowered `.text` may hold at most this many bytes per input byte (four
+/// records), with `MAX_TEXT_FLOOR_BYTES` as the floor, and never more than
+/// its region. A branch to a loop with parameters emits a move per
+/// parameter, so one input byte can otherwise lower to kilobytes.
+const MAX_TEXT_BYTES_PER_INPUT_BYTE: usize = 64;
+const MAX_TEXT_FLOOR_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_LINEAR_MEMORY_FLOOR: u64 = 256 * 1024;
 
 // Wasm.slaspec synthetic lowering opcodes (0xff00..0xff09) + core opcodes.
@@ -69,7 +78,7 @@ impl WasmLoader {
         }
 
         let module = parse_module(bytes)?;
-        lower_module(&module, path)
+        lower_module(&module, bytes.len(), path)
     }
 }
 
@@ -236,6 +245,21 @@ impl<'a> Cursor<'a> {
             shift += 7;
         }
         Err("overlong u32 LEB128".to_string())
+    }
+
+    /// A vector length from the file, refused when its items, at
+    /// `min_item_bytes` each, cannot fit in the bytes that remain. Callers
+    /// allocate from it, so a count is never trusted beyond the input.
+    fn read_count(&mut self, min_item_bytes: usize) -> std::result::Result<u32, String> {
+        let n = self.read_u32_leb()?;
+        let need = (n as usize).saturating_mul(min_item_bytes.max(1));
+        if need > self.remaining() {
+            return Err(format!(
+                "vector of {n} items exceeds the {} bytes that remain",
+                self.remaining()
+            ));
+        }
+        Ok(n)
     }
 
     fn read_i32_leb(&mut self) -> std::result::Result<i32, String> {
@@ -432,12 +456,12 @@ fn parse_section<'a>(
                 if tag != 0x60 {
                     return Err(format!("expected functype 0x60, got 0x{tag:02x}"));
                 }
-                let p_count = sc.read_u32_leb()?;
+                let p_count = sc.read_count(1)?;
                 let mut params = Vec::with_capacity(p_count as usize);
                 for _ in 0..p_count {
                     params.push(ValType::from_wasm_byte(sc.read_u8()?)?);
                 }
-                let r_count = sc.read_u32_leb()?;
+                let r_count = sc.read_count(1)?;
                 let mut results = Vec::with_capacity(r_count as usize);
                 for _ in 0..r_count {
                     results.push(ValType::from_wasm_byte(sc.read_u8()?)?);
@@ -549,7 +573,7 @@ fn parse_section<'a>(
                 match flags {
                     0 => {
                         let offset = eval_const_init_expr(sc)?.unwrap_or(0) as u32;
-                        let n = sc.read_u32_leb()?;
+                        let n = sc.read_count(1)?;
                         let mut func_indices = Vec::with_capacity(n as usize);
                         for _ in 0..n {
                             func_indices.push(sc.read_u32_leb()?);
@@ -564,7 +588,7 @@ fn parse_section<'a>(
                         let table_idx = sc.read_u32_leb()?;
                         let offset = eval_const_init_expr(sc)?.unwrap_or(0) as u32;
                         let _elemkind = sc.read_u8()?;
-                        let n = sc.read_u32_leb()?;
+                        let n = sc.read_count(1)?;
                         let mut func_indices = Vec::with_capacity(n as usize);
                         for _ in 0..n {
                             func_indices.push(sc.read_u32_leb()?);
@@ -600,7 +624,7 @@ fn parse_section<'a>(
                         if flags == 6 {
                             skip_ref_type(sc)?;
                         }
-                        let n = sc.read_u32_leb()?;
+                        let n = sc.read_count(1)?;
                         let mut func_indices = Vec::with_capacity(n as usize);
                         for _ in 0..n {
                             if let Some(fidx) = eval_const_init_expr(sc)? {
@@ -623,7 +647,8 @@ fn parse_section<'a>(
                 let body_len = sc.read_u32_leb()? as usize;
                 let body_bytes = sc.read_bytes(body_len)?;
                 let mut bc = Cursor::new(body_bytes);
-                let decl_count = bc.read_u32_leb()?;
+                // Each declaration is a count and a value type: two bytes at least.
+                let decl_count = bc.read_count(2)?;
                 let mut locals = Vec::with_capacity(decl_count as usize);
                 for _ in 0..decl_count {
                     let rep = bc.read_u32_leb()?;
@@ -798,7 +823,7 @@ fn decode_insn(c: &mut Cursor<'_>) -> std::result::Result<WasmInsn, String> {
         0x0c => WasmInsn::Br(c.read_u32_leb()?),
         0x0d => WasmInsn::BrIf(c.read_u32_leb()?),
         0x0e => {
-            let n = c.read_u32_leb()?;
+            let n = c.read_count(1)?;
             let mut labels = Vec::with_capacity(n as usize);
             for _ in 0..n {
                 labels.push(c.read_u32_leb()?);
@@ -972,6 +997,29 @@ fn decode_insn(c: &mut Cursor<'_>) -> std::result::Result<WasmInsn, String> {
 }
 
 #[inline]
+/// The VA of the next byte appended to a region at `base` that holds `len`
+/// bytes.
+fn region_va(base: u32, len: usize) -> std::result::Result<u32, String> {
+    u32::try_from(len)
+        .ok()
+        .and_then(|n| base.checked_add(n))
+        .ok_or_else(|| "lowered code VA overflow".to_string())
+}
+
+/// Refuses lowered `.text` past `limit` bytes.
+fn check_text_budget(
+    text_out: &[u8],
+    extra: usize,
+    limit: usize,
+) -> std::result::Result<(), String> {
+    if text_out.len().saturating_add(extra) > limit {
+        return Err(format!(
+            "lowered .text exceeds {limit} bytes (input-proportional budget)"
+        ));
+    }
+    Ok(())
+}
+
 fn push_record(out: &mut Vec<u8>, op: u16, ty: u8, h: u32, lo: u32, hi: u32) {
     let w0 = u32::from(op) | (u32::from(ty) << 16);
     out.extend_from_slice(&w0.to_le_bytes());
@@ -1030,6 +1078,7 @@ fn lower_function_body(
     table_bases: &[u32],
     text_base: u32,
     jtab_base: u32,
+    text_limit: usize,
     text_out: &mut Vec<u8>,
     jtab_out: &mut Vec<u8>,
 ) -> std::result::Result<(u32, u32), String> {
@@ -1041,20 +1090,29 @@ fn lower_function_body(
     }
 
     let start_off = text_out.len();
-    let start_va = text_base
-        .checked_add(u32::try_from(start_off).map_err(|_| "code size overflow")?)
-        .ok_or_else(|| "code VA overflow")?;
+    let start_va = region_va(text_base, start_off)?;
 
+    // Check the total before expanding: one declaration's `rep` is any u32.
+    let total_locals = code
+        .locals
+        .iter()
+        .fold(sig.params.len() as u64, |sum, (rep, _)| {
+            sum.saturating_add(u64::from(*rep))
+        });
+    if total_locals > MAX_LOCALS as u64 {
+        return Err(format!(
+            "local count {total_locals} exceeds Wasm.slaspec limit (8192)"
+        ));
+    }
     let mut local_types = sig.params.clone();
     for (rep, ty) in &code.locals {
-        for _ in 0..*rep {
-            local_types.push(*ty);
-        }
-    }
-    if local_types.len() > MAX_LOCALS {
-        return Err("local count exceeds Wasm.slaspec limit (8192)".to_string());
+        local_types.extend(std::iter::repeat_n(*ty, *rep as usize));
     }
 
+    // The prologue writes one record per parameter and local, before any
+    // instruction is lowered: check it against the budget first.
+    check_text_budget(text_out, local_types.len() * RECORD_BYTES, text_limit)
+        .map_err(|e| format!("function prologue: {e}"))?;
     for (idx, ty) in sig.params.iter().enumerate() {
         let i = idx as u32;
         push_record(text_out, OP_PARAM, *ty as u8, 0, i, i);
@@ -1077,6 +1135,7 @@ fn lower_function_body(
     let mut c = Cursor::new(code.expr);
 
     while c.remaining() > 0 {
+        check_text_budget(text_out, 0, text_limit)?;
         let insn = decode_insn(&mut c)?;
         let cur_unreachable = frames.last().expect("non-empty frame stack").unreachable;
 
@@ -1131,7 +1190,7 @@ fn lower_function_body(
                     frame.kind = FrameKind::Else;
                     if !frame.outer_unreachable {
                         if let Some(off) = frame.if_unless_off.take() {
-                            let target_va = text_base + text_out.len() as u32;
+                            let target_va = region_va(text_base, text_out.len())?;
                             patch_w2(text_out, off, target_va);
                         }
                         frame.unreachable = false;
@@ -1144,14 +1203,15 @@ fn lower_function_body(
                     if popped.kind == FrameKind::Function {
                         let had_branch = !popped.branch_fixups.is_empty();
                         if had_branch {
-                            let end_va = text_base + text_out.len() as u32;
+                            let end_va = region_va(text_base, text_out.len())?;
                             patch_block_fixups(
                                 popped.branch_fixups,
                                 end_va,
                                 text_base,
+                                text_limit,
                                 text_out,
                                 jtab_out,
-                            );
+                            )?;
                             if let Some(res_ty) = sig.results.first().copied() {
                                 push_record(text_out, OP_RETVAL, res_ty as u8, 0, 0, 0);
                             }
@@ -1159,7 +1219,7 @@ fn lower_function_body(
                         }
                         break;
                     }
-                    let end_va = text_base + text_out.len() as u32;
+                    let end_va = region_va(text_base, text_out.len())?;
                     if popped.kind == FrameKind::If
                         && !popped.outer_unreachable
                         && let Some(off) = popped.if_unless_off
@@ -1167,7 +1227,14 @@ fn lower_function_body(
                         patch_w2(text_out, off, end_va);
                     }
                     let had_branch = !popped.branch_fixups.is_empty();
-                    patch_block_fixups(popped.branch_fixups, end_va, text_base, text_out, jtab_out);
+                    patch_block_fixups(
+                        popped.branch_fixups,
+                        end_va,
+                        text_base,
+                        text_limit,
+                        text_out,
+                        jtab_out,
+                    )?;
                     let resume_reachable =
                         !popped.outer_unreachable && (had_branch || popped.kind == FrameKind::If);
                     if let Some(parent) = frames.last_mut()
@@ -1212,7 +1279,7 @@ fn lower_function_body(
                     .len()
                     .checked_sub(params.len())
                     .ok_or_else(|| "stack underflow entering loop".to_string())?;
-                let loop_va = text_base + text_out.len() as u32;
+                let loop_va = region_va(text_base, text_out.len())?;
                 let mut frame = ControlFrame {
                     kind: FrameKind::Loop,
                     base_height,
@@ -1223,10 +1290,8 @@ fn lower_function_body(
                     if_unless_off: None,
                     branch_fixups: Vec::new(),
                 };
-                // Store loop entry VA cleanly via `if_unless_off` placeholder unused field?
-                // Loops branch back to header immediately when encountering `br`, so store header VA in `if_unless_off` (Wait: distinct Option).
-                let _ = loop_va;
-                // Keep loop header VA separately: track on a side vec keyed by frame depth.
+                // A loop's label is its header. Loops have no `else` to
+                // patch, so the frame keeps the header VA in `if_unless_off`.
                 frame.if_unless_off = Some(loop_va as usize);
                 frames.push(frame);
             }
@@ -1264,7 +1329,7 @@ fn lower_function_body(
                     .branch_fixups
                     .push((BranchFixup::RecordW2(br_off), Vec::new()));
                 if let Some(unless_off) = frame.if_unless_off.take() {
-                    let else_va = text_base + text_out.len() as u32;
+                    let else_va = region_va(text_base, text_out.len())?;
                     patch_w2(text_out, unless_off, else_va);
                 }
                 frame.kind = FrameKind::Else;
@@ -1275,8 +1340,15 @@ fn lower_function_body(
             WasmInsn::End => {
                 let popped = frames.pop().ok_or_else(|| "unexpected end".to_string())?;
                 if popped.kind == FrameKind::Function {
-                    let end_va = text_base + text_out.len() as u32;
-                    patch_block_fixups(popped.branch_fixups, end_va, text_base, text_out, jtab_out);
+                    let end_va = region_va(text_base, text_out.len())?;
+                    patch_block_fixups(
+                        popped.branch_fixups,
+                        end_va,
+                        text_base,
+                        text_limit,
+                        text_out,
+                        jtab_out,
+                    )?;
                     if let Some(res_ty) = sig.results.first().copied() {
                         let slot = stack
                             .len()
@@ -1287,13 +1359,20 @@ fn lower_function_body(
                     push_record(text_out, OP_RETURN, 0, 0, 0, 0);
                     break;
                 }
-                let end_va = text_base + text_out.len() as u32;
+                let end_va = region_va(text_base, text_out.len())?;
                 if popped.kind == FrameKind::If
                     && let Some(off) = popped.if_unless_off
                 {
                     patch_w2(text_out, off, end_va);
                 }
-                patch_block_fixups(popped.branch_fixups, end_va, text_base, text_out, jtab_out);
+                patch_block_fixups(
+                    popped.branch_fixups,
+                    end_va,
+                    text_base,
+                    text_limit,
+                    text_out,
+                    jtab_out,
+                )?;
                 stack.truncate(popped.base_height);
                 stack.extend_from_slice(&popped.results);
             }
@@ -1328,7 +1407,7 @@ fn lower_function_body(
                     let loop_va = frames[target_idx]
                         .if_unless_off
                         .unwrap_or(start_va as usize) as u32;
-                    emit_br_if_known_target(cond_height, loop_va, &moves, text_base, text_out);
+                    emit_br_if_known_target(cond_height, loop_va, &moves, text_base, text_out)?;
                 } else if moves.is_empty() {
                     let br_off = text_out.len();
                     push_record(text_out, OP_BR_IF, 0, cond_height as u32, 0, 0);
@@ -1343,7 +1422,7 @@ fn lower_function_body(
                     }
                     let br_off = text_out.len();
                     push_record(text_out, OP_BR, 0, 0, 0, 0);
-                    let after_va = text_base + text_out.len() as u32;
+                    let after_va = region_va(text_base, text_out.len())?;
                     patch_w2(text_out, unless_off, after_va);
                     frames[target_idx]
                         .branch_fixups
@@ -1371,14 +1450,15 @@ fn lower_function_body(
                     labels.len() as u32,
                 );
                 let jtab_off = jtab_out.len();
-                let jtab_va = jtab_base + jtab_off as u32;
+                let jtab_va = region_va(jtab_base, jtab_off)?;
                 push_record(text_out, OP_BR_TABLE, 0, idx_height as u32, jtab_va, 0);
 
                 if !(frames[def_idx].kind == FrameKind::Loop && def_moves.is_empty()) {
                     if frames[def_idx].kind == FrameKind::Loop {
                         let loop_va =
                             frames[def_idx].if_unless_off.unwrap_or(start_va as usize) as u32;
-                        let stub_va = emit_move_stub(loop_va, &def_moves, text_base, text_out);
+                        let stub_va =
+                            emit_move_stub(loop_va, &def_moves, text_base, text_limit, text_out)?;
                         patch_w2(text_out, def_off, stub_va);
                     } else {
                         frames[def_idx]
@@ -1400,7 +1480,7 @@ fn lower_function_body(
                         let target = if moves.is_empty() {
                             loop_va
                         } else {
-                            emit_move_stub(loop_va, &moves, text_base, text_out)
+                            emit_move_stub(loop_va, &moves, text_base, text_limit, text_out)?
                         };
                         jtab_out[entry_off..entry_off + 4].copy_from_slice(&target.to_le_bytes());
                     } else {
@@ -1655,6 +1735,12 @@ fn lower_function_body(
         }
     }
 
+    // Every `end` of the function frame pops it and stops the loop, so a
+    // frame still open means the body ran out first.
+    if !frames.is_empty() {
+        return Err("code body ends before its final `end`".to_string());
+    }
+
     let size = text_out.len() - start_off;
     Ok((start_va, size as u32))
 }
@@ -1700,10 +1786,10 @@ fn emit_br_if_known_target(
     moves: &[(u32, u32, ValType)],
     text_base: u32,
     text_out: &mut Vec<u8>,
-) {
+) -> std::result::Result<(), String> {
     if moves.is_empty() {
         push_record(text_out, OP_BR_IF, 0, cond_height as u32, target_va, 0);
-        return;
+        return Ok(());
     }
     let unless_off = text_out.len();
     push_record(text_out, OP_BR_UNLESS, 0, cond_height as u32, 0, 0);
@@ -1711,36 +1797,40 @@ fn emit_br_if_known_target(
         push_record(text_out, OP_MOVE, *ty as u8, *src, *dst, 0);
     }
     push_record(text_out, OP_BR, 0, 0, target_va, 0);
-    let after_va = text_base + text_out.len() as u32;
+    let after_va = region_va(text_base, text_out.len())?;
     patch_w2(text_out, unless_off, after_va);
+    Ok(())
 }
 
 fn emit_move_stub(
     target_va: u32,
     moves: &[(u32, u32, ValType)],
     text_base: u32,
+    text_limit: usize,
     text_out: &mut Vec<u8>,
-) -> u32 {
-    let stub_va = text_base + text_out.len() as u32;
+) -> std::result::Result<u32, String> {
+    check_text_budget(text_out, (moves.len() + 1) * RECORD_BYTES, text_limit)?;
+    let stub_va = region_va(text_base, text_out.len())?;
     for (src, dst, ty) in moves {
         push_record(text_out, OP_MOVE, *ty as u8, *src, *dst, 0);
     }
     push_record(text_out, OP_BR, 0, 0, target_va, 0);
-    stub_va
+    Ok(stub_va)
 }
 
 fn patch_block_fixups(
     fixups: Vec<(BranchFixup, Vec<(u32, u32, ValType)>)>,
     end_va: u32,
     text_base: u32,
+    text_limit: usize,
     text_out: &mut Vec<u8>,
     jtab_out: &mut [u8],
-) {
+) -> std::result::Result<(), String> {
     for (fixup, moves) in fixups {
         let resolved_va = if moves.is_empty() {
             end_va
         } else {
-            emit_move_stub(end_va, &moves, text_base, text_out)
+            emit_move_stub(end_va, &moves, text_base, text_limit, text_out)?
         };
         match fixup {
             BranchFixup::RecordW2(off) => patch_w2(text_out, off, resolved_va),
@@ -1749,20 +1839,12 @@ fn patch_block_fixups(
             }
         }
     }
+    Ok(())
 }
 
-/// Estimates the exact lowered byte length of one code body by performing a dry run, OR we reserve
-/// function start addresses cleanly by lowering into two buffers or counting exact records.
-/// Even simpler: since each function starts sequentially inside `.text`, `Call(func_idx)` needs
-/// every callee's start VA BEFORE body lowering, OR `Call(func_idx)` can be recorded as a cross-function
-/// fixup `(text_byte_off, func_idx)` and patched once every function's `start_va` is known!
-/// Wait: we want exact `func_vas` for `Call` BEFORE lowering OR patch after!
-/// Let's patch cross-function calls cleanly right after all functions finish? Look: `lower_function_body`
-/// emits `OP_CALL` with placeholder `w2 = func_idx`, OR we check `func_vas` right now! Wait — why not record
-/// cross-function `OP_CALL`s (they always jump to `func_vas[func_idx]`, NEVER needing stubs)?
-/// Wait: `lower_function_body` took `func_vas: &[u32]`. If we lower functions into `Vec<u8>` only after
-/// knowing `func_vas`, or patch `OP_CALL`'s `w2` from `func_idx -> func_vas[func_idx]` in a 3-line pass over
-/// lowered `.text` records, forward calls in mutual recursion work effortlessly!
+/// While bodies are lowered, an `OP_CALL` record carries the callee's
+/// function index. Once every function's start VA is known, this rewrites
+/// each one to that VA, so forward and mutually recursive calls resolve.
 fn patch_direct_calls(text_out: &mut [u8], func_vas: &[u32]) {
     for rec in text_out.chunks_exact_mut(RECORD_BYTES) {
         let w0 = u32::from_le_bytes(rec[0..4].try_into().unwrap());
@@ -1775,7 +1857,7 @@ fn patch_direct_calls(text_out: &mut [u8], func_vas: &[u32]) {
     }
 }
 
-fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary> {
+fn lower_module(module: &ParsedModule<'_>, input_len: usize, path: String) -> Result<LoadedBinary> {
     // 1. Build `.memory` image bytes when linear memory or data segments exist.
     let mut max_data_end: u64 = 0;
     for seg in &module.data_segments {
@@ -1810,12 +1892,23 @@ fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary>
         Vec::new()
     };
 
-    // 2. Compute per-table layout inside `.table` at TABLE_BASE.
+    // 2. Compute per-table layout inside `.table` at TABLE_BASE. An active
+    // segment names a declared or imported table; table 0 is also accepted
+    // in a module that declares none (it still gets a table of its own).
+    let table_limit = module.table_count.max(1);
+    if let Some(elem) = module.elems.iter().find(|e| e.table_idx >= table_limit) {
+        return Err(err!(
+            loader,
+            "SectionOutOfBounds: Wasm element segment names table {} of {}",
+            elem.table_idx,
+            module.table_count
+        ));
+    }
     let num_tables = module.table_count.max(
         module
             .elems
             .iter()
-            .map(|e| e.table_idx + 1)
+            .map(|e| e.table_idx.saturating_add(1))
             .max()
             .unwrap_or(0),
     ) as usize;
@@ -1835,6 +1928,16 @@ fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary>
             table_sizes[tidx] = end;
         }
     }
+    // Every table's slots, summed before anything is allocated for them.
+    let total_table_bytes = table_sizes
+        .iter()
+        .fold(0u64, |sum, &cnt| sum.saturating_add(cnt as u64 * 4));
+    if total_table_bytes > MAX_TABLE_MATERIALIZED_BYTES {
+        return Err(err!(
+            loader,
+            "SectionOutOfBounds: Wasm tables need {total_table_bytes} bytes (> 16 MiB)"
+        ));
+    }
     let mut table_bases = Vec::with_capacity(num_tables);
     let mut table_cursor: u32 = TABLE_BASE as u32;
     for &cnt in &table_sizes {
@@ -1843,6 +1946,10 @@ fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary>
             .checked_add((cnt * 4) as u32)
             .ok_or_else(|| err!(loader, "SectionOutOfBounds: .table VA overflow"))?;
     }
+    let text_limit = input_len
+        .saturating_mul(MAX_TEXT_BYTES_PER_INPUT_BYTE)
+        .max(MAX_TEXT_FLOOR_BYTES)
+        .min((TABLE_BASE - CODE_BASE) as usize);
 
     // 3. Lower imports as 16-byte stub functions, followed by every defined function body.
     let total_funcs = module.imported_funcs.len() + module.codes.len();
@@ -1895,6 +2002,7 @@ fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary>
             &table_bases,
             CODE_BASE as u32,
             JTAB_BASE as u32,
+            text_limit,
             &mut text_out,
             &mut jtab_out,
         )
@@ -1929,8 +2037,7 @@ fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary>
     patch_direct_calls(&mut text_out, &func_vas);
 
     // 4. Populate `.table` bytes now that function VAs are resolved.
-    let total_table_bytes: usize = table_sizes.iter().map(|c| c * 4).sum();
-    let mut table_out = vec![0u8; total_table_bytes];
+    let mut table_out = vec![0u8; total_table_bytes as usize];
     let mut table_byte_offsets = Vec::with_capacity(num_tables);
     let mut acc = 0usize;
     for &cnt in &table_sizes {
@@ -1957,6 +2064,22 @@ fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary>
         }
         if let Some(name) = module.global_names.get(&(idx as u32)) {
             global_symbols.insert(GLOBAL_BASE + slot as u64, name.clone());
+        }
+    }
+
+    // Each region must end before the next one starts.
+    for (name, base, len, next) in [
+        (".memory", 0, mem_bytes.len(), CODE_BASE),
+        (".text", CODE_BASE, text_out.len(), TABLE_BASE),
+        (".table", TABLE_BASE, table_out.len(), JTAB_BASE),
+        (".jtab", JTAB_BASE, jtab_out.len(), GLOBAL_BASE),
+        (".globals", GLOBAL_BASE, globals_out.len(), 1 << 32),
+    ] {
+        if base + len as u64 > next {
+            return Err(err!(
+                loader,
+                "SectionOutOfBounds: Wasm {name} holds {len} bytes and overlaps the next region at 0x{next:x}"
+            ));
         }
     }
 
@@ -2274,5 +2397,215 @@ mod tests {
         let jtab_entry = loaded.view_bytes(u64::from(jtab_rec.3), 4).unwrap();
         let entry_va = u32::from_le_bytes(jtab_entry.try_into().unwrap());
         assert!(u64::from(entry_va) >= f2.address);
+    }
+
+    fn parse_err(wasm: Vec<u8>) -> String {
+        match WasmLoader::parse(DataBuffer::Heap(wasm), "malformed.wasm".to_string()) {
+            Ok(_) => panic!("malformed module loaded"),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+
+    /// One `() -> ()` function whose body is `body`.
+    fn one_function(body: &[u8]) -> Vec<u8> {
+        build_minimal_wasm(&[(&[], &[])], &[0], &[], &[body], None, &[])
+    }
+
+    /// `one_function(&[0x00, 0x0b])` split before its code section, so that
+    /// a test can insert the sections that precede it.
+    fn split_code_section() -> (Vec<u8>, Vec<u8>) {
+        let mut out = one_function(&[0x00, 0x0b]);
+        let code = out.split_off(out.len() - 6);
+        assert_eq!(code, [10, 4, 1, 2, 0x00, 0x0b], "code section");
+        (out, code)
+    }
+
+    #[test]
+    fn a_huge_local_declaration_is_refused_before_it_is_expanded() {
+        // One declaration of u32::MAX i32 locals, then `end`. Expanding it
+        // first would push 4 Gi elements before the limit check.
+        let mut body = vec![0x01];
+        leb_u32(u32::MAX, &mut body);
+        body.extend_from_slice(&[0x7f, 0x0b]);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("local count 4294967295 exceeds"), "{err}");
+
+        // Two declarations whose sum passes u32::MAX.
+        let mut body = vec![0x02];
+        leb_u32(u32::MAX, &mut body);
+        body.push(0x7f);
+        leb_u32(2, &mut body);
+        body.extend_from_slice(&[0x7f, 0x0b]);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("local count 4294967297 exceeds"), "{err}");
+    }
+
+    #[test]
+    fn an_element_segment_naming_table_u32_max_is_refused() {
+        // Element section (id 9) must precede the code section (id 10).
+        let (out, code) = split_code_section();
+        for table_idx in [u32::MAX, 0xFFFF_FFFE, 1] {
+            let mut sec9 = Vec::new();
+            leb_u32(1, &mut sec9);
+            leb_u32(2, &mut sec9); // flags 2: active, explicit table index
+            leb_u32(table_idx, &mut sec9);
+            sec9.extend_from_slice(&[0x41, 0x00, 0x0b]); // offset: i32.const 0
+            sec9.push(0x00); // elemkind funcref
+            leb_u32(1, &mut sec9);
+            leb_u32(0, &mut sec9);
+            let mut wasm = out.clone();
+            section(9, sec9, &mut wasm);
+            wasm.extend_from_slice(&code);
+            let err = parse_err(wasm);
+            assert!(
+                err.contains(&format!("names table {table_idx} of 0")),
+                "{table_idx:#x}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_count_larger_than_the_remaining_bytes_is_refused_before_allocating() {
+        // Type section: one functype with u32::MAX parameters and no bytes.
+        let mut sec1 = vec![0x01, 0x60];
+        leb_u32(u32::MAX, &mut sec1);
+        let mut wasm = WASM_MAGIC.to_vec();
+        wasm.extend_from_slice(&WASM_CORE_VERSION);
+        section(1, sec1, &mut wasm);
+        let err = parse_err(wasm);
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
+
+        // br_table with u32::MAX labels in a short body.
+        let mut body = vec![0x00, 0x0e];
+        leb_u32(u32::MAX, &mut body);
+        body.push(0x0b);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
+
+        // Active element segment (flags 0) with u32::MAX function indices.
+        let (mut out, code) = split_code_section();
+        let mut sec9 = vec![0x01, 0x00, 0x41, 0x00, 0x0b];
+        leb_u32(u32::MAX, &mut sec9);
+        section(9, sec9, &mut out);
+        out.extend_from_slice(&code);
+        let err = parse_err(out);
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
+
+        // Locals: u32::MAX declarations in a short body.
+        let mut body = Vec::new();
+        leb_u32(u32::MAX, &mut body);
+        body.push(0x0b);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
+    }
+
+    #[test]
+    fn many_large_tables_are_refused_before_they_are_materialized() {
+        // Eight tables, each given one active element at slot 1_048_575:
+        // 4 MiB of `.table` per table from a few bytes of input.
+        let tables = 8u32;
+        let (mut out, code) = split_code_section();
+        let mut sec4 = Vec::new();
+        leb_u32(tables, &mut sec4);
+        for _ in 0..tables {
+            sec4.extend_from_slice(&[0x70, 0x00, 0x00]); // funcref, min 0
+        }
+        section(4, sec4, &mut out);
+        let mut sec9 = Vec::new();
+        leb_u32(tables, &mut sec9);
+        for t in 0..tables {
+            leb_u32(2, &mut sec9); // flags 2: active, explicit table index
+            leb_u32(t, &mut sec9);
+            sec9.push(0x41);
+            leb_i32(1_048_575, &mut sec9);
+            sec9.push(0x0b);
+            sec9.push(0x00); // elemkind funcref
+            leb_u32(1, &mut sec9);
+            leb_u32(0, &mut sec9);
+        }
+        section(9, sec9, &mut out);
+        out.extend_from_slice(&code);
+        assert!(out.len() < 256, "input is {} bytes", out.len());
+        let err = parse_err(out);
+        assert!(err.contains("tables need 33554432 bytes"), "{err}");
+    }
+
+    /// One function: push `params` i32s, enter a loop of type
+    /// `(i32 x params) -> ()`, push one extra i32 and `params` more, then
+    /// `br_table` with `labels` labels, all naming the loop. The extra value
+    /// means every label needs a move stub of `params + 1` records.
+    fn br_table_to_a_loop_with_params(params: usize, labels: u32) -> Vec<u8> {
+        let mut body = vec![0x00];
+        for _ in 0..params {
+            body.extend_from_slice(&[0x41, 0x00]);
+        }
+        body.extend_from_slice(&[0x03, 0x01]); // loop (type 1)
+        for _ in 0..=params {
+            body.extend_from_slice(&[0x41, 0x00]);
+        }
+        body.extend_from_slice(&[0x41, 0x00, 0x0e]); // index; br_table
+        leb_u32(labels, &mut body);
+        body.extend(std::iter::repeat_n(0x00, labels as usize));
+        body.extend_from_slice(&[0x00, 0x0b, 0x0b]); // default; end loop; end
+        let loop_params = vec![0x7f; params];
+        build_minimal_wasm(
+            &[(&[], &[]), (&loop_params, &[])],
+            &[0],
+            &[],
+            &[&body],
+            None,
+            &[],
+        )
+    }
+
+    #[test]
+    fn br_table_move_stubs_are_bounded_by_the_input_size() {
+        // A few labels lower normally: the module itself is well formed.
+        let small = br_table_to_a_loop_with_params(500, 4);
+        let loaded = WasmLoader::parse(DataBuffer::Heap(small), "small.wasm".to_string())
+            .expect("a small br_table to a loop with params loads");
+        let text = loaded
+            .sections
+            .iter()
+            .find(|s| s.name == ".text")
+            .expect(".text");
+        assert!(text.virtual_size > 4 * 501 * RECORD_BYTES as u64);
+
+        // 4096 one-byte labels: each lowers to a 501-record stub, about
+        // 32 MiB of `.text` from about 6 KiB of input.
+        let wasm = br_table_to_a_loop_with_params(500, 4096);
+        assert!(wasm.len() < 8192, "input is {} bytes", wasm.len());
+        let err = parse_err(wasm);
+        assert!(
+            err.contains("lowered .text exceeds 16777216 bytes"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn function_prologues_count_against_the_text_budget() {
+        // 200 `() -> ()` functions, each declaring 8191 i32 locals: 6 bytes
+        // of input and 131,056 bytes of prologue records apiece.
+        let funcs = [0u32; 200];
+        let module = |body: &[u8]| {
+            let bodies = vec![body; funcs.len()];
+            build_minimal_wasm(&[(&[], &[])], &funcs, &[], &bodies, None, &[])
+        };
+
+        // A body with no instructions at all never reaches its final `end`.
+        let err = parse_err(module(&[0x01, 0xff, 0x3f, 0x7f]));
+        assert!(
+            err.contains("code body ends before its final `end`"),
+            "{err}"
+        );
+
+        // With `end`, the prologues are checked before they are written.
+        let wasm = module(&[0x01, 0xff, 0x3f, 0x7f, 0x0b]);
+        assert!(wasm.len() < 2048, "input is {} bytes", wasm.len());
+        let err = parse_err(wasm);
+        assert!(
+            err.contains("function prologue: lowered .text exceeds 16777216 bytes"),
+            "{err}"
+        );
     }
 }

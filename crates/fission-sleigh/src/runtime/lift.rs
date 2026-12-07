@@ -2460,6 +2460,17 @@ impl RuntimeSleighFrontend {
                 }
             }
 
+            // Flowing context at a join. One address decodes under one
+            // context, so predecessors that flow different values for the same
+            // bit cannot all be honoured. The rule: each predecessor's flowed
+            // bits are merged into the target's override as that predecessor
+            // is processed (queue order from the entry, so deterministic); a
+            // bit two predecessors disagree on takes the value of the one
+            // processed last, and a change re-queues the target so it is
+            // decoded again under the merged context (at most 16 decodes per
+            // address). A predecessor that flows nothing leaves the target's
+            // flowed bits as they are. Pinned by
+            // `flowing_context_conflict_at_a_join_takes_the_last_predecessor`.
             let mut propagate_edge = |target: u64, queue: &mut VecDeque<u64>| {
                 if let Some(flow) = next_flowing {
                     let entry = context_overrides.entry(target).or_default();
