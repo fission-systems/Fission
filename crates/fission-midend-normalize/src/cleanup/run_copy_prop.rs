@@ -772,79 +772,6 @@ fn convert_int(value: PreHirExpr, from: &NirType, to: &NirType) -> Option<PreHir
     })
 }
 
-/// The integer type of `expr` when it is a variable or a cast to an integer.
-fn int_type_of(expr: &PreHirExpr, types: &HashMap<String, NirType>) -> Option<(u32, bool)> {
-    let ty = match expr {
-        PreHirExpr::Var(name) => types.get(name.as_str())?,
-        PreHirExpr::Cast { ty, .. } => ty,
-        _ => return None,
-    };
-    match ty {
-        NirType::Int { bits, signed } => Some((*bits, *signed)),
-        _ => None,
-    }
-}
-
-/// Drop casts of a conversion chain that cannot change its value, bottom up:
-///
-/// - `(a)(b)x` with `a` no wider than `b` and than `x` is `(a)x` (only the low
-///   bits of `x` survive either way);
-/// - `(a)(b)x` with `a` no narrower than `b`, `b` no narrower than `x` and `b`
-///   of `x`'s signedness is `(a)x` (one extension by `x`'s signedness);
-/// - `(a)x` with `a` the type of `x` is `x`.
-///
-/// A result of the shape `(wider, other signedness)var` is never produced: the
-/// extension canonicalizer reads that by the cast, not by the variable.
-fn simplify_conversion(expr: PreHirExpr, types: &HashMap<String, NirType>) -> PreHirExpr {
-    let PreHirExpr::Cast { ty, expr: inner } = expr else {
-        return expr;
-    };
-    let inner = simplify_conversion(*inner, types);
-    let NirType::Int {
-        bits: a_bits,
-        signed: a_signed,
-    } = &ty
-    else {
-        return PreHirExpr::Cast {
-            ty,
-            expr: Box::new(inner),
-        };
-    };
-    if let Some((x_bits, x_signed)) = int_type_of(&inner, types)
-        && x_bits == *a_bits
-        && x_signed == *a_signed
-    {
-        return inner;
-    }
-    if let PreHirExpr::Cast {
-        ty: NirType::Int {
-            bits: b_bits,
-            signed: b_signed,
-        },
-        expr: x,
-    } = &inner
-        && let Some((x_bits, x_signed)) = int_type_of(x, types)
-    {
-        let narrowing = a_bits <= b_bits && *a_bits <= x_bits;
-        let one_extension = a_bits >= b_bits && *b_bits >= x_bits && *b_signed == x_signed;
-        let misread =
-            matches!(x.as_ref(), PreHirExpr::Var(_)) && *a_bits > x_bits && *a_signed != x_signed;
-        if (narrowing || one_extension) && !misread {
-            return simplify_conversion(
-                PreHirExpr::Cast {
-                    ty,
-                    expr: x.clone(),
-                },
-                types,
-            );
-        }
-    }
-    PreHirExpr::Cast {
-        ty,
-        expr: Box::new(inner),
-    }
-}
-
 /// For `dst = rhs`, `rhs` being the right-hand side after substitution: the
 /// expression over the alias root with `dst`'s exact value and type, composing
 /// the conversion of every step. `rhs` is either the alias root variable
@@ -878,7 +805,7 @@ fn alias_explicit_value(
         _ => return None,
     };
     let dst_ty = types.get(dst)?;
-    let value = simplify_conversion(convert_int(base, &base_ty, dst_ty)?, types);
+    let value = convert_int(base, &base_ty, dst_ty)?;
     // A bare root needing no conversion needs no view. A cast-copy always
     // gets one: its value is a `dst`-typed expression that a cast over `dst`
     // must see spelled the way the canonicalizer spells it for `dst`.
@@ -1364,18 +1291,10 @@ mod tests {
 
     type IntTy = (u32, bool);
 
-    fn binding(name: &str, ty: IntTy, temp: bool) -> PreHirBinding {
-        let mut b = if temp {
-            temp_binding(name)
-        } else {
-            local(name)
-        };
+    fn binding(name: &str, ty: IntTy, scratch: bool) -> PreHirBinding {
+        let mut b = if scratch { temp(name) } else { local(name) };
         b.ty = int_ty(ty.0, ty.1);
         b
-    }
-
-    fn temp_binding(name: &str) -> PreHirBinding {
-        temp(name)
     }
 
     fn cast_to(ty: IntTy, e: PreHirExpr) -> PreHirExpr {
@@ -1461,14 +1380,15 @@ mod tests {
     const SIGN_BIT_INPUTS: [u64; 6] = [0x7f, 0x80, 0x8000, 0x8000_0000, 1 << 63, u64::MAX];
 
     /// `narrow` -> a chain of aliases -> `out = (T)last`. Each step of
-    /// `steps` is a plain copy (`false`) or a cast-copy `x = (C)prev` (`true`).
+    /// `steps` gives, per alias, the number of casts in its copy: 0 is a plain
+    /// copy, 1 is `x = (C)prev`, 2 is `x = (A)(B)prev`.
     /// Fold, canonicalize, and compare with canonicalizing the unfolded tree on
     /// concrete values. Returns `(mismatches, combinations)`; the fold must
     /// fire in every combination.
-    fn alias_shape_mismatches(steps: &[bool]) -> (Vec<String>, usize) {
+    fn alias_shape_mismatches(steps: &[usize]) -> (Vec<String>, usize) {
         // Type slots: the source, then per step (cast type if a cast-copy,
         // then the alias's own type).
-        let slots = 1 + steps.iter().map(|c| 1 + usize::from(*c)).sum::<usize>();
+        let slots = 1 + steps.iter().map(|layers| 1 + layers).sum::<usize>();
         let mut combos: Vec<Vec<IntTy>> = vec![vec![]];
         for _ in 0..slots {
             combos = combos
@@ -1491,14 +1411,13 @@ mod tests {
                     let mut body = Vec::new();
                     let mut prev = "narrow".to_string();
                     let mut slot = 1;
-                    for (i, is_cast) in steps.iter().enumerate() {
+                    for (i, layers) in steps.iter().enumerate() {
                         let name = format!("xVar{}", steps.len() - i);
-                        let rhs = if *is_cast {
+                        let mut rhs = var(&prev);
+                        for _ in 0..*layers {
+                            rhs = cast_to(tys[slot], rhs);
                             slot += 1;
-                            cast_to(tys[slot - 1], var(&prev))
-                        } else {
-                            var(&prev)
-                        };
+                        }
                         locals.push(binding(&name, tys[slot], true));
                         slot += 1;
                         body.push(set(&name, rhs));
@@ -1531,7 +1450,7 @@ mod tests {
         (bad, total)
     }
 
-    fn assert_shape_preserved(steps: &[bool], minimum: usize) {
+    fn assert_shape_preserved(steps: &[usize], minimum: usize) {
         let (bad, total) = alias_shape_mismatches(steps);
         assert!(total >= minimum, "{total} combinations");
         assert!(
@@ -1542,51 +1461,35 @@ mod tests {
         );
     }
 
-    /// A composed chain collapses to the one conversion it amounts to:
-    /// `(int)(char)(uchar)(int)(uint)narrow` over a `short` is `(int)(char)narrow`.
-    #[test]
-    fn a_composed_conversion_chain_loses_its_redundant_layers() {
-        let mut types: HashMap<String, NirType> = HashMap::default();
-        types.insert("narrow".into(), int_ty(16, true));
-        let chain = cast_to(
-            (32, true),
-            cast_to(
-                (8, true),
-                cast_to(
-                    (8, false),
-                    cast_to((32, true), cast_to((32, false), var("narrow"))),
-                ),
-            ),
-        );
-        let simplified = simplify_conversion(chain, &types);
-        assert_eq!(
-            simplified,
-            cast_to((32, true), cast_to((8, true), var("narrow"))),
-            "{simplified:?}"
-        );
-    }
-
     #[test]
     fn folding_a_direct_alias_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[false], 8 * 8 * 8);
+        assert_shape_preserved(&[0], 8 * 8 * 8);
     }
 
     #[test]
     fn folding_alias_chains_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[false, false], 8 * 8 * 8 * 8);
-        assert_shape_preserved(&[false, false, false], 8 * 8 * 8 * 8 * 8);
+        assert_shape_preserved(&[0, 0], 8 * 8 * 8 * 8);
+        assert_shape_preserved(&[0, 0, 0], 8 * 8 * 8 * 8 * 8);
     }
 
     #[test]
     fn folding_a_cast_copy_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[true], 8 * 8 * 8 * 8);
+        assert_shape_preserved(&[1], 8 * 8 * 8 * 8);
     }
 
     #[test]
     fn folding_an_alias_then_a_cast_copy_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[false, true], 8usize.pow(5));
-        assert_shape_preserved(&[true, false], 8usize.pow(5));
-        assert_shape_preserved(&[true, true], 8usize.pow(6));
+        assert_shape_preserved(&[0, 1], 8usize.pow(5));
+        assert_shape_preserved(&[1, 0], 8usize.pow(5));
+        assert_shape_preserved(&[1, 1], 8usize.pow(6));
+    }
+
+    /// `x = (A)(B)narrow`, with and without an alias on either side.
+    #[test]
+    fn folding_a_two_layer_cast_copy_preserves_the_canonicalized_value() {
+        assert_shape_preserved(&[2], 8usize.pow(5));
+        assert_shape_preserved(&[2, 0], 8usize.pow(6));
+        assert_shape_preserved(&[0, 2], 8usize.pow(6));
     }
 
     /// The split address computation Glaurung's module doc names:
