@@ -1639,6 +1639,9 @@ impl<'a> PreviewBuilder<'a> {
 #[path = "mod_tests.rs"]
 mod materialize_tests;
 
+#[cfg(test)]
+mod join_web_tests;
+
 pub(super) fn test_refine_partitions(accesses: &[(i64, u32)]) -> Vec<(i64, u32)> {
     self::incremental::refine_partitions(accesses)
 }

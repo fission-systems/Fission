@@ -18,6 +18,7 @@ mod dynamic_guards;
 mod entry_analysis;
 mod expr;
 mod init;
+mod join_web;
 mod materialize;
 mod memory;
 mod pointee_layout;
@@ -913,6 +914,7 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
+        self.detect_join_webs(address);
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
