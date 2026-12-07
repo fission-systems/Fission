@@ -162,7 +162,7 @@ Traced afterwards (on `main` 50900773):
 
 - AArch64 clang -O2/-Os `popc` returns the argument, and the accumulator that reuses `w0` is dropped (#1988). clang -O2/-Os `sum_to` is `umull` again (#1982). gcc/clang -O0 `nested` and `nested_loop` print the signed flag compare `x - y < 0 != __sborrow(x, y)` over `uint` operands, so `< 0` / `>= 0` is constant (#2023). gcc/clang -O0 `mixed_args` zero-extends the `short` (#1989).
 
-Comments with the measurements are on #2005, #1976, #2023, #1988 and #1982. Still not traced: x86-32 clang -O2 `cont_loop`; AArch64 `sext8`. AArch64 `ctz` does not link, because the printer calls `__lzcnt` without defining it.
+Comments with the measurements are on #2005, #1976, #2023, #1988 and #1982. Still not traced: x86-32 clang -O2 `cont_loop`. (`sext8`, listed earlier as untraced, is right in all 12 x86-32 and AArch64 builds on both `main` and v0.8.0.) AArch64 `ctz` does not link, because the printer calls `__lzcnt` without defining it.
 
 ## Filed issues (all with minimal repro, machine code, verdict and acceptance criteria)
 
