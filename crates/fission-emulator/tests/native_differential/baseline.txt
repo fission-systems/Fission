@@ -51,12 +51,6 @@ x86_64 VFMSUBADD213PS XMM2 #1809 not fused: sign of an exact zero
 x86_64 VFNMSUB231PS XMM3 #1809 not fused @directed
 
 # ── AArch64 ─────────────────────────────────────────────────────────────────
-# Spec: fused multiply-adds round twice (p-code has no fused operation, so the
-# lift is a product and a sum; FPNeg is applied to the operands).
-aarch64 FMSUB * #1072 not fused @nightly
-aarch64 FNMSUB q0 #1072 not fused: the product overflows where the CPU adds -inf @nightly
-aarch64 FMLA * #1072 not fused @nightly
-aarch64 FMLS * #1072 not fused @nightly
 # MTE: the lift keeps the allocation tag (the spec's ShowMemTag=0 form: a plain add,
 # and an empty LDG); the CPU recomputes it, or writes 0 where the process has not
 # enabled tag access. That depends on SCTLR_EL1.ATA0, GCR_EL1 and tag memory, which a

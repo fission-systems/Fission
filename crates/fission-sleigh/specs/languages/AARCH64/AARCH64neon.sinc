@@ -10998,7 +10998,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=1 & b_21=0 & Rm_FPR64 & b_15=0 & R
 	local fq:8 = 0x0008000000000000;
 	local fr:8 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -11042,7 +11043,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=0 & b_21=0 & Rm_FPR32 & b_15=0 & R
 	local fq:4 = 0x00400000;
 	local fr:4 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -11086,7 +11088,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=3 & b_21=0 & Rm_FPR16 & b_15=0 & R
 	local fq:2 = 0x0200;
 	local fr:2 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -12373,12 +12376,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & advSIMD3.size=3 & b_2121=0 & Re_VPR128.D.
 {
 	# simd element Re_VPR128.D[vIndex] lane size 8
 	local tmp1:8 = Re_VPR128.D.vIndex;
-	# simd infix TMPQ1 = Rn_VPR128.2D f* tmp1 on lane size 8
-	TMPQ1[0,64] = Rn_VPR128.2D[0,64] f* tmp1;
-	TMPQ1[64,64] = Rn_VPR128.2D[64,64] f* tmp1;
-	# simd infix Rd_VPR128.2D = Rd_VPR128.2D f+ TMPQ1 on lane size 8
-	Rd_VPR128.2D[0,64] = Rd_VPR128.2D[0,64] f+ TMPQ1[0,64];
-	Rd_VPR128.2D[64,64] = Rd_VPR128.2D[64,64] f+ TMPQ1[64,64];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.2D = NEON_fpmuladd(Rd_VPR128.2D, Rn_VPR128.2D, tmp1, 8:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -12393,12 +12392,8 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xf & advSIMD3.size=2 & Re_VPR128.S.vIndex & Re
 {
 	# simd element Re_VPR128.S[vIndex] lane size 4
 	local tmp1:4 = Re_VPR128.S.vIndex;
-	# simd infix TMPD1 = Rn_VPR64.2S f* tmp1 on lane size 4
-	TMPD1[0,32] = Rn_VPR64.2S[0,32] f* tmp1;
-	TMPD1[32,32] = Rn_VPR64.2S[32,32] f* tmp1;
-	# simd infix Rd_VPR64.2S = Rd_VPR64.2S f+ TMPD1 on lane size 4
-	Rd_VPR64.2S[0,32] = Rd_VPR64.2S[0,32] f+ TMPD1[0,32];
-	Rd_VPR64.2S[32,32] = Rd_VPR64.2S[32,32] f+ TMPD1[32,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.2S = NEON_fpmuladd(Rd_VPR64.2S, Rn_VPR64.2S, tmp1, 4:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -12413,16 +12408,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & advSIMD3.size=2 & Re_VPR128.S.vIndex & Re
 {
 	# simd element Re_VPR128.S[vIndex] lane size 4
 	local tmp1:4 = Re_VPR128.S.vIndex;
-	# simd infix TMPQ1 = Rn_VPR128.4S f* tmp1 on lane size 4
-	TMPQ1[0,32] = Rn_VPR128.4S[0,32] f* tmp1;
-	TMPQ1[32,32] = Rn_VPR128.4S[32,32] f* tmp1;
-	TMPQ1[64,32] = Rn_VPR128.4S[64,32] f* tmp1;
-	TMPQ1[96,32] = Rn_VPR128.4S[96,32] f* tmp1;
-	# simd infix Rd_VPR128.4S = Rd_VPR128.4S f+ TMPQ1 on lane size 4
-	Rd_VPR128.4S[0,32] = Rd_VPR128.4S[0,32] f+ TMPQ1[0,32];
-	Rd_VPR128.4S[32,32] = Rd_VPR128.4S[32,32] f+ TMPQ1[32,32];
-	Rd_VPR128.4S[64,32] = Rd_VPR128.4S[64,32] f+ TMPQ1[64,32];
-	Rd_VPR128.4S[96,32] = Rd_VPR128.4S[96,32] f+ TMPQ1[96,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.4S = NEON_fpmuladd(Rd_VPR128.4S, Rn_VPR128.4S, tmp1, 4:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -12438,8 +12425,8 @@ is b_2231=0b0101111100 & b_1215=0b0001 & b_10=0 & Re_VPR128Lo.H & vIndexHLM & Rd
 {
 	# simd element Re_VPR128Lo.H[vIndexHLM] lane size 2
 	local tmp1:2 = Re_VPR128Lo.H.vIndexHLM;
-	local tmp2:2 = Rn_FPR16 f* tmp1;
-	Rd_FPR16 = Rd_FPR16 f+ tmp2;
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_FPR16 = NEON_fpmuladd(Rd_FPR16, Rn_FPR16, tmp1);
 	zext_zh(Zd); # zero upper 30 bytes of Zd
 }
 
@@ -12455,8 +12442,8 @@ is b_2331=0b010111111 & b_22=0 & b_1215=0b0001 & b_10=0 & Re_VPR128.S & vIndex &
 {
 	# simd element Re_VPR128.S[vIndex] lane size 4
 	local tmp1:4 = Re_VPR128.S.vIndex;
-	local tmp2:4 = Rn_FPR32 f* tmp1;
-	Rd_FPR32 = Rd_FPR32 f+ tmp2;
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_FPR32 = NEON_fpmuladd(Rd_FPR32, Rn_FPR32, tmp1);
 	zext_zs(Zd); # zero upper 28 bytes of Zd
 }
 
@@ -12472,8 +12459,8 @@ is b_2331=0b010111111 & b_22=1 & b_21=0 & b_1215=0b0001 & b_10=0 & Re_VPR128.D &
 {
 	# simd element Re_VPR128.D[vIndex] lane size 8
 	local tmp1:8 = Re_VPR128.D.vIndex;
-	local tmp2:8 = Rn_FPR64 f* tmp1;
-	Rd_FPR64 = Rd_FPR64 f+ tmp2;
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_FPR64 = NEON_fpmuladd(Rd_FPR64, Rn_FPR64, tmp1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -12489,16 +12476,8 @@ is b_31=0 & b_30=0 & b_2229=0b00111100 & b_1215=0b0001 & b_10=0 & Re_VPR128Lo.H 
 {
 	# simd element Re_VPR128Lo.H[vIndexHLM] lane size 2
 	local tmp1:2 = Re_VPR128Lo.H.vIndexHLM;
-	# simd infix TMPD1 = Rn_VPR64.4H f* tmp1 on lane size 2
-	TMPD1[0,16] = Rn_VPR64.4H[0,16] f* tmp1;
-	TMPD1[16,16] = Rn_VPR64.4H[16,16] f* tmp1;
-	TMPD1[32,16] = Rn_VPR64.4H[32,16] f* tmp1;
-	TMPD1[48,16] = Rn_VPR64.4H[48,16] f* tmp1;
-	# simd infix Rd_VPR64.4H = Rd_VPR64.4H f+ TMPD1 on lane size 2
-	Rd_VPR64.4H[0,16] = Rd_VPR64.4H[0,16] f+ TMPD1[0,16];
-	Rd_VPR64.4H[16,16] = Rd_VPR64.4H[16,16] f+ TMPD1[16,16];
-	Rd_VPR64.4H[32,16] = Rd_VPR64.4H[32,16] f+ TMPD1[32,16];
-	Rd_VPR64.4H[48,16] = Rd_VPR64.4H[48,16] f+ TMPD1[48,16];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.4H = NEON_fpmuladd(Rd_VPR64.4H, Rn_VPR64.4H, tmp1, 2:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -12514,24 +12493,8 @@ is b_31=0 & b_30=1 & b_2229=0b00111100 & b_1215=0b0001 & b_10=0 & Re_VPR128Lo.H 
 {
 	# simd element Re_VPR128Lo.H[vIndexHLM] lane size 2
 	local tmp1:2 = Re_VPR128Lo.H.vIndexHLM;
-	# simd infix TMPQ1 = Rn_VPR128.8H f* tmp1 on lane size 2
-	TMPQ1[0,16] = Rn_VPR128.8H[0,16] f* tmp1;
-	TMPQ1[16,16] = Rn_VPR128.8H[16,16] f* tmp1;
-	TMPQ1[32,16] = Rn_VPR128.8H[32,16] f* tmp1;
-	TMPQ1[48,16] = Rn_VPR128.8H[48,16] f* tmp1;
-	TMPQ1[64,16] = Rn_VPR128.8H[64,16] f* tmp1;
-	TMPQ1[80,16] = Rn_VPR128.8H[80,16] f* tmp1;
-	TMPQ1[96,16] = Rn_VPR128.8H[96,16] f* tmp1;
-	TMPQ1[112,16] = Rn_VPR128.8H[112,16] f* tmp1;
-	# simd infix Rd_VPR128.8H = Rd_VPR128.8H f+ TMPQ1 on lane size 2
-	Rd_VPR128.8H[0,16] = Rd_VPR128.8H[0,16] f+ TMPQ1[0,16];
-	Rd_VPR128.8H[16,16] = Rd_VPR128.8H[16,16] f+ TMPQ1[16,16];
-	Rd_VPR128.8H[32,16] = Rd_VPR128.8H[32,16] f+ TMPQ1[32,16];
-	Rd_VPR128.8H[48,16] = Rd_VPR128.8H[48,16] f+ TMPQ1[48,16];
-	Rd_VPR128.8H[64,16] = Rd_VPR128.8H[64,16] f+ TMPQ1[64,16];
-	Rd_VPR128.8H[80,16] = Rd_VPR128.8H[80,16] f+ TMPQ1[80,16];
-	Rd_VPR128.8H[96,16] = Rd_VPR128.8H[96,16] f+ TMPQ1[96,16];
-	Rd_VPR128.8H[112,16] = Rd_VPR128.8H[112,16] f+ TMPQ1[112,16];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.8H = NEON_fpmuladd(Rd_VPR128.8H, Rn_VPR128.8H, tmp1, 2:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -12544,12 +12507,8 @@ is b_31=0 & b_30=1 & b_2229=0b00111100 & b_1215=0b0001 & b_10=0 & Re_VPR128Lo.H 
 :fmla Rd_VPR128.2D, Rn_VPR128.2D, Rm_VPR128.2D
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=1 & b_2121=1 & Rm_VPR128.2D & b_1115=0x19 & b_1010=1 & Rn_VPR128.2D & Rd_VPR128.2D & Zd
 {
-	# simd infix TMPQ1 = Rn_VPR128.2D f* Rm_VPR128.2D on lane size 8
-	TMPQ1[0,64] = Rn_VPR128.2D[0,64] f* Rm_VPR128.2D[0,64];
-	TMPQ1[64,64] = Rn_VPR128.2D[64,64] f* Rm_VPR128.2D[64,64];
-	# simd infix Rd_VPR128.2D = Rd_VPR128.2D f+ TMPQ1 on lane size 8
-	Rd_VPR128.2D[0,64] = Rd_VPR128.2D[0,64] f+ TMPQ1[0,64];
-	Rd_VPR128.2D[64,64] = Rd_VPR128.2D[64,64] f+ TMPQ1[64,64];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.2D = NEON_fpmuladd(Rd_VPR128.2D, Rn_VPR128.2D, Rm_VPR128.2D, 8:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -12562,12 +12521,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=1 & b_2121=1 & Rm_VPR128.2D
 :fmla Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S
 is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR64.2S & b_1115=0x19 & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Re_VPR128 & Zd
 {
-	# simd infix TMPD1 = Rn_VPR64.2S f* Rm_VPR64.2S on lane size 4
-	TMPD1[0,32] = Rn_VPR64.2S[0,32] f* Rm_VPR64.2S[0,32];
-	TMPD1[32,32] = Rn_VPR64.2S[32,32] f* Rm_VPR64.2S[32,32];
-	# simd infix Rd_VPR64.2S = Rd_VPR64.2S f+ TMPD1 on lane size 4
-	Rd_VPR64.2S[0,32] = Rd_VPR64.2S[0,32] f+ TMPD1[0,32];
-	Rd_VPR64.2S[32,32] = Rd_VPR64.2S[32,32] f+ TMPD1[32,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.2S = NEON_fpmuladd(Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S, 4:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -12580,16 +12535,8 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR64.2S 
 :fmla Rd_VPR128.4S, Rn_VPR128.4S, Rm_VPR128.4S
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.4S & b_1115=0x19 & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
 {
-	# simd infix TMPQ1 = Rn_VPR128.4S f* Rm_VPR128.4S on lane size 4
-	TMPQ1[0,32] = Rn_VPR128.4S[0,32] f* Rm_VPR128.4S[0,32];
-	TMPQ1[32,32] = Rn_VPR128.4S[32,32] f* Rm_VPR128.4S[32,32];
-	TMPQ1[64,32] = Rn_VPR128.4S[64,32] f* Rm_VPR128.4S[64,32];
-	TMPQ1[96,32] = Rn_VPR128.4S[96,32] f* Rm_VPR128.4S[96,32];
-	# simd infix Rd_VPR128.4S = Rd_VPR128.4S f+ TMPQ1 on lane size 4
-	Rd_VPR128.4S[0,32] = Rd_VPR128.4S[0,32] f+ TMPQ1[0,32];
-	Rd_VPR128.4S[32,32] = Rd_VPR128.4S[32,32] f+ TMPQ1[32,32];
-	Rd_VPR128.4S[64,32] = Rd_VPR128.4S[64,32] f+ TMPQ1[64,32];
-	Rd_VPR128.4S[96,32] = Rd_VPR128.4S[96,32] f+ TMPQ1[96,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.4S = NEON_fpmuladd(Rd_VPR128.4S, Rn_VPR128.4S, Rm_VPR128.4S, 4:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -12603,12 +12550,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=0 & b_2121=1 & Rm_VPR128.4S
 :fmla Rd_VPR64.4H, Rn_VPR64.4H, Rm_VPR64.4H
 is b_31=0 & b_30=0 & b_2129=0b001110010 & b_1015=0b000011 & Rd_VPR64.4H & Rn_VPR64.4H & Rm_VPR64.4H & Zd
 {
-	# simd infix TMPD1 = Rn_VPR64.4H f* Rm_VPR64.4H on lane size 4
-	TMPD1[0,32] = Rn_VPR64.4H[0,32] f* Rm_VPR64.4H[0,32];
-	TMPD1[32,32] = Rn_VPR64.4H[32,32] f* Rm_VPR64.4H[32,32];
-	# simd infix Rd_VPR64.4H = Rd_VPR64.4H f+ TMPD1 on lane size 4
-	Rd_VPR64.4H[0,32] = Rd_VPR64.4H[0,32] f+ TMPD1[0,32];
-	Rd_VPR64.4H[32,32] = Rd_VPR64.4H[32,32] f+ TMPD1[32,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.4H = NEON_fpmuladd(Rd_VPR64.4H, Rn_VPR64.4H, Rm_VPR64.4H, 2:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -12622,16 +12565,8 @@ is b_31=0 & b_30=0 & b_2129=0b001110010 & b_1015=0b000011 & Rd_VPR64.4H & Rn_VPR
 :fmla Rd_VPR128.8H, Rn_VPR128.8H, Rm_VPR128.8H
 is b_31=0 & b_30=1 & b_2129=0b001110010 & b_1015=0b000011 & Rd_VPR128.8H & Rn_VPR128.8H & Rm_VPR128.8H & Zd
 {
-	# simd infix TMPQ1 = Rn_VPR128.8H f* Rm_VPR128.8H on lane size 4
-	TMPQ1[0,32] = Rn_VPR128.8H[0,32] f* Rm_VPR128.8H[0,32];
-	TMPQ1[32,32] = Rn_VPR128.8H[32,32] f* Rm_VPR128.8H[32,32];
-	TMPQ1[64,32] = Rn_VPR128.8H[64,32] f* Rm_VPR128.8H[64,32];
-	TMPQ1[96,32] = Rn_VPR128.8H[96,32] f* Rm_VPR128.8H[96,32];
-	# simd infix Rd_VPR128.8H = Rd_VPR128.8H f+ TMPQ1 on lane size 4
-	Rd_VPR128.8H[0,32] = Rd_VPR128.8H[0,32] f+ TMPQ1[0,32];
-	Rd_VPR128.8H[32,32] = Rd_VPR128.8H[32,32] f+ TMPQ1[32,32];
-	Rd_VPR128.8H[64,32] = Rd_VPR128.8H[64,32] f+ TMPQ1[64,32];
-	Rd_VPR128.8H[96,32] = Rd_VPR128.8H[96,32] f+ TMPQ1[96,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.8H = NEON_fpmuladd(Rd_VPR128.8H, Rn_VPR128.8H, Rm_VPR128.8H, 2:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -13585,12 +13520,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & advSIMD3.size=3 & b_2121=0 & Re_VPR128.D.
 {
 	# simd element Re_VPR128.D[vIndex] lane size 8
 	local tmp1:8 = Re_VPR128.D.vIndex;
-	# simd infix TMPQ1 = Rn_VPR128.2D f* tmp1 on lane size 8
-	TMPQ1[0,64] = Rn_VPR128.2D[0,64] f* tmp1;
-	TMPQ1[64,64] = Rn_VPR128.2D[64,64] f* tmp1;
-	# simd infix Rd_VPR128.2D = Rd_VPR128.2D f- TMPQ1 on lane size 8
-	Rd_VPR128.2D[0,64] = Rd_VPR128.2D[0,64] f- TMPQ1[0,64];
-	Rd_VPR128.2D[64,64] = Rd_VPR128.2D[64,64] f- TMPQ1[64,64];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.2D = NEON_fpmulsub(Rd_VPR128.2D, Rn_VPR128.2D, tmp1, 8:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -13605,12 +13536,8 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xf & advSIMD3.size=2 & Re_VPR128.S.vIndex & Re
 {
 	# simd element Re_VPR128.S[vIndex] lane size 4
 	local tmp1:4 = Re_VPR128.S.vIndex;
-	# simd infix TMPD1 = Rn_VPR64.2S f* tmp1 on lane size 4
-	TMPD1[0,32] = Rn_VPR64.2S[0,32] f* tmp1;
-	TMPD1[32,32] = Rn_VPR64.2S[32,32] f* tmp1;
-	# simd infix Rd_VPR64.2S = Rd_VPR64.2S f- TMPD1 on lane size 4
-	Rd_VPR64.2S[0,32] = Rd_VPR64.2S[0,32] f- TMPD1[0,32];
-	Rd_VPR64.2S[32,32] = Rd_VPR64.2S[32,32] f- TMPD1[32,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.2S = NEON_fpmulsub(Rd_VPR64.2S, Rn_VPR64.2S, tmp1, 4:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -13625,16 +13552,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xf & advSIMD3.size=2 & Re_VPR128.S.vIndex & Re
 {
 	# simd element Re_VPR128.S[vIndex] lane size 4
 	local tmp1:4 = Re_VPR128.S.vIndex;
-	# simd infix TMPQ1 = Rn_VPR128.4S f* tmp1 on lane size 4
-	TMPQ1[0,32] = Rn_VPR128.4S[0,32] f* tmp1;
-	TMPQ1[32,32] = Rn_VPR128.4S[32,32] f* tmp1;
-	TMPQ1[64,32] = Rn_VPR128.4S[64,32] f* tmp1;
-	TMPQ1[96,32] = Rn_VPR128.4S[96,32] f* tmp1;
-	# simd infix Rd_VPR128.4S = Rd_VPR128.4S f- TMPQ1 on lane size 4
-	Rd_VPR128.4S[0,32] = Rd_VPR128.4S[0,32] f- TMPQ1[0,32];
-	Rd_VPR128.4S[32,32] = Rd_VPR128.4S[32,32] f- TMPQ1[32,32];
-	Rd_VPR128.4S[64,32] = Rd_VPR128.4S[64,32] f- TMPQ1[64,32];
-	Rd_VPR128.4S[96,32] = Rd_VPR128.4S[96,32] f- TMPQ1[96,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.4S = NEON_fpmulsub(Rd_VPR128.4S, Rn_VPR128.4S, tmp1, 4:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -13650,8 +13569,8 @@ is b_2231=0b0101111100 & b_1215=0b0101 & b_10=0 & Re_VPR128Lo.H & vIndexHLM & Rd
 {
 	# simd element Re_VPR128Lo.H[vIndexHLM] lane size 2
 	local tmp1:2 = Re_VPR128Lo.H.vIndexHLM;
-	local tmp2:2 = Rn_FPR16 f* tmp1;
-	Rd_FPR16 = Rd_FPR16 f- tmp2;
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_FPR16 = NEON_fpmulsub(Rd_FPR16, Rn_FPR16, tmp1);
 	zext_zh(Zd); # zero upper 30 bytes of Zd
 }
 
@@ -13667,8 +13586,8 @@ is b_2331=0b010111111 & b_22=0 & b_1215=0b0101 & b_10=0 & Re_VPR128.S & vIndex &
 {
 	# simd element Re_VPR128.S[vIndex] lane size 4
 	local tmp1:4 = Re_VPR128.S.vIndex;
-	local tmp2:4 = Rn_FPR32 f* tmp1;
-	Rd_FPR32 = Rd_FPR32 f- tmp2;
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_FPR32 = NEON_fpmulsub(Rd_FPR32, Rn_FPR32, tmp1);
 	zext_zs(Zd); # zero upper 28 bytes of Zd
 }
 
@@ -13684,8 +13603,8 @@ is b_2331=0b010111111 & b_22=1 & b_21=0 & b_1215=0b0101 & b_10=0 & Re_VPR128.D &
 {
 	# simd element Re_VPR128.D[vIndex] lane size 8
 	local tmp1:8 = Re_VPR128.D.vIndex;
-	local tmp2:8 = Rn_FPR64 f* tmp1;
-	Rd_FPR64 = Rd_FPR64 f- tmp2;
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_FPR64 = NEON_fpmulsub(Rd_FPR64, Rn_FPR64, tmp1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -13701,16 +13620,8 @@ is b_31=0 & b_30=0 & b_2229=0b00111100 & b_1215=0b0101 & b_10=0 & Re_VPR128Lo.H 
 {
 	# simd element Re_VPR128Lo.H[vIndexHLM] lane size 2
 	local tmp1:2 = Re_VPR128Lo.H.vIndexHLM;
-	# simd infix TMPD1 = Rn_VPR64.4H f* tmp1 on lane size 2
-	TMPD1[0,16] = Rn_VPR64.4H[0,16] f* tmp1;
-	TMPD1[16,16] = Rn_VPR64.4H[16,16] f* tmp1;
-	TMPD1[32,16] = Rn_VPR64.4H[32,16] f* tmp1;
-	TMPD1[48,16] = Rn_VPR64.4H[48,16] f* tmp1;
-	# simd infix Rd_VPR64.4H = Rd_VPR64.4H f- TMPD1 on lane size 2
-	Rd_VPR64.4H[0,16] = Rd_VPR64.4H[0,16] f- TMPD1[0,16];
-	Rd_VPR64.4H[16,16] = Rd_VPR64.4H[16,16] f- TMPD1[16,16];
-	Rd_VPR64.4H[32,16] = Rd_VPR64.4H[32,16] f- TMPD1[32,16];
-	Rd_VPR64.4H[48,16] = Rd_VPR64.4H[48,16] f- TMPD1[48,16];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.4H = NEON_fpmulsub(Rd_VPR64.4H, Rn_VPR64.4H, tmp1, 2:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -13726,24 +13637,8 @@ is b_31=0 & b_30=1 & b_2229=0b00111100 & b_1215=0b0101 & b_10=0 & Re_VPR128Lo.H 
 {
 	# simd element Re_VPR128Lo.H[vIndexHLM] lane size 2
 	local tmp1:2 = Re_VPR128Lo.H.vIndexHLM;
-	# simd infix TMPQ1 = Rn_VPR128.8H f* tmp1 on lane size 2
-	TMPQ1[0,16] = Rn_VPR128.8H[0,16] f* tmp1;
-	TMPQ1[16,16] = Rn_VPR128.8H[16,16] f* tmp1;
-	TMPQ1[32,16] = Rn_VPR128.8H[32,16] f* tmp1;
-	TMPQ1[48,16] = Rn_VPR128.8H[48,16] f* tmp1;
-	TMPQ1[64,16] = Rn_VPR128.8H[64,16] f* tmp1;
-	TMPQ1[80,16] = Rn_VPR128.8H[80,16] f* tmp1;
-	TMPQ1[96,16] = Rn_VPR128.8H[96,16] f* tmp1;
-	TMPQ1[112,16] = Rn_VPR128.8H[112,16] f* tmp1;
-	# simd infix Rd_VPR128.8H = Rd_VPR128.8H f- TMPQ1 on lane size 2
-	Rd_VPR128.8H[0,16] = Rd_VPR128.8H[0,16] f- TMPQ1[0,16];
-	Rd_VPR128.8H[16,16] = Rd_VPR128.8H[16,16] f- TMPQ1[16,16];
-	Rd_VPR128.8H[32,16] = Rd_VPR128.8H[32,16] f- TMPQ1[32,16];
-	Rd_VPR128.8H[48,16] = Rd_VPR128.8H[48,16] f- TMPQ1[48,16];
-	Rd_VPR128.8H[64,16] = Rd_VPR128.8H[64,16] f- TMPQ1[64,16];
-	Rd_VPR128.8H[80,16] = Rd_VPR128.8H[80,16] f- TMPQ1[80,16];
-	Rd_VPR128.8H[96,16] = Rd_VPR128.8H[96,16] f- TMPQ1[96,16];
-	Rd_VPR128.8H[112,16] = Rd_VPR128.8H[112,16] f- TMPQ1[112,16];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.8H = NEON_fpmulsub(Rd_VPR128.8H, Rn_VPR128.8H, tmp1, 2:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -13756,12 +13651,8 @@ is b_31=0 & b_30=1 & b_2229=0b00111100 & b_1215=0b0101 & b_10=0 & Re_VPR128Lo.H 
 :fmls Rd_VPR128.2D, Rn_VPR128.2D, Rm_VPR128.2D
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=3 & b_2121=1 & Rm_VPR128.2D & b_1115=0x19 & b_1010=1 & Rn_VPR128.2D & Rd_VPR128.2D & Zd
 {
-	# simd infix TMPQ1 = Rn_VPR128.2D f* Rd_VPR128.2D on lane size 8
-	TMPQ1[0,64] = Rn_VPR128.2D[0,64] f* Rd_VPR128.2D[0,64];
-	TMPQ1[64,64] = Rn_VPR128.2D[64,64] f* Rd_VPR128.2D[64,64];
-	# simd infix Rd_VPR128.2D = Rd_VPR128.2D f- TMPQ1 on lane size 8
-	Rd_VPR128.2D[0,64] = Rd_VPR128.2D[0,64] f- TMPQ1[0,64];
-	Rd_VPR128.2D[64,64] = Rd_VPR128.2D[64,64] f- TMPQ1[64,64];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.2D = NEON_fpmulsub(Rd_VPR128.2D, Rn_VPR128.2D, Rm_VPR128.2D, 8:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -13774,10 +13665,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=3 & b_2121=1 & Rm_VPR128.2D
 :fmls Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S
 is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR64.2S & b_1115=0x19 & b_1010=1 & Rn_VPR64.2S & Rd_VPR64.2S & Zd
 {
-	# simd infix TMPD1 = Rn_VPR64.2S f* Rm_VPR64.2S on lane size 4
-	TMPD1[0,32] = Rn_VPR64.2S[0,32] f* Rm_VPR64.2S[0,32];
-	TMPD1[32,32] = Rn_VPR64.2S[32,32] f* Rm_VPR64.2S[32,32];
-	Rd_VPR64.2S = Rd_VPR64.2S f- TMPD1;
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.2S = NEON_fpmulsub(Rd_VPR64.2S, Rn_VPR64.2S, Rm_VPR64.2S, 4:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -13790,16 +13679,8 @@ is b_3131=0 & q=0 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR64.2S 
 :fmls Rd_VPR128.4S, Rn_VPR128.4S, Rm_VPR128.4S
 is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR128.4S & b_1115=0x19 & b_1010=1 & Rn_VPR128.4S & Rd_VPR128.4S & Zd
 {
-	# simd infix TMPQ1 = Rn_VPR128.4S f* Rm_VPR128.4S on lane size 4
-	TMPQ1[0,32] = Rn_VPR128.4S[0,32] f* Rm_VPR128.4S[0,32];
-	TMPQ1[32,32] = Rn_VPR128.4S[32,32] f* Rm_VPR128.4S[32,32];
-	TMPQ1[64,32] = Rn_VPR128.4S[64,32] f* Rm_VPR128.4S[64,32];
-	TMPQ1[96,32] = Rn_VPR128.4S[96,32] f* Rm_VPR128.4S[96,32];
-	# simd infix Rd_VPR128.4S = Rd_VPR128.4S f- TMPQ1 on lane size 4
-	Rd_VPR128.4S[0,32] = Rd_VPR128.4S[0,32] f- TMPQ1[0,32];
-	Rd_VPR128.4S[32,32] = Rd_VPR128.4S[32,32] f- TMPQ1[32,32];
-	Rd_VPR128.4S[64,32] = Rd_VPR128.4S[64,32] f- TMPQ1[64,32];
-	Rd_VPR128.4S[96,32] = Rd_VPR128.4S[96,32] f- TMPQ1[96,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.4S = NEON_fpmulsub(Rd_VPR128.4S, Rn_VPR128.4S, Rm_VPR128.4S, 4:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -13813,12 +13694,8 @@ is b_3131=0 & q=1 & u=0 & b_2428=0xe & advSIMD3.size=2 & b_2121=1 & Rm_VPR128.4S
 :fmls Rd_VPR64.4H, Rn_VPR64.4H, Rm_VPR64.4H
 is b_31=0 & b_30=0 & b_2129=0b001110110 & b_1015=0b000011 & Rd_VPR64.4H & Rn_VPR64.4H & Rm_VPR64.4H & Zd
 {
-	# simd infix TMPD1 = Rn_VPR64.4H f* Rm_VPR64.4H on lane size 4
-	TMPD1[0,32] = Rn_VPR64.4H[0,32] f* Rm_VPR64.4H[0,32];
-	TMPD1[32,32] = Rn_VPR64.4H[32,32] f* Rm_VPR64.4H[32,32];
-	# simd infix Rd_VPR64.4H = Rd_VPR64.4H f- TMPD1 on lane size 4
-	Rd_VPR64.4H[0,32] = Rd_VPR64.4H[0,32] f- TMPD1[0,32];
-	Rd_VPR64.4H[32,32] = Rd_VPR64.4H[32,32] f- TMPD1[32,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR64.4H = NEON_fpmulsub(Rd_VPR64.4H, Rn_VPR64.4H, Rm_VPR64.4H, 2:1);
 	zext_zd(Zd); # zero upper 24 bytes of Zd
 }
 
@@ -13832,16 +13709,8 @@ is b_31=0 & b_30=0 & b_2129=0b001110110 & b_1015=0b000011 & Rd_VPR64.4H & Rn_VPR
 :fmls Rd_VPR128.8H, Rn_VPR128.8H, Rm_VPR128.8H
 is b_31=0 & b_30=1 & b_2129=0b001110110 & b_1015=0b000011 & Rd_VPR128.8H & Rn_VPR128.8H & Rm_VPR128.8H & Zd
 {
-	# simd infix TMPQ1 = Rn_VPR128.8H f* Rm_VPR128.8H on lane size 4
-	TMPQ1[0,32] = Rn_VPR128.8H[0,32] f* Rm_VPR128.8H[0,32];
-	TMPQ1[32,32] = Rn_VPR128.8H[32,32] f* Rm_VPR128.8H[32,32];
-	TMPQ1[64,32] = Rn_VPR128.8H[64,32] f* Rm_VPR128.8H[64,32];
-	TMPQ1[96,32] = Rn_VPR128.8H[96,32] f* Rm_VPR128.8H[96,32];
-	# simd infix Rd_VPR128.8H = Rd_VPR128.8H f- TMPQ1 on lane size 4
-	Rd_VPR128.8H[0,32] = Rd_VPR128.8H[0,32] f- TMPQ1[0,32];
-	Rd_VPR128.8H[32,32] = Rd_VPR128.8H[32,32] f- TMPQ1[32,32];
-	Rd_VPR128.8H[64,32] = Rd_VPR128.8H[64,32] f- TMPQ1[64,32];
-	Rd_VPR128.8H[96,32] = Rd_VPR128.8H[96,32] f- TMPQ1[96,32];
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	Rd_VPR128.8H = NEON_fpmulsub(Rd_VPR128.8H, Rn_VPR128.8H, Rm_VPR128.8H, 2:1);
 	zext_zq(Zd); # zero upper 16 bytes of Zd
 }
 
@@ -15157,7 +15026,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=1 & b_21=0 & Rm_FPR64 & b_15=1 & R
 	local fq:8 = 0x0008000000000000;
 	local fr:8 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -15201,7 +15071,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=0 & b_21=0 & Rm_FPR32 & b_15=1 & R
 	local fq:4 = 0x00400000;
 	local fr:4 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -15245,7 +15116,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=3 & b_21=0 & Rm_FPR16 & b_15=1 & R
 	local fq:2 = 0x0200;
 	local fr:2 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -15940,7 +15812,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=1 & b_21=1 & Rm_FPR64 & b_15=0 & R
 	local fq:8 = 0x0008000000000000;
 	local fr:8 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -15984,7 +15857,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=0 & b_21=1 & Rm_FPR32 & b_15=0 & R
 	local fq:4 = 0x00400000;
 	local fr:4 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -16028,7 +15902,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=3 & b_21=1 & Rm_FPR16 & b_15=0 & R
 	local fq:2 = 0x0200;
 	local fr:2 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -16072,7 +15947,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=1 & b_21=1 & Rm_FPR64 & b_15=1 & R
 	local fq:8 = 0x0008000000000000;
 	local fr:8 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -16116,7 +15992,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=0 & b_21=1 & Rm_FPR32 & b_15=1 & R
 	local fq:4 = 0x00400000;
 	local fr:4 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
@@ -16160,7 +16037,8 @@ is m=0 & b_3030=0 & s=0 & b_2428=0x1f & ftype=3 & b_21=1 & Rm_FPR16 & b_15=1 & R
 	local fq:2 = 0x0200;
 	local fr:2 = 0;
 	if (nan(fa) || nan(fb) || nan(fc)) goto <fp_nan>;
-	fr = fa f+ (fb f* fc);
+	# Fission: fused single-rounding NEON_fpmuladd/NEON_fpmulsub (#1072)
+	fr = NEON_fpmuladd(fa, fb, fc);
 	goto <fp_done>;
 <fp_nan>
 	# FPProcessNaNs3: signalling addend, op1, op2 first
