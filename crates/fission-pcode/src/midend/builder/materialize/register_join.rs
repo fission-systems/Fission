@@ -313,6 +313,88 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
+    /// True when the definition at `op_idx` keeps bits of the previous value
+    /// of `output`'s own storage by way of same-block unique temporaries,
+    /// never naming the register as a direct input.
+    ///
+    /// A partial-register update lifts as `t1 = reg & mask; ...; reg = t0 | t1`
+    /// (`movt rd, #imm` keeps the low half of `rd`). The final op reads no
+    /// register input, but it is still a bit-field update of the same value,
+    /// so both definitions are one logical variable and must share its name.
+    ///
+    /// Only bit-preserving ops carry the old value through the chain
+    /// (`bit_preserving_merge_op`). A load or an add that merely *uses* the
+    /// old value (`rax = *rax`, an address) computes a new value, not an
+    /// update of the old one, and keeps its own name.
+    fn definition_reads_prior_value_through_temps(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        // A longer chain is not a mask/shift/or merge idiom.
+        const MAX_TEMP_CHAIN_DEPTH: usize = 8;
+        if !Self::bit_preserving_merge_op(block.ops[op_idx].opcode) {
+            return false;
+        }
+        let mut visited: HashSet<usize> = HashSet::default();
+        let mut work: Vec<(usize, usize)> = vec![(op_idx, 0)];
+        while let Some((consumer_idx, depth)) = work.pop() {
+            if depth >= MAX_TEMP_CHAIN_DEPTH {
+                continue;
+            }
+            for input in &block.ops[consumer_idx].inputs {
+                if input.is_constant || !is_unique_space_id(input.space_id) {
+                    continue;
+                }
+                let input_key = VarnodeKey::from(input);
+                let Some(def_idx) = block.ops[..consumer_idx].iter().rposition(|candidate| {
+                    candidate
+                        .output
+                        .as_ref()
+                        .is_some_and(|out| VarnodeKey::from(out) == input_key)
+                }) else {
+                    continue;
+                };
+                if !visited.insert(def_idx) {
+                    continue;
+                }
+                if !Self::bit_preserving_merge_op(block.ops[def_idx].opcode) {
+                    continue;
+                }
+                if block.ops[def_idx]
+                    .inputs
+                    .iter()
+                    .any(|def_input| self.varnode_aliases_value(def_input, output))
+                {
+                    return true;
+                }
+                work.push((def_idx, depth + 1));
+            }
+        }
+        false
+    }
+
+    /// Ops that move or recombine bits of their inputs without computing a
+    /// new arithmetic value from them.
+    fn bit_preserving_merge_op(opcode: PcodeOpcode) -> bool {
+        matches!(
+            opcode,
+            PcodeOpcode::Copy
+                | PcodeOpcode::Cast
+                | PcodeOpcode::IntAnd
+                | PcodeOpcode::IntOr
+                | PcodeOpcode::IntXor
+                | PcodeOpcode::IntLeft
+                | PcodeOpcode::IntRight
+                | PcodeOpcode::IntSRight
+                | PcodeOpcode::IntZExt
+                | PcodeOpcode::IntSExt
+                | PcodeOpcode::SubPiece
+                | PcodeOpcode::Piece
+        )
+    }
+
     fn prove_same_block_register_join(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -325,7 +407,8 @@ impl<'a> PreviewBuilder<'a> {
         let current_definition_reads_prior_value = block.ops[op_idx]
             .inputs
             .iter()
-            .any(|input| self.varnode_aliases_value(input, output));
+            .any(|input| self.varnode_aliases_value(input, output))
+            || self.definition_reads_prior_value_through_temps(block, op_idx, output);
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even
         // though the P-code CALL itself does not list those registers as

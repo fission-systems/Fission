@@ -7624,3 +7624,133 @@ fn implicit_return_diamond_renders_each_path_value() {
     let branch = code.find("else").expect("two-way branch");
     assert!(first < branch, "fall-through arm first: {code}");
 }
+
+/// `movt rd, #imm` lifts as `rd = (zext(imm) << 16) | (rd & 0xffff)` through
+/// unique temporaries, so the final op never lists `rd` as an input. It is
+/// still a self-update of `rd`: the new value is computed from the old one.
+/// Both definitions are one variable; giving the second a fresh temporary
+/// leaves every later read of `rd` bound to the `movw` half alone (#2060).
+#[test]
+fn same_block_partial_update_through_temps_shares_the_register_name() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg32 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x18,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (hi, shifted, lo, addr) = (tmp(0x100), tmp(0x108), tmp(0x110), tmp(0x118));
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                // movw: reg = zext(0x835c)
+                op(
+                    0,
+                    PcodeOpcode::IntZExt,
+                    Some(reg32.clone()),
+                    vec![Varnode::constant(0x835c, 2)],
+                ),
+                // movt: reg = (zext(6) << 16) | (reg & 0xffff)
+                op(
+                    1,
+                    PcodeOpcode::IntZExt,
+                    Some(hi.clone()),
+                    vec![Varnode::constant(6, 2)],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::IntLeft,
+                    Some(shifted.clone()),
+                    vec![hi, Varnode::constant(16, 4)],
+                ),
+                op(
+                    3,
+                    PcodeOpcode::IntAnd,
+                    Some(lo.clone()),
+                    vec![reg32.clone(), Varnode::constant(0xffff, 4)],
+                ),
+                op(
+                    4,
+                    PcodeOpcode::IntOr,
+                    Some(reg32.clone()),
+                    vec![shifted, lo],
+                ),
+                // A later read of the register, as `ldr rX, [reg, #0x10]`.
+                op(
+                    5,
+                    PcodeOpcode::IntAdd,
+                    Some(addr.clone()),
+                    vec![reg32, Varnode::constant(0x10, 4)],
+                ),
+                op(
+                    6,
+                    PcodeOpcode::Return,
+                    None,
+                    vec![Varnode::constant(0, 8), addr],
+                ),
+            ],
+        }],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower movw/movt pair");
+    let dump = format!("{stmts:?}");
+
+    let mut assigned = Vec::new();
+    fn collect(stmt: &PreHirStmt, out: &mut Vec<String>) {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } => out.push(name.clone()),
+            PreHirStmt::Block(inner) => inner.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    stmts.iter().for_each(|stmt| collect(stmt, &mut assigned));
+    // The temporaries (`hi`, `shifted`, `lo`) are not the register; the two
+    // register definitions are the first and the last assignments carrying
+    // the register's name. Both must be the same variable.
+    let movw_name = assigned.first().cloned();
+    let movt_name = assigned
+        .iter()
+        .rev()
+        .find(|name| Some(*name) == movw_name.as_ref())
+        .cloned();
+    assert!(
+        movw_name.is_some()
+            && movw_name == movt_name
+            && assigned
+                .iter()
+                .filter(|n| Some(*n) == movw_name.as_ref())
+                .count()
+                >= 2,
+        "the movt redefinition must reuse the movw definition's name, got {assigned:?}: {dump}"
+    );
+}
