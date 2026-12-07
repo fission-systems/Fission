@@ -4,6 +4,7 @@ use crate::os::windows::crt_data::CrtGlobals;
 use crate::os::windows::files;
 use crate::os::windows::heap::DummyHeap;
 use crate::os::windows::imports::{ImportTable, SharedImportTable};
+use crate::os::windows::legacy_api::{self, LegacyState};
 use crate::os::windows::threads::{StartConvention, WindowsThreads};
 use crate::pcode::state::MachineState;
 use anyhow::Result;
@@ -86,7 +87,39 @@ pub struct WindowsEnv {
     crt_globals: Mutex<Option<CrtGlobals>>,
     /// Guest threads, events and TLS. See `os::windows::threads`.
     threads: Mutex<WindowsThreads>,
+    /// Files the guest may open, lock counts, open Win16 handles. See
+    /// `os::windows::legacy_api`.
+    pub(super) legacy: Mutex<LegacyState>,
 }
+
+/// A 32-bit guest called an import the emulator has no handler for, and the
+/// stack-cleanup table does not say how many argument bytes that API's
+/// callee pops. Returning to the guest would be a guess: pop too few and every
+/// later `ESP`-relative access is off by the difference, pop too many and it
+/// is off the other way, and the run looks fine until it reads a wrong local.
+/// The run stops here instead; add the API, and its entry in
+/// `win32_stdcall_pop_known`, to continue.
+///
+/// Downcast the error `Emulator::run` returns to find it:
+/// `error.downcast_ref::<UnmodelledStdcall>()`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmodelledStdcall {
+    /// The API's name as the guest imported it, without the DLL.
+    pub api: String,
+}
+
+impl std::fmt::Display for UnmodelledStdcall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "unmodelled Win32 API `{}`: no handler, and its callee-cleaned argument size is \
+             unknown, so the guest's stack cannot be returned to",
+            self.api
+        )
+    }
+}
+
+impl std::error::Error for UnmodelledStdcall {}
 
 impl WindowsEnv {
     pub fn new() -> Self {
@@ -96,7 +129,24 @@ impl WindowsEnv {
             initterm: Mutex::new(Vec::new()),
             crt_globals: Mutex::new(None),
             threads: Mutex::new(WindowsThreads::default()),
+            legacy: Mutex::new(LegacyState::default()),
         }
+    }
+
+    /// Give the guest a read-only file. `_lopen`, `OpenFile` and the
+    /// `GetPrivateProfile*` calls find it by its last path component,
+    /// ignoring case; the emulator has no other files to offer.
+    pub fn add_file(&self, name: &str, bytes: Vec<u8>) {
+        self.legacy
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .add_file(name, bytes);
+    }
+
+    /// [`Self::add_file`], for building an environment in one expression.
+    pub fn with_file(self, name: &str, bytes: Vec<u8>) -> Self {
+        self.add_file(name, bytes);
+        self
     }
 }
 
@@ -123,6 +173,19 @@ impl WindowsEnv {
             }
         }
         heap.base_addr
+    }
+
+    /// Whether returning from `func_name` would be a guess about the stack:
+    /// the convention's callee pops bytes the table does not know, and the
+    /// import came from a DLL that is not a C runtime (a C runtime's exports
+    /// are `cdecl`, so for those popping nothing is the right answer).
+    fn stack_cleanup_unknown(&self, emu: &Emulator, func_name: &str) -> bool {
+        !emu.arch.cc.callee_pop_known(func_name)
+            && self
+                .imports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_win32_import(func_name)
     }
 
     fn lock_threads(&self) -> std::sync::MutexGuard<'_, WindowsThreads> {
@@ -955,7 +1018,8 @@ impl OsEnvironment for WindowsEnv {
                 // The C runtime's own surface, which needs the process data
                 // page the loader built -- `__acrt_iob_func` hands out
                 // addresses inside it.
-                let handled = crate::os::windows::crt_math::dispatch(emu, other)?
+                let handled = legacy_api::dispatch(emu, self, other)?
+                    || crate::os::windows::crt_math::dispatch(emu, other)?
                     || match globals.as_ref() {
                         Some(globals) => {
                             crate::os::windows::crt_stdio::dispatch(emu, globals, other)?
@@ -963,8 +1027,14 @@ impl OsEnvironment for WindowsEnv {
                         None => false,
                     };
                 if !handled {
-                    tracing::warn!("Unimplemented Win32 API: {}. Returning 0.", func_name);
                     emu.metrics.note_hle_miss(func_name);
+                    if self.stack_cleanup_unknown(emu, func_name) {
+                        return Err(UnmodelledStdcall {
+                            api: func_name.to_string(),
+                        }
+                        .into());
+                    }
+                    tracing::warn!("Unimplemented Win32 API: {}. Returning 0.", func_name);
                     emu.win_last_error = 127; // ERROR_PROC_NOT_FOUND-ish
                     emu.write_return_val(0)?;
                 }
@@ -1013,7 +1083,7 @@ impl OsEnvironment for WindowsEnv {
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+pub(super) fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
     let mut bytes = Vec::new();
     let mut cur = addr;
     loop {
@@ -1030,7 +1100,7 @@ fn read_string(emu: &mut Emulator, addr: u64) -> Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> {
+pub(super) fn read_wide_string(emu: &mut Emulator, addr: u64) -> Result<String> {
     let mut chars = Vec::new();
     let mut cur = addr;
     loop {
@@ -1587,7 +1657,7 @@ fn guest_block(emu: &mut Emulator, env: &WindowsEnv, bytes: &[u8]) -> Result<u64
 /// guest -- `HeapAlloc` writes only when asked to zero -- and surfaced the
 /// moment something built a structure there: "page not mapped at 0x20000000".
 /// A pointer the guest cannot write to is not an allocation.
-fn heap_alloc_mapped(emu: &mut Emulator, env: &WindowsEnv, bytes: usize) -> u64 {
+pub(super) fn heap_alloc_mapped(emu: &mut Emulator, env: &WindowsEnv, bytes: usize) -> u64 {
     use crate::pcode::page_map::prot;
     let _ = env.sync_heap_base(emu);
     let addr = env.heap.lock().unwrap().alloc(bytes);

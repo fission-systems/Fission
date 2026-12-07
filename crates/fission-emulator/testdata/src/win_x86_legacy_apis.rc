@@ -1,0 +1,5 @@
+STRINGTABLE
+BEGIN
+    101, "hello"
+    102, "second"
+END
