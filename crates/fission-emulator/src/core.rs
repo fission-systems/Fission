@@ -146,6 +146,10 @@ pub struct Emulator {
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
+    /// Emulator-owned runtime state paired with each retained instruction
+    /// snapshot (keyed by step), so a seek restores more than registers and
+    /// memory. VFS file buffers are shared copy-on-write with these copies.
+    ttd_runtime_snapshots: BTreeMap<u64, TtdRuntimeSnapshot>,
     /// Interval at which to record full snapshots for TTD (0 = disabled).
     pub ttd_snapshot_interval: u64,
     /// Instruction count at the last snapshot taken or restored, so a block
@@ -359,6 +363,30 @@ pub struct SymBranch {
     pub alt_addr: Option<u64>,
 }
 
+/// Emulator-owned state that a TTD seek must put back together with the
+/// registers and memory deltas of the snapshot it lands on. Without it a
+/// rewind leaves the simulated files, stdin, virtual clocks, exit state and
+/// guest mappings of the *later* machine in place, and the recomputation that
+/// follows runs from a machine that never existed (a write replayed over its
+/// own earlier output, an exited process still marked exited).
+///
+/// Not captured: OS-environment internals (allocator, cooperative threads,
+/// signal and TLS cursors), the solver's node history, and external-input
+/// provenance. [`Emulator::ttd_capabilities`] keeps `state_restore` Partial
+/// for that reason.
+#[derive(Clone)]
+struct TtdRuntimeSnapshot {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    page_map: crate::pcode::page_map::PageMap,
+}
+
 /// Taint inputs captured before the interpreter mutates output varnodes.
 #[derive(Debug, Clone)]
 pub(crate) struct TaintOpSnapshot {
@@ -542,6 +570,7 @@ impl Emulator {
             host_stdin_reader: None,
             host_stdout: true,
             ttd: TTDRecorder::new(),
+            ttd_runtime_snapshots: BTreeMap::new(),
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             tick_count: 0,
@@ -2014,7 +2043,7 @@ impl Emulator {
         // Keep VFS fd 0 in sync so `sys_read` (not only libc read) sees the mock.
         if let Some(ref bytes) = self.stdin_buffer {
             if let Some(f) = self.vfs.files.get_mut(&0) {
-                f.content = bytes.clone();
+                f.content = std::sync::Arc::new(bytes.clone());
                 f.cursor = 0;
             }
         }
@@ -2029,7 +2058,7 @@ impl Emulator {
     pub fn seed_stdin(&mut self, data: &[u8]) {
         self.stdin_buffer = Some(data.to_vec());
         if let Some(f) = self.vfs.files.get_mut(&0) {
-            f.content = data.to_vec();
+            f.content = std::sync::Arc::new(data.to_vec());
             f.cursor = 0;
         }
     }
@@ -2646,10 +2675,14 @@ impl Emulator {
     ///
     /// A machine that was only sought (not changed) keeps its future: the
     /// replay is then exact, which re-execution is not -- the OS layer's own
-    /// state (the allocator, open files) is not in a snapshot and has
-    /// already moved on.
+    /// state (the allocator, thread scheduler) is not in a snapshot and has
+    /// already moved on. The VFS, stdin, clocks, exit state and page map are
+    /// (`TtdRuntimeSnapshot`).
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
+        let inst_count = self.inst_count;
+        self.ttd_runtime_snapshots
+            .retain(|step, _| *step <= inst_count);
     }
 
     /// Run from the current state until `target_step` instructions have
@@ -2726,11 +2759,67 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_runtime_state();
         tracing::trace!(
             "TTD: recorded step {} at PC=0x{:X}",
             self.inst_count,
             self.pc
         );
+    }
+
+    /// Pair the snapshot just recorded at the current step with the
+    /// emulator's runtime state, and drop the state of snapshots the
+    /// recorder no longer holds (evicted from the front, truncated from the
+    /// back).
+    fn record_ttd_runtime_state(&mut self) {
+        let Some((first, last)) = self.ttd.step_range() else {
+            self.ttd_runtime_snapshots.clear();
+            return;
+        };
+        if self.ttd.get_snapshot(self.inst_count).is_some() {
+            self.ttd_runtime_snapshots
+                .insert(self.inst_count, self.capture_ttd_runtime());
+        }
+        while self
+            .ttd_runtime_snapshots
+            .first_key_value()
+            .is_some_and(|(step, _)| *step < first)
+        {
+            self.ttd_runtime_snapshots.pop_first();
+        }
+        while self
+            .ttd_runtime_snapshots
+            .last_key_value()
+            .is_some_and(|(step, _)| *step > last)
+        {
+            self.ttd_runtime_snapshots.pop_last();
+        }
+    }
+
+    fn capture_ttd_runtime(&self) -> TtdRuntimeSnapshot {
+        TtdRuntimeSnapshot {
+            vfs: self.vfs.clone(),
+            stdin_buffer: self.stdin_buffer.clone(),
+            tick_count: self.tick_count,
+            tsc_reads: self.tsc_reads,
+            win_last_error: self.win_last_error,
+            halt_requested: self.halt_requested,
+            exit_code: self.exit_code,
+            exit_signal: self.exit_signal,
+            page_map: self.state.page_map.clone(),
+        }
+    }
+
+    fn restore_ttd_runtime(&mut self, runtime: &TtdRuntimeSnapshot) {
+        self.vfs.restore_from(&runtime.vfs);
+        self.stdin_buffer.clone_from(&runtime.stdin_buffer);
+        self.tick_count = runtime.tick_count;
+        self.tsc_reads = runtime.tsc_reads;
+        self.win_last_error = runtime.win_last_error;
+        self.halt_requested = runtime.halt_requested;
+        self.exit_code = runtime.exit_code;
+        self.exit_signal = runtime.exit_signal;
+        self.state.page_map = runtime.page_map.clone();
     }
 
     /// The memory and shadow writes traced since the last snapshot, as the
@@ -2782,13 +2871,18 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_runtime_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
 
     /// Seek the TTD timeline to a given instruction step index.
     ///
     /// 1. Restore the nearest snapshot at or before `target_step` (registers +
-    ///    forward memory/shadow deltas recorded with that snapshot).
+    ///    forward memory/shadow deltas recorded with that snapshot, and the
+    ///    runtime state captured with it: VFS, stdin, clocks, exit/halt
+    ///    state, guest page map). Refusals -- no snapshot at or before the
+    ///    target, no runtime state for it, a register the language does not
+    ///    name -- are decided before anything is mutated.
     /// 2. If still short of `target_step`, **recompute** by running with
     ///    `max_inst` set to the remaining steps.
     ///
@@ -2808,6 +2902,15 @@ impl Emulator {
         if target_step >= self.inst_count && !has_recorded_future {
             return self.ttd_run_forward_to(target_step, false);
         }
+        // Preflight: everything that can refuse the seek is checked before
+        // the machine is touched, so a refused seek leaves it where it was
+        // (a half-applied restore is a state that never ran).
+        let Some((oldest, _)) = self.ttd.step_range() else {
+            anyhow::bail!(
+                "No TTD snapshot is retained, so step {} cannot be restored",
+                target_step
+            );
+        };
         let snapshot = self
             .ttd
             .get_snapshot(target_step)
@@ -2823,15 +2926,38 @@ impl Emulator {
 
         let Some(snap) = snapshot else {
             anyhow::bail!(
-                "No TTD snapshot available at or before step {}",
-                target_step
+                "No TTD snapshot available at or before step {} (oldest retained: {})",
+                target_step,
+                oldest
             );
         };
+        let runtime = self
+            .ttd_runtime_snapshots
+            .get(&snap.step_index)
+            .cloned()
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "TTD snapshot at step {} has no emulator runtime state \
+                     (VFS, stdin, clocks, exit state, page map) to restore",
+                    snap.step_index
+                )
+            })?;
+        for (name, _) in snap.registers.iter_all() {
+            anyhow::ensure!(
+                self.register_map
+                    .keys()
+                    .any(|known| known.eq_ignore_ascii_case(name)),
+                "TTD snapshot at step {} names register `{name}`, which this \
+                 language's register map does not have",
+                snap.step_index
+            );
+        }
 
         // Where the machine is now, before the restore moves the counter.
         let came_from = self.inst_count;
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
+        self.restore_ttd_runtime(&runtime);
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
@@ -3954,5 +4080,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Run the fixture with recording on, then plant a snapshot at a later
+    /// step whose registers name `bogus` and whose runtime state is the
+    /// emulator's own, so the only thing wrong with it is the register.
+    fn emulator_with_unrestorable_snapshot() -> (Emulator, u64) {
+        let mut emu = fixture_emulator().with_ttd(50).with_max_inst(Some(400));
+        let _ = emu.run();
+        let step = emu.inst_count + 5;
+        let mut registers = emu.register_state();
+        registers.set("NOT_A_REGISTER_OF_THIS_LANGUAGE", 1);
+        emu.ttd
+            .record_step_with_memory(step, registers, 0, Vec::new(), Vec::new());
+        let runtime = emu.capture_ttd_runtime();
+        emu.ttd_runtime_snapshots.insert(step, runtime);
+        (emu, step)
+    }
+
+    /// A snapshot naming a register the language does not have cannot be
+    /// restored. That is found before anything is written, not after the
+    /// first registers, the VFS and the page map already were.
+    #[test]
+    fn a_seek_naming_an_unknown_register_is_refused_before_anything_moves() {
+        let (mut emu, step) = emulator_with_unrestorable_snapshot();
+        let (pc, inst_count) = (emu.pc, emu.inst_count);
+        let rax = emu.read_register_u64("RAX").expect("RAX");
+        emu.tick_count = 0xfeed;
+
+        let error = emu
+            .ttd_seek(step)
+            .expect_err("seek to an unrestorable snapshot");
+        assert!(
+            error
+                .to_string()
+                .contains("NOT_A_REGISTER_OF_THIS_LANGUAGE"),
+            "{error:#}"
+        );
+        assert_eq!((emu.pc, emu.inst_count), (pc, inst_count));
+        assert_eq!(emu.read_register_u64("RAX").expect("RAX"), rax);
+        assert_eq!(
+            emu.tick_count, 0xfeed,
+            "the runtime state was restored before the register was found wanting"
+        );
+    }
+
+    /// The runtime state kept beside the snapshots follows the recorder: it
+    /// is dropped with snapshots the recorder evicts and with the future a
+    /// hand change discards, or it grows for the life of the session.
+    #[test]
+    fn runtime_state_is_kept_only_for_retained_snapshots() {
+        let mut emu = fixture_emulator().with_max_inst(Some(1500));
+        emu.ttd = TTDRecorder::with_max_snapshots(4);
+        emu.ttd.start_recording();
+        emu = emu.with_ttd(25);
+        let _ = emu.run();
+        assert_eq!(emu.ttd.snapshot_count(), 4, "fixture must hit the bound");
+        assert!(emu.ttd.evicted_snapshot_count() > 0);
+        let retained: Vec<u64> = emu.ttd.snapshots().iter().map(|s| s.step_index).collect();
+        let held: Vec<u64> = emu.ttd_runtime_snapshots.keys().copied().collect();
+        assert_eq!(held, retained);
+
+        let keep = retained[1];
+        emu.ttd_seek(keep).expect("seek back");
+        emu.ttd_discard_future();
+        let held: Vec<u64> = emu.ttd_runtime_snapshots.keys().copied().collect();
+        let retained: Vec<u64> = emu.ttd.snapshots().iter().map(|s| s.step_index).collect();
+        assert_eq!(held, retained);
+        assert!(held.iter().all(|step| *step <= keep));
     }
 }

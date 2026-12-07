@@ -145,7 +145,7 @@ fn an_i386_guest_gets_i386_iovec_and_stat64() {
 
     let writev_result = symbol(&emu, "writev_result");
     assert_eq!(read_u32(&mut emu, writev_result), 5, "writev returns 5");
-    assert_eq!(emu.vfs.files[&1].content, b"abcd\n");
+    assert_eq!(emu.vfs.files[&1].content.as_slice(), b"abcd\n");
 
     let fstat_result = symbol(&emu, "fstat_result");
     assert_eq!(read_u32(&mut emu, fstat_result), 0, "fstat64 succeeds");

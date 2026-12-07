@@ -937,3 +937,247 @@ fn seeking_forward_after_a_change_re_executes_instead_of_replaying() {
         "stack after changing {reg} and seeking forward"
     );
 }
+
+/// What a finished guest leaves behind in the emulator's own state, beyond
+/// registers and RAM.
+#[derive(Debug, PartialEq, Eq)]
+struct RuntimeFacts {
+    stdout: Vec<u8>,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    halt_requested: bool,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    stdin: Option<Vec<u8>>,
+    mappings: Vec<String>,
+}
+
+fn runtime_facts(emu: &Emulator) -> RuntimeFacts {
+    RuntimeFacts {
+        stdout: emu.vfs.files[&1].content.to_vec(),
+        exit_code: emu.exit_code,
+        exit_signal: emu.exit_signal,
+        halt_requested: emu.halt_requested,
+        tick_count: emu.tick_count,
+        tsc_reads: emu.tsc_reads,
+        win_last_error: emu.win_last_error,
+        stdin: emu.stdin_buffer.clone(),
+        mappings: emu
+            .state
+            .page_map
+            .mappings()
+            .iter()
+            .map(|m| format!("{m:?}"))
+            .collect(),
+    }
+}
+
+fn printf_fixture() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf")
+}
+
+/// A machine that ran `steps` instructions and never travelled: the answer a
+/// seek to `steps` has to reproduce.
+fn straight_run_facts(steps: u64) -> RuntimeFacts {
+    let mut emu = build_at(&printf_fixture(), steps, 0);
+    let _ = emu.run();
+    assert_eq!(emu.inst_count, steps, "reference stopped early");
+    runtime_facts(&emu)
+}
+
+fn assert_same_facts(got: &RuntimeFacts, want: &RuntimeFacts, when: &str) {
+    assert_eq!(got.stdout, want.stdout, "{when}: guest stdout (VFS)");
+    assert_eq!(got.exit_code, want.exit_code, "{when}: exit code");
+    assert_eq!(got.exit_signal, want.exit_signal, "{when}: exit signal");
+    assert_eq!(
+        got.halt_requested, want.halt_requested,
+        "{when}: halt state"
+    );
+    assert_eq!(got.mappings, want.mappings, "{when}: guest page map");
+    assert_eq!(got.tick_count, want.tick_count, "{when}: tick count");
+    assert_eq!(got.tsc_reads, want.tsc_reads, "{when}: RDTSC reads");
+    assert_eq!(got.stdin, want.stdin, "{when}: stdin buffer");
+    assert_eq!(
+        got.win_last_error, want.win_last_error,
+        "{when}: last error"
+    );
+}
+
+/// The emulator's own state travels with the snapshot: seek back from the end
+/// of a finished run to a step before the guest mapped memory, one after that
+/// but before it wrote its output, and one after the write but before it
+/// exited, and each is the machine a straight run to that step has. Then seek
+/// forward to the end and that is the finished machine again, the output
+/// written once, not twice.
+#[test]
+fn a_rewind_and_replay_reproduces_the_straight_run() {
+    let mut traveler = build_at(&printf_fixture(), 3_000_000, 50);
+    let _ = traveler.run();
+    let end = traveler.inst_count;
+    assert!(traveler.halt_requested, "fixture should run to its exit");
+    let at_end = runtime_facts(&traveler);
+    assert_eq!(at_end.stdout, b"msg=hello n=5\n");
+    assert_eq!(at_end.exit_code, Some(0));
+
+    for step in [500u64, 2000, 4000] {
+        let want = straight_run_facts(step);
+        assert_ne!(
+            want, at_end,
+            "step {step} is indistinguishable from the end, so it proves nothing"
+        );
+        traveler.ttd_seek(step).expect("seek back");
+        assert_eq!(traveler.inst_count, step);
+        assert_same_facts(
+            &runtime_facts(&traveler),
+            &want,
+            &format!("rewound to {step}"),
+        );
+
+        traveler.ttd_seek(end).expect("seek forward to the end");
+        assert_eq!(traveler.inst_count, end);
+        assert_same_facts(
+            &runtime_facts(&traveler),
+            &at_end,
+            &format!("replayed from {step} to the end"),
+        );
+    }
+}
+
+/// State no instruction of this fixture changes -- the stdin mock, the
+/// virtual clocks, the Windows last-error, a fatal signal -- is set by hand at one step and
+/// again at a later one, each recorded. A seek between them puts back the
+/// values of the step it lands on.
+#[test]
+fn a_seek_restores_stdin_clocks_last_error_and_exit_signal() {
+    let mut emu = build_at(&printf_fixture(), 500, 50);
+    let _ = emu.run();
+    emu.stdin_buffer = Some(b"first".to_vec());
+    emu.tick_count = 11;
+    emu.tsc_reads = 3;
+    emu.win_last_error = 5;
+    emu.ttd_commit_hand_change();
+    let early = emu.inst_count;
+    let want_early = runtime_facts(&emu);
+
+    emu.max_inst = Some(1000);
+    let _ = emu.run();
+    emu.stdin_buffer = Some(b"second".to_vec());
+    emu.tick_count = 99;
+    emu.tsc_reads = 8;
+    emu.win_last_error = 123;
+    emu.exit_signal = Some(11);
+    emu.record_ttd_snapshot();
+    let late = emu.inst_count;
+    let want_late = runtime_facts(&emu);
+    assert_ne!(want_early, want_late);
+
+    emu.ttd_seek(early).expect("seek back");
+    assert_same_facts(&runtime_facts(&emu), &want_early, "rewound");
+    emu.ttd_seek(late).expect("seek forward");
+    assert_same_facts(&runtime_facts(&emu), &want_late, "replayed");
+}
+
+type Fingerprint = (u64, u64, RuntimeFacts, (Vec<(String, u64)>, Vec<u8>));
+
+/// Everything a refused seek must leave alone.
+fn machine_fingerprint(emu: &mut Emulator) -> Fingerprint {
+    let facts = runtime_facts(emu);
+    (emu.inst_count, emu.pc, facts, state_of(emu))
+}
+
+/// A seek that cannot be honoured leaves the machine where it was. This one
+/// cannot because the recorder holds a snapshot the emulator did not record
+/// (no VFS, stdin, clocks, exit state or page map behind it), and restoring
+/// it would fabricate those from the later machine.
+#[test]
+fn a_snapshot_with_no_runtime_state_is_refused_before_anything_moves() {
+    let mut emu = build(600, 100);
+    let _ = emu.run();
+    let behind_its_back = emu.inst_count + 7;
+    let registers = emu.register_state();
+    emu.ttd
+        .record_step_with_memory(behind_its_back, registers, 0, Vec::new(), Vec::new());
+    let before = machine_fingerprint(&mut emu);
+
+    let error = emu
+        .ttd_seek(behind_its_back)
+        .expect_err("seek restored a snapshot with no runtime state");
+    assert!(
+        error.to_string().contains("no emulator runtime state"),
+        "{error:#}"
+    );
+    assert_eq!(
+        before,
+        machine_fingerprint(&mut emu),
+        "a refused seek moved the machine"
+    );
+}
+
+/// With no history at all, or none that reaches back to the target, the seek
+/// is refused and the machine is where it was.
+#[test]
+fn a_seek_before_the_retained_history_is_refused_before_anything_moves() {
+    // No snapshots at all.
+    let mut emu = build(300, 0);
+    let _ = emu.run();
+    let before = machine_fingerprint(&mut emu);
+    let error = emu.ttd_seek(100).expect_err("seek with no history");
+    assert!(error.to_string().contains("No TTD snapshot"), "{error:#}");
+    assert_eq!(before, machine_fingerprint(&mut emu));
+
+    // History that the recorder's bound has evicted from the front.
+    let mut emu = build(2000, 50);
+    emu.ttd = fission_ttd::TTDRecorder::with_max_snapshots(4);
+    emu.ttd.start_recording();
+    let _ = emu.run();
+    let (oldest, newest) = emu.ttd.step_range().expect("retained history");
+    assert!(
+        oldest > 0,
+        "nothing was evicted; the fixture proves nothing"
+    );
+    let before = machine_fingerprint(&mut emu);
+    let error = emu
+        .ttd_seek(oldest - 1)
+        .expect_err("seek before the oldest retained snapshot");
+    assert!(
+        error
+            .to_string()
+            .contains(&format!("oldest retained: {oldest}")),
+        "{error:#}"
+    );
+    assert_eq!(before, machine_fingerprint(&mut emu));
+    // The newest end of the retained history is still reachable.
+    emu.ttd_seek(newest).expect("seek within history");
+}
+
+/// A recomputation that stops short -- here on an expired deadline, between
+/// sparse snapshots -- must leave the recording interval and the instruction
+/// budget as they were, so the session keeps recording afterwards.
+#[test]
+fn a_failed_recomputation_keeps_the_recording_interval() {
+    let mut emu = build(600, 100);
+    let _ = emu.run();
+    let snapshots_before = emu.ttd.snapshot_count();
+    emu.deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    let error = emu
+        .ttd_seek(250)
+        .expect_err("expired seek reported success");
+    assert!(error.downcast_ref::<TtdSeekIncomplete>().is_some());
+    assert_eq!(emu.ttd_snapshot_interval, 100);
+    assert_eq!(emu.max_inst, Some(600));
+    assert_eq!(
+        emu.ttd.snapshot_count(),
+        snapshots_before,
+        "the paused recomputation appended snapshots to the timeline"
+    );
+
+    // Recording is live again: running on records.
+    emu.deadline = None;
+    emu.max_inst = Some(1200);
+    let _ = emu.run();
+    assert!(
+        emu.ttd.snapshot_count() > snapshots_before,
+        "recording did not resume after the failed seek"
+    );
+}

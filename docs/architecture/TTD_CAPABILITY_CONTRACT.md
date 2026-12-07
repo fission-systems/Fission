@@ -25,9 +25,9 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay or external-input capture | Stores register snapshots and accepts memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Can seek and restore recorded CPU/memory/shadow state; full HLE/device state is not included | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, and shadow deltas |
+| Fission `Emulator` | Instruction count | Can seek and restore recorded CPU/memory/shadow state and, per snapshot, the simulated VFS, stdin buffer, virtual clocks, Windows last-error, exit/halt state and guest page map; allocator, thread scheduler, signal/TLS and device state are not included | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, and shadow deltas |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
-| Linux Mozilla RR adapter | Native trace position | Native reverse-step and reverse-continue; seek and state restore Partial (the adapter ignores GDB/MI `^error` replies and labels the requested event, not the event reached) | Deterministic replay Partial for the same reason; external inputs recorded natively | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
+| Linux Mozilla RR adapter | Native trace position | Native reverse-step and reverse-continue; seek and state restore Partial (the adapter now rejects GDB/MI `^error` replies and reports the event rr says it reached, tested against a scripted GDB; no run against a live rr yet) | Deterministic replay Partial for the same reason (no live-rr evidence); external inputs recorded natively | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
 The RR adapter's native trace may contain more information than its normalized
 `ExecutionSnapshot` view exposes. Capability reports describe the interface

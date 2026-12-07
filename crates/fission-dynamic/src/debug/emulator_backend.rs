@@ -545,11 +545,18 @@ impl ExecutionBackend for EmulatorBackend {
                 "this session records no execution history; start it with --record to seek"
             ));
         }
-        let result = self
+        let emu = self
             .emulator
             .as_mut()
-            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?
-            .ttd_seek(step);
+            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
+        let result = emu.ttd_seek(step);
+        // Guest output lives in the VFS, and a seek puts the VFS back as it
+        // was at the step reached. The reported-output cursor follows it: left
+        // pointing into the abandoned future, the replay's output would be
+        // skipped until it outgrew the old one. (A seek forward leaves the
+        // cursor alone, so the output on the way there is still reported.)
+        let restored_stdout = emu.vfs.file_size(1).unwrap_or(0);
+        self.stdout_reported = self.stdout_reported.min(restored_stdout);
         match result {
             Ok(outcome) => {
                 self.record_stop(outcome);
@@ -1412,6 +1419,77 @@ mod hand_change_replay_tests {
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![9]);
         backend.seek_step(0).unwrap();
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![1]);
+    }
+}
+
+#[cfg(test)]
+mod stdout_cursor_tests {
+    use super::*;
+    use crate::debug::types::DebugEvent;
+
+    fn printf_backend() -> Option<EmulatorBackend> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/x64_static_printf_malloc.elf");
+        let bytes = std::fs::read(&path).ok()?;
+        let binary =
+            fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
+                .expect("load fixture");
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(50);
+        backend.launch_loaded(binary, &[]).expect("launch fixture");
+        Some(backend)
+    }
+
+    /// Every guest-output event queued so far, in order.
+    fn reported_output(backend: &mut EmulatorBackend) -> String {
+        let mut out = String::new();
+        while let Some(event) = backend.poll_event(0).expect("poll") {
+            if let DebugEvent::OutputString { message } = event {
+                out.push_str(&message);
+            }
+        }
+        out
+    }
+
+    /// A seek back puts the guest's stdout back as it was at that step, and
+    /// the reported-output cursor with it. The replay then reports the output
+    /// when it happens again -- once, not skipped for lying behind a cursor
+    /// that still pointed into the abandoned future, and not appended twice
+    /// to a stdout that was never rewound.
+    #[test]
+    fn a_rewind_moves_the_output_cursor_with_the_restored_stdout() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
+
+        backend.seek_step(500).expect("seek back");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "a rewind reported output that had not been written yet"
+        );
+        assert_eq!(backend.stdout_reported, 0);
+
+        backend.continue_execution().expect("replay to exit");
+        assert_eq!(
+            reported_output(&mut backend),
+            "msg=hello n=5\n",
+            "the replayed output was skipped or duplicated"
+        );
+    }
+
+    /// A seek forward leaves the cursor where it was, so the output on the
+    /// way to the target is reported rather than skipped.
+    #[test]
+    fn a_seek_forward_reports_the_output_it_passes() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        assert_eq!(reported_output(&mut backend), "");
+        backend.seek_step(5_500).expect("seek forward");
+        assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
     }
 }
 
