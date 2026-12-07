@@ -2204,6 +2204,122 @@ mod tests {
         assert_ne!(r.ty, i32_t(), "a compared variable was narrowed to int");
     }
 
+    fn f64_t() -> NirType {
+        NirType::Float { bits: 64 }
+    }
+
+    fn binding_ty(func: &PreHirFunction, name: &str) -> NirType {
+        func.locals
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .ty
+            .clone()
+    }
+
+    /// `r = (uint)(r << n)`: a shift by the width or more (or by an unknown
+    /// amount) reads the upper bits of `r`, so `r` is not narrowed to `int`.
+    #[test]
+    fn signed_return_narrowing_keeps_a_returned_variable_shifted_by_the_width() {
+        for amount in [
+            PreHirExpr::Const(
+                40,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            ),
+            PreHirExpr::Var("c1".into()),
+        ] {
+            let shifted = bin(
+                PreHirBinaryOp::Shl,
+                PreHirExpr::Var("r".into()),
+                amount,
+                u64_t(),
+            );
+            let mut func = narrowing_func(
+                vec![make_binding("r")],
+                vec![narrowing_join("r"), make_assign("r", as_int(shifted))],
+                "r",
+            );
+            super::apply_type_inference_pass(&mut func);
+            assert_ne!(binding_ty(&func, "r"), i32_t(), "narrowed under a shift");
+        }
+    }
+
+    /// `y = (uint)((double)r * 0.5)` converts the whole of `r`.
+    #[test]
+    fn signed_return_narrowing_keeps_a_returned_variable_converted_to_float() {
+        let half = bin(
+            PreHirBinaryOp::Mul,
+            PreHirExpr::Cast {
+                ty: f64_t(),
+                expr: Box::new(PreHirExpr::Var("r".into())),
+            },
+            PreHirExpr::Const(1, f64_t()),
+            f64_t(),
+        );
+        let mut func = narrowing_func(
+            vec![make_binding("r"), make_binding("y")],
+            vec![
+                narrowing_join("r"),
+                narrowing_join("y"),
+                PreHirStmt::If {
+                    cond: PreHirExpr::Var("c2".into()),
+                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Var("r".into())),
+                        Default::default(),
+                    )]),
+                    else_body: std::rc::Rc::new(vec![]),
+                    origin: Default::default(),
+                },
+                make_assign("y", as_int(half)),
+            ],
+            "y",
+        );
+        super::apply_type_inference_pass(&mut func);
+        assert_ne!(
+            binding_ty(&func, "r"),
+            i32_t(),
+            "narrowed under a float cast"
+        );
+    }
+
+    /// On a returned variable's own definition, a conversion to a float keeps
+    /// its operand: `(double)(ulong)p` is not `(double)(int)p`.
+    #[test]
+    fn signed_return_narrowing_keeps_the_operand_of_a_float_conversion() {
+        let converted = bin(
+            PreHirBinaryOp::Mul,
+            PreHirExpr::Cast {
+                ty: f64_t(),
+                expr: Box::new(zext_param()),
+            },
+            PreHirExpr::Const(1, f64_t()),
+            f64_t(),
+        );
+        let mut func = narrowing_func(
+            vec![make_binding("r")],
+            vec![narrowing_join("r"), make_assign("r", as_int(converted))],
+            "r",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+            panic!("expected assign");
+        };
+        let PreHirExpr::Cast { expr, .. } = rhs else {
+            panic!("expected cast, got {rhs:?}");
+        };
+        let PreHirExpr::Binary { lhs, .. } = expr.as_ref() else {
+            panic!("expected mul, got {expr:?}");
+        };
+        let PreHirExpr::Cast { expr: operand, .. } = lhs.as_ref() else {
+            panic!("expected float cast, got {lhs:?}");
+        };
+        assert_eq!(**operand, zext_param(), "the float operand was narrowed");
+    }
+
     /// The shape of a magic-number unsigned division after `dec edi`: the
     /// multiply and the `>> 33` are live and read the full zero-extended value.
     #[test]

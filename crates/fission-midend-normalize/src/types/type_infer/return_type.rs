@@ -1021,6 +1021,10 @@ pub(super) fn narrow_zero_extended_return_width(
     true
 }
 
+/// Width the signed return is narrowed to (`rewrite_i32_compatible_constants_in_expr`
+/// only handles 32-bit targets).
+const NARROWED_BITS: i64 = 32;
+
 /// Returned variables whose value is read only through the low bits of the
 /// narrowed return: every use is a `return`, a truncating cast, a modular
 /// operator (`+ - * & | ^ << ~ -`) whose result is used the same way, or the
@@ -1149,7 +1153,13 @@ fn narrowing_uses_expr(
                     narrowing_uses_expr(rhs, low_bits_only, safe, bad);
                 }
                 Shl => {
-                    narrowing_uses_expr(lhs, low_bits_only, safe, bad);
+                    // The low bits of `x << n` depend on the low bits of `x`
+                    // only while `n` stays below the narrowed width.
+                    let small = matches!(
+                        rhs.as_ref(),
+                        PreHirExpr::Const(n, _) if (0..NARROWED_BITS).contains(n)
+                    );
+                    narrowing_uses_expr(lhs, low_bits_only && small, safe, bad);
                     narrowing_uses_expr(rhs, false, safe, bad);
                 }
                 _ => {
@@ -1165,8 +1175,12 @@ fn narrowing_uses_expr(
             narrowing_uses_expr(inner, modular && low_bits_only, safe, bad);
         }
         PreHirExpr::Cast { ty, expr: inner } => {
-            let truncates = matches!(ty, NirType::Int { bits, .. } if *bits <= 32);
-            narrowing_uses_expr(inner, truncates || low_bits_only, safe, bad);
+            // Only an integer conversion keeps "low bits only" through it; a
+            // float, bool or pointer conversion reads the whole value.
+            let int_cast = matches!(ty, NirType::Int { .. });
+            let truncates =
+                matches!(ty, NirType::Int { bits, .. } if i64::from(*bits) <= NARROWED_BITS);
+            narrowing_uses_expr(inner, int_cast && (truncates || low_bits_only), safe, bad);
         }
         PreHirExpr::Select {
             cond,
@@ -1587,6 +1601,11 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
             }
             changed
         }
+        // A conversion to a float, bool or pointer reads the whole operand:
+        // `(double)(ulong)x` is not `(double)(int)x`.
+        PreHirExpr::Cast { expr: inner, ty } if !matches!(ty, NirType::Int { .. }) => {
+            retype_domain_neutral_constants(inner, narrowed_ty)
+        }
         PreHirExpr::Cast { expr: inner, ty } => {
             let mut changed = rewrite_i32_compatible_constants_in_expr(inner, narrowed_ty);
             if matches!(
@@ -1602,8 +1621,14 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
             }
             changed
         }
+        PreHirExpr::Unary {
+            op: PreHirUnaryOp::Neg | PreHirUnaryOp::BitNot,
+            expr: inner,
+            ty: NirType::Int { .. },
+        } => rewrite_i32_compatible_constants_in_expr(inner, narrowed_ty),
+        // `!x` (and any non-integer result) reads the whole operand.
         PreHirExpr::Unary { expr: inner, .. } => {
-            rewrite_i32_compatible_constants_in_expr(inner, narrowed_ty)
+            retype_domain_neutral_constants(inner, narrowed_ty)
         }
         // The operands of `/ % >> < ==` carry the operation's numeric domain:
         // turning `(ulong)x / (ulong)y` into `(int)x / (int)y` makes an
@@ -1640,6 +1665,10 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
                 retype_domain_neutral_constants(lhs, narrowed_ty)
                     | retype_domain_neutral_constants(rhs, narrowed_ty)
             }
+        }
+        PreHirExpr::Binary { lhs, rhs, ty, .. } if !matches!(ty, NirType::Int { .. }) => {
+            retype_domain_neutral_constants(lhs, narrowed_ty)
+                | retype_domain_neutral_constants(rhs, narrowed_ty)
         }
         PreHirExpr::Binary { lhs, rhs, .. } => {
             rewrite_i32_compatible_constants_in_expr(lhs, narrowed_ty)
