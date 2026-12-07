@@ -112,9 +112,18 @@ view of the current timeline.
   budgets, watchpoints and what the block cache holds cannot move a
   delivery; the machine at step N is the one after the delivery of a signal
   the N-th instruction raised, whichever path produced it. Every deliverable
-  signal is delivered at that boundary, lowest number first, a later one
-  before the first handler's first instruction (its frame returns to the
-  handler's entry), as Linux does; none is left for a later boundary.
+  signal is delivered at that boundary, in the order of Linux's
+  `next_signal` (kernel/signal.c): the synchronous signals first
+  (`SYNCHRONOUS_MASK`: `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP`, `SIGFPE`,
+  `SIGSYS`), then the lowest number; a later one is delivered before the
+  first handler's first instruction (its frame returns to the handler's
+  entry), as Linux does; none is left for a later boundary. (Linux also takes
+  the thread's private pending set before the process's shared one; the
+  emulator keeps one pending set per task, so it has the one order.) No run
+  stops with a signal deliverable: that includes a debugger's single step
+  onto an HLE stub, which delivers what the stub left deliverable before it
+  stops, and a seek whose target step is the current step (it delivers, then
+  answers).
   Memory faults (`SIGSEGV`) are delivered at the faulting instruction itself
   and already did not depend on block layout. No other source of signals
   exists in the emulator (no timers, `alarm`, child exit, `SIGPIPE`, `SIGFPE`
@@ -124,6 +133,12 @@ view of the current timeline.
   has it delivered before that run's first instruction. Not a guest signal
   and not recorded: a signal the host queues is not part of any straight
   run, so a seek does not reproduce it.
+- An interrupt (Ctrl+C) or a deadline that ends the seek's run at the target
+  is a completed seek only if the machine is settled: no HLE stub yet to be
+  dispatched at the program counter and no signal deliverable. The run loop
+  checks for an interrupt before it dispatches or delivers, so one that
+  fires at the target can leave either; the seek then returns
+  `TtdSeekIncomplete` (outcome `Interrupted`), not Ok.
 - Refused after the replay: the seek's budget is spent and the guest keeps
   handing control from one HLE stub to the next with no instruction between
   (`TtdSeekRefused::HleSettleUnbounded`, after

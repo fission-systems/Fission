@@ -912,8 +912,10 @@ impl Emulator {
         }
     }
 
-    /// Deliver every deliverable pending signal, lowest number first, the way
-    /// Linux does on the way back to user mode: a handler frame is built for
+    /// Deliver every deliverable pending signal, in Linux's order
+    /// ([`crate::os::linux::signal::SignalState::peek_deliverable`]:
+    /// synchronous signals first, then the lowest number), the way Linux does
+    /// on the way back to user mode: a handler frame is built for
     /// one, and a second one that is still deliverable is delivered before the
     /// first handler's first instruction (its frame returns to the handler's
     /// entry). Returns `Ok(false)` when delivery halted the process.
@@ -2782,11 +2784,15 @@ impl Emulator {
             if self.halt_requested {
                 return Ok(self.halted_outcome());
             }
-            if !self.pc_is_hle_stub() {
+            if !self.pc_is_hle_stub() && self.signals.peek_deliverable().is_none() {
                 return Ok(RunOutcome::Stepped);
             }
             // At the target on a stub: the unbounded run dispatches it at
             // this step, so the machine at the step is the one after it.
+            // With a signal deliverable: an unbounded run delivers it before
+            // the next instruction, so the machine at the step is the one
+            // after the delivery. Either way the run below settles it (it
+            // retires no instruction: the budget is already spent).
         }
         let saved_max = self.max_inst;
         let saved_ttd_interval = self.ttd_snapshot_interval;
@@ -2832,6 +2838,30 @@ impl Emulator {
                 reached_step: self.inst_count,
                 pc: self.pc,
                 reason: format!("execution stopped with {outcome:?}"),
+                outcome: Some(outcome),
+            }
+            .into());
+        }
+
+        // A Ctrl+C or a deadline is checked before the loop settles anything,
+        // so it can end the run at the target with a stub undispatched or a
+        // signal undelivered: not the machine a straight run has there.
+        if outcome == RunOutcome::Interrupted
+            && (self.pc_is_hle_stub() || self.signals.peek_deliverable().is_some())
+        {
+            return Err(TtdSeekIncomplete {
+                requested_step: target_step,
+                reached_step: self.inst_count,
+                pc: self.pc,
+                reason: format!(
+                    "interrupted at the target before the machine settled ({}); \
+                     the seek is not complete",
+                    if self.pc_is_hle_stub() {
+                        "an HLE call is yet to be dispatched"
+                    } else {
+                        "a signal is yet to be delivered"
+                    }
+                ),
                 outcome: Some(outcome),
             }
             .into());
@@ -3153,8 +3183,16 @@ impl Emulator {
     /// budgets or the state of the block cache. The machine at step N
     /// therefore includes the delivery of a signal the N-th instruction
     /// raised, and a seek's budget stop can neither precede nor follow it.
-    /// Every deliverable signal is delivered at that boundary, lowest number
-    /// first ([`Self::deliver_pending_signals`]).
+    /// Every deliverable signal is delivered at that boundary, in Linux's
+    /// `next_signal` order: synchronous signals first, then the lowest number
+    /// ([`Self::deliver_pending_signals`]).
+    ///
+    /// No run, and so no seek, stops with a signal deliverable: a debugger
+    /// step onto an HLE stub delivers what the stub left deliverable before
+    /// it stops, and a seek whose target is the current step delivers, then
+    /// answers. An interrupt or deadline that ends the seek at the target
+    /// with a stub undispatched or a signal undelivered is
+    /// [`TtdSeekIncomplete`], not Ok.
     ///
     /// Once its budget is spent a seek dispatches the HLE stub it stands on;
     /// a chain of more than [`SEEK_SETTLE_DISPATCH_LIMIT`] stubs with no
@@ -3902,6 +3940,7 @@ impl Emulator {
             // instruction (a zero-instruction HLE call, a task switch) or by
             // the host before the run: delivered before the next instruction,
             // as on return to user mode.
+            let frames_before = self.signals.frames.len();
             if self.signals.pending != 0
                 && !self.halt_requested
                 && !self.deliver_pending_signals()?
@@ -3911,6 +3950,13 @@ impl Emulator {
                 } else {
                     RunOutcome::LoopExit
                 };
+            }
+            // A delivery that entered a handler arrived at its entry: that is
+            // a new address, not the one a `continue` from a breakpoint is
+            // leaving, so a breakpoint on the handler entry is honoured even
+            // on this run's first iteration.
+            if self.signals.frames.len() > frames_before {
+                started = true;
             }
             if let Some(target) = stop_pc {
                 if self.pc == target {
@@ -4033,6 +4079,22 @@ impl Emulator {
                     HleResult::JumpTo(pc) => {
                         self.pc = pc;
                     }
+                }
+                // A stub that leaves a signal deliverable (a raise, a task
+                // switch to a task with one pending) delivers it before any
+                // stop, as the loop-top delivery would for a run that went
+                // on: a debugger step onto a stub must not stop with a
+                // signal undelivered, or the machine it stops at is one no
+                // unbounded run has.
+                if self.signals.pending != 0
+                    && !self.halt_requested
+                    && !self.deliver_pending_signals()?
+                {
+                    break if self.exit_signal.is_some() {
+                        RunOutcome::ProcessExited
+                    } else {
+                        RunOutcome::LoopExit
+                    };
                 }
                 if self.single_step {
                     break RunOutcome::Stepped;

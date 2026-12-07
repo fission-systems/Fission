@@ -320,8 +320,9 @@ fn a_handler_is_entered_at_one_step_on_every_layout() {
     }
 }
 
-/// Several signals deliverable at one boundary are delivered in one rule: the
-/// lowest number first, and a second one before the first handler's first
+/// Several signals deliverable at one boundary are delivered in one rule
+/// (Linux's `next_signal`: synchronous signals first, then the lowest
+/// number), and a second one before the first handler's first
 /// instruction (its frame returns to that handler's entry), as Linux does on
 /// the way back to user mode. One signal per boundary left the rest for a
 /// boundary that moves with the block layout.
@@ -361,4 +362,70 @@ fn every_deliverable_signal_is_delivered_at_one_boundary_lowest_first() {
         "nothing deliverable left for a later boundary"
     );
     assert_ne!(entry, first);
+}
+
+/// A synchronous signal (SIGSEGV) and a lower-numbered one (SIGUSR1, 10 < 11)
+/// become deliverable together -- here as an unblock would make them -- and
+/// Linux's `next_signal` (kernel/signal.c, `SYNCHRONOUS_MASK`) delivers the
+/// synchronous one first. The later delivery is the handler that runs, and
+/// its frame returns to the first one's entry.
+#[test]
+fn a_synchronous_signal_is_delivered_before_a_lower_numbered_one() {
+    let usr1_handler = HANDLER;
+    let segv_handler = CODE + 43;
+    let mut emu = build_guest(0, 0, false);
+    assert!(
+        emu.signals
+            .set_action(sig::SIGUSR1, SigAction::Handler(usr1_handler), 0)
+    );
+    assert!(
+        emu.signals
+            .set_action(sig::SIGSEGV, SigAction::Handler(segv_handler), 0)
+    );
+    let both = (1u64 << (sig::SIGUSR1 - 1)) | (1u64 << (sig::SIGSEGV - 1));
+    emu.signals.set_blocked_mask(both);
+    assert!(emu.signals.queue(sig::SIGUSR1));
+    assert!(emu.signals.queue(sig::SIGSEGV));
+    emu.signals.set_blocked_mask(0);
+    assert_eq!(emu.resume().expect("run"), RunOutcome::HitBudget);
+    assert_eq!(emu.inst_count, 0);
+    assert_eq!(
+        emu.pc, usr1_handler,
+        "the later delivery (SIGUSR1) is the handler that runs"
+    );
+    let rsp = emu.read_register_u64("RSP").unwrap();
+    let ram = emu.state.ram_space();
+    let ret = emu.state.read_space(ram, rsp, 8).expect("frame");
+    assert_eq!(
+        u64::from_le_bytes(ret.try_into().unwrap()),
+        segv_handler,
+        "its frame returns to SIGSEGV's handler entry: SIGSEGV went first"
+    );
+}
+
+/// A signal the host queued is delivered before the run's first instruction,
+/// which moves the pc to the handler's entry. A breakpoint there is where the
+/// guest stops, even on the run's first iteration: only an address the run is
+/// *leaving* (a `continue` from a breakpoint) is exempt.
+#[test]
+fn a_breakpoint_on_the_handler_entry_is_honoured_after_a_first_iteration_delivery() {
+    let mut emu = build_guest(4096, 0, true);
+    assert!(emu.signals.queue(sig::SIGTERM));
+    emu.set_breakpoint(HANDLER);
+    let entry = emu.pc;
+    assert_eq!(
+        emu.resume().expect("run"),
+        RunOutcome::HitBreakpoint(HANDLER)
+    );
+    assert_eq!((emu.pc, emu.inst_count), (HANDLER, 0));
+    assert_eq!(emu.exit_code, None, "the handler did not run");
+
+    // Control: a breakpoint where the run starts, with nothing delivered, is
+    // still left behind by the first resume.
+    let mut plain = build_guest(4096, 0, true);
+    plain.set_breakpoint(entry);
+    assert!(
+        !matches!(plain.resume().expect("run"), RunOutcome::HitBreakpoint(pc) if pc == entry),
+        "continuing from a breakpoint leaves its address"
+    );
 }

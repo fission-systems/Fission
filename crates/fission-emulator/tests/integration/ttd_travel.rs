@@ -1882,6 +1882,10 @@ struct StubChainEnv {
     exit_to: u64,
     /// A signal the stub raises when its chain ends (0: none).
     raise: i32,
+    /// Whether the first dispatch makes the run's deadline expire now (a
+    /// deterministic stand-in for a deadline or Ctrl+C that fires at the
+    /// target: the run loop sees it before it dispatches or delivers).
+    expire_deadline: bool,
 }
 
 impl fission_emulator::os::env::OsEnvironment for StubChainEnv {
@@ -1906,6 +1910,9 @@ impl fission_emulator::os::env::OsEnvironment for StubChainEnv {
         use std::sync::atomic::Ordering;
         if func_name != "chain" {
             return self.inner.dispatch_hle(emu, func_name);
+        }
+        if self.expire_deadline {
+            emu.set_deadline(Some(std::time::Instant::now()));
         }
         let left = self.hops_left.load(Ordering::Relaxed);
         if left == 0 {
@@ -1949,6 +1956,15 @@ impl fission_emulator::os::env::OsEnvironment for StubChainEnv {
 }
 
 fn build_with_chain(hops: u64, raise: i32, exit_to: u64) -> (Emulator, u64) {
+    build_with_chain_deadline(hops, raise, exit_to, false)
+}
+
+fn build_with_chain_deadline(
+    hops: u64,
+    raise: i32,
+    exit_to: u64,
+    expire_deadline: bool,
+) -> (Emulator, u64) {
     let path =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
     let binary = LoadedBinary::from_file(&path).expect("load");
@@ -1969,6 +1985,7 @@ fn build_with_chain(hops: u64, raise: i32, exit_to: u64) -> (Emulator, u64) {
         hops_left: std::sync::atomic::AtomicU64::new(hops),
         exit_to,
         raise,
+        expire_deadline,
     };
     let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env))
         .expect("emulator")
@@ -2053,4 +2070,109 @@ fn a_signal_raised_by_a_stub_is_delivered_before_the_next_instruction() {
     );
     assert_eq!(seek.exit_signal, Some(SIGTERM));
     assert_eq!((seek.inst_count, seek.pc), (300, home));
+}
+
+/// A debugger step onto an HLE stub that raises a signal delivers it before
+/// the step stops: the machine a step stops at is the one an unbounded run
+/// has at that step (delivered, terminated at the stub's return address), and
+/// a seek to that step agrees.
+#[test]
+fn a_debugger_step_onto_a_stub_delivers_the_signal_it_raised() {
+    use fission_emulator::os::linux::signal::sig::SIGTERM;
+    let (mut probe, _) = build_with_chain(0, 0, 0);
+    let _ = probe.run();
+    let home = probe.pc;
+
+    let (mut emu, stub) = build_with_chain(0, SIGTERM, home);
+    let _ = emu.run();
+    emu.pc = stub;
+    emu.max_inst = Some(1000);
+    let outcome = emu.step_instruction().expect("step onto the stub");
+    assert_eq!(
+        outcome,
+        RunOutcome::ProcessExited,
+        "the step stopped with the signal undelivered"
+    );
+    assert_eq!(emu.exit_signal, Some(SIGTERM));
+    assert_eq!((emu.inst_count, emu.pc), (300, home));
+    assert!(emu.signals.peek_deliverable().is_none());
+    assert_eq!(
+        emu.ttd_seek(300).expect("seek to the step"),
+        RunOutcome::ProcessExited
+    );
+    assert_eq!((emu.inst_count, emu.pc), (300, home));
+}
+
+/// A seek to the current step answers with the machine an unbounded run has,
+/// which has delivered what is deliverable; it does not return the machine
+/// as it sits with a signal pending.
+#[test]
+fn a_seek_to_the_current_step_delivers_a_pending_signal_first() {
+    use fission_emulator::os::linux::signal::sig::SIGTERM;
+    let (mut emu, _) = build_with_chain(0, 0, 0);
+    let _ = emu.run();
+    assert_eq!(emu.inst_count, 300);
+    let home = emu.pc;
+    assert!(emu.signals.queue(SIGTERM));
+    assert_eq!(
+        emu.ttd_seek(300).expect("seek"),
+        RunOutcome::ProcessExited,
+        "the early return answered with the signal still pending"
+    );
+    assert_eq!(emu.exit_signal, Some(SIGTERM));
+    assert_eq!((emu.inst_count, emu.pc), (300, home));
+}
+
+/// A deadline (or Ctrl+C) that fires exactly at the target is checked before
+/// the run loop dispatches a stub or delivers a signal, so it can end the run
+/// at the target with either undone. That is not the machine a straight run
+/// has there; the seek is incomplete. With the machine settled it is still a
+/// completed seek.
+#[test]
+fn a_deadline_that_expires_at_the_target_is_ok_only_for_a_settled_machine() {
+    use fission_emulator::os::linux::signal::sig::SIGTERM;
+    let (mut probe, _) = build_with_chain(0, 0, 0);
+    let _ = probe.run();
+    let home = probe.pc;
+
+    let reached = |emu: &mut Emulator, stub: u64, target: u64| {
+        let _ = emu.run();
+        emu.pc = stub;
+        emu.ttd_seek(target)
+    };
+
+    // A stub still to be dispatched: the first dispatch jumps back onto the
+    // stub and the deadline fires before the second.
+    let (mut emu, stub) = build_with_chain_deadline(1, 0, home, true);
+    let error = reached(&mut emu, stub, 300).expect_err("a stub is left undispatched");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .unwrap_or_else(|| panic!("expected TtdSeekIncomplete, got {error:#}"));
+    assert_eq!(incomplete.reached_step, 300);
+    assert_eq!(incomplete.pc, stub);
+    assert_eq!(incomplete.outcome, Some(RunOutcome::Interrupted));
+
+    // A signal still to be delivered: queued by the host, with the deadline
+    // already expired when the run starts (a stub that raises one now has it
+    // delivered right after its dispatch, before any deadline check).
+    let (mut emu, _) = build_with_chain(0, 0, home);
+    let _ = emu.run();
+    assert!(emu.signals.queue(SIGTERM));
+    emu.set_deadline(Some(std::time::Instant::now()));
+    let error = emu.ttd_seek(300).expect_err("a signal is left undelivered");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .unwrap_or_else(|| panic!("expected TtdSeekIncomplete, got {error:#}"));
+    assert_eq!((incomplete.reached_step, incomplete.pc), (300, home));
+    assert_eq!(incomplete.outcome, Some(RunOutcome::Interrupted));
+    assert!(emu.signals.peek_deliverable().is_some());
+
+    // Positive control: the same deadline with nothing left to settle is
+    // still a completed seek.
+    let (mut emu, stub) = build_with_chain_deadline(0, 0, home, true);
+    assert_eq!(
+        reached(&mut emu, stub, 300).expect("a settled machine"),
+        RunOutcome::Interrupted
+    );
+    assert_eq!((emu.inst_count, emu.pc), (300, home));
 }
