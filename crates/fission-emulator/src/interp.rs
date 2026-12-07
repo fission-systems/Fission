@@ -437,7 +437,18 @@ impl Emulator {
         let mut ops_run: u64 = 0;
         let op_ceiling = self.max_inst.map(pcode_budget).unwrap_or(u64::MAX);
 
+        // The instruction whose execution left a signal deliverable: the block
+        // ends at the boundary right after it. See the CALLOTHER arm.
+        let mut signal_after: Option<u64> = None;
+
         while idx < flat.len() {
+            if let Some(raised_at) = signal_after
+                && let Some(&(next_pc, _)) = starts_at[idx].first()
+                && next_pc != raised_at
+            {
+                self.pc = next_pc;
+                return Ok(InterpExit::FallThrough(next_pc));
+            }
             for &(pc, len) in &starts_at[idx] {
                 self.pc = pc;
                 // Before counting it: a budget of N runs N instructions. This
@@ -793,6 +804,7 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
+                    let site = self.pc;
                     self.call_other(userop_id, &input_vals, output_size)?;
                     if let Some(out) = flat[idx].output.clone() {
                         // The userop's data result, not its control result
@@ -811,13 +823,34 @@ impl Emulator {
                         self.task_switch_requested = false;
                         return Ok(InterpExit::Branch(pc));
                     }
+                    // A userop (a syscall: `kill`, `tgkill`, `rt_sigprocmask`
+                    // unblocking, a scheduler hand-over) that leaves a signal
+                    // deliverable. Linux delivers it on the way back to user
+                    // mode, before the next instruction, wherever this
+                    // instruction sits in a translation block. Block ends move
+                    // with breakpoints, single steps, instruction budgets and
+                    // what the cache already holds, so the block ends at the
+                    // instruction boundary instead and the run loop delivers
+                    // there on every path. The rest of this instruction's own
+                    // p-code still runs.
+                    if signal_after.is_none() && self.signals.peek_deliverable().is_some() {
+                        signal_after = Some(site);
+                    }
                     idx += 1;
                 }
             }
         }
 
         // Trailing instructions that lifted to nothing: reached only by
-        // falling out of the block.
+        // falling out of the block. Past an instruction that left a signal
+        // deliverable they are the next block's.
+        if let Some(raised_at) = signal_after
+            && let Some(&(next_pc, _)) = starts_at[flat.len()].first()
+            && next_pc != raised_at
+        {
+            self.pc = next_pc;
+            return Ok(InterpExit::FallThrough(next_pc));
+        }
         for &(pc, len) in &starts_at[flat.len()] {
             self.pc = pc;
             self.note_guest_instruction(pc, len);

@@ -581,11 +581,13 @@ impl ExecutionBackend for EmulatorBackend {
                         // the target: the session is over, as after a run.
                         let outcome = emu.halted_outcome();
                         self.record_stop(outcome);
-                    } else if matches!(refused, TtdSeekRefused::SignalPendingAtTarget { .. }) {
-                        // The replay moved the machine and it is not a
-                        // state any run had: no run outcome, as for a replay
-                        // that stopped early.
+                    } else if matches!(refused, TtdSeekRefused::HleSettleUnbounded { .. }) {
+                        // The run dispatched stubs before it was cut: the
+                        // machine moved and no run outcome describes it. Same
+                        // bookkeeping as a replay that stopped early.
                         self.last_outcome = None;
+                        self.record_timeline_stop();
+                        self.drain_guest_output();
                     }
                     // Every other refusal was decided before anything moved:
                     // the machine, and what the session last reported (a
@@ -1571,6 +1573,105 @@ mod stdout_cursor_tests {
         backend
             .single_step()
             .expect_err("so is a step: no code after the exit runs");
+    }
+
+    /// A seek cut inside a chain of HLE stubs has moved the machine and no run
+    /// outcome describes it: the session reports no stop, as after a replay
+    /// that stopped early, and does not keep an earlier one (`Stepped`) that
+    /// is no longer true.
+    #[test]
+    fn a_seek_cut_in_a_stub_chain_reports_no_stop() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/win_x64_exit.exe");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let launch = || {
+            let binary = fission_loader::loader::LoadedBinary::from_bytes(
+                bytes.clone(),
+                path.display().to_string(),
+            )
+            .expect("load fixture");
+            let mut backend = EmulatorBackend::new();
+            backend.set_ttd_recording(50);
+            backend.launch_loaded(binary, &[]).expect("launch fixture");
+            backend
+        };
+        // The step at which the guest first stands on an HLE stub.
+        let mut probe = launch();
+        let stub_step = loop {
+            let emu = probe.emulator.as_ref().expect("emulator");
+            if emu.pc >= 0xFFFF_FFF0_0000_0000 {
+                break emu.inst_count;
+            }
+            assert!(emu.inst_count < 5_000, "the guest never reached a stub");
+            probe.single_step().expect("step");
+        };
+
+        let mut backend = launch();
+        backend.single_step().expect("one step");
+        assert!(
+            backend.last_outcome.is_some(),
+            "premise: a stop is on record"
+        );
+        backend
+            .emulator
+            .as_mut()
+            .expect("emulator")
+            .seek_settle_dispatch_limit = 0;
+        let error = backend
+            .seek_step(stub_step)
+            .expect_err("the stub does not settle within a bound of none");
+        assert!(format!("{error}").contains("HLE stubs in a row"), "{error}");
+        assert_eq!(
+            backend.last_outcome, None,
+            "the machine moved; the earlier stop no longer describes it"
+        );
+        assert!(!backend.has_finished());
+    }
+
+    /// A seek that replays onto the halt with no snapshot of the halted
+    /// machine is refused (`HaltedAtTarget`) but the machine did move and it
+    /// is halted: the session reports the exit, as after a run, and a
+    /// continue is refused.
+    #[test]
+    fn a_replayed_halt_without_its_snapshot_finishes_the_session() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        let end = backend.execution_step().expect("a step");
+        backend.seek_step(2000).expect("seek back");
+        assert!(!backend.has_finished(), "step 2000 is before the exit");
+        // The halt snapshot is the only one past the last interval boundary.
+        let dropped = backend
+            .emulator
+            .as_mut()
+            .expect("emulator")
+            .ttd
+            .truncate_after(end - 1);
+        assert!(dropped >= 1, "no snapshot was held at the halt");
+
+        let error = backend
+            .seek_step(end)
+            .expect_err("a halt cannot be replayed exactly");
+        assert!(
+            format!("{error}").contains("no snapshot holds the halted machine"),
+            "{error}"
+        );
+        assert!(
+            backend.has_finished(),
+            "the replay halted the machine but the session still looks live (outcome {:?})",
+            backend.last_outcome
+        );
+        assert_eq!(
+            backend.execution_step(),
+            Some(end),
+            "the replay reached the halt"
+        );
+        backend
+            .continue_execution()
+            .expect_err("the program has stopped for good");
     }
 }
 

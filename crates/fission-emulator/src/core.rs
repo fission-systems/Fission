@@ -176,6 +176,9 @@ pub struct Emulator {
     /// there would be a machine no straight run has (`ttd_run_forward_to`
     /// refuses the seek instead).
     ttd_seek_run: bool,
+    /// Consecutive zero-instruction HLE dispatches a seek tolerates once its
+    /// budget is spent (default [`SEEK_SETTLE_DISPATCH_LIMIT`]).
+    pub seek_settle_dispatch_limit: u64,
     /// Simulated tick counter used for time-related HLE APIs.
     pub tick_count: u64,
     /// How many times `RDTSC` has been read, which is what keeps two
@@ -389,6 +392,16 @@ pub struct SymBranch {
 /// The count bound alone (`max_snapshots`) lets an output-heavy guest recorded
 /// every instruction hold a full copy of its stdout per snapshot.
 pub const DEFAULT_TTD_RUNTIME_BUDGET_BYTES: usize = 256 << 20;
+
+/// How many HLE stubs a seek dispatches in a row, with the instruction budget
+/// spent and no instruction between them, before it gives up
+/// ([`TtdSeekRefused::HleSettleUnbounded`]). A seek settles the zero-instruction
+/// calls at its target step; a legitimate chain (a lazy PLT binding that lands
+/// on a stub) is a handful long, while a guest that hands control from stub to
+/// stub forever (`__libc_start_main` with its own stub as `main`, a crafted
+/// `jmp_buf`, an `_initterm` table of stubs) would otherwise spin until the
+/// deadline, or for ever with none.
+pub const SEEK_SETTLE_DISPATCH_LIMIT: u64 = 1024;
 
 /// Emulator-owned state that a TTD seek puts back together with the
 /// registers and memory deltas of the snapshot it lands on.
@@ -612,6 +625,7 @@ impl Emulator {
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             ttd_seek_run: false,
+            seek_settle_dispatch_limit: SEEK_SETTLE_DISPATCH_LIMIT,
             tick_count: 0,
             tsc_reads: 0,
             sym_events: Vec::new(),
@@ -896,6 +910,27 @@ impl Emulator {
                 self.signals.pending
             );
         }
+    }
+
+    /// Deliver every deliverable pending signal, lowest number first, the way
+    /// Linux does on the way back to user mode: a handler frame is built for
+    /// one, and a second one that is still deliverable is delivered before the
+    /// first handler's first instruction (its frame returns to the handler's
+    /// entry). Returns `Ok(false)` when delivery halted the process.
+    ///
+    /// This is the one place the run loop delivers, and it does so at every
+    /// instruction boundary a signal can have become deliverable at: the
+    /// interpreter ends a block right after an instruction that left one
+    /// deliverable, so where a signal is delivered is a property of the guest
+    /// and not of where translation blocks, breakpoints, single steps or
+    /// instruction budgets happen to end.
+    pub fn deliver_pending_signals(&mut self) -> Result<bool> {
+        while self.signals.peek_deliverable().is_some() {
+            if !self.process_pending_signals()? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Deliver at most one pending unblocked signal. May rewrite PC or halt.
@@ -2777,12 +2812,19 @@ impl Emulator {
             self.sym_stop_requested = saved_sym_stop;
         }
 
-        let outcome = result.map_err(|error| TtdSeekIncomplete {
-            requested_step: target_step,
-            reached_step: self.inst_count,
-            pc: self.pc,
-            reason: format!("execution failed: {error:#}"),
-            outcome: None,
+        let outcome = result.map_err(|error| -> anyhow::Error {
+            // A typed refusal from inside the run keeps its type.
+            if error.downcast_ref::<TtdSeekRefused>().is_some() {
+                return error;
+            }
+            TtdSeekIncomplete {
+                requested_step: target_step,
+                reached_step: self.inst_count,
+                pc: self.pc,
+                reason: format!("execution failed: {error:#}"),
+                outcome: None,
+            }
+            .into()
         })?;
         if self.inst_count != target_step {
             return Err(TtdSeekIncomplete {
@@ -2791,17 +2833,6 @@ impl Emulator {
                 pc: self.pc,
                 reason: format!("execution stopped with {outcome:?}"),
                 outcome: Some(outcome),
-            }
-            .into());
-        }
-
-        // A signal the run left undelivered at the target (see
-        // `ttd_seek_run`) is one an unbounded run delivers at a block
-        // boundary this step may not be: no machine to answer with.
-        if self.signals.peek_deliverable().is_some() && !self.halt_requested {
-            return Err(TtdSeekRefused::SignalPendingAtTarget {
-                step: target_step,
-                pc: self.pc,
             }
             .into());
         }
@@ -3112,10 +3143,24 @@ impl Emulator {
     /// a restore whose snapshot sits on a stub all settle that call before
     /// returning. A seek that lands on the halted step returns what a run
     /// reports for it ([`RunOutcome::ProcessExited`] if the guest exited,
-    /// [`RunOutcome::Halted`] otherwise), never `Stepped`. A deliverable
-    /// signal pending at the target is not delivered by the seek's run and
-    /// the seek is refused ([`TtdSeekRefused::SignalPendingAtTarget`]): an
-    /// unbounded run delivers at a block boundary the budget may not be.
+    /// [`RunOutcome::Halted`] otherwise), never `Stepped`.
+    ///
+    /// A signal is delivered at the instruction boundary after the
+    /// instruction that made it deliverable (a guest `kill`/`tgkill`, an
+    /// `rt_sigprocmask` that unblocks one, a task switch), on every path:
+    /// the interpreter ends a block right there, so the delivery point does
+    /// not depend on block layout, breakpoints, single steps, instruction
+    /// budgets or the state of the block cache. The machine at step N
+    /// therefore includes the delivery of a signal the N-th instruction
+    /// raised, and a seek's budget stop can neither precede nor follow it.
+    /// Every deliverable signal is delivered at that boundary, lowest number
+    /// first ([`Self::deliver_pending_signals`]).
+    ///
+    /// Once its budget is spent a seek dispatches the HLE stub it stands on;
+    /// a chain of more than [`SEEK_SETTLE_DISPATCH_LIMIT`] stubs with no
+    /// instruction between is refused
+    /// ([`TtdSeekRefused::HleSettleUnbounded`]) and the machine is left where
+    /// the chain was cut.
     ///
     /// If recomputation stops early, the machine is left at the actual state
     /// it reached. The error is [`TtdSeekIncomplete`] and includes that step,
@@ -3837,6 +3882,7 @@ impl Emulator {
         self.pcode_budget_pc = None;
         self.watch_hit = None;
         let mut started = false;
+        let mut seek_settle_dispatches = 0u64;
         let outcome = loop {
             if IS_INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!("Execution interrupted by Ctrl+C (SIGINT). Halting safely.");
@@ -3851,6 +3897,20 @@ impl Emulator {
                     }
                     break RunOutcome::Interrupted;
                 }
+            }
+            // A signal made deliverable by something that retired no
+            // instruction (a zero-instruction HLE call, a task switch) or by
+            // the host before the run: delivered before the next instruction,
+            // as on return to user mode.
+            if self.signals.pending != 0
+                && !self.halt_requested
+                && !self.deliver_pending_signals()?
+            {
+                break if self.exit_signal.is_some() {
+                    RunOutcome::ProcessExited
+                } else {
+                    RunOutcome::LoopExit
+                };
             }
             if let Some(target) = stop_pc {
                 if self.pc == target {
@@ -3923,6 +3983,19 @@ impl Emulator {
 
             // ── HLE Trap Check (before fetch/compile — magic is not code) ────
             if self.pc >= self.magic_range.0 && self.pc < self.magic_range.1 {
+                // A seek whose budget is spent keeps dispatching the stubs it
+                // stands on (see the budget check above); bound the chain.
+                if self.ttd_seek_run && self.max_inst.is_some_and(|l| self.inst_count >= l) {
+                    seek_settle_dispatches += 1;
+                    if seek_settle_dispatches > self.seek_settle_dispatch_limit {
+                        return Err(TtdSeekRefused::HleSettleUnbounded {
+                            step: self.inst_count,
+                            pc: self.pc,
+                            dispatches: seek_settle_dispatches - 1,
+                        }
+                        .into());
+                    }
+                }
                 let magic = self.pc;
                 let func_name = {
                     let opt = self.os.resolve_stub(&self.binary, magic);
@@ -3993,15 +4066,10 @@ impl Emulator {
                 };
             }
 
-            // ── Pending Linux signals (between TBs) ───────────────────────────
-            if self.ttd_seek_run
-                && !self.halt_requested
-                && self.max_inst.is_some_and(|limit| self.inst_count >= limit)
-                && self.signals.peek_deliverable().is_some()
-            {
-                break RunOutcome::HitBudget;
-            }
-            if !self.process_pending_signals()? {
+            // ── Pending Linux signals: the instruction boundary the block
+            // ended at (the interpreter ends a block right after an
+            // instruction that left a signal deliverable) ────────────────────
+            if !self.deliver_pending_signals()? {
                 break if self.exit_signal.is_some() {
                     RunOutcome::ProcessExited
                 } else {
@@ -4270,17 +4338,16 @@ pub enum TtdSeekRefused {
          holds the halted machine; a replay is not accepted for it"
     )]
     HaltedAtTarget { step: u64, pc: u64 },
-    /// A deliverable signal is pending at the target. An unbounded run
-    /// delivers it at the end of the translation block it was raised in; the
-    /// seek's instruction budget can end inside that block, so delivering it
-    /// (or not) at the target is not what a straight run has. The machine is
-    /// left at the replayed state with the signal still pending.
+    /// The seek's instruction budget was spent and the guest kept handing
+    /// control from one HLE stub to the next, no instruction in between, past
+    /// [`SEEK_SETTLE_DISPATCH_LIMIT`] dispatches. No machine at the target
+    /// can be named: the stubs never settle. The machine is left where the
+    /// chain was cut.
     #[error(
-        "a signal is pending at step {step} (pc 0x{pc:X}); an unbounded run delivers \
-         it at a block boundary this step may not be, so the machine here is not \
-         one a straight run has"
+        "step {step}: the guest dispatched {dispatches} HLE stubs in a row with no \
+         instruction between them (pc 0x{pc:X}); the call at this step does not settle"
     )]
-    SignalPendingAtTarget { step: u64, pc: u64 },
+    HleSettleUnbounded { step: u64, pc: u64, dispatches: u64 },
     /// The target is past the step where the guest halted or exited. A
     /// straight run stops there, so no run has a machine at the target, and
     /// executing on from the halted machine would run code the program never

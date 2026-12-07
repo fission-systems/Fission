@@ -1711,46 +1711,346 @@ fn a_seek_past_the_exit_is_refused_and_moves_nothing() {
     assert_same_facts(&runtime_facts(&mut traveler), &finished, "the exit itself");
 }
 
-/// A signal is delivered by a run at a translation-block boundary. A seek's
-/// instruction budget can end inside a block; delivering the pending signal
-/// there made a machine terminated at a step where a straight run (which
-/// terminates at the end of its block) is still running. Refused, not
-/// answered.
+/// The machine a run that stops after `steps` instructions has: a guest that
+/// raises a signal, run straight.
+fn straight_guest_facts(steps: u64, handler: bool) -> RuntimeFacts {
+    use crate::signal_delivery_point::build_guest;
+    let mut emu = build_guest(steps, 0, handler);
+    let _ = emu.run();
+    runtime_facts(&mut emu)
+}
+
+fn refused_beyond_exit(emu: &mut Emulator, target: u64, halt: u64) {
+    let error = emu
+        .ttd_seek(target)
+        .expect_err("the program does not run that far");
+    match error.downcast_ref::<TtdSeekRefused>() {
+        Some(TtdSeekRefused::BeyondProgramExit { halt_step, .. }) => {
+            assert_eq!(*halt_step, halt)
+        }
+        other => panic!("expected BeyondProgramExit, got {other:?}: {error:#}"),
+    }
+}
+
+/// A guest `kill(getpid(), SIGTERM)` is delivered at the instruction after
+/// the syscall on every path, so every seek returns the one machine a
+/// straight run has. The old behaviour delivered at the end of the block the
+/// syscall sat in, which moves with how the run was cut: a single-stepped
+/// recording halted mid-block and wrote a halt snapshot a later seek returned
+/// as `Ok(ProcessExited)` while the straight run was still alive there, and a
+/// refused seek left the signal pending for a later run to deliver one block
+/// late. The sequence is the one that produced a false `Ok`: seek into the
+/// raising block, forward past the exit, back to 0, forward past the exit
+/// again, then to the exit itself.
 #[test]
-fn a_seek_into_a_block_with_a_pending_signal_is_refused() {
-    use fission_emulator::os::linux::signal::sig::SIGTERM;
-    let mut straight = build_at(&printf_fixture(), 3_000_000, 0);
-    assert!(straight.signals.queue(SIGTERM));
-    let _ = straight.run();
-    let terminated_at = straight.inst_count;
-    assert_eq!(straight.exit_signal, Some(SIGTERM));
-    assert!(
-        terminated_at > 2,
-        "premise: the straight run delivers the signal at the end of its first block, past step 2"
+fn a_guest_signal_gives_one_machine_on_every_seek_path() {
+    use crate::signal_delivery_point::{AFTER_KILL, build_guest};
+    let mut probe = build_guest(4096, 0, false);
+    let _ = probe.run();
+    let k = probe.inst_count;
+    assert_eq!(
+        probe.exit_signal,
+        Some(fission_emulator::os::linux::signal::sig::SIGTERM)
+    );
+    assert_eq!(probe.pc, AFTER_KILL);
+    let want_before = straight_guest_facts(k - 1, false);
+    let want_end = runtime_facts(&mut probe);
+
+    // Recorded by an unbounded run, an interval that falls inside the block.
+    let mut emu = build_guest(4096, 5, false);
+    emu.record_ttd_snapshot();
+    let _ = emu.run();
+    assert_eq!(
+        emu.inst_count, k,
+        "the recording run halts where the straight run does"
+    );
+    assert_same_facts(&runtime_facts(&mut emu), &want_end, "the recording run");
+
+    emu.ttd_seek(k - 1)
+        .expect("the instruction before the kill");
+    assert_same_facts(&runtime_facts(&mut emu), &want_before, "k - 1");
+    assert_eq!(
+        emu.ttd_seek(k).expect("the kill's own step"),
+        RunOutcome::ProcessExited
+    );
+    assert_same_facts(&runtime_facts(&mut emu), &want_end, "k");
+    refused_beyond_exit(&mut emu, k + 100, k);
+    emu.ttd_seek(0).expect("back to the start");
+    assert_same_facts(
+        &runtime_facts(&mut emu),
+        &straight_guest_facts(0, false),
+        "0",
+    );
+    refused_beyond_exit(&mut emu, k + 37, k);
+    assert_eq!(
+        emu.ttd_seek(k).expect("the exit again"),
+        RunOutcome::ProcessExited
+    );
+    assert_same_facts(&runtime_facts(&mut emu), &want_end, "k, again");
+
+    // A fresh recorder seeking forward into the block, then past it.
+    let mut fresh = build_guest(4096, 5, false);
+    fresh.record_ttd_snapshot();
+    fresh.ttd_seek(k - 1).expect("forward to k - 1");
+    assert_same_facts(&runtime_facts(&mut fresh), &want_before, "fresh, k - 1");
+    assert_eq!(
+        fresh.ttd_seek(k).expect("forward to the kill"),
+        RunOutcome::ProcessExited
+    );
+    assert_same_facts(&runtime_facts(&mut fresh), &want_end, "fresh, k");
+    refused_beyond_exit(&mut fresh, k + 100, k);
+    fresh.ttd_seek(0).expect("back");
+    assert_eq!(
+        fresh.ttd_seek(k).expect("on to the exit"),
+        RunOutcome::ProcessExited
+    );
+    assert_same_facts(
+        &runtime_facts(&mut fresh),
+        &want_end,
+        "fresh, back and forth",
     );
 
-    // Fresh recorder, forward seek into the block.
-    let mut fresh = build_at(&printf_fixture(), 3_000_000, 50);
-    assert!(fresh.signals.queue(SIGTERM));
-    let error = fresh
-        .ttd_seek(2)
-        .expect_err("step 2 is inside the block that delivers the signal");
-    match error.downcast_ref::<TtdSeekRefused>() {
-        Some(TtdSeekRefused::SignalPendingAtTarget { step, .. }) => assert_eq!(*step, 2),
-        other => panic!("expected SignalPendingAtTarget, got {other:?}: {error:#}"),
+    // Recorded the way a debugger moves: a step at a time, a snapshot after
+    // each. Its halt is the same step and the same machine.
+    let mut stepped = build_guest(4096, 1, false);
+    stepped.record_ttd_snapshot();
+    loop {
+        let outcome = stepped.step_instruction().expect("step");
+        if outcome == RunOutcome::ProcessExited {
+            break;
+        }
+        stepped.record_ttd_snapshot();
     }
     assert_eq!(
-        fresh.exit_signal, None,
-        "the signal was delivered at step 2"
+        stepped.inst_count, k,
+        "a stepped recording halts at the same step"
     );
-    assert!(!fresh.halt_requested);
+    assert_same_facts(&runtime_facts(&mut stepped), &want_end, "the stepped run");
+    stepped.ttd_seek(0).expect("back");
+    assert_eq!(
+        stepped.ttd_seek(k).expect("to the halt"),
+        RunOutcome::ProcessExited
+    );
+    assert_same_facts(&runtime_facts(&mut stepped), &want_end, "stepped, k");
+    stepped.ttd_seek(k - 1).expect("one before");
+    assert_same_facts(&runtime_facts(&mut stepped), &want_before, "stepped, k - 1");
+}
 
-    // At the block boundary where the straight run terminates the seek is
-    // refused too: whether the signal is delivered at the target would
-    // depend on which side of the boundary the budget fell.
-    let mut at_end = build_at(&printf_fixture(), 3_000_000, 50);
-    assert!(at_end.signals.queue(SIGTERM));
-    at_end
-        .ttd_seek(terminated_at)
-        .expect_err("a signal is pending at the block boundary");
+/// The same for a signal with a handler: every seek lands on the machine a
+/// straight run has, including the step the handler is entered at.
+#[test]
+fn a_guest_signal_handler_entry_is_the_same_machine_on_every_seek_path() {
+    use crate::signal_delivery_point::{HANDLER, build_guest};
+    let mut probe = build_guest(4096, 0, true);
+    probe.set_breakpoint(HANDLER);
+    let _ = probe.resume().expect("run to the handler");
+    let k = probe.inst_count;
+    assert_eq!(probe.pc, HANDLER);
+
+    let mut emu = build_guest(4096, 5, true);
+    emu.record_ttd_snapshot();
+    let _ = emu.run();
+    let end = emu.inst_count;
+    assert!(end > k, "the handler runs on to its exit");
+
+    for target in [k - 1, k, k + 1, end, 0, k, end - 1, k] {
+        emu.ttd_seek(target).expect("seek");
+        assert_same_facts(
+            &runtime_facts(&mut emu),
+            &straight_guest_facts(target, true),
+            &format!("recorded, step {target}"),
+        );
+    }
+    let mut fresh = build_guest(4096, 5, true);
+    for target in [k - 1, k, k + 1, end] {
+        fresh.ttd_seek(target).expect("forward seek");
+        assert_same_facts(
+            &runtime_facts(&mut fresh),
+            &straight_guest_facts(target, true),
+            &format!("fresh, step {target}"),
+        );
+    }
+}
+
+/// An OS layer whose `loop` stub hands control straight back to itself, so a
+/// seek that settles a call on it never finishes unless something bounds it.
+struct StubChainEnv {
+    inner: LinuxEnv,
+    stub: u64,
+    /// Dispatches left that jump back onto the stub; after them, to `exit_to`.
+    hops_left: std::sync::atomic::AtomicU64,
+    exit_to: u64,
+    /// A signal the stub raises when its chain ends (0: none).
+    raise: i32,
+}
+
+impl fission_emulator::os::env::OsEnvironment for StubChainEnv {
+    fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> anyhow::Result<()> {
+        self.inner.patch_imports(state, binary)
+    }
+    fn resolve_stub(&self, binary: &LoadedBinary, addr: u64) -> Option<String> {
+        if addr == self.stub {
+            return Some("chain".into());
+        }
+        self.inner.resolve_stub(binary, addr)
+    }
+    fn magic_range(&self) -> (u64, u64) {
+        self.inner.magic_range()
+    }
+    fn dispatch_hle(
+        &self,
+        emu: &mut Emulator,
+        func_name: &str,
+    ) -> anyhow::Result<fission_emulator::os::env::HleResult> {
+        use fission_emulator::os::env::HleResult;
+        use std::sync::atomic::Ordering;
+        if func_name != "chain" {
+            return self.inner.dispatch_hle(emu, func_name);
+        }
+        let left = self.hops_left.load(Ordering::Relaxed);
+        if left == 0 {
+            if self.raise != 0 {
+                emu.raise_signal(self.raise);
+            }
+            return Ok(HleResult::JumpTo(self.exit_to));
+        }
+        self.hops_left.store(left - 1, Ordering::Relaxed);
+        Ok(HleResult::JumpTo(self.stub))
+    }
+    fn delivers_fault_signals(&self) -> bool {
+        self.inner.delivers_fault_signals()
+    }
+    fn dispatch_userop(
+        &self,
+        emu: &mut Emulator,
+        name: &str,
+        inputs: &[u64],
+        output_size: u32,
+    ) -> anyhow::Result<fission_emulator::os::env::HleResult> {
+        self.inner.dispatch_userop(emu, name, inputs, output_size)
+    }
+    fn capture_concolic_state(
+        &self,
+    ) -> anyhow::Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
+        self.inner.capture_concolic_state()
+    }
+    fn concolic_state_bytes(&self, s: &(dyn std::any::Any + Send + Sync)) -> usize {
+        self.inner.concolic_state_bytes(s)
+    }
+    fn describe_concolic_state(&self, s: &(dyn std::any::Any + Send + Sync)) -> String {
+        self.inner.describe_concolic_state(s)
+    }
+    fn restore_concolic_state(
+        &self,
+        s: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> anyhow::Result<()> {
+        self.inner.restore_concolic_state(s)
+    }
+}
+
+fn build_with_chain(hops: u64, raise: i32, exit_to: u64) -> (Emulator, u64) {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_static_printf_malloc.elf");
+    let binary = LoadedBinary::from_file(&path).expect("load");
+    let mut state = MachineState::new();
+    let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
+    let load_spec = binary.load_spec().expect("spec").clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("frontend")
+        .into_iter()
+        .next()
+        .expect("sleigh");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("arch");
+    let stub = 0xFFFF_FFF0_0000_0100u64;
+    let env = StubChainEnv {
+        inner: LinuxEnv::new(),
+        stub,
+        hops_left: std::sync::atomic::AtomicU64::new(hops),
+        exit_to,
+        raise,
+    };
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env))
+        .expect("emulator")
+        .with_max_inst(Some(300))
+        .with_ttd(50);
+    emu.apply_linux_image(info).expect("image");
+    (emu, stub)
+}
+
+/// A seek whose budget is spent settles the HLE stub it stands on. A stub
+/// that hands control to a stub for ever never settles; the seek used to
+/// spin until the deadline (for ever with none). Bounded and refused, typed,
+/// and a short chain still settles.
+#[test]
+fn a_seek_over_an_endless_stub_chain_is_refused_not_spun() {
+    // Negative: endless. The deadline only keeps a regression from hanging.
+    let (mut emu, stub) = build_with_chain(u64::MAX, 0, 0);
+    let _ = emu.run();
+    assert_eq!(emu.inst_count, 300);
+    emu.pc = stub;
+    emu.set_deadline(Some(
+        std::time::Instant::now() + std::time::Duration::from_secs(20),
+    ));
+    let error = emu.ttd_seek(300).expect_err("the call never settles");
+    match error.downcast_ref::<TtdSeekRefused>() {
+        Some(TtdSeekRefused::HleSettleUnbounded {
+            step, dispatches, ..
+        }) => {
+            assert_eq!(*step, 300);
+            assert_eq!(
+                *dispatches,
+                fission_emulator::core::SEEK_SETTLE_DISPATCH_LIMIT
+            );
+        }
+        other => panic!("expected HleSettleUnbounded, got {other:?}: {error:#}"),
+    }
+
+    // Positive control: a chain well under the bound settles and the seek
+    // answers with the machine after it.
+    let (mut short, stub) = build_with_chain(100, 0, 0);
+    let _ = short.run();
+    short.pc = stub;
+    short.set_deadline(Some(
+        std::time::Instant::now() + std::time::Duration::from_secs(20),
+    ));
+    short.ttd_seek(300).expect("a short chain settles");
+    assert_eq!(short.inst_count, 300);
+    assert_ne!(short.pc, stub, "the chain was followed to its end");
+}
+
+/// A signal made deliverable by a call that retires no instruction (an HLE
+/// stub) is delivered before the next instruction, as on return to user
+/// mode, not at the end of whatever block runs next. A run from the stub and
+/// a seek onto it agree.
+#[test]
+fn a_signal_raised_by_a_stub_is_delivered_before_the_next_instruction() {
+    use fission_emulator::os::linux::signal::sig::SIGTERM;
+    let (mut probe, _) = build_with_chain(0, 0, 0);
+    let _ = probe.run();
+    assert_eq!(probe.inst_count, 300);
+    let home = probe.pc;
+
+    let (mut run, stub) = build_with_chain(0, SIGTERM, home);
+    let _ = run.run();
+    run.pc = stub;
+    run.max_inst = Some(1000);
+    let outcome = run.resume().expect("run from the stub");
+    assert_eq!(outcome, RunOutcome::ProcessExited);
+    assert_eq!(run.exit_signal, Some(SIGTERM));
+    assert_eq!(
+        (run.inst_count, run.pc),
+        (300, home),
+        "no instruction ran between the stub and the delivery"
+    );
+
+    let (mut seek, stub) = build_with_chain(0, SIGTERM, home);
+    let _ = seek.run();
+    seek.pc = stub;
+    assert_eq!(
+        seek.ttd_seek(300).expect("seek onto the stub"),
+        RunOutcome::ProcessExited
+    );
+    assert_eq!(seek.exit_signal, Some(SIGTERM));
+    assert_eq!((seek.inst_count, seek.pc), (300, home));
 }

@@ -25,7 +25,7 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay or external-input capture | Stores register snapshots and accepts memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Can seek: restores the nearest snapshot's registers and memory/shadow deltas and, kept per retained snapshot, the guest runtime state (`GuestRuntimeState`, the one field list a concolic checkpoint also uses: simulated files, stdin, allocator cursor, TLS bases, signals, clocks, exit/halt/fault state, ISA mode, interpreter bookkeeping, and the OS layer's private state: Linux task scheduler, Windows heap/imports/threads/CRT globals) plus the guest page map, then recomputes forward. The block cache is flushed. A seek that cannot be exact is refused with an error, never reported Ok: the OS layer cannot capture (several Linux tasks, lazy PLT binding), no runtime state is retained for the snapshot, or the guest has read host stdin since the snapshot, or the target is past the step where the guest halted or exited, or a signal is pending at the target. `state_restore` stays Partial: taint hit logs, the solver's node history and metrics are analysis state and are not rewound (the symbolic-stdin byte budget is rewound, since a replay marks those bytes again) | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, shadow deltas, and the runtime state above, bounded by a byte budget (default 256 MiB: distinct written file/stdin buffers plus a rough estimate of the per-snapshot clones of the OS layer's state and the interpreter tables; seeded images shared with the live VFS are not charged; the oldest snapshots are evicted past it, as past the snapshot-count bound, and the recorder's `evicted_snapshots` counts them, so `emitted_snapshot_history_retained()` is `Some(false)`) |
+| Fission `Emulator` | Instruction count | Can seek: restores the nearest snapshot's registers and memory/shadow deltas and, kept per retained snapshot, the guest runtime state (`GuestRuntimeState`, the one field list a concolic checkpoint also uses: simulated files, stdin, allocator cursor, TLS bases, signals, clocks, exit/halt/fault state, ISA mode, interpreter bookkeeping, and the OS layer's private state: Linux task scheduler, Windows heap/imports/threads/CRT globals) plus the guest page map, then recomputes forward. The block cache is flushed. A seek that cannot be exact is refused with an error, never reported Ok: the OS layer cannot capture (several Linux tasks, lazy PLT binding), no runtime state is retained for the snapshot, or the guest has read host stdin since the snapshot, or the target is past the step where the guest halted or exited, or the HLE stubs at the target never settle. `state_restore` stays Partial: taint hit logs, the solver's node history and metrics are analysis state and are not rewound (the symbolic-stdin byte budget is rewound, since a replay marks those bytes again) | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, shadow deltas, and the runtime state above, bounded by a byte budget (default 256 MiB: distinct written file/stdin buffers plus a rough estimate of the per-snapshot clones of the OS layer's state and the interpreter tables; seeded images shared with the live VFS are not charged; the oldest snapshots are evicted past it, as past the snapshot-count bound, and the recorder's `evicted_snapshots` counts them, so `emitted_snapshot_history_retained()` is `Some(false)`) |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
 | Linux Mozilla RR adapter | Native trace position | Native reverse-step and reverse-continue; seek and state restore Partial (the adapter now rejects GDB/MI `^error` replies and reports the event rr says it reached, tested against a scripted GDB; no run against a live rr yet) | Deterministic replay Partial for the same reason (no live-rr evidence); external inputs recorded natively | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
@@ -93,21 +93,49 @@ view of the current timeline.
   to resume it. A seek refused in the preflight does not change what a
   debugger session last reported: the machine did not move, so a session
   that had exited is still finished (the dynamic backend leaves its last stop
-  untouched for every refusal except `HaltedAtTarget`, which records the
-  halt, and `SignalPendingAtTarget`, which records no stop).
-- Refused after the replay: a deliverable signal is pending at the target
-  (`TtdSeekRefused::SignalPendingAtTarget`). A run delivers a pending signal
-  at a translation-block boundary; a seek's instruction budget can end
-  inside a block, so delivering it there (a termination, or a handler
-  frame) is a machine no straight run has. The seek's run does not deliver a
-  signal at its budget stop, and the seek is refused whether the target is
-  inside the block or on its boundary (whether delivery happens at that
-  boundary would depend on how the run was cut). The machine is left at the
-  replayed state with the signal still pending. Known limitation: this is
-  tested with a hand-queued signal (`signals.queue`), not one raised by a
-  guest `kill`/`raise` syscall; a seek restored straight onto a snapshot
-  (no replay) is not checked for a pending signal, and a debugger's
-  single-step or budget-bounded `run` still delivers at its own stop.
+  untouched for every refusal decided before the machine moved; it records
+  the halt for `HaltedAtTarget`, and for `HleSettleUnbounded`, which moved the
+  machine to no run outcome, it clears the last stop, records the timeline
+  stop and drains guest output, as for a replay that stopped early).
+- Signals are delivered at one point, a property of the guest and not of how
+  the run was cut. A signal a guest raises (`kill`, `tgkill`, a
+  `rt_sigprocmask` or `rt_sigreturn` that unblocks one, a task switch that
+  activates a thread with one pending) is delivered at the instruction
+  boundary right after the instruction that made it deliverable, which is
+  Linux's rule (delivery on return from the syscall, before the next user
+  instruction). When a userop (a syscall) leaves a signal deliverable, the
+  interpreter ends the block before the next instruction (the rest of that
+  instruction's own p-code still runs), and the run loop
+  delivers after every block and also before the next instruction when
+  something that retires none (a zero-instruction HLE call, the host before a
+  run) made one deliverable. So breakpoints, single steps, instruction
+  budgets, watchpoints and what the block cache holds cannot move a
+  delivery; the machine at step N is the one after the delivery of a signal
+  the N-th instruction raised, whichever path produced it. Every deliverable
+  signal is delivered at that boundary, lowest number first, a later one
+  before the first handler's first instruction (its frame returns to the
+  handler's entry), as Linux does; none is left for a later boundary.
+  Memory faults (`SIGSEGV`) are delivered at the faulting instruction itself
+  and already did not depend on block layout. No other source of signals
+  exists in the emulator (no timers, `alarm`, child exit, `SIGPIPE`, `SIGFPE`
+  or `SIGILL` delivery). `TtdSeekRefused::SignalPendingAtTarget` (round 5)
+  is removed: with delivery at the boundary no seek ends with a deliverable
+  signal pending. A host that queues a signal (`signals.queue`) before a run
+  has it delivered before that run's first instruction. Not a guest signal
+  and not recorded: a signal the host queues is not part of any straight
+  run, so a seek does not reproduce it.
+- Refused after the replay: the seek's budget is spent and the guest keeps
+  handing control from one HLE stub to the next with no instruction between
+  (`TtdSeekRefused::HleSettleUnbounded`, after
+  `SEEK_SETTLE_DISPATCH_LIMIT` = 1024 consecutive dispatches;
+  `Emulator::seek_settle_dispatch_limit` sets it). Reachable by a guest that
+  passes a stub as `main` to `__libc_start_main`, a crafted `jmp_buf` for
+  `longjmp`, or an `_initterm` table of stubs; the machine is left where the
+  chain was cut. A legitimate chain (lazy PLT binding onto a stub) is a few
+  dispatches. Every HLE that returns `JumpTo` (`__libc_start_main`, lazy PLT
+  binding, `_initterm`, `longjmp`) takes its target from guest data, and the
+  `Schedule` paths restore a saved program counter; none is proven unable to
+  land on a stub, so the bound is the guard, not a proof that none loops.
 - Fails after the preflight: a memory write the recorder cannot put back
   (`ttd_restore_memory`), or the forward recomputation stopping early
   (`TtdSeekIncomplete`). The registers and runtime state are then already the
