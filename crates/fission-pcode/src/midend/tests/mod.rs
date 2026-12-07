@@ -26,6 +26,7 @@ mod clamp_dump;
 mod cross_pass_validation;
 mod entry_param_promotion;
 mod line_provenance;
+mod movw_movt_pair;
 mod normalize_arith;
 mod normalize_defuse;
 mod normalize_flag_recovery;

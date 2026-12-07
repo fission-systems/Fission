@@ -7627,11 +7627,12 @@ fn implicit_return_diamond_renders_each_path_value() {
 
 /// `movt rd, #imm` lifts as `rd = (zext(imm) << 16) | (rd & 0xffff)` through
 /// unique temporaries, so the final op never lists `rd` as an input. It is
-/// still a self-update of `rd`: the new value is computed from the old one.
-/// Both definitions are one variable; giving the second a fresh temporary
-/// leaves every later read of `rd` bound to the `movw` half alone (#2060).
+/// still a bit-field update of `rd`. When another block reads `rd` by name,
+/// both definitions must be one variable: a fresh temporary for the second
+/// leaves that read bound to the `movw` half alone (#2060). A value read only
+/// inside its block keeps its own name so the halves still fold together.
 #[test]
-fn same_block_partial_update_through_temps_shares_the_register_name() {
+fn partial_update_through_temps_shares_the_register_name_when_read_in_another_block() {
     use crate::midend::PreviewBuilder;
     use crate::midend::builder::materialize::test_support::test_options;
     use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
@@ -7662,58 +7663,73 @@ fn same_block_partial_update_through_temps_shares_the_register_name() {
     };
     let (hi, shifted, lo, addr) = (tmp(0x100), tmp(0x108), tmp(0x110), tmp(0x118));
     let pcode = PcodeFunction {
-        blocks: vec![PcodeBasicBlock {
-            index: 0,
-            start_address: 0x1000,
-            successors: Vec::new(),
-            ops: vec![
-                // movw: reg = zext(0x835c)
-                op(
-                    0,
-                    PcodeOpcode::IntZExt,
-                    Some(reg32.clone()),
-                    vec![Varnode::constant(0x835c, 2)],
-                ),
-                // movt: reg = (zext(6) << 16) | (reg & 0xffff)
-                op(
-                    1,
-                    PcodeOpcode::IntZExt,
-                    Some(hi.clone()),
-                    vec![Varnode::constant(6, 2)],
-                ),
-                op(
-                    2,
-                    PcodeOpcode::IntLeft,
-                    Some(shifted.clone()),
-                    vec![hi, Varnode::constant(16, 4)],
-                ),
-                op(
-                    3,
-                    PcodeOpcode::IntAnd,
-                    Some(lo.clone()),
-                    vec![reg32.clone(), Varnode::constant(0xffff, 4)],
-                ),
-                op(
-                    4,
-                    PcodeOpcode::IntOr,
-                    Some(reg32.clone()),
-                    vec![shifted, lo],
-                ),
-                // A later read of the register, as `ldr rX, [reg, #0x10]`.
-                op(
-                    5,
-                    PcodeOpcode::IntAdd,
-                    Some(addr.clone()),
-                    vec![reg32, Varnode::constant(0x10, 4)],
-                ),
-                op(
-                    6,
-                    PcodeOpcode::Return,
-                    None,
-                    vec![Varnode::constant(0, 8), addr],
-                ),
-            ],
-        }],
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    // movw: reg = zext(0x835c)
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg32.clone()),
+                        vec![Varnode::constant(0x835c, 2)],
+                    ),
+                    // movt: reg = (zext(6) << 16) | (reg & 0xffff)
+                    op(
+                        1,
+                        PcodeOpcode::IntZExt,
+                        Some(hi.clone()),
+                        vec![Varnode::constant(6, 2)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntLeft,
+                        Some(shifted.clone()),
+                        vec![hi, Varnode::constant(16, 4)],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntAnd,
+                        Some(lo.clone()),
+                        vec![reg32.clone(), Varnode::constant(0xffff, 4)],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntOr,
+                        Some(reg32.clone()),
+                        vec![shifted, lo],
+                    ),
+                    op(
+                        5,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            // A later block reads the register, as `ldr rX, [reg, #0x10]`.
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        6,
+                        PcodeOpcode::IntAdd,
+                        Some(addr.clone()),
+                        vec![reg32, Varnode::constant(0x10, 4)],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), addr],
+                    ),
+                ],
+            },
+        ],
     };
     let options = test_options();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);

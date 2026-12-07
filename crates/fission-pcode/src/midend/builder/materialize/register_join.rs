@@ -375,8 +375,12 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    /// Ops that move or recombine bits of their inputs without computing a
-    /// new arithmetic value from them.
+    /// The ops a bit-field insert is built from: masking, positioning
+    /// (shift, extension, piece/subpiece), copying and or-combining the parts.
+    /// This is a syntactic class of the idiom, not a dataflow property: `and`
+    /// drops bits and the shifts move them. What it excludes is anything that
+    /// computes a new value from the old one (arithmetic, loads, compares),
+    /// whose result is not an update of the old value's bits.
     fn bit_preserving_merge_op(opcode: PcodeOpcode) -> bool {
         matches!(
             opcode,
@@ -384,7 +388,6 @@ impl<'a> PreviewBuilder<'a> {
                 | PcodeOpcode::Cast
                 | PcodeOpcode::IntAnd
                 | PcodeOpcode::IntOr
-                | PcodeOpcode::IntXor
                 | PcodeOpcode::IntLeft
                 | PcodeOpcode::IntRight
                 | PcodeOpcode::IntSRight
@@ -404,11 +407,23 @@ impl<'a> PreviewBuilder<'a> {
         if output.is_constant || !is_register_space_id(output.space_id) {
             return None;
         }
+        // A bit-field update through temps shares the register's name only
+        // when another block reads the result by that name: such a reader
+        // cannot see this block's temporaries. A value consumed only inside
+        // the block keeps its own name, so constant folding still composes
+        // the two halves (`return 0x64104`, not `0x4104`-then-merge).
         let current_definition_reads_prior_value = block.ops[op_idx]
             .inputs
             .iter()
             .any(|input| self.varnode_aliases_value(input, output))
-            || self.definition_reads_prior_value_through_temps(block, op_idx, output);
+            || (self
+                .first_output_use_site_outside_block_by_index(
+                    self.lowering_block_index(block),
+                    op_idx,
+                    output,
+                )
+                .is_some()
+                && self.definition_reads_prior_value_through_temps(block, op_idx, output));
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even
         // though the P-code CALL itself does not list those registers as
