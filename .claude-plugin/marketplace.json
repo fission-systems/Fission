@@ -10,7 +10,7 @@
     {
       "name": "fission",
       "source": "./packaging/claude-plugin",
-      "description": "Decompile and analyse ELF, PE and Mach-O binaries with the Fission CLI: a usage skill plus an MCP server (info, list_functions, decompile, xrefs, verify). Needs fission_cli on PATH.",
+      "description": "Decompile and analyse ELF, PE and Mach-O binaries with the Fission CLI: a usage skill plus an MCP server (27 tools, from info, list_functions, decompile, xrefs and verify to disassemble, strings, call, sandbox, fuzz and patch). Needs fission_cli on PATH.",
       "category": "development",
       "homepage": "https://github.com/fission-systems/Fission",
       "license": "Apache-2.0",
