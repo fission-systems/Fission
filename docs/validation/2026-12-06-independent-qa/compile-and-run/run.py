@@ -15,6 +15,10 @@ for binary, fn in jobs:
     if c.returncode:
         err = [l for l in c.stderr.splitlines() if 'error' in l][:1]
         print(f'{tag:32s} {addr:8s} DOES NOT COMPILE: {err[0][:110] if err else c.stderr[:110]}'); continue
-    r = subprocess.run([f'./x_{tag}'], capture_output=True, text=True, timeout=20)
+    try:
+        r = subprocess.run([f'./x_{tag}'], capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        # A printed loop that never exits is a wrong result, not a harness failure.
+        print(f'{tag:32s} {addr:8s} TIMEOUT after 20 s (printed code does not terminate)'); continue
     lines = r.stdout.strip().splitlines()
     print(f'{tag:32s} {addr:8s} rc={r.returncode} {lines[-1] if lines else ""}  {lines[0] if len(lines) > 1 else ""}')
