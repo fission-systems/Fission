@@ -50,15 +50,22 @@ fn response_ends_read(resp: &MiResponse, token: u32) -> bool {
 
 /// Reject commands that GDB answered with `^error`, and commands whose
 /// response stream ended before a matching result or stop event arrived.
-fn validate_command_response(responses: &[MiResponse], completed: bool) -> Result<(), String> {
+fn validate_command_response(
+    responses: &[MiResponse],
+    completed: bool,
+    command_token: u32,
+) -> Result<(), String> {
     if !completed {
         return Err("GDB/MI closed stdout before the command completed".to_string());
     }
 
-    if let Some(MiResponse::Result { results, .. }) = responses
-        .iter()
-        .find(|response| matches!(response, MiResponse::Result { class, .. } if class == "error"))
-    {
+    if let Some(MiResponse::Result { results, .. }) = responses.iter().find(|response| {
+        matches!(
+            response,
+            MiResponse::Result { token, class, .. }
+                if class == "error" && token.is_none_or(|token| token == command_token)
+        )
+    }) {
         let message = results
             .get("msg")
             .and_then(|value| match value {
@@ -445,7 +452,7 @@ impl RRDebugger {
         // Records kept from the previous read come first.
         let carried: Vec<MiResponse> = self.pending_responses.drain(..).collect();
         if self.consume_batch(carried, &mut responses) {
-            validate_command_response(&responses, true)?;
+            validate_command_response(&responses, true, self.token_counter)?;
             return Ok(responses);
         }
 
@@ -469,7 +476,7 @@ impl RRDebugger {
             }
         }
 
-        validate_command_response(&responses, completed)?;
+        validate_command_response(&responses, completed, self.token_counter)?;
         Ok(responses)
     }
 
@@ -1062,14 +1069,17 @@ mod tests {
         };
 
         assert_eq!(
-            validate_command_response(&[error], true).unwrap_err(),
+            validate_command_response(&[error], true, 1).unwrap_err(),
             "cannot seek to requested event"
         );
         assert_eq!(
-            validate_command_response(&[result_record("running")], false).unwrap_err(),
+            validate_command_response(&[result_record("running")], false, 1).unwrap_err(),
             "GDB/MI closed stdout before the command completed"
         );
-        assert!(validate_command_response(&[result_record("done")], true).is_ok());
+        assert!(validate_command_response(&[result_record("done")], true, 1).is_ok());
+
+        let late_error = result_with_token(Some(0), "error");
+        assert!(validate_command_response(&[late_error], true, 1).is_ok());
     }
 
     fn result_with_token(token: Option<u32>, class: &str) -> MiResponse {
