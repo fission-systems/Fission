@@ -385,6 +385,7 @@ impl<'a> PreviewBuilder<'a> {
             heritage_idom,
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
+            join_web: super::join_web::JoinWebState::default(),
             successors,
             predecessors,
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),

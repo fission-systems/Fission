@@ -1046,6 +1046,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.live_register_name_for_join_register_read(vn)
             {
                 self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             if is_register_space_id(vn.space_id)
@@ -1053,6 +1054,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.live_register_name_for_join_register_read(vn)
             {
                 self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             // An entry alias (`mov ebx, edi`) names the register by the
@@ -1075,6 +1077,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.sla_hw_name(vn.offset, vn.size)
             {
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             if is_register_space_id(vn.space_id) {
@@ -1104,6 +1107,7 @@ impl<'a> PreviewBuilder<'a> {
                         })
                 };
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
         }

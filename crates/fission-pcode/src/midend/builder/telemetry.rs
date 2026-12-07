@@ -150,6 +150,15 @@ impl IndirectControlTelemetry {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct MaterializationTelemetry {
     pub(crate) materialization_stabilized_count: usize,
+    pub(crate) join_web_inconsistent_count: usize,
+    pub(crate) join_web_inconsistent_function_count: usize,
+    pub(crate) join_web_declined_cfg_mismatch_count: usize,
+    pub(crate) join_web_declined_entry_value_count: usize,
+    pub(crate) join_web_declined_partial_width_count: usize,
+    pub(crate) join_web_declined_guarded_write_count: usize,
+    pub(crate) join_web_declined_loop_head_count: usize,
+    pub(crate) join_web_declined_excluded_register_count: usize,
+    pub(crate) join_web_declined_edge_copy_count: usize,
     pub(crate) replacement_plan_candidate_count: usize,
     pub(crate) replacement_plan_completed_count: usize,
     pub(crate) replacement_plan_merge_binding_count: usize,
@@ -167,6 +176,15 @@ pub(crate) struct MaterializationTelemetry {
 impl MaterializationTelemetry {
     fn apply_to_public_stats(&self, stats: &mut PreviewBuildStats) {
         stats.materialization_stabilized_count = self.materialization_stabilized_count;
+        stats.join_web_inconsistent_count = self.join_web_inconsistent_count;
+        stats.join_web_inconsistent_function_count = self.join_web_inconsistent_function_count;
+        stats.join_web_declined_cfg_mismatch_count = self.join_web_declined_cfg_mismatch_count;
+        stats.join_web_declined_entry_value_count = self.join_web_declined_entry_value_count;
+        stats.join_web_declined_partial_width_count = self.join_web_declined_partial_width_count;
+        stats.join_web_declined_guarded_write_count = self.join_web_declined_guarded_write_count;
+        stats.join_web_declined_loop_head_count = self.join_web_declined_loop_head_count;
+        stats.join_web_declined_excluded_register_count = self.join_web_declined_excluded_register_count;
+        stats.join_web_declined_edge_copy_count = self.join_web_declined_edge_copy_count;
         stats.replacement_plan_candidate_count = self.replacement_plan_candidate_count;
         stats.replacement_plan_completed_count = self.replacement_plan_completed_count;
         stats.replacement_plan_merge_binding_count = self.replacement_plan_merge_binding_count;
