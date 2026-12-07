@@ -198,7 +198,11 @@ Attribution of the wrong and crashing builds:
   - `nested` -O2 (A32/Thumb) and A32 -O0 `short_circuit` are #1968. In `nested`, both the constant default and the predicated write are lost.
   - Thumb -O2 `mix64` is #2029: the `sbc` borrow is compared as `int`. With a `(uint)` cast it is right on 0 of 6828.
   - A32 -O0 `overflow_add` is a printer precedence bug, filed as **#2037**: `(c ? 0 : 1) ? X : Y` prints as `c ? 0 : 1 ? X : Y`. With the parentheses added it is right on 0 of 3156.
-  - `cont_loop` -O2 crashes on its shrink-wrapped `push`, printed as stores through the unassigned `sp` (#2036). With those deleted it is still wrong on 414 of 428, in the unrolled loop body. That part is not traced.
+  - A32 `cont_loop` -O2 is fully accounted for. The printed C is corrected in three steps:
+    1. delete the shrink-wrapped `push`, printed as stores through the unassigned `sp` (#2036): crash → 414 of 428 wrong;
+    2. widen two `umull`s printed as 32-bit `int` multiplies (#1982): → 210 wrong;
+    3. start the tail loop from the main loop's bound, whose value through the join is lost (#2012): → 0 wrong.
+  - Thumb `cont_loop` -O2 also crashes on the `push` (#2036). Its remaining loop shape is not traced.
 
 Checked against `verify`, which needs #1978's register names fixed (a local rename, not pushed):
 - **23 builds read `equivalent` on 256 of 256 runs while the printed C is wrong (16) or crashes (7).** All are the tree-versus-text gap of #2032.
