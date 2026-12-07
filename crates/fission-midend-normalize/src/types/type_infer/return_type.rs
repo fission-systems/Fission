@@ -1010,7 +1010,7 @@ pub(super) fn narrow_zero_extended_return_width(
     // Rewrite join-temp constants only for signed narrow (signum/INT_MIN paths).
     // Unsigned zext narrow must not rewrite body temps (breaks loop-carried casts).
     if candidate_signed {
-        let returned = narrowable_returned_vars(&func.body);
+        let returned = narrowable_returned_vars(func);
         rewrite_i32_compatible_constants_in_body(&mut func.body, &candidate, &returned);
         for binding in &mut func.locals {
             if returned.contains(&binding.name) {
@@ -1031,9 +1031,13 @@ const NARROWED_BITS: i64 = 32;
 /// definition of another such variable. A use that reads upper bits (a compare,
 /// division, right shift, store, call argument, widening) keeps the variable
 /// wide, with the truncation left at the `return`.
-fn narrowable_returned_vars(body: &[PreHirStmt]) -> HashSet<String> {
+fn narrowable_returned_vars(func: &PreHirFunction) -> HashSet<String> {
+    let body = &func.body[..];
     let mut candidates = HashSet::default();
     collect_returned_var_names(body, &mut candidates);
+    // A returned global is not a local temporary: its definitions are stores,
+    // which keep their width.
+    candidates.retain(|name| func.locals.iter().any(|b| &b.name == name));
     loop {
         let mut unsafe_vars = HashSet::default();
         narrowing_uses_stmts(body, &candidates, &mut unsafe_vars);
