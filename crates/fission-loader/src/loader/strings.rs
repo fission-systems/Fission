@@ -546,20 +546,38 @@ mod tests {
 
     #[test]
     fn overlapping_file_views_cannot_supply_conflicting_terminators() {
-        let sections = [
-            section_info(".rodata", 0x2000, 5, 0, 5),
-            section_info(".data.rel.ro", 0x2005, 1, 11, 1),
-            section_info(".data", 0x2005, 6, 5, 6),
+        // Two views of address 0x2005 with distinct backing bytes: one is NUL,
+        // the other is 'W'. Neither may prove the boundary, whichever view
+        // has the lower (file_offset - va) key.
+        let rodata = section_info(".rodata", 0x2000, 5, 0, 5);
+        // data[5] == 0, data[6] == 'W'.
+        let data = b"HELLO\0WORLD\0";
+        let zero_lower = [
+            rodata.clone(),
+            section_info(".data.rel.ro", 0x2005, 1, 5, 1), // byte 0, lower key
+            section_info(".data", 0x2005, 6, 6, 6),        // byte 'W', higher key
         ];
-        let conflicting = scan_ascii_strings_from_sections(b"HELLOWORLD\0\0", &sections);
-        assert!(!conflicting.contains_key(&0x2000), "{conflicting:?}");
-        assert_eq!(conflicting.get(&0x2005).map(String::as_str), Some("WORLD"));
+        // data2[5] == 'W', data2[10] == 0.
+        let data2 = b"HELLOWORLD\0";
+        let zero_higher = [
+            rodata.clone(),
+            section_info(".data.rel.ro", 0x2005, 1, 10, 1), // byte 0, higher key
+            section_info(".data", 0x2005, 6, 5, 6),         // byte 'W', lower key
+        ];
+        for (bytes, sections, world) in [
+            (data.as_slice(), &zero_lower, 0x2005),
+            (data2.as_slice(), &zero_higher, 0x2005),
+        ] {
+            let conflicting = scan_ascii_strings_from_sections(bytes, sections);
+            assert!(!conflicting.contains_key(&0x2000), "{conflicting:?}");
+            assert_eq!(conflicting.get(&world).map(String::as_str), Some("WORLD"));
+        }
 
         // Aliases with the same backing byte supply the same evidence.
         let aliased = [
-            sections[0].clone(),
+            rodata.clone(),
             section_info(".data.rel.ro", 0x2005, 1, 5, 1),
-            sections[2].clone(),
+            section_info(".data", 0x2005, 6, 5, 6),
         ];
         let proven = scan_ascii_strings_from_sections(b"HELLO\0NEXT\0", &aliased);
         assert_eq!(proven.get(&0x2000).map(String::as_str), Some("HELLO"));
