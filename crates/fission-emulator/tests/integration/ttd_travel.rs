@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
-use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete};
+use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 use fission_emulator::os::LinuxEnv;
 use fission_emulator::sym::ConcolicPathState;
 use fission_loader::loader::LoadedBinary;
@@ -971,7 +971,7 @@ struct FullState {
 fn full_state(emu: &mut Emulator) -> FullState {
     let runtime = ConcolicPathState::capture(emu)
         .expect("capture runtime state")
-        .fingerprint();
+        .fingerprint(emu);
     let mut names: Vec<(String, (u64, u64, u32))> = emu
         .register_map
         .iter()
@@ -1117,18 +1117,22 @@ fn a_rewind_and_replay_reproduces_the_straight_run() {
     let end = traveler.inst_count;
     assert!(traveler.halt_requested, "fixture should run to its exit");
     let finished = runtime_facts(&mut traveler);
-    // A run that halts on the exit syscall and a run stopped by the budget at
-    // the same count leave the program counter in different places; the
-    // oracle for a seek is the latter, the straight run to the step.
-    let at_end = straight_run_facts(end);
-    assert_eq!(finished.stdout, at_end.stdout);
-    assert_eq!(at_end.stdout, b"msg=hello n=5\n");
-    assert_eq!(at_end.exit_code, Some(0));
+    assert_eq!(finished.stdout, b"msg=hello n=5\n");
+    assert_eq!(finished.exit_code, Some(0));
+    // The halted machine and a budget-stopped run at the same count leave the
+    // program counter in different places, so the budget run is not the
+    // reference for the end: the seek is compared with `finished` itself.
+    assert_ne!(
+        straight_run_facts(end).full.runtime,
+        finished.full.runtime,
+        "the budget-stopped end no longer differs from the halted one; the \
+         end-of-run snapshot is no longer what makes the seek exact"
+    );
 
     for step in [500u64, 2000, 4000] {
         let want = straight_run_facts(step);
         assert_ne!(
-            want, at_end,
+            want, finished,
             "step {step} is indistinguishable from the end, so it proves nothing"
         );
         traveler.ttd_seek(step).expect("seek back");
@@ -1143,9 +1147,31 @@ fn a_rewind_and_replay_reproduces_the_straight_run() {
         assert_eq!(traveler.inst_count, end);
         assert_same_facts(
             &runtime_facts(&mut traveler),
-            &at_end,
+            &finished,
             &format!("replayed from {step} to the end"),
         );
+    }
+}
+
+/// Without a snapshot of the halted machine, a seek that ends where the guest
+/// halted is refused (typed), not answered with a replayed machine whose
+/// program counter an unbounded run does not have.
+#[test]
+fn a_seek_to_the_halt_without_its_snapshot_is_refused() {
+    let mut traveler = build_at(&printf_fixture(), 3_000_000, 50);
+    let _ = traveler.run();
+    let end = traveler.inst_count;
+    assert!(traveler.halt_requested);
+    traveler.ttd_seek(2000).expect("seek back");
+    // The halt snapshot is the only one past the last interval boundary.
+    let dropped = traveler.ttd.truncate_after(end - 1);
+    assert!(dropped >= 1, "no snapshot was held at the halt");
+    let error = traveler
+        .ttd_seek(end)
+        .expect_err("a halt cannot be replayed exactly");
+    match error.downcast_ref::<TtdSeekRefused>() {
+        Some(TtdSeekRefused::HaltedAtTarget { step, .. }) => assert_eq!(*step, end),
+        other => panic!("expected HaltedAtTarget, got {other:?}: {error:#}"),
     }
 }
 
@@ -1408,4 +1434,33 @@ fn a_second_snapshot_at_one_step_keeps_the_first_ones_writes() {
         got.ram, want.ram,
         "writes recorded before step 1000 were lost"
     );
+}
+
+#[test]
+fn zz_probe_halt_pc() {
+    let mut traveler = build_at(&printf_fixture(), 3_000_000, 50);
+    let _ = traveler.run();
+    let end = traveler.inst_count;
+    let f = runtime_facts(&mut traveler);
+    let a = straight_run_facts(end);
+    eprintln!("PROBE pc halted={:#x}", traveler.pc);
+    let regs: Vec<_> = f
+        .full
+        .registers
+        .iter()
+        .zip(&a.full.registers)
+        .filter(|(g, w)| g != w)
+        .map(|(g, w)| format!("{} {:02x?} vs {:02x?}", g.0, g.1, w.1))
+        .collect();
+    eprintln!("PROBE regs {regs:?}");
+    let d: Vec<_> = f
+        .full
+        .runtime
+        .split(' ')
+        .zip(a.full.runtime.split(' '))
+        .filter(|(x, y)| x != y)
+        .collect();
+    eprintln!("PROBE runtime {d:?}");
+    eprintln!("PROBE ram eq {}", f.full.ram == a.full.ram);
+    eprintln!("PROBE halt {} vs {}", f.halt_requested, a.halt_requested);
 }

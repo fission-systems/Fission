@@ -25,7 +25,7 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay or external-input capture | Stores register snapshots and accepts memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Can seek: restores the nearest snapshot's registers and memory/shadow deltas and, kept per retained snapshot, the guest runtime state (`GuestRuntimeState`, the one field list a concolic checkpoint also uses: simulated files, stdin, allocator cursor, TLS bases, signals, clocks, exit/halt/fault state, ISA mode, interpreter bookkeeping, and the OS layer's private state: Linux task scheduler, Windows heap/imports/threads/CRT globals) plus the guest page map, then recomputes forward. The block cache is flushed. A seek that cannot be exact is refused with an error, never reported Ok: the OS layer cannot capture (several Linux tasks, lazy PLT binding), no runtime state is retained for the snapshot, or the guest has read host stdin since the snapshot. `state_restore` stays Partial: taint hit logs, the solver's node history and metrics are analysis state and are not rewound | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, shadow deltas, and the runtime state above, bounded by a byte budget (default 256 MiB of distinct file/stdin buffers; the oldest snapshots are evicted past it, as past the snapshot-count bound) |
+| Fission `Emulator` | Instruction count | Can seek: restores the nearest snapshot's registers and memory/shadow deltas and, kept per retained snapshot, the guest runtime state (`GuestRuntimeState`, the one field list a concolic checkpoint also uses: simulated files, stdin, allocator cursor, TLS bases, signals, clocks, exit/halt/fault state, ISA mode, interpreter bookkeeping, and the OS layer's private state: Linux task scheduler, Windows heap/imports/threads/CRT globals) plus the guest page map, then recomputes forward. The block cache is flushed. A seek that cannot be exact is refused with an error, never reported Ok: the OS layer cannot capture (several Linux tasks, lazy PLT binding), no runtime state is retained for the snapshot, or the guest has read host stdin since the snapshot. `state_restore` stays Partial: taint hit logs, the solver's node history and metrics are analysis state and are not rewound (the symbolic-stdin byte budget is rewound, since a replay marks those bytes again) | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, shadow deltas, and the runtime state above, bounded by a byte budget (default 256 MiB: distinct written file/stdin buffers plus a rough estimate of the per-snapshot clones of the OS layer's state and the interpreter tables; seeded images shared with the live VFS are not charged; the oldest snapshots are evicted past it, as past the snapshot-count bound, and the recorder's `evicted_snapshots` counts them, so `emitted_snapshot_history_retained()` is `Some(false)`) |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
 | Linux Mozilla RR adapter | Native trace position | Native reverse-step and reverse-continue; seek and state restore Partial (the adapter now rejects GDB/MI `^error` replies and reports the event rr says it reached, tested against a scripted GDB; no run against a live rr yet) | Deterministic replay Partial for the same reason (no live-rr evidence); external inputs recorded natively | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
@@ -51,7 +51,17 @@ view of the current timeline.
 - Refused before anything moves: no retained snapshot reaches back to the
   target, no runtime state for the snapshot (including a snapshot whose OS
   state could not be captured; the error gives the reason), a register the
-  language does not name, or host stdin consumed since the snapshot.
+  language does not name, or host stdin consumed since the snapshot. These
+  are the variants of `TtdSeekRefused` (`fission-emulator`), carried in the
+  `anyhow` chain: a caller `downcast_ref`s it instead of matching text.
+- Refused after the replay: the replay reached the target by the guest
+  halting or exiting there (`TtdSeekRefused::HaltedAtTarget`). Where a
+  halting instruction leaves the program counter depends on how the run was
+  bounded, so a budget-bounded replay is not provably the machine an
+  unbounded run halted at. A run that records (interval > 0) takes a snapshot
+  where it halts, so a seek to the halted step restores that machine exactly;
+  with that snapshot gone (evicted) the seek is refused, not answered with a
+  replayed machine. The machine is left at the replayed state.
 - Fails after the preflight: a memory write the recorder cannot put back
   (`ttd_restore_memory`), or the forward recomputation stopping early
   (`TtdSeekIncomplete`). The registers and runtime state are then already the

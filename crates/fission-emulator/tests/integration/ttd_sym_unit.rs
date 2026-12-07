@@ -112,6 +112,21 @@ fn ttd_seek_recompute_on_hello_fixture() {
     // Seek to step 0 (or nearest) then recompute toward mid step if available.
     if emu.ttd.stats().count > 0 {
         let target = emu.inst_count.min(4).max(1);
+        let (oldest, _) = emu.ttd.step_range().expect("a snapshot is held");
+        if oldest > target {
+            // The whole run is one translation block, so the only snapshot is
+            // the one taken where it halted. A step before it has nothing to
+            // restore from, and the seek says so rather than guess.
+            let error = emu.ttd_seek(target).expect_err("nothing to restore from");
+            assert!(
+                matches!(
+                    error.downcast_ref::<fission_emulator::core::TtdSeekRefused>(),
+                    Some(fission_emulator::core::TtdSeekRefused::BeforeRetainedHistory { .. })
+                ),
+                "{error:#}"
+            );
+            return;
+        }
         // Re-enable recording-off seek
         let r = emu.ttd_seek(target);
         assert!(r.is_ok(), "ttd_seek failed: {r:?}");

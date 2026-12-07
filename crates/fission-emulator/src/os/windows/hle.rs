@@ -181,6 +181,7 @@ impl Default for WindowsEnv {
 /// the CRT data page's addresses and the cooperative threads. A TTD seek
 /// puts all of it back, so a replayed `HeapAlloc` returns the pointer the
 /// straight run got and a replayed thread switch picks the same thread.
+#[derive(Debug)]
 struct WindowsEnvSnapshot {
     heap: DummyHeap,
     imports: ImportTable,
@@ -212,6 +213,25 @@ impl OsEnvironment for WindowsEnv {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
         })))
+    }
+
+    fn concolic_state_bytes(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> usize {
+        snapshot
+            .downcast_ref::<WindowsEnvSnapshot>()
+            .map_or(0, |saved| {
+                std::mem::size_of::<WindowsEnvSnapshot>()
+                    + saved.heap.allocations.len() * 48
+                    + saved.imports.approx_bytes()
+                    + saved.initterm.len() * std::mem::size_of::<InitTermCall>()
+                    + saved.threads.approx_bytes()
+            })
+    }
+
+    fn describe_concolic_state(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
+        match snapshot.downcast_ref::<WindowsEnvSnapshot>() {
+            Some(saved) => format!("{saved:?}"),
+            None => "mismatched snapshot type".to_string(),
+        }
     }
 
     fn restore_concolic_state(
@@ -3196,6 +3216,31 @@ mod concolic_state_tests {
         assert!(
             env.initterm.lock().unwrap().is_empty(),
             "an _initterm cursor from the abandoned future survived"
+        );
+    }
+
+    /// The byte budget sees what a Windows snapshot holds, and a content
+    /// fingerprint tells two heaps apart (an opaque "has state" did not).
+    #[test]
+    fn a_windows_snapshot_reports_its_size_and_content() {
+        let env = WindowsEnv::new();
+        let empty = env.capture_concolic_state().unwrap().unwrap();
+        for _ in 0..1000 {
+            env.heap.lock().unwrap().alloc(48);
+        }
+        let full = env.capture_concolic_state().unwrap().unwrap();
+        assert!(
+            env.concolic_state_bytes(&*full) >= env.concolic_state_bytes(&*empty) + 1000 * 32,
+            "1000 allocations were not counted"
+        );
+        assert_ne!(
+            env.describe_concolic_state(&*empty),
+            env.describe_concolic_state(&*full)
+        );
+        assert_eq!(
+            env.describe_concolic_state(&*full),
+            env.describe_concolic_state(&*env.capture_concolic_state().unwrap().unwrap()),
+            "the same state fingerprints differently"
         );
     }
 

@@ -104,6 +104,7 @@ impl TTDRecorder {
         match self.snapshots.pop_front() {
             Some(oldest) => {
                 self.snapshot_steps.remove(&oldest.step_index);
+                self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
                 true
             }
             None => false,
@@ -477,12 +478,19 @@ mod tests {
         for step in [0, 10, 20] {
             record(&mut rec, step);
         }
+        assert_eq!(rec.evicted_snapshot_count(), 0);
         assert!(rec.evict_oldest());
+        assert_eq!(rec.evicted_snapshot_count(), 1, "eviction not counted");
+        assert_eq!(
+            rec.ttd_completeness().emitted_snapshot_history_retained(),
+            Some(false)
+        );
         assert!(rec.get_snapshot(0).is_none());
         assert!(rec.get_snapshot(20).is_some(), "the newest must stay");
         assert_eq!(rec.step_range(), Some((10, 20)));
         assert!(rec.evict_oldest() && rec.evict_oldest());
         assert!(!rec.evict_oldest(), "nothing left to evict");
+        assert_eq!(rec.evicted_snapshot_count(), 3, "a failed evict counted");
         assert_eq!(rec.step_range(), None);
     }
 

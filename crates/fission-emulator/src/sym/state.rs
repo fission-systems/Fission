@@ -58,6 +58,11 @@ pub struct GuestRuntimeState {
     pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
     /// [`Emulator::host_stdin_consumed`]: not restorable, only comparable.
     pub(crate) host_stdin_consumed: u64,
+    /// How much of `MAX_SYMBOLIC_STDIN_BYTES` the guest's reads have marked
+    /// symbolic. A replay marks the same bytes again, so a count that was
+    /// not rewound would exhaust the budget early and the replay would leave
+    /// bytes concrete that the straight run made symbolic.
+    pub(crate) symbolic_stdin_bytes: usize,
     os_state: Option<Arc<dyn Any + Send + Sync>>,
 }
 
@@ -126,16 +131,39 @@ impl GuestRuntimeState {
             blocked_syscall_events: emu.blocked_syscall_events.clone(),
             decode_context: emu.decode_context,
             host_stdin_consumed: emu.host_stdin_consumed,
+            symbolic_stdin_bytes: emu.symbolic_stdin_bytes,
             os_state,
         })
     }
 
+    /// A rough count of the heap this state holds *besides* the VFS buffers
+    /// (which the TTD budget counts by identity): the per-snapshot clones of
+    /// the OS layer's state, the image info, signals, instruction checkpoint
+    /// and blocked-syscall tables. An estimate.
+    pub(crate) fn approx_unshared_bytes(&self, emu: &Emulator) -> usize {
+        std::mem::size_of::<Self>()
+            + self
+                .os_state
+                .as_deref()
+                .map_or(0, |state| emu.os.concolic_state_bytes(state))
+            + self.insn_checkpoint.len()
+                * std::mem::size_of::<(u64, u32, [u8; 8], [Option<u32>; 8])>()
+            + self.blocked_syscall_events.len() * 48
+            + self.image_info.as_ref().map_or(0, |_| {
+                std::mem::size_of::<crate::os::linux::image_info::ImageInfo>() + 256
+            })
+            + self.pe_image_info.as_ref().map_or(0, |_| {
+                std::mem::size_of::<crate::os::windows::image_info::PeImageInfo>() + 256
+            })
+    }
+
     /// Every captured field as deterministic text, for tests that compare two
     /// machines. It destructures the struct without `..`, so a field added
-    /// here and not printed does not compile. The OS layer's private state is
-    /// opaque, so only its presence is printed.
+    /// here and not printed does not compile. The OS layer's private state
+    /// is printed by the environment `emu` runs on
+    /// ([`crate::os::OsEnvironment::describe_concolic_state`]).
     #[doc(hidden)]
-    pub fn fingerprint(&self) -> String {
+    pub fn fingerprint(&self, emu: &Emulator) -> String {
         let Self {
             step_index,
             pc,
@@ -169,6 +197,7 @@ impl GuestRuntimeState {
             blocked_syscall_events,
             decode_context,
             host_stdin_consumed,
+            symbolic_stdin_bytes,
             os_state,
         } = self;
         let mut files: Vec<_> = vfs.files.iter().collect();
@@ -189,9 +218,12 @@ impl GuestRuntimeState {
              halt={halt_requested} task_switch={task_switch_requested} \
              budget_pc={pcode_budget_pc:x?} pcode_ops={pcode_ops} insn_checkpoint={insn_checkpoint:?} \
              blocked={blocked_syscall_events:?} decode={decode_context:?} \
-             host_stdin={host_stdin_consumed} os_state={}",
+             host_stdin={host_stdin_consumed} symbolic_stdin={symbolic_stdin_bytes} os_state={}",
             vfs.next_fd,
-            os_state.is_some()
+            match os_state {
+                Some(state) => emu.os.describe_concolic_state(state.as_ref()),
+                None => "none".to_string(),
+            }
         )
     }
 
@@ -231,6 +263,7 @@ impl GuestRuntimeState {
         emu.insn_checkpoint = self.insn_checkpoint.clone();
         emu.blocked_syscall_events = self.blocked_syscall_events.clone();
         emu.decode_context = self.decode_context;
+        emu.symbolic_stdin_bytes = self.symbolic_stdin_bytes;
         Ok(())
     }
 }
@@ -318,6 +351,7 @@ impl ConcolicPathState {
         }
         // Validate and restore OS-owned state first so an unsupported or
         // mismatched OS snapshot fails before mutating the emulator.
+        let isa_mode_changes = emu.decode_context != self.runtime.decode_context;
         self.runtime.restore(emu)?;
 
         match translations {
@@ -338,6 +372,12 @@ impl ConcolicPathState {
             // can contain code bytes different from the previous sibling's run.
             Translations::Flush => emu.block_cache.flush_all(),
             Translations::KeepUnchanged => {
+                // The cache is keyed by address, and the same address decodes
+                // to other instructions in the other ISA mode (as
+                // `commit_isa_mode` flushes on a change).
+                if isa_mode_changes {
+                    emu.block_cache.flush_all();
+                }
                 let page_map = &emu.state.page_map;
                 emu.block_cache.drop_blocks_for_restore(|page| {
                     page_map

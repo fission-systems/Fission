@@ -29,7 +29,7 @@ pub(crate) const fn bit_width_from_byte_size(byte_size: u32) -> u32 {
 }
 
 pub use arch::{ArchInfo, Endianness};
-pub use core::{Emulator, GuestTrap, RunOutcome, TtdSeekIncomplete};
+pub use core::{Emulator, GuestTrap, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
 pub use metrics::{
     BudgetReport, CoverageReport, EmulatorMetrics, ExploredStateReport, MachineStateReport,
     MemoryReadReport, ReportWarning, SandboxMetricsReport, SolvedInputReport,

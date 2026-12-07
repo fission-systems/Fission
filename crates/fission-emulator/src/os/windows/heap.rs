@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 /// of the structures the loader places near the top of its address space.
 pub const HEAP_SPAN: u64 = 0x4000_0000;
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct DummyHeap {
     pub base_addr: u64,
     pub next_addr: u64,
