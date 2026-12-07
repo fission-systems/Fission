@@ -260,6 +260,11 @@ fn every_observer_event_matches() {
         indirect: true,
         cmp: true,
     };
+    // Every kind but `cmp`: a comparison observer keeps the interpreter op
+    // by op (`compact_path`), so with `all` no run is threaded. This one
+    // compares instruction, memory, indirect and block events while runs
+    // are taken.
+    let all_but_cmp = ObserveMask { cmp: false, ..all };
     let blocks = ObserveMask {
         block: true,
         ..ObserveMask::NONE
@@ -267,7 +272,13 @@ fn every_observer_event_matches() {
     for fixture in GUESTS {
         // `cmp` alone too: a fuzzer turns it on without the others, and
         // turning it on does not flush the decoded blocks.
-        for mask in [all, blocks, ObserveMask::cmp(), ObserveMask::NONE] {
+        for mask in [
+            all,
+            all_but_cmp,
+            blocks,
+            ObserveMask::cmp(),
+            ObserveMask::NONE,
+        ] {
             let runs = both(fixture, 20_000, Some(mask), |_| {}, resume);
             assert!(!runs[1].1.is_empty(), "the observer saw the run");
             assert_same(&format!("observer {mask:?}"), fixture, runs);
