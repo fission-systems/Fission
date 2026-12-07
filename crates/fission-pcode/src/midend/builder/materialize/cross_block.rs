@@ -1029,7 +1029,24 @@ impl<'a> PreviewBuilder<'a> {
         Ok(proof)
     }
 
+    /// The bindings (and the conditional-loop-exit accumulator bindings under
+    /// them) are emitted at the head of the merge block, while their incoming
+    /// values and select conditions are lowered at the predecessors' sites:
+    /// the join-web check places them at the merge (op 0).
     pub(super) fn synthesize_explicit_merge_bindings_for_block(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+    ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+        let site = LoweringSite {
+            block_idx: self.lowering_block_index(block),
+            op_idx: 0,
+        };
+        self.with_join_web_pin(site, |this| {
+            this.synthesize_explicit_merge_bindings_unpinned(block)
+        })
+    }
+
+    fn synthesize_explicit_merge_bindings_unpinned(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
     ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {

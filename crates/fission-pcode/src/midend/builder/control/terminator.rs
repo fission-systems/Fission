@@ -1915,6 +1915,7 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(cached) = self.terminator_cache.get(&idx) {
             return Ok(cached.clone());
         }
+        let web_reads_before = self.join_web.web_reads;
 
         let pcode_idx = self.pcode_block_idx(idx);
         let block = &self.pcode.blocks[pcode_idx];
@@ -2622,6 +2623,9 @@ impl<'a> PreviewBuilder<'a> {
         // A test, dispatch or return built from this terminator stands for
         // the block's terminating instruction.
         lowered.fill_origin(self.block_terminator_origin(idx));
+        if self.join_web.web_reads != web_reads_before {
+            self.join_web.terminator_web_reads.insert(idx);
+        }
         self.terminator_cache.insert(idx, lowered.clone());
         Ok(lowered)
     }
@@ -2635,7 +2639,33 @@ impl<'a> PreviewBuilder<'a> {
                 cond, true_target, ..
             } = cached
             {
-                return Some((*true_target, cond.clone()));
+                let result = (*true_target, cond.clone());
+                // A cached condition was lowered at its branch; reused here it
+                // carries the web reads it made then (V5).
+                if self.join_web.terminator_web_reads.contains(&idx) {
+                    let term_idx = self
+                        .pcode
+                        .blocks
+                        .get(idx)
+                        .and_then(|block| self.block_terminator_index(block));
+                    let record = crate::midend::builder::join_web::JoinWebPlacement {
+                        read: term_idx.map(|op_idx| LoweringSite {
+                            block_idx: idx,
+                            op_idx,
+                        }),
+                        placed: self.join_web.pin.or(self.placement_site),
+                        web: 0,
+                    };
+                    if record.read != record.placed {
+                        if self.join_web_placement_declines(&record) {
+                            self.join_web_abort(
+                                crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                            );
+                        }
+                        self.join_web.placements.push(record);
+                    }
+                }
+                return Some(result);
             }
         }
         let block = self.pcode.blocks.get(idx)?;

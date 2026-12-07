@@ -692,7 +692,9 @@ fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
     let seed = first.join_web.repair.take().expect("a repairable web");
     let mut fresh = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
     fresh.join_web.seed = Some(std::rc::Rc::new(seed.clone()));
-    fresh.build_hir_pass("join_web", 0x1000).expect("rebuild");
+    // A rebuild that already fails a check stops lowering and returns an
+    // error; the placements and leaks it recorded are what the tests read.
+    let _ = fresh.build_hir_pass("join_web", 0x1000);
     assert_eq!(
         fresh.validate_join_web_repair(&seed),
         Ok(()),
@@ -854,7 +856,9 @@ fn rebuilt_builder(pcode: &PcodeFunction) -> (PreviewBuilder<'static>, JoinWebSe
     let seed = first.join_web.repair.take().expect("a repairable web");
     let mut fresh = PreviewBuilder::new_with_binary(pcode, options, None, None);
     fresh.join_web.seed = Some(std::rc::Rc::new(seed.clone()));
-    fresh.build_hir_pass("join_web", 0x1000).expect("rebuild");
+    // A rebuild that already fails a check stops lowering and returns an
+    // error; the placements and leaks it recorded are what the tests read.
+    let _ = fresh.build_hir_pass("join_web", 0x1000);
     (fresh, seed)
 }
 
@@ -1055,48 +1059,120 @@ fn a_web_write_whose_operand_reads_another_variable_discards_the_rebuild() {
     );
 }
 
+/// `reevaluated_across_a_later_write` with the first join's definition and
+/// the second join's use going through `r0`: block 3 writes `r0 = lr + 4`,
+/// block 4 then rewrites `lr`, block 5 writes `r0 = 9`, and the merge stores
+/// `r0`, so the merge binding is a select of the two predecessors' values and
+/// is lowered by a synthesizer, not by an operation under a caller's site.
+fn merge_select_across_a_later_write() -> PcodeFunction {
+    let mut pcode = reevaluated_across_a_later_write();
+    let r0 = reg(0);
+    pcode.blocks[3].ops[0].output = Some(r0.clone());
+    pcode.blocks[5].ops.insert(
+        0,
+        mk(
+            0x75,
+            0x4800,
+            PcodeOpcode::Copy,
+            Some(r0.clone()),
+            vec![Varnode::constant(9, 4)],
+        ),
+    );
+    pcode.blocks[6].ops[0].inputs[2] = r0;
+    pcode
+}
+
 #[test]
-fn a_predecessor_definition_recovered_at_a_merge_past_a_later_write_declines_the_rebuild() {
-    // V5 through a production caller, not the helper: `resolve_ssa_value_to_expr`
-    // lowers the definition at the first join (`uniq = lr + 4`, block 3 op 0)
-    // for a use at the second join (block 6 op 1) and its operand `lr` is read
-    // at block 3 while the expression is placed at block 6, with a later write
-    // of the web in block 4 between them.
-    let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
-    assert!(fresh.join_web.placements.is_empty());
-    let def_value = fresh
-        .scalar_ssa
-        .operation_outputs
-        .get(&SsaOpSite { block: 3, op: 0 })
-        .and_then(|pieces| pieces.first())
-        .map(|piece| piece.value)
-        .expect("the definition has an SSA value");
-    let usage = LoweringSite {
+fn a_merge_select_lowered_past_a_later_write_declines_the_rebuild() {
+    // V5 through the real builder, no outer `with_lowering_site`: the merge
+    // binding's incoming value reads `lr` at the join's definition but is
+    // placed at the merge, past block 4's write of the web.
+    let pcode = merge_select_across_a_later_write();
+    let (fresh, seed) = rebuilt_builder(&pcode);
+    assert!(
+        !fresh.join_web.placements.is_empty(),
+        "the synthesizer's read of the web register was recorded"
+    );
+    assert_eq!(
+        fresh.join_web.aborted,
+        Some(JoinWebRepairFailure::Reevaluation),
+        "the rebuild stopped at the violation"
+    );
+    // The same decision through the production entry point.
+    let opts = options();
+    let mut builder = PreviewBuilder::new_with_binary(&pcode, &opts, None, None);
+    builder.build_hir("join_web", 0x1000).expect("final pass");
+    assert!(
+        builder.join_web.applied.is_empty(),
+        "the declined rebuild is not kept"
+    );
+    assert_eq!(
+        builder
+            .telemetry
+            .materialization
+            .join_web_declined_reevaluation_count,
+        1
+    );
+    let _ = seed;
+}
+
+#[test]
+fn a_cached_select_condition_reading_the_web_is_recorded_at_the_merge() {
+    // Only the select's condition reads the web (`lr == 5` at block 3's
+    // branch); the selected values are constants. The condition is lowered
+    // at block 3, cached, then reused by the merge synthesizer past block
+    // 4's write of `lr`: the cache hit must still record the read.
+    let mut pcode = merge_select_across_a_later_write();
+    pcode.blocks[3].ops[0].inputs = vec![Varnode::constant(7, 4), Varnode::constant(0, 4)];
+    pcode.blocks[3].ops[1].inputs[0] = reg(LR);
+    let (fresh, _seed) = rebuilt_builder(&pcode);
+    assert_eq!(
+        fresh.join_web.aborted,
+        Some(JoinWebRepairFailure::Reevaluation)
+    );
+}
+
+#[test]
+fn a_write_at_the_reads_own_operation_lies_between_read_and_placement() {
+    // `W = W + 1`: the write is the read's own operation, and it takes effect
+    // after the read but before any later placement of the read's expression.
+    let (fresh, _) = rebuilt_builder(&reevaluated_across_a_later_write());
+    let leaf = SsaOpSite { block: 4, op: 0 };
+    let read = LoweringSite {
+        block_idx: 4,
+        op_idx: 0,
+    };
+    let placed = LoweringSite {
         block_idx: 6,
         op_idx: 1,
     };
-    let expr = fresh.with_lowering_site(usage, |this| this.resolve_ssa_value_to_expr(def_value, 6));
-    assert!(
-        expr.is_some(),
-        "the production caller lowers the definition"
-    );
-    assert!(
-        !fresh.join_web.placements.is_empty(),
-        "the read of the web register was recorded at the chokepoint"
-    );
+    assert!(fresh.join_web_leaf_between(read, placed, leaf));
+    // Control: the write at the next operation is also between them, and a
+    // write in a block that cannot reach the placement is not.
+    let later = SsaOpSite { block: 4, op: 1 };
+    assert!(fresh.join_web_leaf_between(read, placed, later));
+    let unreachable = SsaOpSite { block: 5, op: 0 };
+    assert!(!fresh.join_web_leaf_between(read, placed, unreachable));
+}
+
+#[test]
+fn a_web_read_placed_at_an_unknown_site_declines_the_rebuild() {
+    let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
+    fresh
+        .join_web
+        .placements
+        .push(crate::midend::builder::join_web::JoinWebPlacement {
+            read: Some(LoweringSite {
+                block_idx: 3,
+                op_idx: 0,
+            }),
+            placed: None,
+            web: 0,
+        });
     assert_eq!(
         fresh.validate_join_web_repair(&seed),
         Err(JoinWebRepairFailure::Reevaluation)
     );
-    // Control: the same definition resolved for a use at its own block has
-    // no write of the web between the two sites.
-    let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
-    let own = LoweringSite {
-        block_idx: 3,
-        op_idx: 0,
-    };
-    fresh.with_lowering_site(own, |this| this.resolve_ssa_value_to_expr(def_value, 4));
-    assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
 }
 
 #[test]
@@ -1154,6 +1230,16 @@ fn a_real_lowered_read_that_misses_the_web_name_discards_the_rebuild() {
     assert_eq!(
         fresh.validate_join_web_repair(&seed),
         Err(JoinWebRepairFailure::Validation)
+    );
+    // The leak already decides the discard: lowering stops reading registers.
+    assert_eq!(
+        fresh.join_web.aborted,
+        Some(JoinWebRepairFailure::Validation)
+    );
+    assert!(
+        fresh
+            .lower_varnode(&reg(LR), &mut HashSet::default())
+            .is_err()
     );
 }
 
@@ -1313,6 +1399,30 @@ fn a_discarded_rebuild_gives_back_the_structuring_wave_counters() {
 }
 
 #[test]
+fn a_kept_rebuild_replaces_the_first_lowerings_wave_counts() {
+    // The first lowering and the kept rebuild lower the same function; only
+    // the rebuild's counts survive, on top of what the thread held before.
+    use fission_midend_core::wave_stats::{
+        add_entry_param_promotions, reset_normalize_wave_stats, take_normalize_wave_stats,
+    };
+    let pcode = two_nested_movw_movt_arms();
+    crate::midend::builder::join_web::FIRST_PASS_HOOK.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|| add_entry_param_promotions(1000)));
+    });
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|_| add_entry_param_promotions(100)));
+    });
+    reset_normalize_wave_stats();
+    add_entry_param_promotions(7);
+    let kept = runs(&pcode);
+    let counted = take_normalize_wave_stats().entry_param_promotion_spill_rename_count;
+    crate::midend::builder::join_web::FIRST_PASS_HOOK.with(|slot| *slot.borrow_mut() = None);
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(kept.stats.join_web_repaired_count, 1, "the rebuild is kept");
+    assert_eq!(counted, 107, "the first lowering's counts are replaced");
+}
+
+#[test]
 fn the_raw_prepass_build_is_not_repaired() {
     // `build_raw_hir` feeds call arities and parameter types only; a repair
     // there would be a second lowering for names nobody reads.
@@ -1410,6 +1520,76 @@ fn a_web_name_read_on_a_path_that_does_not_assign_it_is_reported() {
         }]),
         "the first iteration reads it unassigned"
     );
+}
+
+#[test]
+fn must_assigned_follows_do_while_for_switch_break_and_continue() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    use std::rc::Rc;
+    let mut function = runs(&two_nested_movw_movt_arms()).first;
+    let names = vec!["m".to_string()];
+    let mut check = |body: Vec<PreHirStmt>| {
+        function.body = body;
+        reads_before_assignment(&function, &names)
+    };
+    let do_while = |body: Vec<PreHirStmt>| PreHirStmt::DoWhile {
+        body: Rc::new(body),
+        cond: var("c"),
+        origin: Default::default(),
+    };
+    let when_c = |then_body: Vec<PreHirStmt>| branch_on_c(then_body, vec![]);
+    // do-while: the body runs once before the test.
+    assert!(!check(vec![do_while(vec![set("m")]), read("m")]));
+    assert!(check(vec![do_while(vec![read("m"), set("m")])]));
+    // for: init runs first; an assignment in the update runs after the body.
+    let for_loop = |init: Option<PreHirStmt>, update: Option<PreHirStmt>| PreHirStmt::For {
+        init: init.map(Box::new),
+        cond: Some(var("c")),
+        update: update.map(Box::new),
+        body: Rc::new(vec![read("m")]),
+        origin: Default::default(),
+    };
+    assert!(!check(vec![for_loop(Some(set("m")), None)]));
+    assert!(check(vec![for_loop(None, Some(set("m")))]));
+    // switch: a jump to the second case skips the first case's assignment
+    // even though the first falls through into it.
+    let switch = |first: Vec<PreHirStmt>, second: Vec<PreHirStmt>| PreHirStmt::Switch {
+        expr: var("c"),
+        cases: vec![
+            PreHirSwitchCase {
+                values: vec![1],
+                body: Rc::new(first),
+            },
+            PreHirSwitchCase {
+                values: vec![2],
+                body: Rc::new(second),
+            },
+        ],
+        default: Rc::new(vec![set("m")]),
+        origin: Default::default(),
+    };
+    assert!(check(vec![switch(vec![set("m")], vec![read("m")])]));
+    assert!(!check(vec![switch(
+        vec![set("m")],
+        vec![set("m"), read("m")]
+    )]));
+    // break leaves the loop past the assignment; continue goes to the test.
+    assert!(!check(vec![
+        do_while(vec![set("m"), PreHirStmt::Break]),
+        read("m")
+    ]));
+    assert!(check(vec![
+        do_while(vec![when_c(vec![PreHirStmt::Break]), set("m")]),
+        read("m")
+    ]));
+    assert!(!check(vec![
+        do_while(vec![set("m"), when_c(vec![PreHirStmt::Continue])]),
+        read("m")
+    ]));
+    assert!(check(vec![
+        do_while(vec![when_c(vec![PreHirStmt::Continue]), set("m")]),
+        read("m")
+    ]));
 }
 
 #[test]

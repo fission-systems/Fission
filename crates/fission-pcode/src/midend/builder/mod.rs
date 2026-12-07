@@ -923,7 +923,10 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
-        if self.join_web.seed.is_none() && self.join_web_may_apply() {
+        if self.join_web.seed.is_none()
+            && !self.join_web.repair_disabled
+            && self.join_web_may_apply()
+        {
             let mut builder = self.clone();
             // A clone shares these two with its original. The rebuild
             // resumes from here as a fresh builder would, so it gets its own
@@ -960,7 +963,7 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
-        if self.join_web.seed.is_none() {
+        if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
             self.detect_join_webs(address);
         }
 
@@ -1362,7 +1365,7 @@ impl<'a> PreviewBuilder<'a> {
         fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
         let prev_placement = self.placement_site;
-        if self.lowering_site_depth == 0 {
+        if self.lowering_site_depth == 0 && self.join_web.pin.is_none() {
             self.placement_site = Some(site);
         }
         self.lowering_site_depth += 1;

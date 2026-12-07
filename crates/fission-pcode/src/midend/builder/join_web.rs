@@ -41,8 +41,34 @@
 //! the expression ends up. Both are `LoweringSite`s kept by
 //! `with_lowering_site`, the only place either is set; the one lowering that
 //! does not move the site to the operation's own (the call-argument scan)
-//! names that operation in `operation_site`, and a read with no site at all
-//! declines.
+//! names that operation in `operation_site` (only for reads lowered at the
+//! call's own site; a nested read keeps its own site), and a read with no
+//! site at all, or a read whose placement is unknown, declines.
+//!
+//! The placement is not always the outermost lowering site: a synthesizer
+//! that emits a statement at a block other than the one being lowered must
+//! say where the statement goes. `with_join_web_pin` does that, and while a
+//! pin is set it replaces the outermost site as the placement:
+//!
+//! - pinned: the merge-binding synthesizers
+//!   (`synthesize_explicit_merge_bindings_for_block`, which runs the
+//!   conditional-loop-exit accumulator bindings and the select conditions
+//!   under it): the merge block, op 0, is where their statements go, whatever
+//!   predecessor site an incoming value is lowered under. A select condition
+//!   served from `terminator_cache` makes no lowering, so a cached condition
+//!   that read a web register when it was lowered is replayed against the
+//!   merge (`terminator_web_reads`).
+//! - not audited: any other emitter that lowers an expression for a statement
+//!   it places outside the lowering site it runs under (loop-carried reload
+//!   emission, call-argument merge promises, edge copies). None of them was
+//!   found to do so for a web register read; the 7-binary and Gate 1 outputs
+//!   hold, but that is evidence, not a proof.
+//!
+//! A rebuild that records a violation no later check can clear (a leaked
+//! read, a placement with a write of a web between its two sites) stops
+//! lowering (`aborted`): the verdict is already a discard. The first
+//! violation found names the reason, so a rebuild that would also have failed
+//! a later check may be counted under the earlier one.
 //!
 //! Known limits of V8: it sees a register operand of a web write only when
 //! that operand lowers to a bare temporary at the write's own site; it skips
@@ -207,10 +233,23 @@ pub(super) struct JoinWebState {
     pub(super) placements: Vec<JoinWebPlacement>,
     /// The operation being lowered while `current_lowering_site` is not its
     /// own (the call-argument scan lowers a preceding definition without
-    /// moving the site). V5 attributes reads to this site when set; the SSA
+    /// moving the site), with the site it was called at. V5 attributes a read
+    /// at that unmoved call site to the operation; the SSA
     /// value of the read is still looked up at the lowering site, as the
     /// other checks do.
-    pub(super) operation_site: Option<LoweringSite>,
+    pub(super) operation_site: Option<(LoweringSite, Option<LoweringSite>)>,
+    /// The site statements are emitted at while a synthesizer that emits at a
+    /// site other than the one it lowers at (merge bindings at the head of the
+    /// merge block) runs; it overrides `placement_site`.
+    pub(super) pin: Option<LoweringSite>,
+    /// Reads of a web value the hook matched (a counter, never reset).
+    pub(super) web_reads: usize,
+    /// Rebuild only: the first violation that already decides the discard.
+    /// Lowering stops reading registers once it is set.
+    pub(super) aborted: Option<JoinWebRepairFailure>,
+    /// Blocks whose branch condition, when it was lowered, read a web value:
+    /// a cached condition reused at another site carries those reads.
+    pub(super) terminator_web_reads: BTreeSet<usize>,
     /// Rebuild only: every lowered read of a web value that did not come out
     /// as the web's name (V6). Recorded at the one entry point every read
     /// goes through, so it does not depend on which fallback produced it.
@@ -777,14 +816,19 @@ impl<'a> PreviewBuilder<'a> {
                 vars.contains(&web.name)
             }
         };
-        let placed = self.placement_site;
+        self.join_web.web_reads += 1;
+        let placed = self.join_web.pin.or(self.placement_site);
         // The site the read belongs to for V5: the operation the call-argument
-        // scan is lowering, when it does not move the lowering site itself.
-        let read_for_placement = self.join_web.operation_site.or(read_site);
+        // scan is lowering, when the read is lowered at the call's own site
+        // (a read lowered at a site the lowering moved to is attributed there).
+        let read_for_placement = match self.join_web.operation_site {
+            Some((operation, call_site)) if call_site == read_site => Some(operation),
+            _ => read_site,
+        };
         let moved = match (read_for_placement, placed) {
             (None, _) => uses_web.then_some((None, placed)),
             (Some(read), Some(placed)) => (read != placed).then_some((Some(read), Some(placed))),
-            (Some(_), None) => None,
+            (Some(read), None) => uses_web.then_some((Some(read), None)),
         };
         if let Some((read, placed)) = moved {
             let record = JoinWebPlacement {
@@ -793,6 +837,9 @@ impl<'a> PreviewBuilder<'a> {
                 web: web_index,
             };
             if self.join_web.placements.last() != Some(&record) {
+                if self.join_web_placement_declines(&record) {
+                    self.join_web_abort(JoinWebRepairFailure::Reevaluation);
+                }
                 self.join_web.placements.push(record);
             }
         }
@@ -808,6 +855,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         if leaked {
             self.join_web.leaks.push((key, format!("{expr:?}")));
+            self.join_web_abort(JoinWebRepairFailure::Validation);
         }
     }
 
@@ -824,14 +872,25 @@ impl<'a> PreviewBuilder<'a> {
         }
         let mut vars = HashSet::default();
         Self::collect_var_names_in_expr(expr, &mut vars);
-        for (web, applied) in self.join_web.applied.iter().enumerate() {
-            if vars.contains(&applied.name) {
+        let hits: Vec<usize> = self
+            .join_web
+            .applied
+            .iter()
+            .enumerate()
+            .filter(|(_, applied)| vars.contains(&applied.name))
+            .map(|(web, _)| web)
+            .collect();
+        for web in hits {
+            {
                 let record = JoinWebPlacement {
                     read: Some(def_site),
                     placed: Some(use_site),
                     web,
                 };
                 if self.join_web.placements.last() != Some(&record) {
+                    if self.join_web_placement_declines(&record) {
+                        self.join_web_abort(JoinWebRepairFailure::Reevaluation);
+                    }
                     self.join_web.placements.push(record);
                 }
             }
@@ -1002,7 +1061,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether some write of a web lies on a path from `def` to `usage`
     /// (conservatively: any loop makes every block reach itself).
-    fn join_web_leaf_between(
+    pub(in crate::midend::builder) fn join_web_leaf_between(
         &self,
         def: LoweringSite,
         usage: LoweringSite,
@@ -1027,7 +1086,7 @@ impl<'a> PreviewBuilder<'a> {
         );
         let (leaf_block, leaf_op) = (leaf.block as usize, leaf.op as usize);
         let after_def = if leaf_block == def_block {
-            leaf_op > def.op_idx || reach(def_block, def_block)
+            leaf_op >= def.op_idx || reach(def_block, def_block)
         } else {
             reach(def_block, leaf_block)
         };
@@ -1037,6 +1096,34 @@ impl<'a> PreviewBuilder<'a> {
             reach(leaf_block, usage_block)
         };
         after_def && before_usage
+    }
+
+    /// Whether one recorded placement makes the rebuild unsound: its read or
+    /// placement site is unknown, or a write of some web lies on a path
+    /// between the two sites (either direction). Every web's writes count,
+    /// not only the web the read names: a write of another web between the
+    /// two sites moves the same statements around, and the cross-web case is
+    /// not proven safe.
+    pub(in crate::midend::builder) fn join_web_placement_declines(
+        &self,
+        placement: &JoinWebPlacement,
+    ) -> bool {
+        let (Some(read), Some(placed)) = (placement.read, placement.placed) else {
+            return true;
+        };
+        self.join_web.applied.iter().any(|web| {
+            web.leaves.iter().any(|leaf| {
+                self.join_web_leaf_between(read, placed, *leaf)
+                    || self.join_web_leaf_between(placed, read, *leaf)
+            })
+        })
+    }
+
+    /// Stop the rebuild at the first violation no later check can clear: the
+    /// verdict is already a discard, so the rest of the lowering is wasted
+    /// work. The first reason found is kept.
+    pub(in crate::midend::builder) fn join_web_abort(&mut self, reason: JoinWebRepairFailure) {
+        self.join_web.aborted.get_or_insert(reason);
     }
 
     /// Rebuild only: V1-V5 and V8 against the first lowering's `seed`.
@@ -1168,18 +1255,7 @@ impl<'a> PreviewBuilder<'a> {
         // V5: a read of a web value placed at another site has no write of
         // the web on a path between the two sites (either direction).
         for placement in &self.join_web.placements {
-            let (Some(read), Some(placed)) = (placement.read, placement.placed) else {
-                return Err(join_web_failure_note(Reevaluation, "validate#10"));
-            };
-            // Every web's writes count, not only the web the read names: a
-            // write of another web between the two sites moves the same
-            // statements around, and the cross-web case is not proven safe.
-            if applied.iter().any(|web| {
-                web.leaves.iter().any(|leaf| {
-                    self.join_web_leaf_between(read, placed, *leaf)
-                        || self.join_web_leaf_between(placed, read, *leaf)
-                })
-            }) {
+            if self.join_web_placement_declines(placement) {
                 return Err(join_web_failure_note(Reevaluation, "validate#10"));
             }
         }
@@ -1718,6 +1794,14 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+// Test seam: runs right after the first lowering, so a test can leave counts
+// in the per-thread channels the way a real first lowering does.
+#[cfg(test)]
+thread_local! {
+    pub(super) static FIRST_PASS_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The builder as it stood after the first lowering's prelude (heritage,
 /// call-result priming and the SSA emission plan), and the register origins
 /// recorded up to there. A rebuild resumes from it instead of repeating the
@@ -1732,6 +1816,21 @@ impl<'a> PreviewBuilder<'a> {
     /// Whether the function has a phi of a register the SSA emission plan does
     /// not own: the precondition of every join web. Cheap, and false for most
     /// functions, so only a function that can have a web keeps a checkpoint.
+    /// Run `f` with statements placed at `site` instead of at the outermost
+    /// lowering site: a synthesizer that lowers values at their own sites and
+    /// emits the statement elsewhere (merge bindings at the head of the merge
+    /// block) calls this around its body.
+    pub(super) fn with_join_web_pin<T>(
+        &mut self,
+        site: LoweringSite,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let prev = self.join_web.pin.replace(site);
+        let result = f(self);
+        self.join_web.pin = prev;
+        result
+    }
+
     pub(in crate::midend) fn disable_join_web_repair(&mut self) {
         self.join_web.repair_disabled = true;
     }
@@ -1766,6 +1865,12 @@ impl<'a> PreviewBuilder<'a> {
         let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
         let mut checkpoint = None;
         let first = self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint);
+        #[cfg(test)]
+        FIRST_PASS_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
         let first_origins = take_register_origins();
         // The names seeded from operand metatypes are a per-thread channel the
         // lowering overwrites; a discarded rebuild must give the first
@@ -1860,9 +1965,12 @@ impl<'a> PreviewBuilder<'a> {
                 });
             }
             let second_origins = take_register_origins();
-            let verdict = match (&second, &first) {
-                (Ok(second_hir), Ok(first_hir)) => {
-                    fresh.validate_join_web_repair(&seed).and_then(|()| {
+            let verdict = if let Some(reason) = fresh.join_web.aborted {
+                Err(reason)
+            } else {
+                match (&second, &first) {
+                    (Ok(second_hir), Ok(first_hir)) => {
+                        fresh.validate_join_web_repair(&seed).and_then(|()| {
                         // V7: the rebuilt function reads no builder temporary
                         // that no statement assigns, beyond what the first
                         // lowering did. Independent of how a name was
@@ -1875,7 +1983,9 @@ impl<'a> PreviewBuilder<'a> {
                             .any(|(text, count)| before.get(text).is_none_or(|old| old < count))
                         {
                             if join_web_diag_enabled() {
-                                eprintln!("[JOINWEB] unassigned temporary read in rebuild: {after:?} vs {before:?}");
+                                eprintln!(
+                                    "[JOINWEB] unassigned temporary read: {after:?} vs {before:?}"
+                                );
                             }
                             Err(join_web_failure_note(
                                 JoinWebRepairFailure::Validation,
@@ -1893,7 +2003,7 @@ impl<'a> PreviewBuilder<'a> {
                                 .iter()
                                 .map(|web| web.name.clone())
                                 .collect();
-                                            if reads_before_assignment(second_hir, &names) {
+                            if reads_before_assignment(second_hir, &names) {
                                 if join_web_diag_enabled() {
                                     eprintln!("[JOINWEB] a web name is read before it is assigned");
                                 }
@@ -1906,8 +2016,9 @@ impl<'a> PreviewBuilder<'a> {
                             }
                         }
                     })
+                    }
+                    _ => Err(JoinWebRepairFailure::Validation),
                 }
-                _ => Err(JoinWebRepairFailure::Validation),
             };
             (fresh, second, second_origins, verdict)
         };

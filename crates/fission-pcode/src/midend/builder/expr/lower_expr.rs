@@ -641,6 +641,12 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if self.join_web.aborted.is_some() {
+            // A join-web rebuild that is already discarded: stop lowering.
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         let created_trace = if self.active_trace_id.is_none() {
             let trace_id = self.next_trace_id();
             self.active_trace_id = Some(trace_id);
