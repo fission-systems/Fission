@@ -2,7 +2,7 @@ use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{ProcessInfo, RegisterState};
 use fission_core::Result as FissionResult;
-use fission_emulator::core::{Emulator, InstructionShape, RunOutcome};
+use fission_emulator::core::{Emulator, InstructionShape, RunOutcome, TtdSeekIncomplete};
 use fission_ttd::RegisterValue;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -545,14 +545,32 @@ impl ExecutionBackend for EmulatorBackend {
                 "this session records no execution history; start it with --record to seek"
             ));
         }
-        let emu = self
+        let result = self
             .emulator
             .as_mut()
-            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
-        emu.ttd_seek(step)
-            .map_err(|e| fission_core::err!(debug, "seek to step {step}: {e}"))?;
-        self.last_outcome = Some(RunOutcome::Stepped);
-        Ok(())
+            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?
+            .ttd_seek(step);
+        match result {
+            Ok(outcome) => {
+                self.record_stop(outcome);
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(incomplete) = error.downcast_ref::<TtdSeekIncomplete>() {
+                    if let Some(outcome) = incomplete.outcome {
+                        self.record_stop(outcome);
+                    } else {
+                        self.last_outcome = None;
+                        self.record_timeline_stop();
+                        self.drain_guest_output();
+                    }
+                    Err(fission_core::err!(debug, "{incomplete}"))
+                } else {
+                    self.last_outcome = None;
+                    Err(fission_core::err!(debug, "seek to step {step}: {error}"))
+                }
+            }
+        }
     }
 
     fn single_step(&mut self) -> FissionResult<()> {
@@ -1314,6 +1332,37 @@ mod hand_change_replay_tests {
         regs.set("RIP", SUM_BYTES);
         backend.set_registers(thread, &regs).unwrap();
         Some(backend)
+    }
+
+    #[test]
+    fn an_incomplete_seek_keeps_the_real_stop_reason() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        let reached = backend.execution_step().expect("execution step");
+        let target = reached + 100;
+        backend
+            .emulator
+            .as_mut()
+            .expect("launched emulator")
+            .deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+
+        let error = backend
+            .seek_step(target)
+            .expect_err("expired seek succeeded");
+
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("requested step {target}"))
+        );
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("reached step {reached}"))
+        );
+        assert_eq!(backend.execution_step(), Some(reached));
+        assert_eq!(backend.last_outcome(), Some(&RunOutcome::Interrupted));
     }
 
     /// A step back replays from the machine the debugger made, not from the
