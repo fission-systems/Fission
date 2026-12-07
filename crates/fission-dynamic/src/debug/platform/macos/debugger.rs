@@ -287,9 +287,11 @@ impl MacOSDebugger {
     /// ignored: there is nothing left to release.
     fn finish_step(&mut self) -> Option<u32> {
         let step = self.step_in_flight.take()?;
-        if step.hardware {
-            let _ = Self::set_hardware_single_step(step.port, false);
-        }
+        // Disarmed for a `PT_STEP` step too: when a signal's stop ends the
+        // step, the single-step state stays armed and the thread keeps
+        // trapping, a late step trap for each resume, until the absorbing
+        // bound gives out and one is reported as a `SingleStep`.
+        let _ = Self::set_hardware_single_step(step.port, false);
         for port in step.held {
             let _ = mach::resume_thread(port);
         }
@@ -610,8 +612,68 @@ impl MacOSDebugger {
             return Ok(());
         }
 
-        self.write_original(pc)?;
         let mut signal = signal;
+        if signal != 0 {
+            // A signal to deliver at the breakpoint (the one that stopped the
+            // target here, say a fault). Leave the breakpoint in place for
+            // the delivery: `PT_STEP` with a signal does not always stop in
+            // the handler -- the step can be dropped and the target run on --
+            // and with the original instruction put back a run on would pass
+            // the breakpoint unseen.
+            let mut empty = 0;
+            let outcome = loop {
+                let outcome = self
+                    .begin_step(index, signal)
+                    .and_then(|()| self.wait_blocking(Duration::from_secs(10)));
+                let outcome = match outcome {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        self.finish_step();
+                        return Err(error);
+                    }
+                };
+                let trapped = matches!(outcome, WaitOutcome::Stopped(SIGTRAP));
+                let at_pc = self
+                    .state_words(thread_id)
+                    .is_ok_and(|words| regs::program_counter(&words) == pc);
+                if trapped && self.trapped_on_breakpoint(thread_id) == Some(true) {
+                    // The breakpoint itself, executed again: a hit.
+                    self.finish_step();
+                    if let Some(event) = self.event_for_stop(outcome)? {
+                        self.pending_events.push_back(event);
+                    }
+                    return Ok(());
+                }
+                if trapped && at_pc && empty < MAX_ABSORBED_STEP_TRAPS {
+                    // A trap that ran nothing: step again with the signal.
+                    empty += 1;
+                    self.finish_step();
+                    continue;
+                }
+                break (outcome, trapped && !at_pc);
+            };
+            let (outcome, landed) = outcome;
+            if landed && !step {
+                self.finish_step();
+                mach::ptrace_request(mach::PT_CONTINUE, pid, 1, 0).map_err(|errno| {
+                    FissionError::debug(format!("Continue failed: errno {errno}"))
+                })?;
+                self.state.status = DebugStatus::Running;
+                return Ok(());
+            }
+            if landed || !matches!(outcome, WaitOutcome::Stopped(SIGTRAP)) {
+                if let Some(event) = self.event_for_stop(outcome)? {
+                    self.pending_events.push_back(event);
+                }
+                return Ok(());
+            }
+            // The signal was not delivered (ignored) and nothing ran: step
+            // off the breakpoint the ordinary way.
+            self.finish_step();
+            signal = 0;
+        }
+
+        self.write_original(pc)?;
         let mut empty_traps = 0;
         let outcome = loop {
             let outcome = self
