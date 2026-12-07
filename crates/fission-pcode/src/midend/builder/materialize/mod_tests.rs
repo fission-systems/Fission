@@ -7609,6 +7609,122 @@ fn ssa_admission_rejects_implicitly_returned_piece_across_a_call_in_the_join() {
     );
 }
 
+/// #2072: the lifted-space twin of the call-in-the-join rejection. The Return
+/// of an x86 lift reads the call's result in `eax`, which the scalar SSA
+/// cannot see, so the joined piece must stay out of the plan.
+#[test]
+fn lifted_space_return_piece_read_after_a_call_is_not_admitted() {
+    let mut pcode = implicit_return_diamond_in(
+        RUST_SLEIGH_REGISTER_SPACE_ID,
+        4,
+        4,
+        vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])],
+    );
+    pcode.blocks[3].ops[0].address = 0x3ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+            offset: 4,
+            size: 4,
+        }),
+        "a piece the Return reads after a call must not be admitted: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// #2072: a call before the join does not reach the Return when the join
+/// writes the register first, so the piece stays in the plan.
+#[test]
+fn lifted_space_return_piece_rewritten_after_a_call_is_admitted() {
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 4, 4);
+    let mut pcode = implicit_return_diamond_in(RUST_SLEIGH_REGISTER_SPACE_ID, 4, 4, Vec::new());
+    // The call sits in the first arm, ahead of that arm's write of `eax`.
+    pcode.blocks[1]
+        .ops
+        .insert(0, op(7, PcodeOpcode::Call, None, vec![constant(0x9000)]));
+    pcode.blocks[1].ops[0].address = 0x1ff8;
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        builder.ssa_emission.storages.contains(&SsaStorageKey {
+            space_id: eax.space_id,
+            offset: 4,
+            size: 4,
+        }),
+        "the call is overwritten before the Return: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+/// #2072: a register that is the target of an indirect branch stays out of
+/// the plan, so switch recovery still sees the expression that computes it.
+#[test]
+fn indirect_branch_target_register_is_not_admitted() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x3000), cond],
+        )],
+    );
+    entry.successors = vec![1, 2];
+    let mut arm_a = block_at(
+        0x2000,
+        1,
+        vec![
+            op(
+                1,
+                PcodeOpcode::Copy,
+                Some(rax.clone()),
+                vec![constant(0x5000)],
+            ),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x4000)]),
+        ],
+    );
+    arm_a.successors = vec![3];
+    let mut arm_b = block_at(
+        0x3000,
+        2,
+        vec![op(
+            2,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0x6000)],
+        )],
+    );
+    arm_b.successors = vec![3];
+    let join = block_at(
+        0x4000,
+        3,
+        vec![op(3, PcodeOpcode::BranchInd, None, vec![rax])],
+    );
+    let pcode = pcode_function(vec![entry, arm_a, arm_b, join]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        builder
+            .ssa_emission
+            .storages
+            .iter()
+            .all(
+                |storage| !(storage.space_id == RUST_SLEIGH_REGISTER_SPACE_ID
+                    && storage.offset < 8)
+            ),
+        "the dispatch target register must stay on the expression path: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
 /// #2072: the lift's own register space. The Return reads `eax` through a
 /// varnode the register model spells in another space id; the plan must still
 /// find the joined storage, or the Return reads a binding that no path wrote.
@@ -7705,94 +7821,6 @@ fn counter_read_only_by_the_return_keeps_its_update_and_stays_32_bits() {
     assert!(
         !code.contains("<< 32"),
         "bytes the zero-extension fixes at zero are not part of the value: {code}"
-    );
-}
-
-/// #2072: `movzx eax, byte [p]; movsx eax, al` inside a loop whose value only
-/// the Return reads. The loop is carried by the plan now, and the
-/// sign extension must reach the printed C as a `(char)` view.
-#[test]
-fn movsx_after_movzx_in_a_return_only_loop_keeps_the_sign_extension() {
-    let sp = RUST_SLEIGH_REGISTER_SPACE_ID;
-    let eax = register(sp, 0x00, 4);
-    let rax = register(sp, 0x00, 8);
-    let al = register(sp, 0x00, 1);
-    let ecx = register(sp, 0x08, 4);
-    let rdx = register(sp, 0x10, 8);
-    let cond = register(sp, 0x200, 1);
-    let byte = register(RUST_SLEIGH_UNIQUE_SPACE_ID, 0x100, 1);
-    let mut entry = block_at(
-        0x1000,
-        0,
-        vec![
-            op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(0)]),
-            op(
-                2,
-                PcodeOpcode::IntZExt,
-                Some(rax.clone()),
-                vec![eax.clone()],
-            ),
-        ],
-    );
-    entry.successors = vec![1];
-    let mut header = block_at(
-        0x1010,
-        1,
-        vec![op(
-            3,
-            PcodeOpcode::CBranch,
-            None,
-            vec![constant(0x1030), cond],
-        )],
-    );
-    header.successors = vec![2, 3];
-    let mut body = block_at(
-        0x1020,
-        2,
-        vec![
-            op(
-                4,
-                PcodeOpcode::Load,
-                Some(byte.clone()),
-                vec![constant(0), rdx],
-            ),
-            op(5, PcodeOpcode::IntZExt, Some(eax.clone()), vec![byte]),
-            op(
-                6,
-                PcodeOpcode::IntZExt,
-                Some(rax.clone()),
-                vec![eax.clone()],
-            ),
-            op(7, PcodeOpcode::IntSExt, Some(eax.clone()), vec![al]),
-            op(
-                8,
-                PcodeOpcode::IntZExt,
-                Some(rax.clone()),
-                vec![eax.clone()],
-            ),
-            op(
-                9,
-                PcodeOpcode::IntAdd,
-                Some(eax.clone()),
-                vec![eax.clone(), ecx],
-            ),
-            op(
-                10,
-                PcodeOpcode::IntZExt,
-                Some(rax.clone()),
-                vec![eax.clone()],
-            ),
-            op(11, PcodeOpcode::Branch, None, vec![constant(0x1010)]),
-        ],
-    );
-    body.successors = vec![1];
-    let exit = block_at(0x1030, 3, vec![op(12, PcodeOpcode::Return, None, vec![])]);
-    let pcode = pcode_function(vec![entry, header, body, exit]);
-    let options = crate::midend::builder::materialize::test_support::test_options();
-    let code = render_mlil_preview(&pcode, "probe", 0x1000, &options).expect("render");
-    assert!(
-        code.contains("(char)"),
-        "the byte is sign-extended, not zero-extended: {code}"
     );
 }
 

@@ -5,15 +5,20 @@ use super::*;
 use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-/// Whether two address-space ids name the same storage space.
+/// The register space a lift numbers a register model's space id into.
 ///
-/// The ABI's return register is spelled by the register model, which lists
-/// `REGISTER_SPACE_ID` first for x86, while a lift numbers its registers in
-/// `RUST_SLEIGH_REGISTER_SPACE_ID`. The offset is the register in either
-/// numbering, so every register-space id names the one register file. Unique
-/// temporaries stay in their own spelling: their ids are per-lift scratch.
-fn same_storage_space(a: u64, b: u64) -> bool {
-    a == b || (is_register_space_id(a) && is_register_space_id(b))
+/// The ABI's return register is spelled by the register model, which lists the
+/// legacy `REGISTER_SPACE_ID` first for x86, while a lift numbers its registers
+/// in `RUST_SLEIGH_REGISTER_SPACE_ID`. Only that one legacy id is translated:
+/// space ids are per-`.sla` indices (another architecture's `sysreg` or `csreg`
+/// space shares offsets with its general registers), so no other pair of ids is
+/// ever treated as the same file.
+fn lift_register_space(model_space: u64) -> u64 {
+    if model_space == REGISTER_SPACE_ID {
+        RUST_SLEIGH_REGISTER_SPACE_ID
+    } else {
+        model_space
+    }
 }
 
 /// Values reaching an operation input through the existing phi-copy graph.
@@ -208,32 +213,27 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    fn try_prepare_ssa_emission(&mut self) -> bool {
-        if !self.irreducible_edges.is_empty()
-            || !self.virtual_block_map.is_empty()
-            || self.successors != self.heritage_successors
-            || super::scalar_ssa::validate_scalar_ssa_with_context(
-                self.pcode,
-                &self.heritage_successors,
-                &self.heritage_predecessors,
-                &self.scalar_ssa,
-                self.options,
-                self.type_context,
-            )
-            .is_err()
-        {
-            return false;
-        }
+    /// The storages the plan can emit, and (as a side effect) the phis it
+    /// transports. A phi read only by the Return's implicit ABI read is
+    /// transported when the register model names the return register in the
+    /// lift's own space; when it names it in another spelling (x86's legacy
+    /// space id) only if `with_translated_return` is set and the phi's value
+    /// reaches a Return.
+    fn ssa_admitted_storages(&mut self, with_translated_return: bool) -> BTreeSet<SsaStorageKey> {
         let operand_live = operand_live_values(&self.scalar_ssa);
         self.ssa_emission.transported_phis = self
             .scalar_ssa
             .phis
-            .values()
-            .flatten()
-            .filter(|phi| {
-                operand_live.contains(&phi.output) || self.ssa_storage_is_return_piece(phi.storage)
+            .iter()
+            .flat_map(|(&block, phis)| phis.iter().map(move |phi| (block, phi)))
+            .filter(|(block, phi)| {
+                operand_live.contains(&phi.output)
+                    || self.ssa_storage_is_exact_return_piece(phi.storage)
+                    || (with_translated_return
+                        && self.ssa_storage_is_translated_return_piece(phi.storage)
+                        && self.ssa_storage_reaches_return(vec![(*block as usize, 0)], phi.storage))
             })
-            .map(|phi| phi.output)
+            .map(|(_, phi)| phi.output)
             .collect();
         // ABI return reads do not appear among the raw Return inputs.
         // Admit the storage for every phi the plan has agreed to transport.
@@ -311,6 +311,36 @@ impl<'a> PreviewBuilder<'a> {
                 break;
             }
         }
+        candidates
+    }
+
+    fn try_prepare_ssa_emission(&mut self) -> bool {
+        if !self.irreducible_edges.is_empty()
+            || !self.virtual_block_map.is_empty()
+            || self.successors != self.heritage_successors
+            || super::scalar_ssa::validate_scalar_ssa_with_context(
+                self.pcode,
+                &self.heritage_successors,
+                &self.heritage_predecessors,
+                &self.scalar_ssa,
+                self.options,
+                self.type_context,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        // The Return's implicit read is part of the plan only when taking it
+        // in costs no other storage its place: a rejected return storage drags
+        // its connected family out with it, and those storages were emitted
+        // correctly without it.
+        let without_return = self.ssa_admitted_storages(false);
+        let candidates = self.ssa_admitted_storages(true);
+        let candidates = if without_return.is_subset(&candidates) {
+            candidates
+        } else {
+            self.ssa_admitted_storages(false)
+        };
         for storage in candidates {
             let values: Vec<_> = self
                 .scalar_ssa
@@ -603,16 +633,107 @@ impl<'a> PreviewBuilder<'a> {
         true
     }
 
+    /// A piece of the return register, in the register space the model names it
+    /// in. This is the spelling the lift uses for every non-x86 ABI.
+    fn ssa_storage_is_exact_return_piece(&self, storage: SsaStorageKey) -> bool {
+        self.ssa_storage_is_return_piece_in(storage, |space| space)
+    }
+
+    /// A piece of the return register that the model spells in its legacy
+    /// register space id and a lift numbers in its own. Nothing matched this
+    /// piece before the id was translated.
+    fn ssa_storage_is_translated_return_piece(&self, storage: SsaStorageKey) -> bool {
+        !self.ssa_storage_is_exact_return_piece(storage)
+            && self.ssa_storage_is_return_piece_in(storage, lift_register_space)
+    }
+
+    /// A piece of the return register, with the model's legacy x86 spelling
+    /// translated into the lift's register space.
     pub(super) fn ssa_storage_is_return_piece(&self, storage: SsaStorageKey) -> bool {
+        self.ssa_storage_is_exact_return_piece(storage)
+            || self.ssa_storage_is_translated_return_piece(storage)
+    }
+
+    fn ssa_storage_is_return_piece_in(
+        &self,
+        storage: SsaStorageKey,
+        space_of: impl Fn(u64) -> u64,
+    ) -> bool {
         self.register_namer()
             .primary_return_registers()
             .iter()
             .any(|vn| {
-                same_storage_space(vn.space_id, storage.space_id)
+                space_of(vn.space_id) == storage.space_id
                     && vn.offset <= storage.offset
                     && storage.offset.saturating_add(u64::from(storage.size))
                         <= vn.offset.saturating_add(u64::from(vn.size))
             })
+    }
+
+    /// Whether a Return is reachable from any of the `(block, op)` starts
+    /// with nothing on the way writing all of `storage`: the Return's
+    /// implicit read of the register would then see the value held at the
+    /// start.
+    fn ssa_storage_reaches_return(
+        &self,
+        mut work: Vec<(usize, usize)>,
+        storage: SsaStorageKey,
+    ) -> bool {
+        let covers = |vn: &Varnode| {
+            vn.space_id == storage.space_id
+                && vn.offset <= storage.offset
+                && storage.offset + u64::from(storage.size) <= vn.offset + u64::from(vn.size)
+        };
+        let mut seen = BTreeSet::new();
+        while let Some((block_idx, start)) = work.pop() {
+            let Some(block) = self.pcode.blocks.get(block_idx) else {
+                continue;
+            };
+            let mut killed = false;
+            for op in block.ops.iter().skip(start) {
+                if op.opcode == PcodeOpcode::Return {
+                    return true;
+                }
+                if op.output.as_ref().is_some_and(covers) {
+                    killed = true;
+                    break;
+                }
+            }
+            if killed {
+                continue;
+            }
+            for &next in self
+                .heritage_successors
+                .get(block_idx)
+                .into_iter()
+                .flatten()
+            {
+                if seen.insert(next) {
+                    work.push((next, 0));
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether a call can reach a Return with nothing on the way writing the
+    /// return piece: the Return's implicit read would then see the value from
+    /// before the call, which the scalar SSA does not know the call replaced.
+    fn ssa_storage_reaches_return_across_call(&self, storage: SsaStorageKey) -> bool {
+        let mut starts = Vec::new();
+        for (block_idx, block) in self.pcode.blocks.iter().enumerate() {
+            for (op_idx, op) in block.ops.iter().enumerate() {
+                let barrier = match op.opcode {
+                    PcodeOpcode::Call | PcodeOpcode::CallInd => true,
+                    PcodeOpcode::CallOther => !self.call_is_return_target_artifact(block, op_idx),
+                    _ => false,
+                };
+                if barrier {
+                    starts.push((block_idx, op_idx + 1));
+                }
+            }
+        }
+        self.ssa_storage_reaches_return(starts, storage)
     }
 
     /// Storages among `candidates` with a value live across a call or user
@@ -681,6 +802,26 @@ impl<'a> PreviewBuilder<'a> {
         {
             reject!();
         }
+        // Switch recovery reads the dispatch target as the expression that
+        // computes it (`base + table[index]`). A plan variable standing for the
+        // target hides that shape, and the switch is then taken on the target
+        // address instead of the index.
+        if self
+            .pcode
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+            .any(|op| {
+                op.opcode == PcodeOpcode::BranchInd
+                    && op.inputs.first().is_some_and(|target| {
+                        target.space_id == storage.space_id
+                            && target.offset < storage.offset + u64::from(storage.size)
+                            && storage.offset < target.offset + u64::from(target.size)
+                    })
+            })
+        {
+            reject!();
+        }
         let has_calls = self.pcode.blocks.iter().any(|block| {
             block
                 .ops
@@ -724,7 +865,9 @@ impl<'a> PreviewBuilder<'a> {
             // register by offset alone would miss a piece such as `ah`.
             if (!preserved && live_across_calls.contains(&storage))
                 || self.register_namer().is_primary_return_register(&vn)
-                || self.ssa_storage_is_return_piece(storage)
+                || self.ssa_storage_is_exact_return_piece(storage)
+                || (self.ssa_storage_is_return_piece(storage)
+                    && self.ssa_storage_reaches_return_across_call(storage))
             {
                 reject!();
             }
@@ -1173,6 +1316,14 @@ impl<'a> PreviewBuilder<'a> {
                 })
             })
             .cloned();
+        // Only the Return's implicit read names the register model's own
+        // spelling of the return register; every other synthetic read (a
+        // call's argument slots) is looked up exactly as it is written.
+        let read_space = if operation.is_some_and(|op| op.opcode == PcodeOpcode::Return) {
+            lift_register_space(vn.space_id)
+        } else {
+            vn.space_id
+        };
         let pieces = pieces.or_else(|| {
             // Synthetic ABI/return reads must have an exact reaching SSA
             // identity as well. A missing phi for an implicit join read is
@@ -1181,7 +1332,7 @@ impl<'a> PreviewBuilder<'a> {
             let mut offset = 0;
             while offset < vn.size {
                 let storage = self.ssa_emission.storages.iter().find(|storage| {
-                    same_storage_space(storage.space_id, vn.space_id)
+                    storage.space_id == read_space
                         && storage.offset == vn.offset + u64::from(offset)
                         && storage.size <= vn.size - offset
                 })?;
@@ -1216,7 +1367,7 @@ impl<'a> PreviewBuilder<'a> {
                 .output
                 .as_ref()
                 .filter(|output| {
-                    same_storage_space(output.space_id, vn.space_id)
+                    output.space_id == vn.space_id
                         && output.offset <= vn.offset
                         && vn
                             .offset
@@ -1262,10 +1413,13 @@ impl<'a> PreviewBuilder<'a> {
         // that is zero on every path adds nothing to the value it returns.
         let at_return = operation.is_some_and(|op| op.opcode == PcodeOpcode::Return);
         for piece in &pieces {
-            if at_return && self.ssa_emission.zero_values.contains(&piece.value) {
+            let value = self.scalar_ssa.value(piece.value)?;
+            if at_return
+                && self.ssa_emission.zero_values.contains(&piece.value)
+                && self.ssa_storage_is_translated_return_piece(value.storage)
+            {
                 continue;
             }
-            let value = self.scalar_ssa.value(piece.value)?;
             let name = self.ssa_emission.bindings.get(&piece.value)?;
             if pieces.len() == 1 && value.storage.size == vn.size {
                 return Some(PreHirExpr::Var(name.clone()));
