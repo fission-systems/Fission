@@ -794,6 +794,7 @@ pub fn select_elf_load_spec(
         primary_result,
         Err(ArchitectureSelectionError::UnsupportedMachine { .. })
     ) && class == ELFCLASS32
+        && ELF32_SIXTEEN_BIT_MACHINES.contains(&machine)
     {
         return select_from_opinion(
             ELF_LOADER_NAME,
@@ -807,6 +808,16 @@ pub fn select_elf_load_spec(
     }
     primary_result
 }
+
+/// `e_machine` values whose ELFCLASS32 container may select a 16-bit
+/// language. Ghidra's opinions also put AVR8, HC12/HCS12, HC05/HCS08,
+/// MSP430/MSP430X, M8C and CR16C in ELF32 with size 16, but those opinions
+/// pick a default variant without reading the `e_flags` that tell the
+/// variants apart: avr6/xmega and link-relax AVR ELFs would run with a
+/// 16-bit PC, MSP430X as MSP430, HC05 as HCS08. Those ELFs stay unselected
+/// until each variant rule has evidence. RL78 (`EM_RL78` = 197, binutils
+/// `include/elf/common.h`) reads its CPU bits (`E_FLAG_RL78_CPU_MASK`).
+const ELF32_SIXTEEN_BIT_MACHINES: &[u16] = &[197];
 
 fn macho_default_is_big_endian(cputype: i32) -> bool {
     matches!(
@@ -1982,19 +1993,42 @@ mod tests {
             select_elf_load_spec(EM_SPU, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("CellSPU ELF");
         assert_eq!(spu.pair.language_id.as_str(), "SPU:BE:32:default");
 
-        // The ELF32 container of any 16-bit language goes through the same
-        // retry, not just RL78's: Ghidra's opinions put AVR8 and MSP430
-        // (both executable before the import) in ELF32 with size 16, and
-        // these ELFs selected nothing before. A 32-bit selection that
-        // already succeeds is never retried.
+        // Only RL78 retries an ELF32 container with 16-bit language facts.
+        // The other 16-bit processors Ghidra's opinions place in ELF32 stay
+        // unselected, as on main: their opinions pick a default variant
+        // without reading the e_flags that distinguish variants. AVR
+        // e_flags (binutils include/elf/avr.h): EF_AVR_MACH 0x7f,
+        // E_AVR_MACH_AVR5 5, E_AVR_MACH_AVR6 6, E_AVR_MACH_XMEGA6 106,
+        // EF_AVR_LINKRELAX_PREPARED 0x80.
+        const EM_68HC12: u16 = 53;
+        const EM_68HC08: u16 = 71;
+        const EM_68HC05: u16 = 72;
         const EM_AVR: u16 = 83;
         const EM_MSP430: u16 = 105;
-        let (_, avr) =
-            select_elf_load_spec(EM_AVR, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("AVR ELF");
-        assert_eq!(avr.pair.language_id.as_str(), "avr8:LE:16:default");
-        let (_, msp430) =
-            select_elf_load_spec(EM_MSP430, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("MSP430 ELF");
-        assert_eq!(msp430.pair.language_id.as_str(), "TI_MSP430:LE:16:default");
+        const EM_CYPRESS_M8C: u16 = 161;
+        const EM_CR16: u16 = 177;
+        for (machine, data, flags) in [
+            (EM_AVR, ELFDATA2LSB, 0),
+            (EM_AVR, ELFDATA2LSB, 5),
+            (EM_AVR, ELFDATA2LSB, 0x85),
+            (EM_AVR, ELFDATA2LSB, 6),
+            (EM_AVR, ELFDATA2LSB, 0x86),
+            (EM_AVR, ELFDATA2LSB, 106),
+            (EM_MSP430, ELFDATA2LSB, 0),
+            (EM_68HC12, ELFDATA2MSB, 0),
+            (EM_68HC08, ELFDATA2MSB, 0),
+            (EM_68HC05, ELFDATA2MSB, 0),
+            (EM_CYPRESS_M8C, ELFDATA2MSB, 0),
+            (EM_CR16, ELFDATA2LSB, 0),
+        ] {
+            assert!(
+                matches!(
+                    select_elf_load_spec(machine, ELFCLASS32, data, flags, 0),
+                    Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+                ),
+                "ELF32 e_machine {machine} e_flags {flags:#x} selected a 16-bit language"
+            );
+        }
 
         assert!(matches!(
             select_elf_load_spec(EM_LM32, ELFCLASS32, ELFDATA2MSB, 0, 0),

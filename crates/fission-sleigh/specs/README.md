@@ -49,7 +49,20 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - AMDGPU variants: `AMDGPU/amdgpu.opinion` maps each listed `EF_AMDGPU_MACH` (low byte of
   `e_flags`) to its family and has no fallback, so MACH 0 or an unlisted value selects nothing.
   Only GFX10 runs; GFX9, GFX90A, GFX942, GFX11 and GFX12 ELFs select their own compile-only
-  entries and are refused.
+  entries and are refused (the GFX12 entry also takes gfx1250/gfx1251, MACH 0x49/0x5a). A GFX10
+  ELF always selects `GFX10` (wave32), never `GFX10-W64`: `e_flags` does not record the wave
+  size (LLVM's `ELF.h` defines no wave-size bit in it), so a wave64 kernel is decoded and run as
+  wave32.
+- Local ELF opinions: `AMDGPU`, `ARC`, `Blackfin`, `CSKY` and `M32R` have no opinion in the
+  Unlace snapshot; Fission wrote them. `e_machine` values come from binutils
+  `include/elf/common.h`, `EF_AMDGPU_MACH` values from LLVM
+  `llvm/include/llvm/BinaryFormat/ELF.h`, and the C-SKY `e_flags` fields (`CSKY_ABI_*`,
+  `CSKY_ARCH_*`) from binutils `include/opcode/csky.h`, which is GPL and was read for those
+  constant values only. Each file's `source_path` in `MANIFEST.sha256.json` pins the revision.
+- ELF32 containers of 16-bit languages: only RL78 (`EM_RL78`) retries an ELFCLASS32 selection
+  with 16-bit language facts. The other 16-bit processors whose Ghidra opinions name ELF32
+  (AVR8, HC12/HCS12, HC05/HCS08, MSP430/MSP430X, M8C, CR16C) stay unselected: their opinions
+  pick a default variant without reading the `e_flags` that tell variants apart.
 - CSKY variants: `CSKY/csky.opinion` reads the ABI nibble (bits 31..28) and the CPU bits. ABIv1
   (`0x1`) selects v1, which runs only big-endian; ck860 and ck810v are compile-only and refused.
   Any other `e_flags`, including an ABI nibble of 0, falls back to v2, so such an ELF runs as
