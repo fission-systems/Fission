@@ -615,6 +615,9 @@ struct SubvarFlowSolver<'a> {
     multi_defined: &'a HashSet<String>,
     /// Bits each variable may hold nonzero (`compute_nz_masks`).
     nz_masks: &'a HashMap<String, u64>,
+    /// Narrow locals earlier candidates of this run created; they are not in
+    /// `type_map` but are function-local like the bindings it holds.
+    narrowed_names: &'a HashSet<String>,
     varmap: HashMap<String, ReplaceVar>,
     pull_points: HashSet<String>,
     worklist: Vec<(String, u64)>,
@@ -622,6 +625,13 @@ struct SubvarFlowSolver<'a> {
 }
 
 impl<'a> SubvarFlowSolver<'a> {
+    /// Whether `name` is a binding of this function (a formal, a declared
+    /// local, or a narrow copy this pass made). Anything else is storage the
+    /// function does not own, such as a global written as `g = (uint)x`.
+    fn is_function_binding(&self, name: &str) -> bool {
+        self.type_map.contains_key(name) || self.narrowed_names.contains(name)
+    }
+
     fn solve(
         &mut self,
         body: &mut Vec<PreHirStmt>,
@@ -631,6 +641,13 @@ impl<'a> SubvarFlowSolver<'a> {
         stats: &mut SubvarFlowStats,
     ) -> bool {
         while let Some((var_name, mask)) = self.worklist.pop() {
+            // Only a declared local or formal can be renamed to a narrow copy.
+            // A name with no binding is storage outside the function (a global
+            // written as `g = (uint)x`): renaming its assignment redirects the
+            // write into a local nothing reads, and the effect is lost.
+            if !self.is_function_binding(&var_name) {
+                return false;
+            }
             if let Some(existing) = self.varmap.get(&var_name) {
                 if existing.mask != mask {
                     return false;
@@ -854,6 +871,9 @@ impl<'a> SubvarFlowSolver<'a> {
             match use_info.context {
                 UseContext::AndMask { mask: m, dest } => {
                     if m == mask {
+                        if !self.is_function_binding(&dest) {
+                            return false;
+                        }
                         self.pull_points.insert(dest.clone());
                         self.pull_count += 1;
                         if let Some(rep) = self.varmap.get(var_name).cloned() {
@@ -877,6 +897,9 @@ impl<'a> SubvarFlowSolver<'a> {
                         None => return false,
                     };
                     if bits == bitsize {
+                        if !self.is_function_binding(&dest) {
+                            return false;
+                        }
                         self.pull_points.insert(dest.clone());
                         self.pull_count += 1;
                         if let Some(rep) = self.varmap.get(var_name).cloned() {
@@ -1239,6 +1262,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
     let mut local_names: HashSet<String> = func.locals.iter().map(|l| l.name.clone()).collect();
     let mut pending_varmap: HashMap<String, ReplaceVar> = HashMap::default();
     let mut stale_vars: HashSet<String> = HashSet::default();
+    let mut narrowed_names: HashSet<String> = HashSet::default();
     let mut changed = false;
 
     for (var_name, mask) in candidates {
@@ -1248,6 +1272,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
             type_map: &type_map,
             multi_defined: &multi_defined,
             nz_masks: &nz_masks,
+            narrowed_names: &narrowed_names,
             varmap: HashMap::default(),
             pull_points: HashSet::default(),
             worklist: vec![(var_name, mask)],
@@ -1308,6 +1333,7 @@ pub(crate) fn apply_subvar_flow_pass_with_stats(
             }
 
             for (orig, rep) in solver.varmap {
+                narrowed_names.insert(rep.new_name.clone());
                 stale_vars.insert(orig.clone());
                 stale_vars.insert(rep.new_name.clone());
                 if let Some(neighbors) = index.co_occurring_vars.get(&orig) {
@@ -1359,6 +1385,63 @@ mod tests {
             bits: 64,
             signed: false,
         }
+    }
+
+    /// `g = (uint)x` writes storage the function does not declare (a global
+    /// named by an absolute address, e.g. `adrp`+offset on AArch64). Narrowing
+    /// `x` must not alias that assignment's target to the narrow local: the
+    /// write would become `x_sub32 = x_sub32` and vanish (#1979).
+    #[test]
+    fn a_write_to_an_undeclared_global_is_not_renamed_into_a_local() {
+        let i32t = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let local = |name: &str, origin| PreHirBinding {
+            name: name.to_string(),
+            ty: i32t.clone(),
+            surface_type_name: None,
+            origin: Some(origin),
+            initializer: None,
+        };
+        let mut func = PreHirFunction::default();
+        func.name = "store_global".to_string();
+        func.params
+            .push(local("param_1", NirBindingOrigin::ParamIndex(0)));
+        func.locals.push(local("iVar1", NirBindingOrigin::Temp));
+        // iVar1 = param_1 + 1;  g_counter = (uint)iVar1;
+        func.body = vec![
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("iVar1".to_string()),
+                rhs: PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("param_1".to_string())),
+                    rhs: Box::new(PreHirExpr::Const(1, u32_ty())),
+                    ty: i32t.clone(),
+                },
+            },
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("g_counter".to_string()),
+                rhs: PreHirExpr::Cast {
+                    ty: u32_ty(),
+                    expr: Box::new(PreHirExpr::Var("iVar1".to_string())),
+                },
+            },
+            PreHirStmt::Return(None, Default::default()),
+        ];
+
+        apply_subvar_flow_pass(&mut func);
+
+        assert!(
+            func.body.iter().any(|stmt| matches!(
+                stmt,
+                PreHirStmt::Assign { lhs: PreHirLValue::Var(name), .. } if name == "g_counter"
+            )),
+            "the store to the global must survive: {:?}",
+            func.body
+        );
     }
 
     /// A formal narrowed through its uses is read under the new name; that name must
@@ -1735,12 +1818,14 @@ mod tests {
         ]);
         let multi_defined = HashSet::default();
         let nz_masks = HashMap::default();
+        let narrowed_names = HashSet::default();
         let check_back = |def_map: &HashMap<String, PreHirExpr>, mask: u64| {
             SubvarFlowSolver {
                 def_map,
                 type_map: &type_map,
                 multi_defined: &multi_defined,
                 nz_masks: &nz_masks,
+                narrowed_names: &narrowed_names,
                 varmap: HashMap::default(),
                 pull_points: HashSet::default(),
                 worklist: Vec::new(),
