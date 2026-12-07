@@ -134,6 +134,8 @@ pub fn build_raw_hir(
     let pcode = split.as_ref().unwrap_or(pcode);
     super::builder::with_discarded_register_origins(|| {
         let mut builder = PreviewBuilder::new_with_binary(pcode, options, binary, type_context);
+        // Only call arities and parameter types are read from this build.
+        builder.disable_join_web_repair();
         builder.build_hir(name, address)
     })
 }

@@ -1774,19 +1774,21 @@ impl<'a> PreviewBuilder<'a> {
             },
             |this| this.lower_wrapped_varnode(&branch_op.inputs[1], &mut HashSet::default()),
         )?;
-        let default_expr = self.with_lowering_site(
+        let default_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: branch_block_idx,
                 op_idx: default_op_idx,
             },
-            |this| this.lower_def_op(&branch_block.ops[default_op_idx], &mut HashSet::default()),
+            &branch_block.ops[default_op_idx],
+            &mut HashSet::default(),
         )?;
-        let alt_expr = self.with_lowering_site(
+        let alt_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: copy_idx,
                 op_idx: 0,
             },
-            |this| this.lower_def_op(&copy_block.ops[0], &mut HashSet::default()),
+            &copy_block.ops[0],
+            &mut HashSet::default(),
         )?;
 
         Ok(Some(vec![
@@ -1911,8 +1913,11 @@ impl<'a> PreviewBuilder<'a> {
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
         if let Some(cached) = self.terminator_cache.get(&idx) {
-            return Ok(cached.clone());
+            let cached = cached.clone();
+            self.replay_terminator_web_reads(idx);
+            return Ok(cached);
         }
+        let web_reads_before = self.join_web.web_reads;
 
         let pcode_idx = self.pcode_block_idx(idx);
         let block = &self.pcode.blocks[pcode_idx];
@@ -2613,15 +2618,72 @@ impl<'a> PreviewBuilder<'a> {
         // Cache invalidation does not revoke an emitted edge decision. The
         // actual plan, rather than a cache entry, owns its snapshot identity.
         if let LoweredTerminator::Cond { cond, .. } = &mut lowered
-            && let Some(snapshot) = self.ssa_conditional_snapshot(idx)
+            && let Some(snapshot) = self.ssa_conditional_snapshot(idx).map(str::to_owned)
         {
-            *cond = PreHirExpr::Var(snapshot.to_owned());
+            // The snapshot statement prints the condition the prelude
+            // lowered, before any web was named. A rebuild whose own
+            // lowering of this condition reads a web, or differs from that
+            // text, would emit a stale one.
+            let stale = !self.join_web.applied_is_empty()
+                && (self.join_web.web_reads != web_reads_before
+                    || self.ssa_conditional_edge_condition(idx) != Some(&*cond));
+            *cond = PreHirExpr::Var(snapshot);
+            if !self.join_web.applied_is_empty() {
+                self.join_web.conditional_checked.insert(idx);
+                if stale {
+                    let detail = (idx, "conditional-copy snapshot condition");
+                    self.join_web_abort(
+                        crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                        &detail,
+                    );
+                }
+            }
         }
         // A test, dispatch or return built from this terminator stands for
         // the block's terminating instruction.
         lowered.fill_origin(self.block_terminator_origin(idx));
+        if self.join_web.web_reads != web_reads_before {
+            self.join_web.terminator_web_reads.insert(idx);
+        }
         self.terminator_cache.insert(idx, lowered.clone());
         Ok(lowered)
+    }
+
+    /// A terminator served from `terminator_cache` was lowered at its own
+    /// branch; reused anywhere else it carries the web reads it made then
+    /// (V5). The placement is the pin or the outermost site being lowered; a
+    /// hit with no placement at all (a top-level call) places nothing and is
+    /// not recorded.
+    pub(in crate::midend::builder) fn replay_terminator_web_reads(&mut self, idx: usize) {
+        if !self.join_web.terminator_web_reads.contains(&idx) {
+            return;
+        }
+        let Some(placed) = self.join_web.pin.or(self.placement_site) else {
+            return;
+        };
+        let pcode_idx = self.pcode_block_idx(idx);
+        let term_idx = self
+            .pcode
+            .blocks
+            .get(pcode_idx)
+            .and_then(|block| self.block_terminator_index(block));
+        let record = crate::midend::builder::join_web::JoinWebPlacement {
+            read: term_idx.map(|op_idx| LoweringSite {
+                block_idx: pcode_idx,
+                op_idx,
+            }),
+            placed: Some(placed),
+            web: 0,
+        };
+        if record.read != record.placed {
+            if self.join_web_placement_declines(&record) {
+                self.join_web_abort(
+                    crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                    &record,
+                );
+            }
+            self.join_web.placements.push(record);
+        }
     }
 
     pub(in crate::midend::builder) fn lower_cbranch_condition_for_block(
@@ -2633,7 +2695,9 @@ impl<'a> PreviewBuilder<'a> {
                 cond, true_target, ..
             } = cached
             {
-                return Some((*true_target, cond.clone()));
+                let result = (*true_target, cond.clone());
+                self.replay_terminator_web_reads(idx);
+                return Some(result);
             }
         }
         let block = self.pcode.blocks.get(idx)?;
