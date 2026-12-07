@@ -455,6 +455,7 @@ impl<'a> PreviewBuilder<'a> {
             last_trace_id: None,
             next_trace_id: 1,
             lowering_site_depth: 0,
+            placement_site: None,
             materialize_owner_repartition: std::cell::RefCell::new(
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),
