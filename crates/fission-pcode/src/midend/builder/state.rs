@@ -288,6 +288,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// bound the selector; a re-entry for the same block gets no bound.
     pub(crate) branchind_bound_probes: HashSet<usize>,
     pub(crate) lowering_site_depth: usize,
+    /// The outermost site being lowered: the site the lowered expression is
+    /// placed at, whatever nested sites its operands are lowered at.
+    pub(crate) placement_site: Option<LoweringSite>,
     pub(in crate::midend::builder) materialize_owner_repartition:
         RefCell<super::materialize::MaterializeOwnerRepartition>,
     pub(crate) current_stack_home_ptr: Option<Varnode>,
