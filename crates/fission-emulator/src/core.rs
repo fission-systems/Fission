@@ -185,7 +185,9 @@ pub struct Emulator {
     single_step: bool,
     /// Whether the interpreter runs a cached block's compact ops as
     /// threaded runs of pre-resolved closures (`interp::Threaded`) rather
-    /// than op by op. On by default; off only to compare the two.
+    /// than op by op. On by default; off only to compare the two. Not an
+    /// API: public only so the integration tests can turn it off.
+    #[doc(hidden)]
     pub thread_blocks: bool,
 
     /// The guest's exit code, once it has asked to terminate.

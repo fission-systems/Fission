@@ -319,17 +319,32 @@ where
     )
 }
 
-/// The threaded form of a compact op.
-fn thread_of(op: &CompactOp) -> Thread {
+/// What a compact op may skip at a given point of a block: see
+/// `Emulator::compact_path`, the only thing that picks one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CompactPath {
+    /// Every op goes through the general path.
+    Closed,
+    /// A compact op may run on its own (`run_compact`), after any per-op
+    /// hook.
+    OpByOp,
+    /// As `OpByOp`, and nothing is called between ops, so a whole run of
+    /// them may go at once.
+    Runs,
+}
+
+/// The threaded form of a compact op, or `None` for an opcode with no
+/// closure here: that op is left out of every run and goes op by op.
+fn thread_of(op: &CompactOp) -> Option<Thread> {
     macro_rules! by_opcode {
         ($($name:ident),* $(,)?) => {
             match op.opcode {
-                PcodeOpcode::Copy | PcodeOpcode::Cast => thread_for_kinds(op, |a, _, _, _| a),
-                $(PcodeOpcode::$name => thread_for_kinds(op, |a, a_size, b, b_size| {
+                PcodeOpcode::Copy | PcodeOpcode::Cast => Some(thread_for_kinds(op, |a, _, _, _| a)),
+                $(PcodeOpcode::$name => Some(thread_for_kinds(op, |a, a_size, b, b_size| {
                     crate::pcode::eval::int_value_op(PcodeOpcode::$name, a, a_size, b, b_size)
                         .expect("CompactOp::of admits only value ops")
-                }),)*
-                other => unreachable!("{other:?} is not a compact op"),
+                })),)*
+                _ => None,
             }
         };
     }
@@ -397,28 +412,39 @@ struct Threaded {
 impl Threaded {
     fn of(dead: &[bool], compact: &[Option<CompactOp>], starts_at: &[Vec<(u64, u32)>]) -> Self {
         let n = compact.len();
-        let in_run = |i: usize| dead[i] || compact[i].is_some();
+        // A live op joins a run only with a closure; one without stays
+        // where the op-by-op path runs it.
+        let mut threads: Vec<Option<Thread>> = compact
+            .iter()
+            .zip(dead)
+            .map(|(op, &dead)| {
+                if dead {
+                    None
+                } else {
+                    op.as_ref().and_then(thread_of)
+                }
+            })
+            .collect();
         let mut run_end = vec![0u32; n + 1];
-        for i in (0..n).rev() {
-            if !in_run(i) {
-                continue;
+        {
+            let in_run = |i: usize| dead[i] || threads[i].is_some();
+            for i in (0..n).rev() {
+                if !in_run(i) {
+                    continue;
+                }
+                let continues = i + 1 < n && in_run(i + 1) && starts_at[i + 1].is_empty();
+                run_end[i] = if continues {
+                    run_end[i + 1]
+                } else {
+                    (i + 1) as u32
+                };
             }
-            let continues = i + 1 < n && in_run(i + 1) && starts_at[i + 1].is_empty();
-            run_end[i] = if continues {
-                run_end[i + 1]
-            } else {
-                (i + 1) as u32
-            };
         }
         let mut steps = Vec::new();
         let mut steps_at = Vec::with_capacity(n + 1);
-        for i in 0..n {
+        for thread in &mut threads {
             steps_at.push(steps.len() as u32);
-            if !dead[i]
-                && let Some(op) = &compact[i]
-            {
-                steps.push(thread_of(op));
-            }
+            steps.extend(thread.take());
         }
         steps_at.push(steps.len() as u32);
         Self {
@@ -628,6 +654,25 @@ impl Emulator {
         evaluator.read_varnode_u64(vn).unwrap_or(0)
     }
 
+    /// Which shortcuts a compact op may take at this point of a block. The
+    /// one place that decides it: the op-by-op path and threaded runs both
+    /// read it, so neither restates the other's conditions.
+    #[inline(always)]
+    fn compact_path(&self, shadow_off: bool) -> CompactPath {
+        // A shadow on registers or temporaries carries taint through every
+        // op, and the compact path does none of that bookkeeping.
+        if !shadow_off || self.state.register_shadowed || self.state.unique_shadowed {
+            return CompactPath::Closed;
+        }
+        // Something is called per op: the comparison observer hears every
+        // comparison op, dead or not, and a run has no per-op hook. Any hook
+        // the op-by-op path gains between ops belongs here too.
+        if self.observe.cmp || !self.thread_blocks {
+            return CompactPath::OpByOp;
+        }
+        CompactPath::Runs
+    }
+
     pub fn interpret_translation_block(&mut self, insns: &[GuestInsn]) -> Result<InterpExit> {
         let block = PreparedBlock::new(
             insns.to_vec(),
@@ -684,18 +729,14 @@ impl Emulator {
                 }
             }
 
+            // Read here, per op: a shadow can land mid-block, and turning
+            // `cmp` on does not flush the decoded blocks.
+            let path = self.compact_path(shadow_off);
+
             // A run of compact ops, all at once (see `Threaded`): what the
             // op-by-op path below would do for each, with the counting done
-            // in bulk. Not where the p-code fuse could trip inside it, and
-            // not while a comparison observer is registered: the op-by-op
-            // path reports each comparison op (dead or not) to it, and a run
-            // has no per-op hook. That is checked here, as the run starts,
-            // because turning `cmp` on does not flush the decoded blocks.
-            if self.thread_blocks
-                && !self.observe.cmp
-                && shadow_off
-                && !self.state.register_shadowed
-                && !self.state.unique_shadowed
+            // in bulk. Not where the p-code fuse could trip inside it.
+            if path == CompactPath::Runs
                 && let Some((end, len, steps)) = block.threaded.run_from(idx)
                 && ops_run.saturating_add(len) < op_ceiling
             {
@@ -756,13 +797,11 @@ impl Emulator {
                 continue;
             }
 
-            // Nothing shadows registers or temporaries: a compact op needs
-            // none of the bookkeeping below (it touches no memory, can fault
-            // nowhere and carries no taint).
+            // A compact op needs none of the bookkeeping below (it touches
+            // no memory and can fault nowhere), unless `compact_path` says a
+            // shadow needs it.
             if let Some(compact) = &block.compact[idx]
-                && shadow_off
-                && !self.state.register_shadowed
-                && !self.state.unique_shadowed
+                && path != CompactPath::Closed
             {
                 self.state.run_compact(compact);
                 idx += 1;
@@ -1801,6 +1840,53 @@ mod tests {
     /// value with `int_value_op`; what this checks is the compact path's
     /// operand reads and result stores (widths, constant masking, the unique
     /// table across a page edge) against the evaluator's.
+    /// Every opcode `CompactOp::of` accepts has a closure, so no compact op
+    /// is left out of a run for want of one. Walks every opcode there is
+    /// (`to_flat_u32` numbers each one), not a list kept by hand.
+    #[test]
+    fn every_compact_opcode_has_a_threaded_closure() {
+        let layout = MachineState::new();
+        let (reg, uniq) = (layout.register_space(), layout.unique_space());
+        let operand = |offset| Varnode {
+            space_id: reg,
+            offset,
+            size: 4,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let mut seen = std::collections::HashSet::new();
+        let mut compact = 0;
+        for n in 0..=u8::MAX {
+            let opcode = PcodeOpcode::from_flat_u32(u32::from(n));
+            if !seen.insert(opcode) {
+                continue;
+            }
+            // One input or two, whichever the opcode takes.
+            let accepted: Vec<CompactOp> = [vec![operand(8)], vec![operand(8), operand(16)]]
+                .into_iter()
+                .filter_map(|inputs| {
+                    let op = PcodeOp {
+                        seq_num: 0,
+                        opcode,
+                        address: 0,
+                        output: Some(operand(0)),
+                        inputs,
+                        asm_mnemonic: None,
+                    };
+                    CompactOp::of(&op, reg, uniq)
+                })
+                .collect();
+            if !accepted.is_empty() {
+                compact += 1;
+            }
+            for op in &accepted {
+                assert!(thread_of(op).is_some(), "no closure for {opcode:?}");
+            }
+        }
+        // Copy, Cast and the thirty integer and boolean value ops.
+        assert_eq!(compact, 32);
+    }
+
     #[test]
     fn compact_and_threaded_ops_agree_with_the_evaluator() {
         use crate::pcode::eval::Evaluator;
@@ -1928,7 +2014,7 @@ mod tests {
                     .step(&op)
                     .expect("evaluator step");
                 by_compact.run_compact(&compact);
-                thread_of(&compact)(&mut by_thread);
+                thread_of(&compact).expect("a closure for every compact opcode")(&mut by_thread);
 
                 let want = by_evaluator
                     .read_space(out.space_id, out.offset, out.size as usize)
