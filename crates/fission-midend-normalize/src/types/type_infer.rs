@@ -2353,7 +2353,7 @@ mod tests {
     }
 
     /// `r = (uint)!((ulong)p + 0xffffffff)`: at p = 1 the wide operand is
-    /// 0x100000000 - ... and `!` of the narrowed one differs.
+    /// 0x100000000, so `!` gives 0; narrowed, `(int)1 + -1 = 0` gives 1.
     #[test]
     fn signed_return_narrowing_keeps_the_operand_of_logical_not() {
         let inner = bin(
@@ -2434,6 +2434,51 @@ mod tests {
         };
         assert_eq!(**lhs, zext_param(), "the left operand was narrowed");
         assert_eq!(**rhs, zext_param(), "the right operand was narrowed");
+    }
+
+    /// A local whose address only appears in another binding's initializer
+    /// (the slot pass builds such aliases) is read and written at any width, so
+    /// it is not narrowed and its zero-extended definition is kept.
+    #[test]
+    fn signed_return_narrowing_keeps_a_local_exposed_by_an_initializer() {
+        let address = PreHirExpr::AddressOfLocal("r".into());
+        let offset_form = PreHirExpr::Cast {
+            ty: NirType::Ptr(Box::new(u64_t())),
+            expr: Box::new(bin(
+                PreHirBinaryOp::Add,
+                address.clone(),
+                PreHirExpr::Const(0, u64_t()),
+                u64_t(),
+            )),
+        };
+        for initializer in [address, offset_form] {
+            let mut alias = make_binding("alias");
+            alias.ty = NirType::Ptr(Box::new(u64_t()));
+            alias.initializer = Some(initializer.clone());
+            let mut func = narrowing_func(
+                vec![make_binding("r"), alias],
+                vec![PreHirStmt::If {
+                    cond: PreHirExpr::Var("c2".into()),
+                    then_body: std::rc::Rc::new(vec![make_assign("r", zext_param())]),
+                    else_body: std::rc::Rc::new(vec![narrowing_join("r")]),
+                    origin: Default::default(),
+                }],
+                "r",
+            );
+            super::apply_type_inference_pass(&mut func);
+            assert_ne!(
+                binding_ty(&func, "r"),
+                i32_t(),
+                "{initializer:?}: narrowed an exposed local"
+            );
+            let PreHirStmt::If { then_body, .. } = &func.body[0] else {
+                panic!("expected if");
+            };
+            let PreHirStmt::Assign { rhs, .. } = &then_body[0] else {
+                panic!("expected assign");
+            };
+            assert_eq!(*rhs, zext_param(), "{initializer:?}: definition rewritten");
+        }
     }
 
     /// The shape of a magic-number unsigned division after `dec edi`: the

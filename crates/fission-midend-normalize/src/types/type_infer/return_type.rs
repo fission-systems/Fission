@@ -1038,6 +1038,17 @@ fn narrowable_returned_vars(func: &PreHirFunction) -> HashSet<String> {
     // A returned global is not a local temporary: its definitions are stores,
     // which keep their width.
     candidates.retain(|name| func.locals.iter().any(|b| &b.name == name));
+    // An alias local's initializer (`(T *)(&r + off)`, built by the slot pass)
+    // exposes `r` to reads and writes of any width, outside `func.body`.
+    let initializers = func
+        .locals
+        .iter()
+        .chain(func.params.iter())
+        .filter_map(|binding| binding.initializer.clone())
+        .map(|expr| PreHirStmt::Expr(expr, Default::default()))
+        .collect::<Vec<_>>();
+    let escaped = crate::analysis::defuse::collect_address_taken_locals(&initializers);
+    candidates.retain(|name| !escaped.contains(name));
     loop {
         let mut unsafe_vars = HashSet::default();
         narrowing_uses_stmts(body, &candidates, &mut unsafe_vars);
