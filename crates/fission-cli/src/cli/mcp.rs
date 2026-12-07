@@ -117,7 +117,7 @@ fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "verify",
             "title": "Verify decompiled code",
-            "description": "Check that a function's decompiled code computes what its machine code computes. Tiers: concrete (fixed inputs, earlier against later tree), ground-truth (runs the machine code in Fission's emulator on seeded inputs and compares return values), symbolic (solver proof, loop-free functions only), all (the default). Nothing runs natively. Report the number of runs checked next to any verdict; a divergence carries the inputs and the seed that reproduce it.",
+            "description": "Check that a function's decompiled code computes what its machine code computes. Tiers: concrete (fixed inputs, earlier against later tree), ground-truth (runs the machine code in Fission's emulator on seeded inputs and compares return values), symbolic (solver proof, loop-free functions only), all (the default). Nothing runs natively, and the emulator has no host filesystem access. Report the number of runs checked next to any verdict; a divergence carries the inputs and the seed that reproduce it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -157,9 +157,20 @@ const DEFAULT_SANDBOX_TIMEOUT_MS: u64 = 60_000;
 const MAX_SANDBOX_TIMEOUT_MS: u64 = 600_000;
 const MAX_SANDBOX_ARGV: usize = 32;
 const MAX_SANDBOX_SYM_STEPS: u64 = 4_096;
-/// Passed to every tool that runs guest code. Not a tool property: an agent
-/// cannot turn it off, so the emulated program never reaches the host's files.
+/// Passed to every tool that runs guest code (`verify` needs no flag: its
+/// emulator harness starts with host files denied). Not a tool property: an
+/// agent cannot turn it off, so the emulated program never reaches the host's
+/// files.
 const HOST_FILES_DENY: &str = "--host-files=deny";
+/// Environment variables that make the emulator map host files (the dynamic
+/// loader and its libraries) while it loads an image. A tool child never
+/// inherits them from the server's environment, whatever the operator set.
+const HOST_FILE_ENV_VARS: &[&str] = &[
+    "FISSION_ENABLE_DYNLINK",
+    "FISSION_LD_SO",
+    "FISSION_LIB_PATH",
+    "FISSION_LAZY_BIND",
+];
 const DEFAULT_FUZZ_EXECS: u64 = 20_000;
 /// A small function runs about 100,000 executions a second, so this is
 /// seconds of work for one, and still ends at the call timeout for a heavy one.
@@ -675,7 +686,7 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
             "sandbox",
             "Run a program in the emulator",
             &format!(
-                "Run the whole program from its entry point in the emulator and report its behaviour: the syscalls and library calls with arguments, how it ended, and with `taint` or `coverage` where its input went and which code ran. `args` is argv after argv[0]; `stdin` is what the program reads. With `sym_explore` the stdin is symbolic and the report lists the inputs that drive each path, to `find` and away from `avoid`. {emulator_note} This tool never writes a file, takes or restores snapshots, or maps a host dynamic loader. `max_inst` defaults to {DEFAULT_SANDBOX_INSTRUCTIONS} (cap {MAX_SANDBOX_INSTRUCTIONS}) and `timeout_ms` to {DEFAULT_SANDBOX_TIMEOUT_MS}. A call that outlives the server's {DEFAULT_CALL_TIMEOUT_SECS} second limit is stopped; raise FISSION_MCP_CALL_TIMEOUT_SECS in the server's environment for longer runs."
+                "Run the whole program from its entry point in the emulator and report its behaviour: the syscalls and library calls with arguments, how it ended, and with `taint` or `coverage` where its input went and which code ran. `args` is argv after argv[0]; `stdin` is what the program reads. With `sym_explore` the stdin is symbolic and the report lists the inputs that drive each path, to `find` and away from `avoid`. {emulator_note} This tool never writes a file or takes or restores snapshots, and the server strips the dynamic-loader environment variables (FISSION_ENABLE_DYNLINK, FISSION_LD_SO, FISSION_LIB_PATH, FISSION_LAZY_BIND) from its children, so no host dynamic loader or library is mapped. `max_inst` defaults to {DEFAULT_SANDBOX_INSTRUCTIONS} (cap {MAX_SANDBOX_INSTRUCTIONS}) and `timeout_ms` to {DEFAULT_SANDBOX_TIMEOUT_MS}. A call that outlives the server's {DEFAULT_CALL_TIMEOUT_SECS} second limit is stopped; raise FISSION_MCP_CALL_TIMEOUT_SECS in the server's environment for longer runs."
             ),
             vec![
                 ("binary", b()),
@@ -1466,6 +1477,10 @@ impl ToolRunner for FissionTools {
         tool_argv(tool, arguments)
     }
 
+    fn removed_env_vars(&self) -> &'static [&'static str] {
+        HOST_FILE_ENV_VARS
+    }
+
     /// Only `decompile` is touched, and only to drop the telemetry fields;
     /// every other result is the CLI's stdout.
     fn dropped_item_fields(&self, tool: &str) -> &'static [&'static str] {
@@ -1679,6 +1694,30 @@ mod tests {
                 .unwrap()
                 .contains("FISSION_MCP_CALL_TIMEOUT_SECS")
         );
+    }
+
+    /// The server's own environment may opt the emulator into mapping a host
+    /// dynamic loader and libraries; no tool child gets those variables, and
+    /// the list covers every such variable the emulator reads.
+    #[test]
+    fn tool_children_never_inherit_host_file_env_vars() {
+        assert_eq!(FissionTools.removed_env_vars(), HOST_FILE_ENV_VARS);
+        let dynlink = include_str!("../../../fission-emulator/src/os/linux/dynlink.rs");
+        let mut read: Vec<&str> = dynlink
+            .match_indices("\"FISSION_")
+            .map(|(at, _)| {
+                let rest = &dynlink[at + 1..];
+                &rest[..rest.find('"').unwrap()]
+            })
+            .collect();
+        read.sort_unstable();
+        read.dedup();
+        for name in read {
+            assert!(
+                HOST_FILE_ENV_VARS.contains(&name),
+                "dynlink reads {name}, which tool children would inherit"
+            );
+        }
     }
 
     /// One call per tool that sets every argument it accepts.

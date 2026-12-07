@@ -986,7 +986,7 @@ the binary's code in the emulator; use it only on binaries you may run.
 emulated program may open host files: `allow` (the default) lets it open any
 existing host path, which dynamic-loader library search relies on; `deny`
 leaves it only the binary itself and the files the command was explicitly given
-(`fuzz --file`, `sandbox --stdin-mock`). The MCP tools always pass `deny`.
+(`fuzz --file`, `sandbox --stdin-mock`). The MCP tools always pass `deny`. The ground-truth emulator that `verify` runs on always starts at `deny` (it never needs host files).
 `call` prints only its report on stdout: guest console output is not echoed.
 
 ## Fuzz Command
@@ -2056,7 +2056,7 @@ Every `binary` argument is a path. Addresses are hex virtual addresses (`0x40123
 | `db_query` | `binary`, `query` (`show` / `history` / `diff`), `other` for `diff` | `db <binary> show/history/diff` | reads only: no edit subcommand |
 | `evidence_explain` | `binary`, `address`, `store` | `evidence explain` | reads an existing evidence file; `evidence import` is not a tool |
 | `call` | `binary`, one of `address` / `name`, optional `args`, `stub_calls`, `max_inst` | `call` | emulator only; `max_inst` at most 50,000,000 |
-| `sandbox` | `binary`, optional `args`, `stdin`, `max_inst`, `timeout_ms`, `taint`, `coverage`, `sym_explore`, `find`, `avoid`, `sym_max_steps` | `sandbox ... -- <args>` | emulator only; always runs with `max_inst` (default 10,000,000, at most 100,000,000) and `timeout_ms` (default 60,000, at most 600,000); no snapshot, trace, TTD, SRD or metrics file, no host dynamic loader |
+| `sandbox` | `binary`, optional `args`, `stdin`, `max_inst`, `timeout_ms`, `taint`, `coverage`, `sym_explore`, `find`, `avoid`, `sym_max_steps` | `sandbox ... -- <args>` | emulator only; always runs with `max_inst` (default 10,000,000, at most 100,000,000) and `timeout_ms` (default 60,000, at most 600,000); no snapshot, trace, TTD, SRD or metrics file; the server strips the dynamic-loader variables from its children, so no host dynamic loader |
 | `fuzz` | `binary`, optional `address` / `name`, `args`, `stdin`, `file`, `argv`, `seed`, `execs`, `max_inst`, `max_len`, `dict`, `feedback`, `no_cmplog`, `stop_on_crash`, `snapshot_at`, `minimize_execs` | `fuzz` | emulator only; always runs with `execs` (default 20,000, at most 1,000,000), `max_inst` at most 1,000,000, `max_len` at most 65,536; no `out` directory and no `corpus` directory, so nothing is written on the host |
 | `patch` | `binary`, `address`, one of `bytes` / `nop`, optional `output` | `patch` | writes one new file at `output`, never overwrites (no `force`); without `output` it only reports |
 
@@ -2064,9 +2064,12 @@ Every `binary` argument is a path. Addresses are hex virtual addresses (`0x40123
 natively; use them only on binaries you are allowed to execute. Through MCP
 the guest has no host filesystem access: the server always passes
 `--host-files=deny`, which is not a tool property, so a guest cannot read host
-files and return them in its output. (The CLI default is `--host-files allow`;
-the dynamic-loader paths the server's own environment sets, such as
-`FISSION_LIB_PATH`, are the one host location a `sandbox` run still reads.) A
+files and return them in its output, and `verify`'s ground-truth emulator
+always runs with host files denied. The server also removes `FISSION_ENABLE_DYNLINK`,
+`FISSION_LD_SO`, `FISSION_LIB_PATH` and `FISSION_LAZY_BIND` from every tool
+child's environment, so an operator's dynamic-loader opt-ins never make a tool
+read host libraries. (On the plain CLI the default is `--host-files allow`, and
+those variables are operator opt-ins that read host files at image load.) A
 `fuzz` or `sandbox` call that outlives the call timeout below is stopped, so raise
 `FISSION_MCP_CALL_TIMEOUT_SECS` for a larger run. About 100,000 executions a
 second is typical for a small function.
