@@ -30,7 +30,7 @@ const fn global(flag: &'static str, reason: &'static str) -> IgnoredFlag {
 
 const LIBRARY_PATH: IgnoredFlag = global(
     "--library-path",
-    "only one-shot analysis commands name PE ordinal imports from library directories",
+    "only the one-shot analysis commands, `verify`, `call` and `sandbox` name PE ordinal imports from library directories",
 );
 const BASE: IgnoredFlag = global("--base", RAW_BASE);
 const ENTRY: IgnoredFlag = global("--entry", RAW_ENTRY);

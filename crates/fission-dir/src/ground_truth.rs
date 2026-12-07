@@ -27,7 +27,9 @@ use crate::emu_driver::{
 };
 use crate::eval::{
     CallEvent, Run as InterpRun, UndefinedRead, World, hir_addressed_locals, hir_free_names,
-    hir_mentioned_names, normalize, prehir_addressed_locals, run_hir, run_prehir, width_of,
+    hir_local_addresses_reach_frame, hir_mentioned_names, hir_read_unassigned_locals, normalize,
+    prehir_addressed_locals, prehir_local_addresses_reach_frame, prehir_read_unassigned_locals,
+    run_hir, run_prehir, width_of,
 };
 use crate::initial_state::{
     InitialState, InitialStateIdentity, InitialStatePolicy, RunPlan, StateAdmissibility,
@@ -92,6 +94,10 @@ pub struct Grounding {
     /// recovered: an argument that differs at a call to one is a difference,
     /// at any other a suspect.
     pub declared_callees: BTreeSet<String>,
+    /// The binary's debug info declares the function `void`; see
+    /// `PreHirHirPair::debug_info_declares_void`. Only then is the return
+    /// register left out of the comparison.
+    pub debug_info_declares_void: bool,
 }
 
 impl Grounding {
@@ -120,6 +126,7 @@ impl Grounding {
             flow_error,
             frame_offsets,
             declared_callees: pair.declared_callees.clone(),
+            debug_info_declares_void: pair.debug_info_declares_void,
             image: sections
                 .iter()
                 .filter(|s| s.virtual_size > 0)
@@ -595,6 +602,45 @@ pub fn check_ground_truth_with(
 ) -> VerifyOutcome {
     check_ground_truth_report(harness, address, prehir, hir, plan, grounding).outcome
 }
+/// Why a run that went past something nothing answers says nothing about the
+/// function, naming what it went past.
+fn unanswered_reason(unanswered: &BTreeMap<String, u64>) -> String {
+    let named: Vec<String> = unanswered
+        .iter()
+        .map(|(name, count)| format!("{name} x{count}"))
+        .collect();
+    format!(
+        "the machine ran past something nothing in the environment answers ({}); each ran as a \
+         no-op returning 0, so what the run computed after it is not evidence about the function",
+        named.join(", ")
+    )
+}
+
+/// The first difference between the calls the machine made *before* it reached
+/// anything nothing answers (`machine`, already cut to that prefix) and the
+/// same calls of either tree. Only those calls are the function's own
+/// computation: the count of calls after the made-up value, and every value
+/// computed from it, are not compared.
+fn prefix_call_difference(
+    hir: &Result<InterpRun, anyhow::Error>,
+    prehir: &Result<InterpRun, anyhow::Error>,
+    machine: &[ObservedCall],
+    declared: &BTreeSet<String>,
+    suspect: &mut Option<String>,
+) -> Option<String> {
+    [("hir", hir), ("prehir", prehir)]
+        .into_iter()
+        .find_map(|(side, run)| {
+            let run = run.as_ref().ok()?;
+            compare_calls(
+                side,
+                &run.calls[..machine.len().min(run.calls.len())],
+                machine,
+                declared,
+                suspect,
+            )
+        })
+}
 
 /// Audited version of [`check_ground_truth_with`]: preserves initial-state
 /// policy, exact observation scope, full run denominators, and native-vs-
@@ -820,8 +866,13 @@ fn run_ground_truth_suite(
         RunSuiteKind::NativeCase(_) => 1,
     };
     let return_bits = width_of(&hir.return_type).clamp(1, 64);
-    let declares_value = !matches!(hir.return_type, NirType::Unknown)
-        || !matches!(prehir.return_type, NirType::Unknown);
+    // A function the binary's debug info declares `void` has no result: the
+    // machine's return register holds whatever the last instruction left, and
+    // PreHIR, built before the declaration applied, still returns it.
+    let returns_nothing = crate::diff::declared_void(hir, grounding.debug_info_declares_void);
+    let declares_value = !returns_nothing
+        && (!matches!(hir.return_type, NirType::Unknown)
+            || !matches!(prehir.return_type, NirType::Unknown));
     let observation_scope = ConcreteObservationScope::for_function(return_bits, declares_value);
     let assumptions = build_report_assumptions(&policy, grounding);
 
@@ -909,7 +960,12 @@ fn run_ground_truth_suite(
         .map_or(0, |&s| s + 1);
 
     let hir_local_offsets = match frame_offsets(
-        &hir_addressed_locals(&hir.body, &hir.locals),
+        &frame_resident_locals(
+            hir_addressed_locals(&hir.body, &hir.locals),
+            hir_local_addresses_reach_frame(&hir.body, &hir.locals),
+            hir.locals.iter().map(|local| local.name.as_str()),
+            &grounding.frame_offsets,
+        ),
         &grounding.frame_offsets,
     ) {
         Ok(offsets) => offsets,
@@ -921,7 +977,21 @@ fn run_ground_truth_suite(
         }
     };
     let prehir_local_offsets = frame_offsets(
-        &prehir_addressed_locals(&prehir.body, &prehir.locals),
+        &frame_resident_locals(
+            prehir_addressed_locals(&prehir.body, &prehir.locals),
+            prehir_local_addresses_reach_frame(&prehir.body, &prehir.locals),
+            prehir.locals.iter().map(|local| local.name.as_str()),
+            &grounding.frame_offsets,
+        ),
+        &grounding.frame_offsets,
+    );
+    // Locals the tree reads and never writes, at frame slots that may lie
+    // above the entry stack pointer: the caller's bytes (the return-address
+    // word, stack arguments), which each run's machine state defines.
+    let hir_inbound_offsets =
+        frame_slots_of(hir_read_unassigned_locals(hir), &grounding.frame_offsets);
+    let prehir_inbound_offsets = frame_slots_of(
+        prehir_read_unassigned_locals(prehir),
         &grounding.frame_offsets,
     );
 
@@ -1075,8 +1145,21 @@ fn run_ground_truth_suite(
                 .map(|(name, offset)| (name.clone(), cfa.wrapping_add_signed(*offset)))
                 .collect()
         };
-        let hir_locals = place(&hir_local_offsets);
-        let prehir_locals = prehir_local_offsets.as_deref().map(place);
+        let entry_sp = below_entry.end;
+        let place_inbound = |offsets: &[(String, i64)]| -> Vec<(String, i64)> {
+            offsets
+                .iter()
+                .filter(|(_, offset)| cfa.wrapping_add_signed(*offset) >= entry_sp)
+                .cloned()
+                .collect()
+        };
+        let mut hir_locals = place(&hir_local_offsets);
+        hir_locals.extend(place(&place_inbound(&hir_inbound_offsets)));
+        let prehir_locals = prehir_local_offsets.as_deref().map(|offsets| {
+            let mut placed = place(offsets);
+            placed.extend(place(&place_inbound(&prehir_inbound_offsets)));
+            placed
+        });
         let tls = harness
             .registers(&["fs_offset".to_string()])
             .first()
@@ -1332,6 +1415,121 @@ fn run_ground_truth_suite(
             Err(err) => {
                 let (m_term, treat_as_fault) = classify_machine_err(&err, strict_native);
                 if treat_as_fault {
+                    // A fault after a value the environment made up may be
+                    // that value's doing: not an asymmetric fault. What the
+                    // machine did ahead of that value is still its own, and the
+                    // failed run kept those calls.
+                    let unanswered = harness.last_run_unanswered().clone();
+                    if !unanswered.is_empty() {
+                        let (failed_calls, trusted) = harness.last_failed_run_calls();
+                        let failed_calls = failed_calls.to_vec();
+                        let trusted = trusted.min(failed_calls.len());
+                        let prehir_r = eval_tree_side(harness, true);
+                        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
+                        let mut prefix_suspect = None;
+                        let prefix_diff = prefix_call_difference(
+                            &hir_r,
+                            &prehir_r,
+                            &failed_calls[..trusted],
+                            &grounding.declared_callees,
+                            &mut prefix_suspect,
+                        );
+                        let hir_ret = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+                        let prehir_ret = prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+                        let prehir_term = Some(match &prehir_r {
+                            Ok(run) if run.ended_in_no_return => TerminationKind::NoReturnCall(
+                                run.calls.last().and_then(|c| c.site).unwrap_or_default(),
+                            ),
+                            Ok(_) => TerminationKind::Returned,
+                            Err(err) => classify_interp_err(err),
+                        });
+                        let stub_summary = StubSummary {
+                            calls_intercepted: failed_calls.len(),
+                            call_sites: failed_calls.iter().map(|c| c.site).collect(),
+                            clobbers_enabled: state_opt.is_some(),
+                        };
+                        if let Some(detail) = prefix_diff {
+                            let detail = format!(
+                                "{detail} (before the machine reached anything nothing answers; \
+                                 it then stopped with {m_term:?})"
+                            );
+                            denominators.checked_runs += 1;
+                            denominators.diverged_runs += 1;
+                            divergences.push(Divergence {
+                                run: run_opt,
+                                args: args.clone(),
+                                prehir_result: prehir_ret,
+                                hir_result: hir_ret,
+                                emulator_result: None,
+                                detail: Some(detail.clone()),
+                            });
+                            witnesses.push(ConcreteWitness {
+                                kind: WitnessKind::Divergence,
+                                initial_state: InitialStateIdentity {
+                                    seed: seed_opt,
+                                    run: run_opt,
+                                    pointer_bits: slot_bits,
+                                    raw_slots,
+                                    admissibility: if strict_native && !interp_used_synthetic {
+                                        StateAdmissibility::NativeAdmissible
+                                    } else {
+                                        StateAdmissibility::SyntheticModel
+                                    },
+                                    admissibility_reasons: vec![detail.clone()],
+                                },
+                                args,
+                                stub_summary,
+                                frame_audit: None,
+                                memory_audit: None,
+                                machine_termination: m_term,
+                                hir_termination: hir_term,
+                                prehir_termination: prehir_term,
+                                machine_return: None,
+                                hir_return: hir_ret,
+                                prehir_return: prehir_ret,
+                                detail: Some(detail),
+                            });
+                            continue;
+                        }
+                        let msg = format!(
+                            "{}; the machine then stopped with {m_term:?}",
+                            unanswered_reason(&unanswered)
+                        );
+                        denominators.unknown_runs += 1;
+                        if m_term == TerminationKind::HitBudget
+                            || hir_term == TerminationKind::HitBudget
+                        {
+                            budget_unknown_runs += 1;
+                        }
+                        first_unknown.get_or_insert_with(|| msg.clone());
+                        push_witness_bounded(
+                            &mut witnesses,
+                            &mut non_error_samples,
+                            ConcreteWitness {
+                                kind: WitnessKind::Unknown,
+                                initial_state: InitialStateIdentity {
+                                    seed: seed_opt,
+                                    run: run_opt,
+                                    pointer_bits: slot_bits,
+                                    raw_slots,
+                                    admissibility: StateAdmissibility::Unknown,
+                                    admissibility_reasons: vec![msg.clone()],
+                                },
+                                args,
+                                stub_summary,
+                                frame_audit: None,
+                                memory_audit: None,
+                                machine_termination: m_term,
+                                hir_termination: hir_term,
+                                prehir_termination: prehir_term,
+                                machine_return: None,
+                                hir_return: hir_ret,
+                                prehir_return: prehir_ret,
+                                detail: Some(msg),
+                            },
+                        );
+                        continue;
+                    }
                     if let Some(msg) = unknown_termination_reason(&m_term, &hir_term) {
                         denominators.unknown_runs += 1;
                         if m_term == TerminationKind::HitBudget
@@ -1614,6 +1812,103 @@ fn run_ground_truth_suite(
             Ok(_) => TerminationKind::Returned,
             Err(err) => classify_interp_err(err),
         });
+
+        // A run that went past something nothing answers (a userop, an HLE
+        // stub, a syscall) went on with a zero the environment made up. What
+        // the machine did after that -- what it returned, wrote, called with,
+        // how it ended -- may be that zero's doing, so none of it is a
+        // verdict. What it did *before* is its own: a call the machine made
+        // ahead of the first such value, with arguments the tree does not
+        // pass, is a difference the made-up value cannot explain.
+        if !machine.unanswered.is_empty() {
+            let trusted = machine.calls_before_unanswered.min(machine.calls.len());
+            let mut prefix_suspect = None;
+            let prefix_diff = prefix_call_difference(
+                &hir_r,
+                &prehir_r,
+                &machine.calls[..trusted],
+                &grounding.declared_callees,
+                &mut prefix_suspect,
+            );
+            let emulator_val = machine_ret.map(|raw| norm(raw as i64));
+            let hir_val = hir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+            let prehir_val = prehir_r.as_ref().ok().and_then(|r| r.ret).map(norm);
+            if let Some(detail) = prefix_diff {
+                let detail =
+                    format!("{detail} (before the machine reached anything nothing answers)");
+                denominators.checked_runs += 1;
+                denominators.diverged_runs += 1;
+                divergences.push(Divergence {
+                    run: run_opt,
+                    args: args.clone(),
+                    prehir_result: prehir_val,
+                    hir_result: hir_val,
+                    emulator_result: emulator_val,
+                    detail: Some(detail.clone()),
+                });
+                let (admissibility, reasons) = classify_run_admissibility(
+                    strict_native,
+                    &machine.calls,
+                    &machine.memory_audit,
+                    &machine.frame_audit,
+                    interp_used_synthetic,
+                    false,
+                );
+                witnesses.push(ConcreteWitness {
+                    kind: WitnessKind::Divergence,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility,
+                        admissibility_reasons: reasons,
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: emulator_val,
+                    hir_return: hir_val,
+                    prehir_return: prehir_val,
+                    detail: Some(detail),
+                });
+                continue;
+            }
+            let msg = unanswered_reason(&machine.unanswered);
+            denominators.unknown_runs += 1;
+            first_unknown.get_or_insert_with(|| msg.clone());
+            push_witness_bounded(
+                &mut witnesses,
+                &mut non_error_samples,
+                ConcreteWitness {
+                    kind: WitnessKind::Unknown,
+                    initial_state: InitialStateIdentity {
+                        seed: seed_opt,
+                        run: run_opt,
+                        pointer_bits: slot_bits,
+                        raw_slots,
+                        admissibility: StateAdmissibility::Unknown,
+                        admissibility_reasons: vec![msg.clone()],
+                    },
+                    args,
+                    stub_summary,
+                    frame_audit: Some(machine.frame_audit),
+                    memory_audit: Some(machine.memory_audit),
+                    machine_termination: machine_term,
+                    hir_termination: hir_term,
+                    prehir_termination: prehir_term,
+                    machine_return: emulator_val,
+                    hir_return: hir_val,
+                    prehir_return: prehir_val,
+                    detail: Some(msg),
+                },
+            );
+            continue;
+        }
 
         // Handle non-normal machine termination (`ProcessExited`, `Fault`).
         if machine_term.is_trap_or_fault() {
@@ -1904,7 +2199,8 @@ fn run_ground_truth_suite(
             });
         }
 
-        let returns_value = declares_value || hir_val.is_some() || prehir_val.is_some();
+        let returns_value =
+            !returns_nothing && (declares_value || hir_val.is_some() || prehir_val.is_some());
         // A wide tree against a machine that gave no pair has no value to
         // compare; the run is decided below as an unresolved width.
         let return_comparable = !(wide_return && machine.return_pair.is_none());
@@ -2810,6 +3106,38 @@ impl CallEffects<'_> {
         }
         out
     }
+}
+
+/// The locals of a tree that live in the machine's frame: those whose address
+/// it takes and, when a pointer derived from one can reach the slots beside it
+/// (`&local_18 + i * 4`), every declared local with a placed slot. A pointer
+/// into the frame reads and writes the same bytes the tree's other names stand
+/// for, so none of them can be a private variable.
+fn frame_resident_locals<'a>(
+    mut addressed: Vec<String>,
+    pointers_reach_frame: bool,
+    declared: impl Iterator<Item = &'a str>,
+    slots: &BTreeMap<String, i64>,
+) -> Vec<String> {
+    if pointers_reach_frame {
+        for name in declared {
+            if slots.contains_key(name) && !addressed.iter().any(|a| a == name) {
+                addressed.push(name.to_string());
+            }
+        }
+    }
+    addressed
+}
+
+/// The placed frame slot of each of `names` that has one.
+fn frame_slots_of(names: Vec<String>, slots: &BTreeMap<String, i64>) -> Vec<(String, i64)> {
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let offset = *slots.get(&name)?;
+            Some((name, offset))
+        })
+        .collect()
 }
 
 /// The offset from the canonical frame address of each local in

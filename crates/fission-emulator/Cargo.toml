@@ -26,3 +26,6 @@ serde = { version = "1.0", features = ["derive", "rc"] }
 bincode = "1.3.3"
 serde_json = "1.0.150"
 libc = "0.2"
+
+[dev-dependencies]
+fission-sleigh-specs = { path = "../fission-sleigh/specs" }

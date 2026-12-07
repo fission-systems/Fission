@@ -80,7 +80,8 @@ Callouts: `jit_read_space` / `jit_write_space` / `jit_call_other` / `jit_exit_tb
 - [x] Zero-callout host reg file stores (IR `store` to `host_reg_file` in `store_vn`)
 - [x] Mid-TB register access zero-callout (IR load/store to `host_reg_file`);
       CallOther/TB-exit still one writeback per dirty unique/ram (and reg for AddressSpace)
-- [x] Optional pure-Rust softfloat path (`feature = "softfloat"`, NaN quieting policy)
+- [x] Pure-Rust softfloat for every float p-code op, always on (#1930; integer IEEE 754, guest NaN and
+      float-to-int rules from `ArchInfo`). The `softfloat` cargo feature is now a no-op alias kept for CI.
 
 ### Phase D — Analysis features
 

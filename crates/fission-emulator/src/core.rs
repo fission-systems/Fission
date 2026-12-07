@@ -381,9 +381,26 @@ impl Emulator {
         let pc = binary.inner().entry_point;
         state.page_map.set_64bit(binary.inner().is_64bit);
 
+        // The guest's byte order is its language's (the manifest entry the
+        // frontend was built from): the lifted p-code assumes it. `arch`
+        // stands in only for a language that records none. A caller may pair
+        // a language with another variant's `ArchInfo` (an LE PowerPC
+        // language with `ArchInfo::ppc32()`); the lift still decides.
+        let big_endian =
+            match fission_sleigh::runtime::ProcessorRuntimeProfile::from_entry(sleigh.entry())
+                .map(|profile| profile.endian)
+            {
+                Ok(fission_sleigh::runtime::RuntimeEndian::Big) => true,
+                Ok(fission_sleigh::runtime::RuntimeEndian::Little) => false,
+                _ => arch.endian == crate::arch::Endianness::Big,
+            };
+
         // Patch imports (IAT/PLT/MMIO) before execution starts. Only after
         // that does the environment know how wide this process is, and so
-        // where it put the trampolines.
+        // where it put the trampolines. The slots it writes are guest words,
+        // so the guest's byte order is known first (the rest of the space
+        // layout comes from the frontend below).
+        state.spaces_layout.big_endian = big_endian;
         os.patch_imports(&mut state, &binary)?;
         let magic_range = os.magic_range();
 
@@ -411,10 +428,11 @@ impl Emulator {
 
         // Resolve SLA-native space indices. Guest image may already have been
         // loaded under the fallback ram id (3); migrate pages if SLA differs.
-        let layout = sleigh_arc
+        let mut layout = sleigh_arc
             .compiled_frontend()
             .map(crate::pcode::spaces::SpaceLayout::from_compiled)
             .unwrap_or_default();
+        layout.big_endian = big_endian;
         let old_ram = state.spaces_layout.ram;
         let old_reg = state.spaces_layout.register;
         let old_unique = state.spaces_layout.unique;
@@ -859,13 +877,13 @@ impl Emulator {
                     let new_sp = aligned_sp.saturating_sub(ptr_size);
                     let _ = self.write_register_u64(sp_reg, new_sp);
                     let ram = self.state.ram_space();
-                    if ptr_size == 8 {
-                        let _ = self.state.write_space(ram, new_sp, &old_pc.to_le_bytes());
-                    } else {
-                        let _ = self
-                            .state
-                            .write_space(ram, new_sp, &(old_pc as u32).to_le_bytes());
-                    }
+                    let size = usize::from(self.arch.pointer_size).min(8);
+                    let encoded = crate::pcode::state::encode_u64(
+                        old_pc,
+                        size,
+                        self.state.spaces_layout.big_endian,
+                    );
+                    let _ = self.state.write_space(ram, new_sp, &encoded[..size]);
                 }
                 // First argument: signo in the first integer arg register when possible.
                 let _ = self.write_arg0_signo(signo as u64);
@@ -2869,14 +2887,13 @@ impl Emulator {
         }
 
         let bytes = self.state.read_space(space_id, offset, size as usize)?;
-        let mut val = 0u64;
-        for (i, &b) in bytes.iter().enumerate() {
-            val |= (b as u64) << (i * 8);
-        }
-        Ok(val)
+        Ok(crate::pcode::state::decode_u64(
+            &bytes,
+            self.state.spaces_layout.big_endian,
+        ))
     }
 
-    pub fn write_register_u64(&mut self, name: &str, mut val: u64) -> Result<()> {
+    pub fn write_register_u64(&mut self, name: &str, val: u64) -> Result<()> {
         let (space_id, offset, size) = self.register_location(name)?;
 
         if size > 8 {
@@ -2887,12 +2904,9 @@ impl Emulator {
             );
         }
 
-        let mut bytes = Vec::with_capacity(size as usize);
-        for _ in 0..size {
-            bytes.push((val & 0xFF) as u8);
-            val >>= 8;
-        }
-        self.state.write_space(space_id, offset, &bytes)
+        let len = size as usize;
+        let bytes = crate::pcode::state::encode_u64(val, len, self.state.spaces_layout.big_endian);
+        self.state.write_space(space_id, offset, &bytes[..len])
     }
 
     // ── Arch-agnostic CC convenience helpers ─────────────────────────────────
@@ -2913,7 +2927,10 @@ impl Emulator {
             let sp = self.read_register_u64(sp_reg)?;
             let ram = self.state.ram_space();
             let bytes = self.state.read_space(ram, sp + stack_off, ptr_size)?;
-            Ok(crate::arch::calling_convention::le_bytes_to_u64(&bytes))
+            Ok(crate::pcode::state::decode_u64(
+                &bytes,
+                self.state.spaces_layout.big_endian,
+            ))
         }
     }
 
@@ -2939,24 +2956,29 @@ impl Emulator {
         let regs: Vec<&'static str> = self.arch.cc.arg_regs().to_vec();
         let sp = self.read_register_u64(self.arch.sp_reg)?;
         let ram = self.state.ram_space();
+        let big_endian = self.state.spaces_layout.big_endian;
         for (index, &value) in args.iter().enumerate() {
             match regs.get(index) {
                 Some(reg) => self.write_register_u64(reg, value)?,
                 None => {
                     let offset = self.arch.cc.stack_arg_offset(index - regs.len());
-                    self.state.write_space(
-                        ram,
-                        sp.wrapping_add(offset),
-                        &value.to_le_bytes()[..width],
-                    )?;
+                    let encoded = crate::pcode::state::encode_u64(value, width, big_endian);
+                    self.state
+                        .write_space(ram, sp.wrapping_add(offset), &encoded[..width])?;
                 }
             }
         }
         match self.arch.cc.return_addr_reg() {
-            Some(reg) => self.write_register_u64(reg, return_to)?,
-            None => self
-                .state
-                .write_space(ram, sp, &return_to.to_le_bytes()[..width])?,
+            // The callee returns to the link plus the ABI's offset
+            // (MicroBlaze `rtsd r15, 8`), so the link holds `return_to` less it.
+            Some(reg) => self.write_register_u64(
+                reg,
+                return_to.wrapping_sub(self.arch.cc.return_addr_offset()),
+            )?,
+            None => {
+                let encoded = crate::pcode::state::encode_u64(return_to, width, big_endian);
+                self.state.write_space(ram, sp, &encoded[..width])?;
+            }
         }
         Ok(())
     }
@@ -2974,13 +2996,14 @@ impl Emulator {
         let ptr_size = self.arch.pointer_size as usize;
         if let Some(lr) = self.arch.cc.return_addr_reg() {
             let ret_addr = self.read_register_u64(lr)?;
-            self.pc = ret_addr;
+            self.pc = ret_addr.wrapping_add(self.arch.cc.return_addr_offset());
         } else {
             let sp_reg = self.arch.sp_reg;
             let sp = self.read_register_u64(sp_reg)?;
             let ram = self.state.ram_space();
             let bytes = self.state.read_space(ram, sp, ptr_size)?;
-            let ret_addr = crate::arch::calling_convention::le_bytes_to_u64(&bytes);
+            let ret_addr =
+                crate::pcode::state::decode_u64(&bytes, self.state.spaces_layout.big_endian);
             self.pc = ret_addr;
             let extra_pop = self.arch.cc.callee_pop_bytes(func_name);
             self.write_register_u64(sp_reg, sp + ptr_size as u64 + extra_pop)?;
@@ -3090,7 +3113,12 @@ impl Emulator {
                     .iter()
                     .any(|op| matches!(op.opcode, PcodeOpcode::Load | PcodeOpcode::Store));
 
-            let len = inst_len as u32;
+            // A delay-slot branch's p-code includes its slot instruction's
+            // (MIPS/SPARC/SH/MicroBlaze), so falling through must step past
+            // the slot too, or the slot runs a second time. The lifter reports
+            // how many slot bytes it emitted; `inst_len` covers the branch alone.
+            let total_len = inst_len.saturating_add(u64::from(details.delay_slot_bytes));
+            let len = total_len as u32;
             out.push(GuestInsn {
                 pc: cur,
                 len,
