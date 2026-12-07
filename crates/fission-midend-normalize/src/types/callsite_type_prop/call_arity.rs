@@ -817,6 +817,7 @@ mod variadic_arity_tests {
 
     fn summary(variadic_fixed_arity: Option<usize>) -> CallSummary {
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x401000),
                 symbol: "defined_helper".to_string(),

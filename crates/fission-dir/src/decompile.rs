@@ -21,6 +21,12 @@ pub struct PreHirHirPair {
     pub frame_offsets: std::collections::BTreeMap<String, i64>,
     /// The callees the printed code calls with a declared prototype.
     pub declared_callees: std::collections::BTreeSet<String>,
+    /// The binary's own debug info (DWARF or PDB) declares this function
+    /// `void`. Only that source licenses leaving the return register out of a
+    /// comparison: a `void` the decompiler inferred, took from a signature
+    /// database or from a user signature is the thing under test, and a
+    /// wrongly dropped return value must still be seen.
+    pub debug_info_declares_void: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,11 +72,16 @@ pub fn decompile_one(
     let hir = output
         .printed_hir
         .ok_or(DecompileError::MissingHirSnapshot)?;
+    let debug_info_declares_void = facts
+        .preferred_debug_function(func.address)
+        .and_then(|debug| debug.return_type.as_deref())
+        .is_some_and(|name| name.trim() == "void");
     Ok(PreHirHirPair {
         prehir,
         hir,
         globals: output.printed_globals,
         frame_offsets: output.stack_slot_cfa_offsets,
         declared_callees: output.declared_callees,
+        debug_info_declares_void,
     })
 }

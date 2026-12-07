@@ -11,8 +11,16 @@
 //!
 //! The transport is newline-delimited JSON-RPC 2.0 on stdin/stdout. Only the
 //! subset a tools-only server needs is implemented (`initialize`, `ping`,
-//! `tools/list`, `tools/call`; notifications are accepted and ignored), with
-//! `serde_json`: no MCP SDK, no async runtime.
+//! `tools/list`, `tools/call`, and `notifications/cancelled`; other
+//! notifications are accepted and ignored), with `serde_json`: no MCP SDK, no
+//! async runtime.
+//!
+//! Every resource a client can drive is bounded: a message is at most
+//! `MAX_MESSAGE_BYTES`, at most `MAX_ADMITTED_CALLS` calls are queued or
+//! running, a queued call waits at most `QUEUE_WAIT` for a worker, a child
+//! runs at most its timeout (counted until its output pipes close) and prints
+//! at most `MAX_CHILD_OUTPUT_BYTES` on each stream. A cancelled call's child
+//! is stopped and the call gets no reply.
 //!
 //! This is a library linked into the one `fission_cli` binary, not a server
 //! binary of its own: the server and the CLI it runs always come from the same
@@ -20,12 +28,14 @@
 
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
-use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 /// Upper bound on tool workers even on machines with many cores.
@@ -34,6 +44,18 @@ pub const MAX_CONCURRENT_CALLS: usize = 4;
 /// Wall-clock limit for a tool child unless the caller sets another.
 pub const DEFAULT_CALL_TIMEOUT_SECS: u64 = 120;
 const CHILD_POLL_INTERVAL: Duration = Duration::from_millis(10);
+/// Largest incoming message. A longer line is answered `-32600` and skipped.
+const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+/// How much of an oversized line is kept to find its request id.
+const OVERSIZED_PREFIX_BYTES: usize = 8 * 1024;
+/// Calls queued or running at once; past this a call is answered "busy".
+const MAX_ADMITTED_CALLS: usize = 3 * MAX_CONCURRENT_CALLS;
+/// How long an admitted call may wait for a free worker.
+const QUEUE_WAIT: Duration = Duration::from_secs(10);
+/// Largest stdout or stderr a child may print; more stops the call.
+const MAX_CHILD_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+/// How much of a child's stdout and stderr an error quotes, in characters.
+const DIAGNOSTIC_TAIL_CHARS: usize = 2000;
 
 /// Protocol revisions this server speaks, newest first. A client asking for
 /// one of them gets it; any other request is answered with the newest, as the
@@ -89,6 +111,8 @@ pub enum Action {
     Silent,
     /// A valid `tools/call`, run off the reading thread.
     Call(ToolCall),
+    /// `notifications/cancelled` for the request with this id.
+    Cancel(Value),
 }
 
 #[derive(Debug, PartialEq)]
@@ -157,12 +181,15 @@ impl Protocol {
                 )),
             };
         };
-        // Notifications (`notifications/initialized`, `notifications/cancelled`,
-        // ...) carry no id and get no reply.
-        let Some(id) = id else {
-            return Action::Silent;
-        };
         let params = object.get("params").cloned().unwrap_or(Value::Null);
+        // Notifications carry no id and get no reply. A cancellation names
+        // the request it cancels.
+        let Some(id) = id else {
+            return match (method, params.get("requestId")) {
+                ("notifications/cancelled", Some(request)) => Action::Cancel(request.clone()),
+                _ => Action::Silent,
+            };
+        };
         match method {
             "initialize" => {
                 let version = negotiate(params["protocolVersion"].as_str());
@@ -213,8 +240,16 @@ impl Protocol {
         line: &mut Vec<u8>,
     ) -> io::Result<Option<Action>> {
         line.clear();
-        if input.read_until(b'\n', line)? == 0 {
-            return Ok(None);
+        match read_line_bounded(input, line, MAX_MESSAGE_BYTES)? {
+            Frame::Line => {}
+            Frame::Eof => return Ok(None),
+            Frame::Oversized(prefix) => {
+                return Ok(Some(Action::Reply(failure(
+                    request_id_in_prefix(&prefix),
+                    -32600,
+                    format!("message exceeds {MAX_MESSAGE_BYTES} bytes"),
+                ))));
+            }
         }
         let action = match std::str::from_utf8(line) {
             Ok(line) if line.trim().is_empty() => Action::Silent,
@@ -225,23 +260,153 @@ impl Protocol {
     }
 }
 
+enum Frame {
+    Line,
+    /// The kept prefix of a line longer than the cap.
+    Oversized(Vec<u8>),
+    Eof,
+}
+
+/// Read up to the next newline into `line` without ever holding more than
+/// `cap` bytes. A longer line is consumed to its newline and only its first
+/// `OVERSIZED_PREFIX_BYTES` are kept. A last line without a newline counts.
+fn read_line_bounded(
+    input: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    cap: usize,
+) -> io::Result<Frame> {
+    let mut oversized: Option<Vec<u8>> = None;
+    loop {
+        let available = match input.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if available.is_empty() {
+            return Ok(match oversized {
+                Some(prefix) => Frame::Oversized(prefix),
+                None if line.is_empty() => Frame::Eof,
+                None => Frame::Line,
+            });
+        }
+        let newline = available.iter().position(|&byte| byte == b'\n');
+        let take = newline.map_or(available.len(), |at| at + 1);
+        if let Some(prefix) = &mut oversized {
+            let room = OVERSIZED_PREFIX_BYTES.saturating_sub(prefix.len());
+            prefix.extend_from_slice(&available[..take.min(room)]);
+        } else if line.len() + take > cap {
+            let mut prefix = std::mem::take(line);
+            prefix.truncate(OVERSIZED_PREFIX_BYTES);
+            let room = OVERSIZED_PREFIX_BYTES - prefix.len();
+            prefix.extend_from_slice(&available[..take.min(room)]);
+            oversized = Some(prefix);
+        } else {
+            line.extend_from_slice(&available[..take]);
+        }
+        input.consume(take);
+        if newline.is_some() {
+            return Ok(match oversized {
+                Some(prefix) => Frame::Oversized(prefix),
+                None => Frame::Line,
+            });
+        }
+    }
+}
+
+/// The id of a request whose line was cut at `OVERSIZED_PREFIX_BYTES`, or
+/// null. The top-level fields are read in order until the cut. An id counts
+/// only once a delimiter follows it (a number cut at the end could be longer)
+/// and only next to a string `method`; a response field, a repeated field or
+/// a syntax error gives null.
+fn request_id_in_prefix(prefix: &[u8]) -> Value {
+    let Some(mut rest) = prefix.trim_ascii_start().strip_prefix(b"{") else {
+        return Value::Null;
+    };
+    let (mut id, mut pending_id, mut method) = (None, None, false);
+    loop {
+        let key = match next_value(rest) {
+            Ok(Some((Value::String(key), after))) => {
+                rest = after.trim_ascii_start();
+                key
+            }
+            Ok(None) => break,
+            _ => return Value::Null,
+        };
+        match rest.split_first() {
+            None => break,
+            Some((b':', after)) => rest = after,
+            Some(_) => return Value::Null,
+        }
+        let value = match next_value(rest) {
+            Ok(Some((value, after))) => {
+                rest = after.trim_ascii_start();
+                value
+            }
+            Ok(None) => break,
+            Err(()) => return Value::Null,
+        };
+        match key.as_str() {
+            "result" | "error" => return Value::Null,
+            "id" if id.is_some() || pending_id.is_some() => return Value::Null,
+            "id" => pending_id = Some(value),
+            "method" if method || !value.is_string() => return Value::Null,
+            "method" => method = true,
+            _ => {}
+        }
+        match rest.split_first() {
+            None => break,
+            Some((b',' | b'}', after)) => {
+                id = id.or(pending_id.take());
+                if rest[0] == b'}' {
+                    break;
+                }
+                rest = after;
+            }
+            Some(_) => return Value::Null,
+        }
+    }
+    match id {
+        Some(id) if method && (id.is_string() || id.is_i64() || id.is_u64()) => id,
+        _ => Value::Null,
+    }
+}
+
+/// One JSON value at the start of `bytes` and what follows it; `None` when
+/// the bytes end inside it.
+fn next_value(bytes: &[u8]) -> Result<Option<(Value, &[u8])>, ()> {
+    let bytes = bytes.trim_ascii_start();
+    let mut values = serde_json::Deserializer::from_slice(bytes).into_iter::<Value>();
+    match values.next() {
+        Some(Ok(value)) => Ok(Some((value, &bytes[values.byte_offset()..]))),
+        None => Ok(None),
+        Some(Err(error)) if error.is_eof() => Ok(None),
+        Some(Err(_)) => Err(()),
+    }
+}
+
+/// The last `chars` characters of `text`.
+fn tail(text: &str, chars: usize) -> &str {
+    match chars.checked_sub(1) {
+        None => "",
+        Some(skip) => text
+            .char_indices()
+            .rev()
+            .nth(skip)
+            .map_or(text, |(at, _)| &text[at..]),
+    }
+}
+
 /// The text an agent gets back for one envelope: the child's stdout, unless
-/// `dropped` names per-item fields to remove from `data`. `program` names the
-/// child in the error when there is no envelope.
+/// `dropped` names per-item fields to remove from `data`. When there is no
+/// envelope, the error names the child (`program`) and quotes the end of its
+/// stdout and stderr.
 pub fn tool_result(program: &str, dropped: &[&str], stdout: &str, stderr: &str) -> Value {
     let text = stdout.trim();
     let Ok(mut envelope) = serde_json::from_str::<Value>(text) else {
-        let stderr = stderr.trim();
-        let tail: String = stderr
-            .chars()
-            .rev()
-            .take(2000)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
         return tool_error(format!(
-            "{program} did not print a JSON envelope.\nstdout: {text}\nstderr (end): {tail}"
+            "{program} did not print a JSON envelope.\nstdout (end): {}\nstderr (end): {}",
+            tail(text, DIAGNOSTIC_TAIL_CHARS),
+            tail(stderr.trim(), DIAGNOSTIC_TAIL_CHARS)
         ));
     };
     let ok = envelope["ok"] == Value::Bool(true);
@@ -278,9 +443,69 @@ pub struct Server<R> {
     pub child: ChildCommand,
 }
 
+/// How much a server admits and how long a call may queue.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    workers: usize,
+    admitted: usize,
+    queue_wait: Duration,
+}
+
+impl Limits {
+    fn for_this_host() -> Self {
+        Self {
+            workers: call_concurrency(thread::available_parallelism().map_or(1, |n| n.get())),
+            admitted: MAX_ADMITTED_CALLS,
+            queue_wait: QUEUE_WAIT,
+        }
+    }
+}
+
+/// An admitted call waiting for a worker.
+struct Job {
+    call: ToolCall,
+    key: String,
+    cancelled: Arc<AtomicBool>,
+    deadline: Instant,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    /// Input ended: workers finish what is queued, then stop.
+    closed: bool,
+}
+
+/// What the reading thread, the workers and the queue timer share.
+struct Session<W> {
+    out: Mutex<W>,
+    queue: Mutex<Queue>,
+    /// Wakes workers and the timer when the queue changes.
+    changed: Condvar,
+    /// Cancellation flag of every admitted call, queued or running, by id.
+    admitted: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+impl<W: Write> Session<W> {
+    fn reply(&self, message: &Value) {
+        if let Err(error) = write_message(&self.out, message) {
+            eprintln!("fission mcp: cannot write a reply: {error:#}");
+        }
+    }
+
+    fn finish(&self, key: &str) {
+        self.admitted.lock().expect("admission lock").remove(key);
+    }
+}
+
 impl<R: ToolRunner> Server<R> {
     /// Answer one `tools/call`.
     pub fn call(&self, call: ToolCall) -> Value {
+        self.call_until(call, &|| false)
+    }
+
+    /// Answer one `tools/call`, stopping its child once `cancelled` holds.
+    fn call_until(&self, call: ToolCall, cancelled: &impl Fn() -> bool) -> Value {
         let ToolCall {
             id,
             tool,
@@ -296,13 +521,14 @@ impl<R: ToolRunner> Server<R> {
         let child = &self.child;
         let mut command = Command::new(&child.program);
         command.args(&child.leading_args).args(&argv);
-        let result = match output_with_timeout(&mut command, child.timeout) {
+        let result = match output_until(&mut command, child.timeout, cancelled) {
             Ok(Some(output)) => tool_result(
                 &child.display_name,
                 self.runner.dropped_item_fields(&tool),
                 &String::from_utf8_lossy(&output.stdout),
                 &String::from_utf8_lossy(&output.stderr),
             ),
+            Ok(None) if cancelled() => tool_error("tool call cancelled"),
             Ok(None) => tool_error(format!(
                 "{} timed out after {} seconds",
                 child.display_name,
@@ -315,50 +541,199 @@ impl<R: ToolRunner> Server<R> {
 
     /// Serve requests from `input` until it ends, writing every reply to
     /// `output`, and return once every queued call has been answered.
-    pub fn serve(&self, mut input: impl BufRead, output: impl Write + Send) -> Result<()> {
+    pub fn serve(&self, input: impl BufRead, output: impl Write + Send) -> Result<()> {
+        self.serve_with(Limits::for_this_host(), input, output)
+    }
+
+    fn serve_with(
+        &self,
+        limits: Limits,
+        mut input: impl BufRead,
+        output: impl Write + Send,
+    ) -> Result<()> {
         let protocol = Protocol {
             info: self.info.clone(),
             tools: self.runner.tools(),
         };
-        let out = Mutex::new(output);
-        let workers =
-            call_concurrency(thread::available_parallelism().map_or(1, |count| count.get()));
+        let session = Session {
+            out: Mutex::new(output),
+            queue: Mutex::new(Queue::default()),
+            changed: Condvar::new(),
+            admitted: Mutex::new(HashMap::new()),
+        };
+        let session = &session;
         thread::scope(|scope| {
-            // Only workers start children. Pending calls queue so input can still
-            // serve ping and other immediate replies even when every worker is busy.
-            let (send, receive) = mpsc::channel();
-            let receive = Arc::new(Mutex::new(receive));
-            for _ in 0..workers {
-                let receive = Arc::clone(&receive);
-                let out = &out;
-                thread::Builder::new().spawn_scoped(scope, move || {
-                    loop {
-                        let call = receive.lock().expect("call queue poisoned").recv();
-                        let Ok(call) = call else { break };
-                        let reply = self.call(call);
-                        if let Err(error) = write_message(out, &reply) {
-                            eprintln!("fission mcp: cannot write a reply: {error:#}");
-                        }
-                    }
-                })?;
+            // Only workers start children. Calls queue so input can still
+            // serve ping, cancellations and other immediate replies while
+            // every worker is busy.
+            for _ in 0..limits.workers {
+                thread::Builder::new().spawn_scoped(scope, move || self.work(session))?;
             }
-            drop(receive);
-            let mut line = Vec::new();
-            while let Some(action) = protocol
-                .read_message(&mut input, &mut line)
-                .context("reading an MCP message from stdin")?
-            {
-                match action {
-                    Action::Reply(reply) => write_message(&out, &reply)?,
-                    Action::Silent => {}
-                    Action::Call(call) => send
-                        .send(call)
-                        .map_err(|_| anyhow::anyhow!("MCP call workers exited"))?,
+            thread::Builder::new()
+                .spawn_scoped(scope, move || expire_queued(session, limits.queue_wait))?;
+            let read = self.read_requests(&protocol, limits, &mut input, session);
+            // Close the queue even if reading failed, so the scope can end:
+            // workers answer what is queued, then stop.
+            session.queue.lock().expect("queue lock").closed = true;
+            session.changed.notify_all();
+            read
+        })
+    }
+
+    fn read_requests<W: Write>(
+        &self,
+        protocol: &Protocol,
+        limits: Limits,
+        input: &mut impl BufRead,
+        session: &Session<W>,
+    ) -> Result<()> {
+        let mut line = Vec::new();
+        while let Some(action) = protocol
+            .read_message(input, &mut line)
+            .context("reading an MCP message from stdin")?
+        {
+            match action {
+                Action::Reply(reply) => write_message(&session.out, &reply)?,
+                Action::Silent => {}
+                Action::Cancel(request) => cancel(session, &request.to_string()),
+                Action::Call(call) => {
+                    let key = call.id.to_string();
+                    let cancelled = Arc::new(AtomicBool::new(false));
+                    {
+                        let mut admitted = session.admitted.lock().expect("admission lock");
+                        if admitted.contains_key(&key) {
+                            drop(admitted);
+                            session.reply(&failure(
+                                call.id,
+                                -32600,
+                                "request id is already in use",
+                            ));
+                            continue;
+                        }
+                        if admitted.len() >= limits.admitted {
+                            drop(admitted);
+                            session.reply(&success(call.id, tool_error("MCP server is busy")));
+                            continue;
+                        }
+                        admitted.insert(key.clone(), Arc::clone(&cancelled));
+                    }
+                    let deadline = Instant::now() + limits.queue_wait;
+                    session
+                        .queue
+                        .lock()
+                        .expect("queue lock")
+                        .jobs
+                        .push_back(Job {
+                            call,
+                            key,
+                            cancelled,
+                            deadline,
+                        });
+                    session.changed.notify_all();
                 }
             }
-            // Dropping send closes the queue. The scope waits for all queued calls.
-            Ok(())
-        })
+        }
+        Ok(())
+    }
+
+    /// One worker: run queued calls until the queue is closed and empty. A
+    /// cancelled call gets no reply.
+    fn work<W: Write>(&self, session: &Session<W>) {
+        loop {
+            let job = {
+                let mut queue = session.queue.lock().expect("queue lock");
+                loop {
+                    if let Some(job) = queue.jobs.pop_front() {
+                        break Some(job);
+                    }
+                    if queue.closed {
+                        break None;
+                    }
+                    queue = session.changed.wait(queue).expect("queue lock");
+                }
+            };
+            let Some(job) = job else { return };
+            // Wake the timer: the front of the queue changed.
+            session.changed.notify_all();
+            let is_cancelled = || job.cancelled.load(Ordering::Acquire);
+            if !is_cancelled() {
+                let reply = self.call_until(job.call, &is_cancelled);
+                if !is_cancelled() {
+                    session.reply(&reply);
+                }
+            }
+            session.finish(&job.key);
+        }
+    }
+}
+
+/// Mark an admitted call cancelled: a queued one leaves the queue, a running
+/// one's child is stopped by its worker. Neither gets a reply.
+fn cancel<W: Write>(session: &Session<W>, key: &str) {
+    let Some(flag) = session
+        .admitted
+        .lock()
+        .expect("admission lock")
+        .get(key)
+        .cloned()
+    else {
+        return;
+    };
+    flag.store(true, Ordering::Release);
+    let mut queue = session.queue.lock().expect("queue lock");
+    let before = queue.jobs.len();
+    queue.jobs.retain(|job| job.key != key);
+    let removed = queue.jobs.len() != before;
+    drop(queue);
+    if removed {
+        session.finish(key);
+        session.changed.notify_all();
+    }
+}
+
+/// The queue timer: answer each call that waited `queue_wait` for a worker.
+/// Every call waits the same time, so the front of the queue expires first.
+fn expire_queued<W: Write>(session: &Session<W>, queue_wait: Duration) {
+    loop {
+        let mut expired = Vec::new();
+        {
+            let mut queue = session.queue.lock().expect("queue lock");
+            loop {
+                let now = Instant::now();
+                while queue.jobs.front().is_some_and(|job| job.deadline <= now) {
+                    expired.extend(queue.jobs.pop_front());
+                }
+                if !expired.is_empty() {
+                    break;
+                }
+                if queue.closed && queue.jobs.is_empty() {
+                    return;
+                }
+                queue = match queue.jobs.front() {
+                    Some(job) => {
+                        let wait = job.deadline.saturating_duration_since(now);
+                        session
+                            .changed
+                            .wait_timeout(queue, wait)
+                            .expect("queue lock")
+                            .0
+                    }
+                    None => session.changed.wait(queue).expect("queue lock"),
+                };
+            }
+        }
+        for job in expired {
+            if !job.cancelled.load(Ordering::Acquire) {
+                session.reply(&success(
+                    job.call.id,
+                    tool_error(format!(
+                        "MCP tool queue wait exceeded {} ms",
+                        queue_wait.as_millis()
+                    )),
+                ));
+            }
+            session.finish(&job.key);
+        }
     }
 }
 
@@ -371,16 +746,51 @@ fn write_message(out: &Mutex<impl Write>, message: &Value) -> Result<()> {
     Ok(())
 }
 
-fn read_output(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+fn read_output(pipe: impl Read) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)?;
+    pipe.take((MAX_CHILD_OUTPUT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CHILD_OUTPUT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "tool output exceeds the size limit",
+        ));
+    }
     Ok(bytes)
+}
+
+/// Take a reader's result once it has finished; leave it running otherwise.
+fn collect_ready(
+    reader: &mut Option<JoinHandle<io::Result<Vec<u8>>>>,
+    bytes: &mut Vec<u8>,
+) -> io::Result<()> {
+    if reader.as_ref().is_some_and(JoinHandle::is_finished) {
+        *bytes = reader
+            .take()
+            .expect("finished reader exists")
+            .join()
+            .map_err(|_| io::Error::other("tool output reader failed"))??;
+    }
+    Ok(())
 }
 
 /// Run `command` with its output captured; `None` when it outlives `timeout`,
 /// in which case it and (on Unix) every process it started are killed.
 pub fn output_with_timeout(command: &mut Command, timeout: Duration) -> io::Result<Option<Output>> {
+    output_until(command, timeout, &|| false)
+}
+
+/// [`output_with_timeout`] that also stops the child once `cancelled` holds.
+/// Each stream is capped at `MAX_CHILD_OUTPUT_BYTES`; more is an error.
+fn output_until(
+    command: &mut Command,
+    timeout: Duration,
+    cancelled: &impl Fn() -> bool,
+) -> io::Result<Option<Output>> {
     let started = Instant::now();
+    if cancelled() {
+        return Ok(None);
+    }
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -391,20 +801,31 @@ pub fn output_with_timeout(command: &mut Command, timeout: Duration) -> io::Resu
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command.spawn()?;
     // Both pipes are drained while the child runs: either could fill up and
-    // block it. The readers are not joined on a timeout, so a pipe some
-    // process still holds cannot hold the call.
+    // block it.
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let stdout = thread::spawn(move || read_output(stdout));
-    let stderr = thread::spawn(move || read_output(stderr));
+    let mut stdout_reader = Some(thread::spawn(move || read_output(stdout)));
+    let mut stderr_reader = Some(thread::spawn(move || read_output(stderr)));
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(Some(status)),
-            Ok(None) => {}
-            Err(error) => break Err(error),
+        if let Err(error) = collect_ready(&mut stdout_reader, &mut stdout)
+            .and_then(|()| collect_ready(&mut stderr_reader, &mut stderr))
+        {
+            break Err(error);
+        }
+        // A descendant can still own the pipes after the direct child exits.
+        // Reap only once both readers finish, so the deadline still applies
+        // and the process-group id cannot be reused before the kill.
+        if stdout_reader.is_none() && stderr_reader.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(Some(status)),
+                Ok(None) => {}
+                Err(error) => break Err(error),
+            }
         }
         let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
+        if cancelled() || remaining.is_zero() {
             break Ok(None);
         }
         thread::sleep(remaining.min(CHILD_POLL_INTERVAL));
@@ -412,7 +833,8 @@ pub fn output_with_timeout(command: &mut Command, timeout: Duration) -> io::Resu
     if !matches!(status, Ok(Some(_))) {
         kill_tree(&mut child);
         // Reap the direct child; it may also have exited on its own between
-        // try_wait and the kill.
+        // try_wait and the kill. Readers still running are not joined: a pipe
+        // some process still holds cannot hold the call.
         child.wait()?;
     }
     let Some(status) = status? else {
@@ -420,13 +842,18 @@ pub fn output_with_timeout(command: &mut Command, timeout: Duration) -> io::Resu
     };
     Ok(Some(Output {
         status,
-        stdout: stdout.join().expect("stdout reader panicked")?,
-        stderr: stderr.join().expect("stderr reader panicked")?,
+        stdout,
+        stderr,
     }))
 }
 
 /// Stop the child and, on Unix, every process in its group.
-pub fn kill_tree(child: &mut std::process::Child) {
+///
+/// Private on purpose: it signals the child's process-group id, which is only
+/// the child's own group while the child is not yet reaped. After `wait` or a
+/// successful `try_wait` the pid may belong to an unrelated process, so the
+/// only caller, [`output_with_timeout`], calls it before it reaps.
+fn kill_tree(child: &mut std::process::Child) {
     #[cfg(unix)]
     if let Ok(group) = libc::pid_t::try_from(child.id()) {
         // SAFETY: killpg only sends a signal; the group is the one the child
@@ -534,7 +961,8 @@ mod tests {
             protocol.dispatch(
                 r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}"#
             ),
-            Action::Silent
+            // No reply either: `serve` only stops request 3.
+            Action::Cancel(json!(3))
         );
         assert_eq!(
             protocol.dispatch(r#"{"jsonrpc":"2.0","id":9,"result":{}}"#),
@@ -757,5 +1185,368 @@ mod tests {
             reply["result"]["content"][0]["text"],
             "the tool timed out after 0 seconds"
         );
+    }
+
+    // --- supervision guards: each test fails when its guard is removed ----
+
+    #[test]
+    fn an_oversized_line_is_answered_with_its_id_and_the_next_line_is_read() {
+        let protocol = protocol();
+        let oversized = format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","id":2,"method":"ping","params":{"pad":"x".repeat(MAX_MESSAGE_BYTES)}})
+        );
+        let ping = r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#;
+        let mut input = oversized.as_bytes().chain(ping.as_bytes());
+        let mut line = Vec::new();
+        let Some(Action::Reply(error)) = protocol.read_message(&mut input, &mut line).unwrap()
+        else {
+            panic!("expected an error reply");
+        };
+        assert_eq!(error["id"], 2);
+        assert_eq!(error["error"]["code"], -32600);
+        assert!(line.len() <= MAX_MESSAGE_BYTES);
+        assert_eq!(
+            protocol.read_message(&mut input, &mut line).unwrap(),
+            Some(Action::Reply(success(json!(3), json!({}))))
+        );
+    }
+
+    #[test]
+    fn an_oversized_prefix_yields_only_a_complete_request_id() {
+        let id = |prefix: &str| request_id_in_prefix(prefix.as_bytes());
+        assert_eq!(
+            id(r#"{"jsonrpc":"2.0","id":7,"method":"ping","params":{"x":"aa"#),
+            7
+        );
+        assert_eq!(id(r#"{"method":"ping","id":"s","params":"#), "s");
+        // The number might go on past the cut.
+        assert_eq!(id(r#"{"method":"ping","id":12"#), Value::Null);
+        assert_eq!(id(r#"{"id":7,"params":{"x":"aa"#), Value::Null);
+        assert_eq!(id(r#"{"id":7,"result":{"x":"aa"#), Value::Null);
+        assert_eq!(id(r#"{"id":7,,"method":"ping""#), Value::Null);
+    }
+
+    /// Replies as the client sees them: one JSON value per written line.
+    struct Replies(std::sync::mpsc::Sender<Value>, Vec<u8>);
+
+    impl Write for Replies {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.1.extend_from_slice(bytes);
+            while let Some(end) = self.1.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.1.drain(..=end).collect();
+                let _ = self.0.send(serde_json::from_slice(&line).unwrap());
+            }
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Client {
+        input: Option<io::PipeWriter>,
+        replies: std::sync::mpsc::Receiver<Value>,
+        server: Option<thread::JoinHandle<Result<()>>>,
+    }
+
+    impl Client {
+        fn start(limits: Limits) -> Self {
+            let (reader, writer) = io::pipe().unwrap();
+            let (send, replies) = std::sync::mpsc::channel();
+            let server = thread::spawn(move || {
+                sh_server(Duration::from_secs(30)).serve_with(
+                    limits,
+                    io::BufReader::new(reader),
+                    Replies(send, Vec::new()),
+                )
+            });
+            Self {
+                input: Some(writer),
+                replies,
+                server: Some(server),
+            }
+        }
+
+        fn send(&mut self, message: Value) {
+            writeln!(self.input.as_mut().unwrap(), "{message}").unwrap();
+        }
+
+        fn call(&mut self, id: u64, script: &str) {
+            self.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":"echo","arguments":{"text":script}}}));
+        }
+
+        fn cancel(&mut self, id: u64) {
+            self.send(json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+                "params":{"requestId":id}}));
+        }
+
+        /// The next reply, within `wait`.
+        fn reply(&self, wait: Duration) -> Value {
+            self.replies.recv_timeout(wait).expect("a reply in time")
+        }
+
+        /// Close input, wait for the server, and return the replies left.
+        fn finish(mut self) -> Vec<Value> {
+            drop(self.input.take());
+            let server = self.server.take().unwrap();
+            let started = Instant::now();
+            while !server.is_finished() {
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "serve did not end"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            server.join().unwrap().unwrap();
+            self.replies.try_iter().collect()
+        }
+    }
+
+    fn sh_server(timeout: Duration) -> Server<Echo> {
+        Server {
+            info: INFO,
+            runner: Echo,
+            child: ChildCommand {
+                program: PathBuf::from("sh"),
+                display_name: "sh".to_string(),
+                leading_args: vec![OsString::from("-c")],
+                timeout,
+            },
+        }
+    }
+
+    fn limits(workers: usize, admitted: usize, queue_wait: Duration) -> Limits {
+        Limits {
+            workers,
+            admitted,
+            queue_wait,
+        }
+    }
+
+    fn scratch_file(name: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        std::env::temp_dir().join(format!(
+            "fission-mcp-{name}-{}-{unique}",
+            std::process::id()
+        ))
+    }
+
+    #[cfg(unix)]
+    fn wait_for_pid(file: &std::path::Path) -> libc::pid_t {
+        let started = Instant::now();
+        loop {
+            if let Ok(text) = std::fs::read_to_string(file)
+                && let Ok(pid) = text.trim().parse()
+            {
+                let _ = std::fs::remove_file(file);
+                return pid;
+            }
+            assert!(started.elapsed() < Duration::from_secs(5), "no pid file");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Whether `pid` still runs `within` from now.
+    #[cfg(unix)]
+    fn still_alive_after(pid: libc::pid_t, within: Duration) -> bool {
+        let started = Instant::now();
+        // SAFETY: signal 0 only checks that the process exists.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if started.elapsed() > within {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_call_past_the_admission_cap_is_answered_busy() {
+        let mut client = Client::start(limits(1, 2, Duration::from_secs(30)));
+        client.call(1, "sleep 20");
+        client.call(2, "sleep 20");
+        client.call(3, r#"echo '{"ok":true}'"#);
+        let busy = client.reply(Duration::from_secs(3));
+        assert_eq!(busy["id"], 3, "{busy}");
+        assert_eq!(busy["result"]["content"][0]["text"], "MCP server is busy");
+        client.cancel(2);
+        client.cancel(1);
+        assert!(client.finish().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_queued_call_gives_up_after_the_queue_wait() {
+        let mut client = Client::start(limits(1, 4, Duration::from_millis(100)));
+        client.call(1, "sleep 20");
+        client.call(2, r#"echo '{"ok":true}'"#);
+        let late = client.reply(Duration::from_secs(3));
+        assert_eq!(late["id"], 2, "{late}");
+        assert_eq!(
+            late["result"]["content"][0]["text"],
+            "MCP tool queue wait exceeded 100 ms"
+        );
+        client.cancel(1);
+        assert!(client.finish().is_empty());
+    }
+
+    /// A second call with an id still in flight is refused, so a
+    /// cancellation always names one call.
+    #[cfg(unix)]
+    #[test]
+    fn a_request_id_already_in_flight_is_refused() {
+        let mut client = Client::start(limits(1, 4, Duration::from_secs(30)));
+        client.call(1, "sleep 20");
+        client.call(1, r#"echo '{"ok":true}'"#);
+        let refused = client.reply(Duration::from_secs(3));
+        assert_eq!(refused["id"], 1, "{refused}");
+        assert_eq!(refused["error"]["code"], -32600, "{refused}");
+        client.cancel(1);
+        assert!(client.finish().is_empty());
+    }
+
+    /// `notifications/cancelled` reaches the worker: its child is stopped
+    /// and the call gets no reply.
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_running_call_kills_its_child_and_sends_no_reply() {
+        let file = scratch_file("cancel-running");
+        let mut client = Client::start(limits(1, 4, Duration::from_secs(30)));
+        client.call(1, &format!("echo $$ > '{}'; exec sleep 20", file.display()));
+        let pid = wait_for_pid(&file);
+        client.cancel(1);
+        assert!(
+            !still_alive_after(pid, Duration::from_secs(3)),
+            "the cancelled call's child is still running"
+        );
+        client.send(json!({"jsonrpc":"2.0","id":2,"method":"ping"}));
+        let replies = client.finish();
+        assert_eq!(replies, [success(json!(2), json!({}))]);
+    }
+
+    /// A call cancelled while queued never starts and frees its admission.
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_a_queued_call_means_it_never_runs() {
+        let file = scratch_file("cancel-queued");
+        let mut client = Client::start(limits(1, 2, Duration::from_secs(30)));
+        client.call(1, "sleep 20");
+        client.call(2, &format!("echo $$ > '{}'", file.display()));
+        client.cancel(2);
+        // Admission is free again: this is queued, not "busy".
+        client.call(3, r#"echo '{"ok":true}'"#);
+        client.cancel(1);
+        let done = client.reply(Duration::from_secs(5));
+        assert_eq!(done["id"], 3, "{done}");
+        assert_eq!(done["result"]["isError"], false, "{done}");
+        assert!(client.finish().is_empty());
+        assert!(!file.exists(), "the cancelled queued call ran");
+    }
+
+    /// A timeout stops the whole process group, not only the direct child:
+    /// a background grandchild that left the pipes must die too.
+    #[cfg(unix)]
+    #[test]
+    fn a_timeout_kills_the_grandchildren() {
+        let file = scratch_file("group");
+        let script = format!(
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '{}'; wait",
+            file.display()
+        );
+        let mut command = Command::new("sh");
+        command.args(["-c", &script]);
+        let output = output_with_timeout(&mut command, Duration::from_millis(300)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        let pid = wait_for_pid(&file);
+        assert!(
+            !still_alive_after(pid, Duration::from_secs(3)),
+            "grandchild {pid} outlived the timeout"
+        );
+    }
+
+    /// The deadline still applies after the direct child exits if a
+    /// descendant inherited its output pipes.
+    #[cfg(unix)]
+    #[test]
+    fn the_deadline_holds_until_the_output_pipes_close() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 5 &"]);
+        let started = Instant::now();
+        let output = output_with_timeout(&mut command, Duration::from_millis(100)).unwrap();
+        assert!(output.is_none(), "expected a timeout, got {output:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the call waited {:?} for a grandchild's pipes",
+            started.elapsed()
+        );
+    }
+
+    /// stderr is drained while the child runs: a child that writes more than
+    /// a pipe buffer to it must not block until the deadline.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_writing_a_lot_to_stderr_does_not_deadlock() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            r#"head -c 1048576 /dev/zero >&2; printf '{"ok":true}'"#,
+        ]);
+        let started = Instant::now();
+        let output = output_with_timeout(&mut command, Duration::from_secs(5))
+            .unwrap()
+            .expect("the child finished before the deadline");
+        assert_eq!(output.stdout, br#"{"ok":true}"#);
+        assert_eq!(output.stderr.len(), 1 << 20);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_limit_stops_the_call_without_waiting_for_the_deadline() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            &format!("head -c {} /dev/zero; sleep 10", MAX_CHILD_OUTPUT_BYTES + 1),
+        ]);
+        let started = Instant::now();
+        let error = output_with_timeout(&mut command, Duration::from_secs(5)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn oversized_child_output_is_rejected() {
+        let error =
+            read_output(io::repeat(0).take(MAX_CHILD_OUTPUT_BYTES as u64 + 10)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    /// The quoted output is the end of each stream, bounded in characters.
+    #[test]
+    fn a_missing_envelope_quotes_a_bounded_tail_of_both_streams() {
+        let stdout = format!("{}STDOUT-END", "o".repeat(10_000));
+        let stderr = format!("{}é-STDERR-END", "e".repeat(10_000));
+        let result = tool_result("prog", &[], &stdout, &stderr);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("prog did not print a JSON envelope."),
+            "{text}"
+        );
+        assert!(text.contains("STDOUT-END") && text.contains("é-STDERR-END"));
+        assert!(
+            text.chars().count() < 2 * DIAGNOSTIC_TAIL_CHARS + 100,
+            "{}",
+            text.len()
+        );
+        assert_eq!(tail("abcé", 2), "cé");
+        assert_eq!(tail("ab", 5), "ab");
+        assert_eq!(tail("ab", 0), "");
     }
 }

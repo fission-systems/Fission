@@ -1325,7 +1325,7 @@ mod tests {
         assert_eq!(const_space.addr_size, 0);
 
         let unsized_const = |offset: u64| RuntimeFixedHandle {
-            space: Some(const_space.clone()),
+            space: Some(const_space.clone().into()),
             size: 0,
             offset_space: None,
             offset_offset: offset,

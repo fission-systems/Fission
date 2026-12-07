@@ -1,3 +1,5 @@
+use super::Endianness;
+
 /// Describes how a particular ABI passes arguments, receives return values,
 /// and manages the return address for HLE function interception.
 pub trait CallingConvention: Send + Sync {
@@ -20,6 +22,25 @@ pub trait CallingConvention: Send + Sync {
     /// x86-64 Win64: offset = 0x28 + n * 8  (4 slots shadow space + retaddr)
     /// x86-64 SysV:  offset = 0x00 + n * 8  (no shadow space)
     fn stack_arg_offset(&self, n: usize) -> u64;
+
+    /// The callee returns to `return_addr_reg() + return_addr_offset()`.
+    /// MicroBlaze `brlid r15` leaves the call's own address in r15 and
+    /// `rtsd r15, 8` returns past the call and its delay slot; link-register
+    /// ABIs that hold the return address itself, and stack-return ones, use 0.
+    fn return_addr_offset(&self) -> u64 {
+        0
+    }
+
+    /// The register pair that carries a return value twice the register width,
+    /// as `[low word, high word]`, for the target's byte order.
+    ///
+    /// `None` where the ABI returns such a value in one register (a 64-bit
+    /// target), or where this table does not know the pair. A caller that
+    /// needs the wide value must then treat its width as unresolved instead
+    /// of reading one register.
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        None
+    }
 
     /// The integer registers a callee may leave holding anything: the ABI's
     /// caller-saved set, the return register included. A caller that needs
@@ -83,6 +104,10 @@ impl CallingConvention for SysV64Cc {
 /// x86-32 cdecl (all args on stack, caller cleans up)
 pub struct Cdecl32Cc;
 impl CallingConvention for Cdecl32Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // System V i386 / MS x86: a 64-bit integer returns in edx:eax.
+        Some(["eax", "edx"])
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["eax", "ecx", "edx"]
     }
@@ -103,6 +128,9 @@ impl CallingConvention for Cdecl32Cc {
 /// x86-32 stdcall (args on stack, callee cleans up — Win32 API default)
 pub struct Stdcall32Cc;
 impl CallingConvention for Stdcall32Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        Some(["eax", "edx"])
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["eax", "ecx", "edx"]
     }
@@ -347,6 +375,14 @@ impl CallingConvention for Aarch64Cc {
 /// Integer args: R0–R3; return address in LR (R14)
 pub struct Arm32Cc;
 impl CallingConvention for Arm32Cc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        // AAPCS: a 64-bit integer returns in r0:r1 as if loaded by LDM, so the
+        // low word is r0 on little-endian and r1 on big-endian.
+        Some(match endian {
+            Endianness::Little => ["r0", "r1"],
+            Endianness::Big => ["r1", "r0"],
+        })
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &["r0", "r1", "r2", "r3", "r12"]
     }
@@ -368,6 +404,14 @@ impl CallingConvention for Arm32Cc {
 /// Integer args: $a0–$a3; return address in $ra
 pub struct MipsO32Cc;
 impl CallingConvention for MipsO32Cc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        // o32: a 64-bit integer returns in v0:v1; the first register holds the
+        // most significant word on big-endian targets.
+        Some(match endian {
+            Endianness::Little => ["v0", "v1"],
+            Endianness::Big => ["v1", "v0"],
+        })
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "at", "v0", "v1", "a0", "a1", "a2", "a3", "t0", "t1", "t2", "t3", "t4", "t5", "t6",
@@ -390,8 +434,21 @@ impl CallingConvention for MipsO32Cc {
 
 /// PowerPC ELF ABI
 /// Integer args: R3–R10; return address in LR
+///
+/// Shared by 32-bit and 64-bit PowerPC. The register pair below is the 32-bit
+/// ABI's; a 64-bit target returns every integer in one register and a caller
+/// must not consult the pair there (`EmulatorHarness::wide_return_registers`
+/// checks the pointer size).
 pub struct PpcElfCc;
 impl CallingConvention for PpcElfCc {
+    fn wide_return_regs(&self, endian: Endianness) -> Option<[&'static str; 2]> {
+        // 32-bit PowerPC SysV: r3 holds the high word, r4 the low word. A
+        // little-endian 32-bit PowerPC ABI is not one this table knows.
+        match endian {
+            Endianness::Big => Some(["r4", "r3"]),
+            Endianness::Little => None,
+        }
+    }
     fn killed_by_call(&self) -> &[&'static str] {
         &[
             "r0", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12",
@@ -408,6 +465,165 @@ impl CallingConvention for PpcElfCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         0x08 + n as u64 * 4
+    }
+}
+
+/// IBM z/Architecture (s390x) ELF ABI
+/// Integer args: r2–r6; return address in r14
+pub struct S390xCc;
+impl CallingConvention for S390xCc {
+    /// r6 carries the fifth argument but is call-saved: the ELF ABI
+    /// supplement preserves r6–r13 and r15 across a call.
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["r0", "r1", "r2", "r3", "r4", "r5", "r14"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r2", "r3", "r4", "r5", "r6"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r14")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        160 + n as u64 * 8
+    }
+}
+
+/// DEC Alpha Unix/OSF1/Linux ABI
+/// Integer args: a0–a5; return address in ra
+pub struct AlphaUnixCc;
+impl CallingConvention for AlphaUnixCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "v0", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "a0", "a1", "a2", "a3", "a4",
+            "a5", "t8", "t9", "t10", "t11", "ra", "t12", "at",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "v0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// Xilinx MicroBlaze 32-bit ABI
+/// Integer args: r5–r10; return in r3; link register r15
+pub struct MicroBlazeCc;
+impl CallingConvention for MicroBlazeCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r15",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r5", "r6", "r7", "r8", "r9", "r10"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r3"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("r15")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        28 + n as u64 * 4
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
+}
+
+/// Altera/Intel Nios II 32-bit ABI
+/// Integer args: r4–r7; return in r2; link register ra
+pub struct Nios2Cc;
+impl CallingConvention for Nios2Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+            "r15", "ra",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["r4", "r5", "r6", "r7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "r2"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Renesas/Hitachi SuperH 32-bit ABI (SH-2E / SH-3 / SH-3E / SH4AL-DSP)
+/// Integer args: R4–R7; return in R0; link register PR
+pub struct SuperH32Cc;
+impl CallingConvention for SuperH32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R4", "R5", "R6", "R7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("PR")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// Renesas RX 32-bit ABI
+/// Integer args: R1–R4; return in R1; return address pushed to stack on call
+pub struct RxCc;
+impl CallingConvention for RxCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["R1", "R2", "R3", "R4", "R5", "R14", "R15"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["R1", "R2", "R3", "R4"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "R1"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        None
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        0x04 + n as u64 * 4
+    }
+}
+
+/// Knuth MMIX 64-bit ABI
+pub struct MmixCc;
+impl CallingConvention for MmixCc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &["retval"]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &[]
+    }
+    fn return_reg(&self) -> &'static str {
+        "retval"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("rJ")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
     }
 }
 
@@ -473,24 +689,120 @@ mod killed_by_call_tests {
     use super::*;
 
     /// Every register an argument or the result travels in is the callee's
-    /// to overwrite, under every convention that names its killed set.
+    /// to overwrite, under every convention that names its killed set, but
+    /// for the one argument register an ABI says the callee preserves.
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
-        let conventions: [&dyn CallingConvention; 8] = [
-            &Win64Cc,
-            &SysV64Cc,
-            &Cdecl32Cc,
-            &Stdcall32Cc,
-            &Aarch64Cc,
-            &Arm32Cc,
-            &MipsO32Cc,
-            &PpcElfCc,
+        // (convention, argument registers its ABI makes call-saved)
+        let conventions: [(&dyn CallingConvention, &[&str]); 15] = [
+            (&Win64Cc, &[]),
+            (&SysV64Cc, &[]),
+            (&Cdecl32Cc, &[]),
+            (&Stdcall32Cc, &[]),
+            (&Aarch64Cc, &[]),
+            (&Arm32Cc, &[]),
+            (&MipsO32Cc, &[]),
+            (&PpcElfCc, &[]),
+            (&S390xCc, &["r6"]),
+            (&AlphaUnixCc, &[]),
+            (&MicroBlazeCc, &[]),
+            (&Nios2Cc, &[]),
+            (&SuperH32Cc, &[]),
+            (&RxCc, &[]),
+            (&MmixCc, &[]),
         ];
-        for cc in conventions {
+        for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();
             assert!(killed.contains(&cc.return_reg()), "{killed:?}");
             for arg in cc.arg_regs() {
+                if preserved.contains(arg) {
+                    continue;
+                }
                 assert!(killed.contains(arg), "{arg} missing from {killed:?}");
+            }
+        }
+    }
+
+    /// The killed sets the ABIs give: s390x preserves r6 (an argument
+    /// register); Alpha's procedure value t12 (r27) and assembler temporary
+    /// at (r28) are scratch; a MicroBlaze or Nios II call overwrites its
+    /// link register (r15, ra).
+    #[test]
+    fn killed_sets_follow_their_abis() {
+        assert!(!S390xCc.killed_by_call().contains(&"r6"));
+        for reg in ["t12", "at"] {
+            assert!(AlphaUnixCc.killed_by_call().contains(&reg), "{reg}");
+        }
+        assert!(MicroBlazeCc.killed_by_call().contains(&"r15"));
+        assert!(Nios2Cc.killed_by_call().contains(&"ra"));
+    }
+}
+
+#[cfg(test)]
+mod wide_return_tests {
+    use super::*;
+
+    /// The pair lists the low word first, whichever register holds it: the
+    /// manuals put the low word of a 64-bit integer in r0 / v0 / eax on a
+    /// little-endian target and in the other register of the pair on a
+    /// big-endian one (PowerPC's r3 is the high word).
+    #[test]
+    fn the_pair_is_ordered_low_word_first_for_the_targets_byte_order() {
+        use Endianness::{Big, Little};
+        assert_eq!(Cdecl32Cc.wide_return_regs(Little), Some(["eax", "edx"]));
+        assert_eq!(Stdcall32Cc.wide_return_regs(Little), Some(["eax", "edx"]));
+        assert_eq!(Arm32Cc.wide_return_regs(Little), Some(["r0", "r1"]));
+        assert_eq!(Arm32Cc.wide_return_regs(Big), Some(["r1", "r0"]));
+        assert_eq!(MipsO32Cc.wide_return_regs(Little), Some(["v0", "v1"]));
+        assert_eq!(MipsO32Cc.wide_return_regs(Big), Some(["v1", "v0"]));
+        assert_eq!(PpcElfCc.wide_return_regs(Big), Some(["r4", "r3"]));
+        assert_eq!(PpcElfCc.wide_return_regs(Little), None);
+    }
+
+    /// A 64-bit target returns the whole value in one register; it has no pair.
+    #[test]
+    fn a_64_bit_convention_has_no_pair() {
+        for cc in [&Win64Cc as &dyn CallingConvention, &SysV64Cc, &Aarch64Cc] {
+            assert_eq!(cc.wide_return_regs(Endianness::Little), None);
+        }
+    }
+
+    /// A 32-bit target whose convention gave no pair would let a verifier skip
+    /// the second return register without saying so; every one that exists
+    /// today names its pair.
+    #[test]
+    fn every_32_bit_arch_names_its_pair() {
+        use crate::arch::ArchInfo;
+        for arch in [
+            ArchInfo::x86_32(),
+            ArchInfo::x86_32_win(),
+            ArchInfo::arm32(),
+            ArchInfo::mips32be(),
+            ArchInfo::mips32le(),
+            ArchInfo::ppc32(),
+        ] {
+            assert_eq!(arch.pointer_size, 4, "{}", arch.name);
+            assert!(
+                arch.cc.wide_return_regs(arch.endian).is_some(),
+                "{} returns a 64-bit integer in two registers but names no pair",
+                arch.name
+            );
+        }
+    }
+
+    /// Every register of a pair is one the callee may leave holding anything.
+    #[test]
+    fn a_pair_is_inside_the_killed_set() {
+        for (cc, endian) in [
+            (&Cdecl32Cc as &dyn CallingConvention, Endianness::Little),
+            (&Stdcall32Cc, Endianness::Little),
+            (&Arm32Cc, Endianness::Little),
+            (&MipsO32Cc, Endianness::Big),
+            (&PpcElfCc, Endianness::Big),
+        ] {
+            let killed = cc.killed_by_call();
+            for reg in cc.wide_return_regs(endian).expect("a pair") {
+                assert!(killed.contains(&reg), "{reg} missing from {killed:?}");
             }
         }
     }

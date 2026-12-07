@@ -16,7 +16,8 @@ use crate::compiler::{
 use crate::runtime::spine::{
     self, BoundOperand, DecisionProbeEvaluator, ProbeValues, RuntimeConstructState,
     RuntimeFixedHandle, RuntimeHandle, RuntimeInstructionContext, RuntimePcodeEmitter,
-    RuntimeSelection, RuntimeTemplateEvaluator, RuntimeTemplateExecutor,
+    RuntimeSelection, RuntimeSpaceName, RuntimeSpaceRef, RuntimeTemplateEvaluator,
+    RuntimeTemplateExecutor,
 };
 use crate::runtime::{
     DecodedFlowKind, DecodedInstruction, DecodedReference, DecodedReferenceKind,
@@ -83,7 +84,11 @@ thread_local! {
 }
 
 pub(crate) fn clear_bind_cache() {
-    BIND_CACHE.with(|cache| cache.borrow_mut().clear());
+    BIND_CACHE.with(|cache| {
+        if !cache.borrow().is_empty() {
+            cache.borrow_mut().clear();
+        }
+    });
 }
 
 pub(crate) fn decode_and_lift_with_details(
@@ -173,81 +178,49 @@ pub(crate) fn decode_instruction_and_lift_tracked<'a>(
         context_override.apply_to(&mut ctx.context_register, &mut ctx.context_known_mask);
     }
 
-    let strategy = RuntimeDecodeStrategy::for_table();
-    let candidates = candidate_selections(compiled, &ctx, address)?;
-    let mut first_error: Option<anyhow::Error> = None;
-
-    for selection in candidates {
-        if crate::runtime::diagnostics::terminal_reselect_trace_enabled() {
-            eprintln!(
-                "[decode-instruction] ctor={} mnemonic={} source={} ctx=0x{:016x} known=0x{:016x}",
-                selection.constructor_index,
-                selection.constructor.mnemonic,
-                selection.constructor.source,
-                ctx.context_register,
-                ctx.context_known_mask,
-            );
-        }
-        if !selection.constructor.runtime_ready {
-            let err = unsupported_constructor_error(compiled, selection.constructor);
-            if first_error.is_none() {
-                first_error = Some(err.into());
-            }
-            continue;
-        }
-
-        let strategy = RuntimeDecodeStrategy::for_table();
-        let decoded = match bind_instruction(compiled, strategy, &ctx, selection) {
-            Ok(decoded) => decoded,
-            Err(err) => {
-                if first_error.is_none() {
-                    first_error = Some(typed_template_resolution_error(compiled, err));
-                }
-                continue;
-            }
-        };
-
-        let pending_context_commits =
-            apply_context_commits(compiled, &decoded, address, decoded.context_register)?;
-
-        let decoded_length = checked_runtime_length_u64(decoded.length, "decoded instruction")?;
-
-        match emit_pcode_for_state_with_bytes_tracked(
-            compiled,
-            address,
-            bytes,
-            address,
-            &decoded,
-            FlowEmitOptions {
-                instruction_length: Some(decoded_length),
-                instruction_context_register: ctx.context_register,
-                instruction_context_known_mask: ctx.context_known_mask,
-                ..Default::default()
-            },
-            reads.map(|reads| &reads.window),
-        ) {
-            Ok((ops, mut details)) => {
-                details.pending_context_commits = pending_context_commits;
-                details.userops = compiled.userops.clone();
-                let instruction =
-                    decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, true)?;
-                return Ok((instruction, ops, decoded_length, details));
-            }
-            Err(err) => {
-                if first_error.is_none() {
-                    first_error = Some(err);
-                }
-            }
-        }
+    let selection = select_primary_constructor(compiled, &ctx, address, false)?;
+    if crate::runtime::diagnostics::terminal_reselect_trace_enabled() {
+        eprintln!(
+            "[decode-instruction] ctor={} mnemonic={} source={} ctx=0x{:016x} known=0x{:016x}",
+            selection.constructor_index,
+            selection.constructor.mnemonic,
+            selection.constructor.source,
+            ctx.context_register,
+            ctx.context_known_mask,
+        );
+    }
+    if !selection.constructor.runtime_ready {
+        return Err(unsupported_constructor_error(compiled, selection.constructor).into());
     }
 
-    Err(first_error.unwrap_or_else(|| {
-        RuntimeSleighError::DecodeNoMatch {
-            language: compiled.entry_id.clone(),
-            address,
-        }
-        .into()
-    }))
+    let strategy = RuntimeDecodeStrategy::for_table();
+    let decoded = bind_instruction_fast(compiled, strategy, &ctx, selection)
+        .map_err(|err| typed_template_resolution_error(compiled, err))?;
+
+    let pending_context_commits =
+        apply_context_commits(compiled, &decoded, address, decoded.context_register)?;
+
+    let decoded_length = checked_runtime_length_u64(decoded.length, "decoded instruction")?;
+
+    let (ops, mut details) = emit_pcode_for_state_with_bytes_tracked(
+        compiled,
+        address,
+        bytes,
+        address,
+        &decoded,
+        FlowEmitOptions {
+            instruction_length: Some(decoded_length),
+            instruction_context_register: ctx.context_register,
+            instruction_context_known_mask: ctx.context_known_mask,
+            ..Default::default()
+        },
+        reads.map(|reads| &reads.window),
+    )?;
+    details.pending_context_commits = pending_context_commits;
+    details.userops = compiled.userops.clone();
+    let instruction =
+        decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, true)?;
+    Ok((instruction, ops, decoded_length, details))
 }
 
 /// Complete a binding from `decode_instruction_raw_state` for the same compiled
@@ -359,7 +332,11 @@ pub(crate) fn instruction_pattern_mask(root: &RuntimeConstructState, length: usi
 }
 
 fn accumulate_pattern_mask(state: &RuntimeConstructState, mask: &mut [u8]) {
-    if let Some(pattern) = &state.match_trace.matched_leaf_pattern {
+    if let Some(pattern) = state
+        .match_trace
+        .as_ref()
+        .and_then(|trace| trace.matched_leaf_pattern.as_ref())
+    {
         apply_disjoint_pattern_mask(pattern, state.absolute_offset, mask);
     }
     // "Replaces current" wrapper constructors (e.g. an x86 legacy prefix
@@ -509,38 +486,13 @@ pub(crate) fn decode_instruction_no_pcode(
     }
 
     let strategy = RuntimeDecodeStrategy::for_table();
-    let candidates = candidate_selections(compiled, &ctx, address)?;
-    let mut first_error: Option<anyhow::Error> = None;
-
-    for selection in candidates {
-        if !selection.constructor.runtime_ready {
-            let err = unsupported_constructor_error(compiled, selection.constructor);
-            if first_error.is_none() {
-                first_error = Some(err.into());
-            }
-            continue;
-        }
-        match bind_instruction(compiled, strategy, &ctx, selection) {
-            Ok(decoded) => {
-                return decoded_instruction_from_state(
-                    compiled, address, bytes, &ctx, &decoded, false,
-                );
-            }
-            Err(err) => {
-                if first_error.is_none() {
-                    first_error = Some(typed_template_resolution_error(compiled, err));
-                }
-            }
-        }
+    let selection = select_primary_constructor(compiled, &ctx, address, false)?;
+    if !selection.constructor.runtime_ready {
+        return Err(unsupported_constructor_error(compiled, selection.constructor).into());
     }
-
-    Err(first_error.unwrap_or_else(|| {
-        RuntimeSleighError::DecodeNoMatch {
-            language: compiled.entry_id.clone(),
-            address,
-        }
-        .into()
-    }))
+    let decoded = bind_instruction_fast(compiled, strategy, &ctx, selection)
+        .map_err(|err| typed_template_resolution_error(compiled, err))?;
+    decoded_instruction_from_state(compiled, address, bytes, &ctx, &decoded, false)
 }
 
 fn typed_template_resolution_error(
@@ -596,25 +548,14 @@ pub(super) fn decode_instruction_length(
     ctx.context_register = compiled.default_context;
     ctx.context_known_mask = compiled.default_context_known_mask;
     let strategy = RuntimeDecodeStrategy::for_table();
-    let candidates = candidate_selections(compiled, &ctx, inst_next_address)?;
-    let mut first_err: Option<anyhow::Error> = None;
-    for selection in candidates {
-        if !selection.constructor.runtime_ready {
-            continue;
-        }
-        let strategy = RuntimeDecodeStrategy::for_table();
-        match bind_instruction(compiled, strategy, &ctx, selection) {
-            Ok(decoded) => return checked_runtime_length_u32(decoded.length, "delay-slot decode"),
-            Err(err) => {
-                if first_err.is_none() {
-                    first_err = Some(err);
-                }
-            }
-        }
+    let selection = select_primary_constructor(compiled, &ctx, inst_next_address, false)?;
+    if !selection.constructor.runtime_ready {
+        bail!(
+            "unable to decode delay-slot instruction at 0x{inst_next_address:x}: constructor unsupported"
+        );
     }
-    Err(first_err.unwrap_or_else(|| {
-        anyhow!("unable to decode delay-slot instruction at 0x{inst_next_address:x}")
-    }))
+    let decoded = bind_instruction_fast(compiled, strategy, &ctx, selection)?;
+    checked_runtime_length_u32(decoded.length, "delay-slot decode")
 }
 
 /// Bind (decode operands/handles for) the instruction at `target_address` using a

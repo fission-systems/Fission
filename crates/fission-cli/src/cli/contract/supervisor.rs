@@ -3,6 +3,8 @@
 
 use super::errors::{self, ErrorKind};
 use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX};
+use crate::cli::build_identity::build_identity;
+use fission_core::resource_manifest::BuildIdentity;
 use serde_json::{Map, Value, json};
 use std::ffi::OsString;
 use std::io::Write;
@@ -427,19 +429,23 @@ fn base(command: &str, ok: bool, start: Instant) -> Map<String, Value> {
     map.insert("command".into(), json!(command));
     map.insert("ok".into(), json!(ok));
     map.insert("warnings".into(), json!([]));
-    map.insert(
-        "tool".into(),
-        json!({
-            "name": "fission_cli",
-            "version": env!("CARGO_PKG_VERSION"),
-            "commit": option_env!("FISSION_GIT_COMMIT"),
-        }),
-    );
+    map.insert("tool".into(), tool_json(&build_identity()));
     map.insert(
         "elapsed_ms".into(),
         json!(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)),
     );
     map
+}
+
+/// The envelope's `tool` object. `commit` is the commit the release workflow
+/// built from (the same value `--version` prints), or `null` for any other
+/// build.
+fn tool_json(identity: &BuildIdentity) -> Value {
+    json!({
+        "name": "fission_cli",
+        "version": identity.version,
+        "commit": identity.sha,
+    })
 }
 
 /// Write the envelope; a reader that closed the pipe is not an error, and the
@@ -467,6 +473,29 @@ fn excerpt_tail(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A release build's commit reaches `tool.commit`, so a caller can tell
+    /// which build answered from the JSON alone (#1208).
+    #[test]
+    fn tool_commit_is_the_build_identity_sha() {
+        let release = BuildIdentity::new("1.2.3", Some("v1.2.3"), Some("0123abcd"));
+        assert_eq!(
+            tool_json(&release),
+            json!({"name": "fission_cli", "version": "1.2.3", "commit": "0123abcd"})
+        );
+        let local = BuildIdentity::new("1.2.3", None, None);
+        assert_eq!(tool_json(&local)["commit"], Value::Null);
+    }
+
+    /// The envelope reports this binary's own identity, the one `--version`
+    /// prints.
+    #[test]
+    fn envelope_tool_matches_this_binary() {
+        let envelope = base("info", true, Instant::now());
+        let identity = build_identity();
+        assert_eq!(envelope["tool"]["version"], json!(identity.version));
+        assert_eq!(envelope["tool"]["commit"], json!(identity.sha));
+    }
 
     fn os(args: &[&str]) -> Vec<OsString> {
         args.iter().map(OsString::from).collect()

@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<language_definitions>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX9"
+            version="1.0"
+            slafile="amdgcn_gfx9.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX9">
+    <description>AMD GCN5 (Vega, gfx900-gfx908) shader ISA, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+    <external_name tool="gnu" name="amdgcn"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX90A"
+            version="1.0"
+            slafile="amdgcn_gfx90a.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX90A">
+    <description>AMD CDNA 2 (gfx90a, MI200) shader ISA with MFMA and AGPRs, wave64, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX942"
+            version="1.0"
+            slafile="amdgcn_gfx942.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX942">
+    <description>AMD CDNA 3 (gfx940-gfx942, MI300) shader ISA with MFMA and AGPRs, wave64, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX10"
+            version="1.0"
+            slafile="amdgcn_gfx10.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX10">
+    <description>AMD RDNA 1/2 (gfx10) shader ISA, wave32, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX11"
+            version="1.0"
+            slafile="amdgcn_gfx11.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX11">
+    <description>AMD RDNA 3 (gfx11) shader ISA, wave32, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX12"
+            version="1.0"
+            slafile="amdgcn_gfx12.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX12">
+    <description>AMD RDNA 4 (gfx12) shader ISA, wave32, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX10-W64"
+            version="1.0"
+            slafile="amdgcn_gfx10_w64.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX10-W64">
+    <description>AMD RDNA 1/2 (gfx10) shader ISA, wave64, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX11-W64"
+            version="1.0"
+            slafile="amdgcn_gfx11_w64.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX11-W64">
+    <description>AMD RDNA 3 (gfx11) shader ISA, wave64, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+  <language processor="AMDGPU"
+            endian="little"
+            size="64"
+            variant="GFX12-W64"
+            version="1.0"
+            slafile="amdgcn_gfx12_w64.sla"
+            processorspec="amdgcn.pspec"
+            id="AMDGPU:LE:64:GFX12-W64">
+    <description>AMD RDNA 4 (gfx12) shader ISA, wave64, one-lane lift</description>
+    <compiler name="default" spec="amdgcn.cspec" id="default"/>
+  </language>
+</language_definitions>
