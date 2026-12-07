@@ -13,6 +13,7 @@
 //! fresh name through the existing scalar-SSA emission plan (stage 1). It
 //! never emits a statement.
 use super::*;
+use super::ssa_emission::ssa_piece_type;
 use fission_midend_core::ir::SsaStorageKey;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -59,14 +60,64 @@ pub(super) struct JoinWeb {
     pub(super) decline: Option<JoinWebDecline>,
 }
 
+/// What a rebuild needs to name one web. Keyed by stable facts only (phi
+/// block and storage, leaf block and op), never by `SsaValueId`.
+#[derive(Debug, Clone)]
+pub(super) struct JoinWebSeedWeb {
+    phi_sites: Vec<(u32, SsaStorageKey)>,
+    leaf_sites: Vec<SsaOpSite>,
+    readers: Vec<(JoinReadKey, String)>,
+}
+
+/// The first lowering's facts, handed to the rebuild.
+#[derive(Debug, Clone)]
+pub(super) struct JoinWebSeed {
+    webs: Vec<JoinWebSeedWeb>,
+    /// Hardware names taken by a write in the first lowering, with the write.
+    hw_claims: BTreeMap<String, (u64, u32)>,
+    /// Name of every materialized definition in the first lowering.
+    names: BTreeMap<JoinReadKey, String>,
+    /// Every fallback reader of the first lowering.
+    reads: BTreeMap<JoinReadKey, (String, SsaValueId)>,
+}
+
+#[derive(Debug, Clone)]
+struct AppliedWeb {
+    name: String,
+    values: BTreeSet<SsaValueId>,
+    leaves: Vec<SsaOpSite>,
+}
+
+/// Why a rebuild was discarded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::midend::builder) enum JoinWebRepairFailure {
+    /// The plan could not be applied or one of V1-V3 failed.
+    Validation,
+    /// A name outside the webs differs from the first lowering (V4).
+    OffSite,
+    /// A definition reading the web is re-evaluated past a later write (V5).
+    Reevaluation,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct JoinWebState {
     /// Write-only during lowering. Only reads whose SSA value is a phi of
     /// storage the emission plan does not own are kept, so a trial fork of
     /// the builder stays cheap to clone.
     reads: BTreeMap<JoinReadKey, JoinWebRead>,
+    /// Hardware names taken by a first write (`ensure_temp_binding_for_output`).
+    hw_claims: BTreeMap<String, (u64, u32)>,
     /// Webs found after lowering (all of them, repaired or declined).
     pub(super) webs: Vec<JoinWeb>,
+    /// First lowering: the seed for a rebuild, when a web is repairable.
+    pub(super) repair: Option<JoinWebSeed>,
+    /// Rebuild only: the seed this builder was created with.
+    pub(super) seed: Option<JoinWebSeed>,
+    /// Rebuild only: the webs named by `prepare_join_web_emission`.
+    applied: Vec<AppliedWeb>,
+    /// Rebuild only: `(definition site, use site)` of every definition that
+    /// reads a web name and was re-evaluated at a later use.
+    pub(super) reevaluations: Vec<(LoweringSite, LoweringSite)>,
 }
 
 pub(super) fn join_web_diag_enabled() -> bool {
@@ -196,7 +247,7 @@ impl<'a> PreviewBuilder<'a> {
         })
     }
 
-    fn join_web_decline_reason(
+    pub(in crate::midend::builder) fn join_web_decline_reason(
         &self,
         storage: SsaStorageKey,
         phis: &BTreeSet<SsaValueId>,
@@ -425,6 +476,520 @@ impl<'a> PreviewBuilder<'a> {
                 );
             }
         }
+        if self.join_web.seed.is_none() && webs.iter().any(|web| web.decline.is_none()) {
+            self.join_web.repair = Some(JoinWebSeed {
+                webs: webs
+                    .iter()
+                    .filter(|web| web.decline.is_none())
+                    .map(|web| JoinWebSeedWeb {
+                        phi_sites: web
+                            .phis
+                            .iter()
+                            .filter_map(|&phi| match ssa.value(phi)?.definition {
+                                SsaValueDefinition::Phi { block } => {
+                                    Some((block, ssa.value(phi)?.storage))
+                                }
+                                _ => None,
+                            })
+                            .collect(),
+                        leaf_sites: web
+                            .leaves
+                            .iter()
+                            .filter_map(|&leaf| self.join_web_leaf_site(leaf))
+                            .collect(),
+                        readers: web.readers.clone(),
+                    })
+                    .collect(),
+                hw_claims: self.join_web.hw_claims.clone(),
+                names: self
+                    .materialized_output_names
+                    .iter()
+                    .map(|((block, op, key), name)| {
+                        (
+                            (*block, *op, key.space_id, key.offset, key.size),
+                            name.clone(),
+                        )
+                    })
+                    .collect(),
+                reads: self
+                    .join_web
+                    .reads
+                    .iter()
+                    .map(|(key, read)| (*key, (read.name.clone(), read.value)))
+                    .collect(),
+            });
+        }
         self.join_web.webs = webs;
+    }
+
+    pub(super) fn join_web_hardware_claim_allowed(
+        &self,
+        name: &str,
+        def_addr: u64,
+        def_seq: u32,
+    ) -> bool {
+        self.join_web
+            .seed
+            .as_ref()
+            .and_then(|seed| seed.hw_claims.get(name))
+            .is_none_or(|claimant| *claimant == (def_addr, def_seq))
+    }
+
+    pub(super) fn join_web_note_hardware_claim(&mut self, name: &str, def_addr: u64, def_seq: u32) {
+        self.join_web
+            .hw_claims
+            .entry(name.to_string())
+            .or_insert((def_addr, def_seq));
+    }
+
+    /// Record a definition re-evaluated at the current site whose expression
+    /// reads a web name (rebuild only).
+    pub(super) fn note_def_reevaluation(&mut self, def_site: LoweringSite, expr: &PreHirExpr) {
+        if self.join_web.applied.is_empty() {
+            return;
+        }
+        let Some(use_site) = self.current_lowering_site else {
+            return;
+        };
+        let mut vars = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut vars);
+        if self
+            .join_web
+            .applied
+            .iter()
+            .any(|web| vars.contains(&web.name))
+        {
+            self.join_web.reevaluations.push((def_site, use_site));
+        }
+    }
+
+    /// Rebuild only: name every seeded web with one fresh name through the
+    /// scalar-SSA emission plan. Declines (returns false) on anything the
+    /// first lowering did not see: the rebuild is then discarded.
+    pub(super) fn prepare_join_web_emission(&mut self) -> bool {
+        let Some(seed) = self.join_web.seed.clone() else {
+            return true;
+        };
+        let ssa = self.scalar_ssa.clone();
+        let phi_by_output: BTreeMap<SsaValueId, &NirPhiNode> = ssa
+            .phis
+            .values()
+            .flatten()
+            .map(|phi| (phi.output, phi))
+            .collect();
+        let mut trial = self.clone();
+        let mut applied = Vec::new();
+        let mut seen = BTreeSet::new();
+        for web in &seed.webs {
+            let mut phis = BTreeSet::new();
+            let mut storage = None;
+            for (block, key) in &web.phi_sites {
+                let Some(phi) = ssa
+                    .phis
+                    .get(block)
+                    .and_then(|phis| phis.iter().find(|phi| phi.storage == *key))
+                else {
+                    return join_web_decline_note("prepare#1");
+                };
+                phis.insert(phi.output);
+                storage = Some(*key);
+            }
+            let mut leaves = BTreeSet::new();
+            for site in &web.leaf_sites {
+                let Some([piece]) = ssa.operation_outputs.get(site).map(Vec::as_slice) else {
+                    return join_web_decline_note("prepare#2");
+                };
+                leaves.insert(piece.value);
+            }
+            let (Some(storage), Some(&root)) = (storage, phis.iter().next()) else {
+                return join_web_decline_note("prepare#3");
+            };
+            // The web is the union of its readers' classes, so close over
+            // every phi the seed names, not only the first.
+            let mut class_phis = BTreeSet::new();
+            let mut class_leaves = BTreeSet::new();
+            let mut entry = false;
+            for &phi in &phis {
+                let (more_phis, more_leaves, more_entry) =
+                    trial.join_web_class(phi, &phi_by_output);
+                class_phis.extend(more_phis);
+                class_leaves.extend(more_leaves);
+                entry |= more_entry;
+            }
+            let _ = root;
+            if entry
+                || class_phis != phis
+                || class_leaves != leaves
+                || trial
+                    .join_web_decline_reason(
+                        storage,
+                        &class_phis,
+                        &class_leaves,
+                        entry,
+                        &web.readers,
+                        &phi_by_output,
+                    )
+                    .is_some()
+            {
+                return join_web_decline_note("prepare#4");
+            }
+            let values: BTreeSet<SsaValueId> = class_phis.union(&class_leaves).copied().collect();
+            if values.iter().any(|value| {
+                trial.ssa_emission.bindings.contains_key(value) || !seen.insert(*value)
+            }) {
+                return join_web_decline_note("prepare#5");
+            }
+            let preserves_load = web.leaf_sites.iter().any(|site| {
+                self.pcode.blocks[site.block as usize].ops[site.op as usize].opcode
+                    == PcodeOpcode::Load
+            });
+            let ty = ssa_piece_type(storage.size);
+            let name = trial.next_unused_temp_binding_name(&ty);
+            trial.temps.insert(
+                name.clone(),
+                PreHirBinding {
+                    name: name.clone(),
+                    ty,
+                    surface_type_name: None,
+                    origin: Some(if preserves_load {
+                        NirBindingOrigin::TempPreserved
+                    } else {
+                        NirBindingOrigin::Temp
+                    }),
+                    initializer: None,
+                },
+            );
+            record_register_origin(&name, storage.offset, storage.size);
+            for value in &values {
+                trial.ssa_emission.bindings.insert(*value, name.clone());
+            }
+            applied.push(AppliedWeb {
+                name,
+                values,
+                leaves: web.leaf_sites.clone(),
+            });
+        }
+        trial.terminator_cache.clear();
+        trial.lowered_block_stmts_cache.clear();
+        trial.invalidate_materialization_dependent_caches();
+        // V1: no read of a web name is reached without a write on some path.
+        let names: BTreeSet<String> = applied.iter().map(|web| web.name.clone()).collect();
+        let mut probe = trial.clone();
+        let pcode = self.pcode;
+        let initialized = with_discarded_register_origins(|| {
+            let mut bodies = Vec::new();
+            let mut terminators = Vec::new();
+            for block in &pcode.blocks {
+                bodies.push(probe.lower_block_stmts(block)?);
+                terminators.push(probe.lower_block_terminator(block.index as usize)?);
+            }
+            Ok::<_, MlilPreviewError>(probe.ssa_names_are_initialized(
+                &names,
+                &bodies,
+                &terminators,
+            ))
+        });
+        if !matches!(initialized, Ok(true)) {
+            return join_web_decline_note("prepare#6");
+        }
+        trial.join_web.applied = applied;
+        *self = trial;
+        true
+    }
+
+    /// Whether some write of a web lies on a path from `def` to `usage`
+    /// (conservatively: any loop makes every block reach itself).
+    fn join_web_leaf_between(&self, def: LoweringSite, usage: LoweringSite, leaf: SsaOpSite) -> bool {
+        let reach = |from: usize, to: usize| -> bool {
+            let mut seen = BTreeSet::new();
+            let mut pending: Vec<usize> = self.heritage_successors[from].clone();
+            while let Some(block) = pending.pop() {
+                if block == to {
+                    return true;
+                }
+                if seen.insert(block) {
+                    pending.extend(self.heritage_successors[block].iter().copied());
+                }
+            }
+            false
+        };
+        let (def_block, usage_block) = (
+            self.pcode_block_idx(def.block_idx),
+            self.pcode_block_idx(usage.block_idx),
+        );
+        let (leaf_block, leaf_op) = (leaf.block as usize, leaf.op as usize);
+        let after_def = if leaf_block == def_block {
+            leaf_op > def.op_idx || reach(def_block, def_block)
+        } else {
+            reach(def_block, leaf_block)
+        };
+        let before_usage = if leaf_block == usage_block {
+            leaf_op < usage.op_idx || reach(usage_block, usage_block)
+        } else {
+            reach(leaf_block, usage_block)
+        };
+        after_def && before_usage
+    }
+
+    /// Rebuild only: V2-V5 against the first lowering's `seed`.
+    pub(super) fn validate_join_web_repair(
+        &self,
+        seed: &JoinWebSeed,
+    ) -> Result<(), JoinWebRepairFailure> {
+        use JoinWebRepairFailure::*;
+        let applied = &self.join_web.applied;
+        if applied.len() != seed.webs.len() {
+            return Err(join_web_failure_note(Validation, "validate#1"));
+        }
+        // V2: every write of a web was emitted under the web's name.
+        let mut web_sites = BTreeSet::new();
+        for web in applied {
+            for site in &web.leaves {
+                let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
+                let Some(output) = op.output.as_ref() else {
+                    return Err(join_web_failure_note(Validation, "validate#2"));
+                };
+                let key = (
+                    site.block as usize,
+                    site.op as usize,
+                    output.space_id,
+                    output.offset,
+                    output.size,
+                );
+                web_sites.insert(key);
+                if self.join_web_leaf_name_at(key) != Some(&web.name) {
+                    return Err(join_web_failure_note(Validation, "validate#3"));
+                }
+            }
+        }
+        // V3: no reader of a web is left on the fallback.
+        let web_values: BTreeSet<SsaValueId> = applied
+            .iter()
+            .flat_map(|web| web.values.iter().copied())
+            .collect();
+        if self
+            .join_web
+            .reads
+            .values()
+            .any(|read| web_values.contains(&read.value))
+        {
+            return Err(join_web_failure_note(Validation, "validate#4"));
+        }
+        // V4: every other name equals the first lowering's, up to renaming of
+        // fresh temporaries.
+        let after: BTreeMap<JoinReadKey, &String> = self
+            .materialized_output_names
+            .iter()
+            .map(|((block, op, key), name)| {
+                ((*block, *op, key.space_id, key.offset, key.size), name)
+            })
+            .collect();
+        let before_keys: BTreeSet<_> = seed
+            .names
+            .keys()
+            .filter(|key| !web_sites.contains(*key))
+            .collect();
+        let after_keys: BTreeSet<_> = after
+            .keys()
+            .filter(|key| !web_sites.contains(*key))
+            .collect();
+        let mut pairs: Vec<(&str, &str)> = Vec::new();
+        if before_keys != after_keys {
+            return Err(join_web_failure_note(OffSite, "validate#5"));
+        }
+        for key in &before_keys {
+            pairs.push((seed.names[*key].as_str(), after[*key].as_str()));
+        }
+        let first_reads: BTreeMap<_, _> = seed
+            .reads
+            .iter()
+            .filter(|(_, (_, value))| !web_values.contains(value))
+            .collect();
+        if first_reads.len() != self.join_web.reads.len() {
+            if join_web_diag_enabled() {
+                let second: BTreeSet<_> = self.join_web.reads.keys().collect();
+                let first: BTreeSet<_> = first_reads.keys().copied().collect();
+                eprintln!(
+                    "[JOINWEB] reads only first={:?} only second={:?}",
+                    first.difference(&second).collect::<Vec<_>>(),
+                    second.difference(&first).collect::<Vec<_>>()
+                );
+            }
+            return Err(join_web_failure_note(OffSite, "validate#6"));
+        }
+        for (key, (name, value)) in first_reads {
+            let Some(read) = self.join_web.reads.get(key) else {
+                return Err(join_web_failure_note(OffSite, "validate#7"));
+            };
+            if read.value != *value {
+                return Err(join_web_failure_note(OffSite, "validate#8"));
+            }
+            pairs.push((name.as_str(), read.name.as_str()));
+        }
+        if !join_web_names_correspond(pairs) {
+            return Err(join_web_failure_note(OffSite, "validate#9"));
+        }
+        // V5: a definition reading a web name is not re-evaluated across a
+        // later write of the web.
+        for (def, usage) in &self.join_web.reevaluations {
+            for web in applied {
+                if web
+                    .leaves
+                    .iter()
+                    .any(|leaf| self.join_web_leaf_between(*def, *usage, *leaf))
+                {
+                    return Err(join_web_failure_note(Reevaluation, "validate#10"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn join_web_leaf_name_at(&self, key: JoinReadKey) -> Option<&String> {
+        self.materialized_output_names.iter().find_map(
+            |((block, op, vn), name)| {
+                ((*block, *op, vn.space_id, vn.offset, vn.size) == key).then_some(name)
+            },
+        )
+    }
+}
+
+fn join_web_decline_note(stage: &str) -> bool {
+    if join_web_diag_enabled() {
+        eprintln!("[JOINWEB] decline stage={stage}");
+    }
+    false
+}
+
+fn join_web_failure_note(failure: JoinWebRepairFailure, stage: &str) -> JoinWebRepairFailure {
+    if join_web_diag_enabled() {
+        eprintln!("[JOINWEB] failure stage={stage} {failure:?}");
+    }
+    failure
+}
+
+/// A fresh temporary's prefix, when `name` is one the builder numbered.
+fn fresh_temp_prefix(name: &str) -> Option<&str> {
+    ["bVar", "iVar", "uVar", "xVar"].into_iter().find(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// Whether the pairs `(first, second)` are one bijection on fresh temporaries
+/// and the identity on every other name.
+fn join_web_names_correspond<'n>(pairs: impl IntoIterator<Item = (&'n str, &'n str)>) -> bool {
+    let mut forward = BTreeMap::<&str, &str>::new();
+    let mut backward = BTreeMap::<&str, &str>::new();
+    for (first, second) in pairs {
+        match (fresh_temp_prefix(first), fresh_temp_prefix(second)) {
+            (Some(a), Some(b)) => {
+                if a != b
+                    || *forward.entry(first).or_insert(second) != second
+                    || *backward.entry(second).or_insert(first) != first
+                {
+                    return false;
+                }
+            }
+            (None, None) => {
+                if first != second {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+impl<'a> PreviewBuilder<'a> {
+    /// Build the function body, then rebuild it once when a join web was found
+    /// whose last writes were emitted under another name than its readers. The
+    /// rebuild names each web with one fresh name and is kept only if every
+    /// other name is unchanged (see `validate_join_web_repair`).
+    pub(in crate::midend) fn build_hir(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        let parent = take_register_origins();
+        let first = self.build_hir_pass(name, address);
+        let first_origins = take_register_origins();
+        let restore = |parent: &HashMap<String, (u64, u32)>,
+                       extra: HashMap<String, (u64, u32)>| {
+            for (name, origin) in parent.iter() {
+                record_register_origin(name, origin.0, origin.1);
+            }
+            for (name, origin) in extra {
+                record_register_origin(&name, origin.0, origin.1);
+            }
+        };
+        let Some(seed) = (if first.is_ok() {
+            self.join_web.repair.take()
+        } else {
+            None
+        }) else {
+            restore(&parent, first_origins);
+            return first;
+        };
+        let mut fresh =
+            PreviewBuilder::new_with_binary(self.pcode, self.options, self.binary, self.type_context);
+        fresh.join_web.seed = Some(seed.clone());
+        let second = fresh.build_hir_pass(name, address);
+        let second_origins = take_register_origins();
+        let webs = seed.webs.len();
+        let verdict = match &second {
+            Ok(_) => fresh.validate_join_web_repair(&seed),
+            Err(_) => Err(JoinWebRepairFailure::Validation),
+        };
+        match (verdict, second) {
+            (Ok(()), Ok(hir)) => {
+                restore(&parent, second_origins);
+                let carried = self.telemetry.materialization.clone();
+                let join = &mut fresh.telemetry.materialization;
+                join.join_web_inconsistent_count = carried.join_web_inconsistent_count;
+                join.join_web_inconsistent_function_count =
+                    carried.join_web_inconsistent_function_count;
+                join.join_web_declined_cfg_mismatch_count =
+                    carried.join_web_declined_cfg_mismatch_count;
+                join.join_web_declined_entry_value_count =
+                    carried.join_web_declined_entry_value_count;
+                join.join_web_declined_partial_width_count =
+                    carried.join_web_declined_partial_width_count;
+                join.join_web_declined_guarded_write_count =
+                    carried.join_web_declined_guarded_write_count;
+                join.join_web_declined_loop_head_count = carried.join_web_declined_loop_head_count;
+                join.join_web_declined_excluded_register_count =
+                    carried.join_web_declined_excluded_register_count;
+                join.join_web_declined_edge_copy_count = carried.join_web_declined_edge_copy_count;
+                join.join_web_repaired_count += webs;
+                join.join_web_repaired_function_count += 1;
+                if join_web_diag_enabled() {
+                    eprintln!("[JOINWEB] join-web-repair fn=0x{address:x} webs={webs}");
+                }
+                *self = fresh;
+                Ok(hir)
+            }
+            (verdict, _) => {
+                restore(&parent, first_origins);
+                let join = &mut self.telemetry.materialization;
+                let reason = verdict.err().unwrap_or(JoinWebRepairFailure::Validation);
+                match reason {
+                    JoinWebRepairFailure::Validation => {
+                        join.join_web_declined_validation_count += webs
+                    }
+                    JoinWebRepairFailure::OffSite => join.join_web_offsite_change_count += webs,
+                    JoinWebRepairFailure::Reevaluation => {
+                        join.join_web_declined_reevaluation_count += webs
+                    }
+                }
+                if join_web_diag_enabled() {
+                    eprintln!(
+                        "[JOINWEB] join-web-discarded fn=0x{address:x} webs={webs} reason={reason:?}"
+                    );
+                }
+                first
+            }
+        }
     }
 }

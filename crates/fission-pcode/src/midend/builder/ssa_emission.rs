@@ -464,7 +464,22 @@ impl<'a> PreviewBuilder<'a> {
         bodies: &[Vec<PreHirStmt>],
         terminators: &[LoweredTerminator],
     ) -> bool {
-        let tracked = SsaTrackedNames::new(&self.ssa_initialization_tracked_names());
+        self.ssa_names_are_initialized(
+            &self.ssa_initialization_tracked_names(),
+            bodies,
+            terminators,
+        )
+    }
+
+    /// Whether every read of a name in `names` finds it written on every
+    /// path that reaches the read, over the lowered `bodies`.
+    pub(super) fn ssa_names_are_initialized(
+        &self,
+        names: &BTreeSet<String>,
+        bodies: &[Vec<PreHirStmt>],
+        terminators: &[LoweredTerminator],
+    ) -> bool {
+        let tracked = SsaTrackedNames::new(names);
         // Defined on entry: the parameters, temps with an initializer, and
         // global memory read before any write reaches it (memory holds a
         // value on entry).
@@ -1681,7 +1696,7 @@ fn ssa_transfer_definitions(
     true
 }
 
-fn ssa_piece_type(size: u32) -> NirType {
+pub(super) fn ssa_piece_type(size: u32) -> NirType {
     type_from_size(size.next_power_of_two(), false)
 }
 

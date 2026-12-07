@@ -1137,6 +1137,7 @@ impl<'a> PreviewBuilder<'a> {
                 self.varnode_redirect_depth += 1;
                 let result = self
                     .with_lowering_site(site, |this| this.lower_def_op(op, &mut prior_visiting))
+                    .inspect(|expr| self.note_def_reevaluation(site, expr))
                     .map(|expr| self.project_alias_def_expr(vn, op, expr))
                     .map_err(|err| {
                         let classified = self.classify_varnode_lowering_error(op, err);
@@ -1195,6 +1196,7 @@ impl<'a> PreviewBuilder<'a> {
             }),
             Some((site, op)) => self
                 .with_lowering_site(site, |this| this.lower_def_op(op, visiting))
+                .inspect(|expr| self.note_def_reevaluation(site, expr))
                 .map(|expr| self.project_alias_def_expr(vn, op, expr))
                 .map_err(|err| {
                     let classified = self.classify_varnode_lowering_error(op, err);

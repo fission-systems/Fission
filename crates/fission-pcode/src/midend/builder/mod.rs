@@ -875,7 +875,7 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    pub(super) fn build_hir(
+    fn build_hir_pass(
         &mut self,
         name: &str,
         address: u64,
@@ -907,6 +907,11 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
+        if !self.prepare_join_web_emission() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web repair declined",
+            ));
+        }
         self.plan_exact_call_argument_merges();
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
@@ -914,7 +919,9 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
-        self.detect_join_webs(address);
+        if self.join_web.seed.is_none() {
+            self.detect_join_webs(address);
+        }
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
@@ -1405,10 +1412,19 @@ impl<'a> PreviewBuilder<'a> {
                 let candidate = self
                     .sla_hw_name(output.offset, output.size)
                     .unwrap_or_else(|| "reg".to_string());
+                let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
-                    && (Self::is_x86_status_flag_output(output)
-                        || !self.temps.contains_key(&candidate))
+                    && (is_flag
+                        || (!self.temps.contains_key(&candidate)
+                            && self.join_web_hardware_claim_allowed(
+                                &candidate,
+                                key.def_addr,
+                                key.def_seq,
+                            )))
                 {
+                    if !is_flag {
+                        self.join_web_note_hardware_claim(&candidate, key.def_addr, key.def_seq);
+                    }
                     name = Some(candidate);
                 }
             }

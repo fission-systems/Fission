@@ -578,6 +578,21 @@ pub struct NirBuildStats {
     /// Inconsistent join webs left alone: edge copy.
     #[serde(default)]
     pub join_web_declined_edge_copy_count: usize,
+    /// Join web repair (#2060): join_web_repaired_count.
+    #[serde(default)]
+    pub join_web_repaired_count: usize,
+    /// Join web repair (#2060): join_web_repaired_function_count.
+    #[serde(default)]
+    pub join_web_repaired_function_count: usize,
+    /// Join web repair (#2060): join_web_declined_validation_count.
+    #[serde(default)]
+    pub join_web_declined_validation_count: usize,
+    /// Join web repair (#2060): join_web_declined_reevaluation_count.
+    #[serde(default)]
+    pub join_web_declined_reevaluation_count: usize,
+    /// Join web repair (#2060): join_web_offsite_change_count.
+    #[serde(default)]
+    pub join_web_offsite_change_count: usize,
     /// Candidates whose replacement plan completed without needing a preserved representative.
     #[serde(default)]
     pub replacement_plan_completed_count: usize,
