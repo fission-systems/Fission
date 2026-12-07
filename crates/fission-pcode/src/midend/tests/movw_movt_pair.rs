@@ -108,10 +108,12 @@ fn movw_movt_value_reaches_a_reader_in_a_later_block() {
     let code = render_mlil_preview(&func, "movw_movt", 0x1000, &preview_options())
         .expect("preview render");
     // 0x6835c + 0x10 = 0x6836c = 426860. The movw half alone is 33628 + 16.
-    // Folded (426860) or still composed from both halves; never the movw half
-    // alone.
+    // Mechanical guard only: the hand-built p-code renders correctly on the
+    // base too (the failing rows are real binaries, see the PR), so this
+    // is not the regression test for the name sharing. That is the
+    // `partial_update_through_temps_*` test in materialize/mod_tests.rs.
     assert!(
-        code.contains("426860") || (code.contains("393216") && code.contains("33628")),
+        code.contains("426860") || code.contains("(393216 | 33628 % 65536) + 16"),
         "reader must see 0x6835c (+0x10), got:\n{code}"
     );
 }
@@ -147,8 +149,8 @@ fn returned_movw_movt_pair_is_not_narrowed_to_its_movw_half() {
     let code = render_mlil_preview(&func, "movw_movt_ret", 0x1000, &preview_options())
         .expect("preview render");
     assert!(
-        code.contains("409860") || (code.contains("393216") && code.contains("16644")),
-        "expected 0x64104:\n{code}"
+        code.contains("409860"),
+        "expected 0x64104 (mechanical guard; passes on base too):\n{code}"
     );
     assert!(
         !code.contains("short"),

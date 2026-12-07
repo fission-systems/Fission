@@ -313,89 +313,61 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
-    /// True when the definition at `op_idx` keeps bits of the previous value
-    /// of `output`'s own storage by way of same-block unique temporaries,
-    /// never naming the register as a direct input.
+    /// True when the definition at `op_idx` is a bit-field insert into the
+    /// previous value of `output`'s own storage: the new value contains
+    /// old-value bits that this write did not overwrite.
     ///
-    /// A partial-register update lifts as `t1 = reg & mask; ...; reg = t0 | t1`
-    /// (`movt rd, #imm` keeps the low half of `rd`). The final op reads no
-    /// register input, but it is still a bit-field update of the same value,
-    /// so both definitions are one logical variable and must share its name.
-    ///
-    /// Only bit-preserving ops carry the old value through the chain
-    /// (`bit_preserving_merge_op`). A load or an add that merely *uses* the
-    /// old value (`rax = *rax`, an address) computes a new value, not an
-    /// update of the old one, and keeps its own name.
-    fn definition_reads_prior_value_through_temps(
+    /// A partial-register update lifts as `t = reg & MASK; ...; reg = u | t`
+    /// (`movt rd, #imm` keeps the low half of `rd`; a write to `ah` keeps `al`
+    /// and the upper bits). The final op names no register input, yet the old
+    /// bits survive in it. The invariant is checked structurally at full
+    /// register width: the final op is an or/piece combining a unique temp
+    /// that is `old & <non-zero constant mask>`, `old` being the register
+    /// itself at the same size, with no narrowing between the old value and
+    /// the result. A write whose result is `zext(subpiece(old) & m)` (an
+    /// AArch64 `w` write) replaces the whole register: the upper bits are
+    /// zeroed, not kept, so it is not an update and is excluded by shape.
+    fn definition_keeps_unwritten_bits_of_prior_value(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
         output: &Varnode,
     ) -> bool {
-        // A longer chain is not a mask/shift/or merge idiom.
-        const MAX_TEMP_CHAIN_DEPTH: usize = 8;
-        if !Self::bit_preserving_merge_op(block.ops[op_idx].opcode) {
+        let op = &block.ops[op_idx];
+        if !matches!(op.opcode, PcodeOpcode::IntOr | PcodeOpcode::Piece) {
             return false;
         }
-        let mut visited: HashSet<usize> = HashSet::default();
-        let mut work: Vec<(usize, usize)> = vec![(op_idx, 0)];
-        while let Some((consumer_idx, depth)) = work.pop() {
-            if depth >= MAX_TEMP_CHAIN_DEPTH {
+        for input in &op.inputs {
+            if input.is_constant || !is_unique_space_id(input.space_id) || input.size != output.size
+            {
                 continue;
             }
-            for input in &block.ops[consumer_idx].inputs {
-                if input.is_constant || !is_unique_space_id(input.space_id) {
-                    continue;
-                }
-                let input_key = VarnodeKey::from(input);
-                let Some(def_idx) = block.ops[..consumer_idx].iter().rposition(|candidate| {
-                    candidate
-                        .output
-                        .as_ref()
-                        .is_some_and(|out| VarnodeKey::from(out) == input_key)
-                }) else {
-                    continue;
-                };
-                if !visited.insert(def_idx) {
-                    continue;
-                }
-                if !Self::bit_preserving_merge_op(block.ops[def_idx].opcode) {
-                    continue;
-                }
-                if block.ops[def_idx]
-                    .inputs
-                    .iter()
-                    .any(|def_input| self.varnode_aliases_value(def_input, output))
-                {
-                    return true;
-                }
-                work.push((def_idx, depth + 1));
+            let key = VarnodeKey::from(input);
+            let Some(def_idx) = block.ops[..op_idx].iter().rposition(|candidate| {
+                candidate
+                    .output
+                    .as_ref()
+                    .is_some_and(|out| VarnodeKey::from(out) == key)
+            }) else {
+                continue;
+            };
+            let def = &block.ops[def_idx];
+            if def.opcode != PcodeOpcode::IntAnd || def.inputs.len() != 2 {
+                continue;
+            }
+            let keeps_old = def.inputs.iter().enumerate().any(|(i, old)| {
+                let mask = &def.inputs[1 - i];
+                !old.is_constant
+                    && old.size == output.size
+                    && self.varnode_aliases_value(old, output)
+                    && mask.is_constant
+                    && mask.offset != 0
+            });
+            if keeps_old {
+                return true;
             }
         }
         false
-    }
-
-    /// The ops a bit-field insert is built from: masking, positioning
-    /// (shift, extension, piece/subpiece), copying and or-combining the parts.
-    /// This is a syntactic class of the idiom, not a dataflow property: `and`
-    /// drops bits and the shifts move them. What it excludes is anything that
-    /// computes a new value from the old one (arithmetic, loads, compares),
-    /// whose result is not an update of the old value's bits.
-    fn bit_preserving_merge_op(opcode: PcodeOpcode) -> bool {
-        matches!(
-            opcode,
-            PcodeOpcode::Copy
-                | PcodeOpcode::Cast
-                | PcodeOpcode::IntAnd
-                | PcodeOpcode::IntOr
-                | PcodeOpcode::IntLeft
-                | PcodeOpcode::IntRight
-                | PcodeOpcode::IntSRight
-                | PcodeOpcode::IntZExt
-                | PcodeOpcode::IntSExt
-                | PcodeOpcode::SubPiece
-                | PcodeOpcode::Piece
-        )
     }
 
     fn prove_same_block_register_join(
@@ -423,7 +395,7 @@ impl<'a> PreviewBuilder<'a> {
                     output,
                 )
                 .is_some()
-                && self.definition_reads_prior_value_through_temps(block, op_idx, output));
+                && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output));
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even
         // though the P-code CALL itself does not list those registers as

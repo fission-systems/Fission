@@ -7770,3 +7770,118 @@ fn partial_update_through_temps_shares_the_register_name_when_read_in_another_bl
         "the movt redefinition must reuse the movw definition's name, got {assigned:?}: {dump}"
     );
 }
+
+/// An AArch64 `and w8, w8, #m` lifts as `x8 = zext(subpiece(x8) & m)`: it
+/// reads the old value but replaces the whole register (the upper half is
+/// zeroed), so it is a new value, not a bit-field update. It must not share
+/// the previous definition's name even when another block reads the register.
+#[test]
+fn zero_extending_narrow_write_is_not_a_bit_field_update() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg64 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x40,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64, size: u32| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (narrow, masked, sum) = (tmp(0x100, 4), tmp(0x108, 4), tmp(0x110, 8));
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg64.clone()),
+                        vec![Varnode::constant(0x1234, 2)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::SubPiece,
+                        Some(narrow.clone()),
+                        vec![reg64.clone(), Varnode::constant(0, 4)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntAnd,
+                        Some(masked.clone()),
+                        vec![narrow, Varnode::constant(0x7fff_ffff, 4)],
+                    ),
+                    op(3, PcodeOpcode::IntZExt, Some(reg64.clone()), vec![masked]),
+                    op(
+                        4,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        5,
+                        PcodeOpcode::IntAdd,
+                        Some(sum.clone()),
+                        vec![reg64, Varnode::constant(0x10, 8)],
+                    ),
+                    op(
+                        6,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), sum],
+                    ),
+                ],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower narrow write");
+    let mut assigned = Vec::new();
+    fn collect(stmt: &PreHirStmt, out: &mut Vec<String>) {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                ..
+            } => out.push(name.clone()),
+            PreHirStmt::Block(inner) => inner.iter().for_each(|s| collect(s, out)),
+            _ => {}
+        }
+    }
+    stmts.iter().for_each(|stmt| collect(stmt, &mut assigned));
+    let first = assigned.first().cloned().expect("an assignment");
+    let reg_defs = assigned.iter().filter(|n| **n == first).count();
+    assert_eq!(
+        reg_defs, 1,
+        "a zero-extending narrow write is a new value and keeps its own name: {assigned:?}"
+    );
+}

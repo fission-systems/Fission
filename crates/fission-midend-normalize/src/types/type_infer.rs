@@ -72,29 +72,8 @@ fn scan_def_types_stmt(stmt: &PreHirStmt, defs: &mut HashMap<String, DefEntry>) 
             rhs,
             ..
         } => {
-            if let Some(existing) = defs.get_mut(name.as_str()) {
-                // The first definition names the type (near-SSA assumption),
-                // but a variable must be able to hold every value assigned to
-                // it: a later definition with a wider integer type widens the
-                // recorded one. Otherwise `r = 0x4104; r = 0x64104` types `r`
-                // from the narrow first constant and a returned `r` truncates.
-                // Only plain integer widths are joined; signedness stays the
-                // first definition's.
-                if let (
-                    DefEntry::Known(NirType::Int { bits, .. })
-                    | DefEntry::Derived {
-                        ty: NirType::Int { bits, .. },
-                        ..
-                    },
-                    NirType::Int {
-                        bits: later_bits, ..
-                    },
-                ) = (&mut *existing, expr_type(rhs))
-                    && later_bits > *bits
-                    && !matches!(rhs, PreHirExpr::Var(_) | PreHirExpr::Cast { .. })
-                {
-                    *bits = later_bits;
-                }
+            if defs.contains_key(name.as_str()) {
+                // Only record the first definition (near-SSA assumption).
                 return;
             }
             let entry = match rhs {
@@ -504,25 +483,6 @@ mod tests {
                 signed: true
             }
         );
-    }
-
-    /// A name assigned twice (a `movw` half, then the full `movt` value) holds
-    /// the widest of its values: the return type must not come from the narrow
-    /// first constant (#2060).
-    #[test]
-    fn later_wider_definition_widens_the_variable_type() {
-        let int = |bits| NirType::Int {
-            bits,
-            signed: false,
-        };
-        let body = vec![
-            make_assign("x", PreHirExpr::Const(0x4104, int(16))),
-            make_assign("x", PreHirExpr::Const(0x64104, int(32))),
-            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_owned())), Default::default()),
-        ];
-        let mut func = make_func(vec![make_binding("x")], body, NirType::Unknown);
-        super::apply_type_inference_pass(&mut func);
-        assert_eq!(func.return_type, int(32));
     }
 
     /// If return_type is already known, do not overwrite it.
