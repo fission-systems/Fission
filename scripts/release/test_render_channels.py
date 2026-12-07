@@ -98,6 +98,28 @@ class WindowsManifestTests(unittest.TestCase):
         auto = manifest["autoupdate"]["architecture"]["64bit"]["url"]
         self.assertEqual(auto, "https://github.com/o/r/releases/download/v$version/" + url.rsplit("/", 1)[1])
 
+    def test_scoop_suggests_the_vc_runtime_the_binary_imports(self):
+        # fission_cli.exe imports VCRUNTIME140.dll; Scoop's buckets name the
+        # redistributable as a suggestion, not a dependency.
+        manifest = json.loads(render_windows_manifests.scoop("v1.2.3", "o/r", self.SHA, "https://x/dl"))
+        self.assertEqual(manifest["suggest"], {"vcredist": "extras/vcredist2022"})
+        self.assertNotIn("depends", manifest)
+
+    def test_winget_installer_depends_on_the_vc_runtime(self):
+        files = render_windows_manifests.winget("v1.2.3", "o/r", self.SHA, "https://x/dl")
+        installer = files["FissionSystems.FissionCli.installer.yaml"]
+        # Root level (column 0), so it covers every installer entry.
+        self.assertIn(
+            "\nDependencies:\n"
+            "  PackageDependencies:\n"
+            "    - PackageIdentifier: Microsoft.VCRedist.2015+.x64\n"
+            "Installers:\n",
+            installer,
+        )
+        for name, text in files.items():
+            if name != "FissionSystems.FissionCli.installer.yaml":
+                self.assertNotIn("Dependencies", text, name)
+
     def test_winget_manifests_agree_on_identity_and_point_at_the_zip(self):
         files = render_windows_manifests.winget("v1.2.3-rc.1", "o/r", self.SHA, "https://x/dl")
         self.assertEqual(

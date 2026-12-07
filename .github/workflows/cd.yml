@@ -438,6 +438,29 @@ jobs:
           mv local/FissionSystems.FissionCli*.yaml winget-local/
           (cd dist && for f in *; do sha256sum "$f" > "$f.sha256"; done)
 
+      # The runner image has the VC++ redistributable, so the installs below
+      # cannot notice a missing one: check the manifests against the imports.
+      - name: Manifests name the VC++ runtime the binary imports
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'EOF'
+          import json, pathlib, zipfile
+          exe = "fission-x86_64-pc-windows-msvc/bin/fission_cli.exe"
+          data = zipfile.ZipFile("archive/fission-x86_64-pc-windows-msvc.zip").read(exe).lower()
+          if b"vcruntime140.dll" not in data:
+              print("::notice title=VC++ runtime::fission_cli.exe does not import VCRUNTIME140.dll; the dependency may be dropped")
+              raise SystemExit(0)
+          installer = pathlib.Path("dist/FissionSystems.FissionCli.installer.yaml").read_text()
+          scoop = json.loads(pathlib.Path("dist/fission-cli.scoop.json").read_text())
+          need = "Dependencies:\n  PackageDependencies:\n    - PackageIdentifier: Microsoft.VCRedist.2015+.x64\n"
+          if need not in installer:
+              raise SystemExit("winget installer manifest lacks the Microsoft.VCRedist.2015+.x64 dependency")
+          if scoop.get("suggest", {}).get("vcredist") != "extras/vcredist2022":
+              raise SystemExit("Scoop manifest lacks the extras/vcredist2022 suggestion")
+          print("binary imports VCRUNTIME140.dll; both manifests name the redistributable")
+          EOF
+
       - name: Serve the archive locally
         shell: pwsh
         run: |
