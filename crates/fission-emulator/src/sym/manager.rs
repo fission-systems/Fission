@@ -2,8 +2,25 @@ use crate::core::Emulator;
 use crate::sym::exploration::ExplorationTechnique;
 use crate::sym::state::SimState;
 use anyhow::Result;
-use fission_solver::SymExpr;
+use fission_solver::{SatResult, SymExpr};
 use std::collections::HashMap;
+
+/// What the solver established about one path's constraints.
+///
+/// Three answers, not two: a solver that could not decide (an operation
+/// without a circuit, a width past 64 bits, a spent conflict budget, an
+/// oracle that kept contradicting the model, a panic) has neither proved the
+/// path reachable nor proved it impossible. Reading that as `false` filed a
+/// reachable path under `unsat` and dropped it from exploration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PathFeasibility {
+    /// The solver found a model for the constraints.
+    Feasible,
+    /// The solver proved the constraints unsatisfiable.
+    Infeasible,
+    /// The solver gave no verdict; the string says why.
+    Undecided(String),
+}
 
 /// An angr-style Simulation Manager that orchestrates states across different stashes.
 pub struct SimulationManager {
@@ -21,11 +38,26 @@ pub struct SimulationManager {
 
 impl SimulationManager {
     /// Convenience constructor for CLI use: creates an initial state from the emulator's current PC.
+    ///
+    /// If the active OS environment cannot be snapshotted for concolic
+    /// isolation, this falls back to a legacy capture without a
+    /// `ConcolicPathState`; the first `step` then fails when the OS refuses the
+    /// restore. Use [`Self::try_new`] to surface that error up front.
     pub fn new(emu: Emulator) -> Self {
-        let machine_state = emu.state.clone();
-        let initial_state = SimState::new(emu.inst_count, emu.pc, machine_state)
-            .with_environment(emu.vfs.clone(), emu.stdin_buffer.clone());
+        let initial_state = SimState::capture_from_emulator(&emu).unwrap_or_else(|_| {
+            let machine_state = emu.state.clone();
+            SimState::new(emu.inst_count, emu.pc, machine_state)
+                .with_environment(emu.vfs.clone(), emu.stdin_buffer.clone())
+        });
         Self::with_initial_state(emu, initial_state)
+    }
+
+    /// Checked constructor that captures the full versioned [`crate::sym::ConcolicPathState`]
+    /// up front and fails explicitly if the active OS environment is unsupported
+    /// for concolic isolation.
+    pub fn try_new(emu: Emulator) -> Result<Self> {
+        let initial_state = SimState::capture_from_emulator(&emu)?;
+        Ok(Self::with_initial_state(emu, initial_state))
     }
 
     pub fn with_initial_state(mut emu: Emulator, initial_state: SimState) -> Self {
@@ -38,6 +70,7 @@ impl SimulationManager {
         stashes.insert("active".to_string(), vec![initial_state]);
         stashes.insert("deadended".to_string(), Vec::new());
         stashes.insert("unsat".to_string(), Vec::new());
+        stashes.insert("undecided".to_string(), Vec::new());
         stashes.insert("unconstrained".to_string(), Vec::new());
         stashes.insert("deferred".to_string(), Vec::new());
         stashes.insert("found".to_string(), Vec::new());
@@ -67,23 +100,27 @@ impl SimulationManager {
         self.stashes.get(name).map(|v| v.len()).unwrap_or(0)
     }
 
-    /// Best-effort path-condition SAT. Panics are treated as SAT (keep the fork).
-    fn path_sat(
-        &mut self,
-        constraints: &[SymExpr],
-        ms: &crate::pcode::state::MachineState,
-    ) -> bool {
+    /// Whether `state`'s path constraints are satisfiable, as the solver
+    /// established it. Only a proof of unsatisfiability is
+    /// [`PathFeasibility::Infeasible`]; `Unknown`, a solver error and a solver
+    /// panic are [`PathFeasibility::Undecided`].
+    pub fn path_feasibility(&mut self, state: &SimState) -> PathFeasibility {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.emu
+            let verdict = self
+                .emu
                 .solver
-                .satisfiable_with_oracle(constraints, Some(ms))
+                .check_sat_with_oracle(Some(&state.machine_state), &state.history.constraints);
+            (verdict, self.emu.solver.last_unknown().cloned())
         }));
         match result {
-            Ok(v) => v,
-            Err(_) => {
-                tracing::warn!("path-SAT panic; treating as SAT");
-                true
-            }
+            Ok((Ok(SatResult::Sat), _)) => PathFeasibility::Feasible,
+            Ok((Ok(SatResult::Unsat), _)) => PathFeasibility::Infeasible,
+            Ok((Ok(SatResult::Unknown), reason)) => PathFeasibility::Undecided(match reason {
+                Some(reason) => format!("solver returned Unknown: {reason:?}"),
+                None => "solver returned Unknown".to_string(),
+            }),
+            Ok((Err(error), _)) => PathFeasibility::Undecided(format!("solver error: {error:#}")),
+            Err(_) => PathFeasibility::Undecided("solver panicked".to_string()),
         }
     }
 
@@ -94,18 +131,13 @@ impl SimulationManager {
         let mut next_active = Vec::new();
         let mut next_deadended = Vec::new();
         let mut next_unsat = Vec::new();
+        let mut next_undecided = Vec::new();
 
         for state in active_states {
-            // Hot-swap the state via Copy-On-Write instead of TTD seek.
-            self.emu.state = state.machine_state.clone();
-            self.emu.pc = state.pc;
-            self.emu.inst_count = state.step_index;
-            if let Some(ref vfs) = state.vfs {
-                self.emu.vfs = vfs.clone();
-            }
-            if state.stdin_buffer.is_some() {
-                self.emu.stdin_buffer = state.stdin_buffer.clone();
-            }
+            // Restore the full versioned path snapshot (RAM, registers, OS state,
+            // heap cursor, clocks, signals, exit status, stdin, and flush stale
+            // cached decoded blocks).
+            state.restore_into(&mut self.emu)?;
 
             // Run until the next symbolic branch or halt (Phase D gate).
             self.emu.sym_events.clear();
@@ -115,14 +147,9 @@ impl SimulationManager {
             // Clear stop so subsequent forks can run again.
             self.emu.sym_stop_requested = false;
 
-            let current_vfs = self.emu.vfs.clone();
-            let current_stdin = self.emu.stdin_buffer.clone();
-
             if run_result.is_err() {
                 next_deadended.push(
-                    SimState::new(self.emu.inst_count, self.emu.pc, self.emu.state.clone())
-                        .with_history(state.history.clone())
-                        .with_environment(current_vfs, current_stdin),
+                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
                 continue;
             }
@@ -130,9 +157,7 @@ impl SimulationManager {
             let branches = std::mem::take(&mut self.emu.sym_events);
             if branches.is_empty() {
                 next_deadended.push(
-                    SimState::new(self.emu.inst_count, self.emu.pc, self.emu.state.clone())
-                        .with_history(state.history.clone())
-                        .with_environment(current_vfs, current_stdin),
+                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
                 continue;
             }
@@ -140,17 +165,13 @@ impl SimulationManager {
             let branch = branches.into_iter().next().unwrap();
             let Some(cond_node) = branch.condition_node else {
                 next_deadended.push(
-                    SimState::new(self.emu.inst_count, self.emu.pc, self.emu.state.clone())
-                        .with_history(state.history.clone())
-                        .with_environment(current_vfs, current_stdin),
+                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
                 continue;
             };
             let Some(cond_expr) = self.emu.solver.nodes().get(&cond_node).cloned() else {
                 next_deadended.push(
-                    SimState::new(self.emu.inst_count, self.emu.pc, self.emu.state.clone())
-                        .with_history(state.history.clone())
-                        .with_environment(current_vfs, current_stdin),
+                    SimState::capture_from_emulator(&self.emu)?.with_history(state.history.clone()),
                 );
                 continue;
             };
@@ -163,8 +184,6 @@ impl SimulationManager {
 
             let concrete_pc = self.emu.pc;
             let alt_pc = branch.alt_addr.unwrap_or(concrete_pc);
-            let fork_ms = self.emu.state.clone();
-            let step = self.emu.inst_count;
 
             let (concrete_constraint, alt_constraint) = if branch.condition_val_taken {
                 (true_expr, false_expr)
@@ -172,29 +191,22 @@ impl SimulationManager {
                 (false_expr, true_expr)
             };
 
-            let concrete_state = state.with_constraint_and_env(
-                concrete_constraint,
-                step,
-                concrete_pc,
-                fork_ms.clone(),
-                current_vfs.clone(),
-                current_stdin.clone(),
-            );
-            let alt_state = state.with_constraint_and_env(
-                alt_constraint,
-                step,
-                alt_pc,
-                fork_ms,
-                current_vfs,
-                current_stdin,
-            );
+            let concrete_state =
+                state.fork_from_emulator(&self.emu, concrete_constraint, concrete_pc)?;
+            let alt_state = state.fork_from_emulator(&self.emu, alt_constraint, alt_pc)?;
 
-            // Path-SAT prune with panic isolation (solver hardened for OOB assigns).
+            // Prune only what the solver proved impossible. A path it could
+            // not decide is kept, but not explored: exploring it would let a
+            // technique report a target reached on a path nobody showed to
+            // exist.
             for st in [concrete_state, alt_state] {
-                if self.path_sat(&st.history.constraints, &st.machine_state) {
-                    next_active.push(st);
-                } else {
-                    next_unsat.push(st);
+                match self.path_feasibility(&st) {
+                    PathFeasibility::Feasible => next_active.push(st),
+                    PathFeasibility::Infeasible => next_unsat.push(st),
+                    PathFeasibility::Undecided(reason) => {
+                        tracing::warn!(pc = st.pc, %reason, "path feasibility undecided");
+                        next_undecided.push(st);
+                    }
                 }
             }
         }
@@ -205,6 +217,10 @@ impl SimulationManager {
             .unwrap()
             .extend(next_deadended);
         self.stashes.get_mut("unsat").unwrap().extend(next_unsat);
+        self.stashes
+            .entry("undecided".to_string())
+            .or_default()
+            .extend(next_undecided);
 
         let mut techniques = std::mem::take(&mut self.techniques);
         for tech in techniques.iter_mut() {
@@ -252,10 +268,9 @@ impl SimulationManager {
                 }
             });
         }
-        // Not `path_sat`: it reads a solver panic as "satisfiable" so that a
-        // fork is kept, and the model would then be the previous query's --
-        // another path's inputs reported as this one's. Only a model this
-        // query produced is an answer.
+        // Only a model this query produced is an answer: after a panic or an
+        // `Unknown` the solver may still hold the previous query's model --
+        // another path's inputs, reported as this one's.
         let solved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.emu
                 .solver

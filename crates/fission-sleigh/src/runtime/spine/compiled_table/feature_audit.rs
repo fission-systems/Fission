@@ -12,10 +12,13 @@ pub struct SlaTemplateFeatureAudit {
 }
 
 /// Scan `compiled` subtable constructors for template features that need Ghidra `PcodeEmit` parity.
-pub fn audit_sla_template_features(compiled: &CompiledFrontend) -> SlaTemplateFeatureAudit {
+pub fn audit_sla_template_features(
+    compiled: &CompiledFrontend,
+) -> anyhow::Result<SlaTemplateFeatureAudit> {
     let mut audit = SlaTemplateFeatureAudit::default();
     for sub in compiled.subtables.values() {
-        for ctor in &sub.constructors {
+        for ctor in sub.constructors.iter() {
+            let ctor = ctor.map_err(|e| super::token::constructor_decode_error(&sub.name, e))?;
             audit_construct_tpl_ops(&ctor.constructor_template.ops, &mut audit);
             for named in &ctor.named_templates {
                 if let Some(tpl) = named {
@@ -24,7 +27,7 @@ pub fn audit_sla_template_features(compiled: &CompiledFrontend) -> SlaTemplateFe
             }
         }
     }
-    audit
+    Ok(audit)
 }
 
 fn audit_construct_tpl_ops(ops: &[CompiledOpTpl], audit: &mut SlaTemplateFeatureAudit) {

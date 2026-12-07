@@ -48,6 +48,8 @@ impl<'a> PreviewBuilder<'a> {
                 name
             } else if let Some(name) = self.resolve_constant_call_target_name(op, target) {
                 name
+            } else if let Some(name) = self.resolve_direct_call_target_identity(op, target) {
+                name
             } else {
                 match self.lower_varnode(target, visiting) {
                     Ok(PreHirExpr::Const(val, _)) => {
@@ -306,10 +308,21 @@ impl<'a> PreviewBuilder<'a> {
         target: &str,
         ty: NirType,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        let is_float_input = matches!(
+            crate::midend::support::pcode_input_metatype(op.opcode),
+            Some(crate::midend::support::InputMetatype::Float)
+        );
         let args = op
             .inputs
             .iter()
-            .map(|input| self.lower_varnode(input, visiting))
+            .map(|input| {
+                let expr = self.lower_varnode(input, visiting)?;
+                Ok(if is_float_input {
+                    super::op_lowering::coerce_float_const_operand(expr, input)
+                } else {
+                    expr
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         // fabs/sqrt/ceil/floor/round/__isnan reach here rather than the unary
         // arm, and their operand metatype is just as real.

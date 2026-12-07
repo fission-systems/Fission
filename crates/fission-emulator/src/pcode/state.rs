@@ -1,43 +1,14 @@
 use crate::pcode::page_map::PageMap;
+use crate::pcode::persistent_map::PersistentMap;
 use crate::pcode::spaces::SpaceLayout;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Deserialize an `im::HashMap` without trusting the encoded length for allocation.
-///
-/// `im`'s own `Deserialize` calls `Vec::with_capacity(len)` with the length read from
-/// the (untrusted) stream, so a crafted length aborts or panics before any entry is
-/// read. Here entries are pushed one at a time; the byte limit bounds the real work.
-fn deserialize_im_map<'de, D, K, V>(deserializer: D) -> Result<im::HashMap<K, V>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
-    V: Deserialize<'de> + Clone,
-{
-    struct MapVisitor<K, V>(std::marker::PhantomData<(K, V)>);
-    impl<'de, K, V> serde::de::Visitor<'de> for MapVisitor<K, V>
-    where
-        K: Deserialize<'de> + std::hash::Hash + Eq + Clone,
-        V: Deserialize<'de> + Clone,
-    {
-        type Value = im::HashMap<K, V>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a map")
-        }
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut access: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut map = im::HashMap::new();
-            while let Some((k, v)) = access.next_entry()? {
-                map.insert(k, v);
-            }
-            Ok(map)
-        }
-    }
-    deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
-}
+/// A persistent map keyed by an address-space id or a page address: cloning
+/// it (every snapshot, every restore) shares storage, and a write copies only
+/// what it touches. See [`PersistentMap`].
+pub type AddrMap<V> = PersistentMap<V>;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MemoryPage {
@@ -75,8 +46,7 @@ impl MemoryPage {
 pub struct AddressSpace {
     pub name: String,
     // Hybrid Page-based memory allocation (4KB pages)
-    #[serde(deserialize_with = "deserialize_im_map")]
-    pub pages: im::HashMap<u64, MemoryPage>,
+    pub pages: AddrMap<MemoryPage>,
     pub page_size: u64,
     /// Root symbolic array representing this address space in SMT Array Theory
     pub theory_array_id: Option<u32>,
@@ -86,7 +56,7 @@ impl AddressSpace {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            pages: im::HashMap::new(),
+            pages: AddrMap::default(),
             page_size: 0x1000,
             theory_array_id: None,
         }
@@ -95,12 +65,10 @@ impl AddressSpace {
     fn get_page_mut(&mut self, addr: u64) -> &mut MemoryPage {
         let page_addr = addr & !(self.page_size - 1);
         let ps = self.page_size as usize;
-        // One lookup, not two. `pages` is a persistent HAMT keyed with SipHash
-        // -- chosen so a snapshot is a cheap clone -- so `contains_key` then
-        // `get_mut` hashed the same address twice on every access.
+        // One lookup, not two: `contains_key` then `get_mut` would hash the
+        // same address twice on every access.
         self.pages
-            .entry(page_addr)
-            .or_insert_with(|| MemoryPage::new_concrete(ps))
+            .get_or_insert_with(page_addr, || MemoryPage::new_concrete(ps))
     }
 
     fn get_page(&self, addr: u64) -> Option<&MemoryPage> {
@@ -138,7 +106,7 @@ impl AddressSpace {
     /// Read `size` bytes, a page span at a time.
     ///
     /// Not byte at a time: each byte used to cost its own page lookup, and a
-    /// lookup is a SipHash into a persistent HAMT, so an eight-byte guest load
+    /// lookup is a hash into a persistent map, so an eight-byte guest load
     /// hashed the same page address eight times. Accesses that stay inside one
     /// page -- nearly all of them -- now hash once.
     pub fn read(&self, addr: u64, size: usize) -> Result<Vec<u8>> {
@@ -266,11 +234,198 @@ pub type MemoryAccessHook = std::sync::Arc<dyn Fn(&MemoryAccess) + Send + Sync>;
 /// pointers.
 pub type LazyMemory = std::sync::Arc<dyn Fn(u64) -> u8 + Send + Sync>;
 
+/// Unique space -- p-code's temporaries -- as a page table, for as long as no
+/// shadow (taint or symbolic node) has been put on it.
+///
+/// Every op reads or writes temporaries, and the address-space map is a
+/// persistent map: each access paid a lookup in the space map, one in the
+/// page map, and a copy-on-write check on both. Temporaries live only within
+/// one instruction, so nothing else needs them in that form. Offsets past
+/// [`UNIQUE_FILE_LIMIT`] stay in the map.
+#[derive(Clone, Default)]
+pub struct UniqueFile {
+    pages: Vec<Option<Box<[u8; UNIQUE_PAGE]>>>,
+}
+
+const UNIQUE_PAGE: usize = 0x1000;
+/// Covers every temporary the shipped specs allocate (x86-64 reaches
+/// 0xd7e01); a page is allocated when first written.
+pub const UNIQUE_FILE_LIMIT: u64 = 1 << 21;
+
+impl UniqueFile {
+    /// Whether `[addr, addr + len)` lies in the table's range.
+    #[inline]
+    fn covers(addr: u64, len: usize) -> bool {
+        addr.checked_add(len as u64)
+            .is_some_and(|end| end <= UNIQUE_FILE_LIMIT)
+    }
+
+    fn read(&self, addr: u64, buf: &mut [u8]) {
+        let mut done = 0;
+        while done < buf.len() {
+            let at = addr as usize + done;
+            let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+            let take = (buf.len() - done).min(UNIQUE_PAGE - offset);
+            match self.pages.get(page).and_then(Option::as_ref) {
+                Some(bytes) => {
+                    buf[done..done + take].copy_from_slice(&bytes[offset..offset + take])
+                }
+                None => buf[done..done + take].fill(0),
+            }
+            done += take;
+        }
+    }
+
+    fn write(&mut self, addr: u64, data: &[u8]) {
+        let mut done = 0;
+        while done < data.len() {
+            let at = addr as usize + done;
+            let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+            let take = (data.len() - done).min(UNIQUE_PAGE - offset);
+            if self.pages.len() <= page {
+                self.pages.resize(page + 1, None);
+            }
+            let bytes = self.pages[page].get_or_insert_with(|| Box::new([0; UNIQUE_PAGE]));
+            bytes[offset..offset + take].copy_from_slice(&data[done..done + take]);
+            done += take;
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn load_endian(&self, addr: u64, size: usize, big_endian: bool) -> u64 {
+        let at = addr as usize;
+        let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+        if offset + size <= UNIQUE_PAGE {
+            return match self.pages.get(page).and_then(Option::as_ref) {
+                Some(bytes) if big_endian => be_load(&bytes[offset..offset + size]),
+                Some(bytes) => le_load(&bytes[offset..offset + size]),
+                None => 0,
+            };
+        }
+        let mut buf = [0u8; 8];
+        self.read(addr, &mut buf[..size]);
+        decode_u64(&buf[..size], big_endian)
+    }
+
+    #[inline(always)]
+    pub(crate) fn store_endian(&mut self, addr: u64, size: usize, value: u64, big_endian: bool) {
+        let at = addr as usize;
+        let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
+        if offset + size <= UNIQUE_PAGE
+            && let Some(Some(bytes)) = self.pages.get_mut(page)
+        {
+            if big_endian {
+                be_store(&mut bytes[offset..offset + size], value);
+            } else {
+                le_store(&mut bytes[offset..offset + size], value);
+            }
+            return;
+        }
+        let bytes = encode_u64(value, size, big_endian);
+        self.write(addr, &bytes[..size]);
+    }
+
+    /// The pages written so far, as `(address, bytes)`, emptying the table.
+    fn drain(&mut self) -> Vec<(u64, Box<[u8; UNIQUE_PAGE]>)> {
+        std::mem::take(&mut self.pages)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, page)| page.map(|bytes| ((i * UNIQUE_PAGE) as u64, bytes)))
+            .collect()
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A little-endian value of 1 to 8 bytes, without a `memcpy` call for the
+/// common widths.
+#[inline(always)]
+pub(crate) fn le_load(bytes: &[u8]) -> u64 {
+    match bytes.len() {
+        8 => u64::from_le_bytes(bytes.try_into().expect("8 bytes")),
+        4 => u64::from(u32::from_le_bytes(bytes.try_into().expect("4 bytes"))),
+        2 => u64::from(u16::from_le_bytes(bytes.try_into().expect("2 bytes"))),
+        1 => u64::from(bytes[0]),
+        _ => {
+            let mut buf = [0u8; 8];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            u64::from_le_bytes(buf)
+        }
+    }
+}
+
+/// Store the low `bytes.len()` (1..=8) bytes of `value` in little-endian order.
+#[inline(always)]
+pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
+    match bytes.len() {
+        8 => bytes.copy_from_slice(&value.to_le_bytes()),
+        4 => bytes.copy_from_slice(&(value as u32).to_le_bytes()),
+        2 => bytes.copy_from_slice(&(value as u16).to_le_bytes()),
+        1 => bytes[0] = value as u8,
+        n => bytes.copy_from_slice(&value.to_le_bytes()[..n]),
+    }
+}
+
+/// A big-endian value of 1 to 8 bytes.
+#[inline(always)]
+pub(crate) fn be_load(bytes: &[u8]) -> u64 {
+    match bytes.len() {
+        8 => u64::from_be_bytes(bytes.try_into().expect("8 bytes")),
+        4 => u64::from(u32::from_be_bytes(bytes.try_into().expect("4 bytes"))),
+        2 => u64::from(u16::from_be_bytes(bytes.try_into().expect("2 bytes"))),
+        1 => u64::from(bytes[0]),
+        _ => {
+            let mut val = 0u64;
+            for &b in bytes.iter().take(8) {
+                val = (val << 8) | u64::from(b);
+            }
+            val
+        }
+    }
+}
+
+/// Store the low `bytes.len()` (1..=8) bytes of `value` in big-endian order.
+#[inline(always)]
+pub(crate) fn be_store(bytes: &mut [u8], value: u64) {
+    match bytes.len() {
+        8 => bytes.copy_from_slice(&value.to_be_bytes()),
+        4 => bytes.copy_from_slice(&(value as u32).to_be_bytes()),
+        2 => bytes.copy_from_slice(&(value as u16).to_be_bytes()),
+        1 => bytes[0] = value as u8,
+        n => {
+            let be = value.to_be_bytes();
+            bytes.copy_from_slice(&be[8 - n..]);
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn decode_u64(bytes: &[u8], big_endian: bool) -> u64 {
+    if big_endian {
+        be_load(bytes)
+    } else {
+        le_load(bytes)
+    }
+}
+
+#[inline(always)]
+pub(crate) fn encode_u64(value: u64, size: usize, big_endian: bool) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let n = size.min(8);
+    if big_endian {
+        be_store(&mut out[..n], value);
+    } else {
+        le_store(&mut out[..n], value);
+    }
+    out
+}
+
 /// Holds the complete state of the emulated machine.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MachineState {
-    #[serde(deserialize_with = "deserialize_im_map")]
-    pub spaces: im::HashMap<u64, AddressSpace>,
+    pub spaces: AddrMap<AddressSpace>,
 
     /// Guest virtual memory map + protections (user-mode).
     /// Cleanroom design inspired by QEMU linux-user page flags; no vendor dependency.
@@ -321,6 +476,22 @@ pub struct MachineState {
     /// register -- and loaded back as an empty slice, which the first
     /// register access then indexed past.
     pub host_reg_file: Box<[u8]>,
+
+    /// Unique space while [`Self::unique_shadowed`] is false. Not serialised:
+    /// temporaries do not outlive an instruction, and a state is saved
+    /// between instructions.
+    #[serde(skip)]
+    pub unique_file: UniqueFile,
+
+    /// Whether a shadow may sit on register space. Until one does, a
+    /// register write goes to `host_reg_file` alone; after, it also goes to
+    /// the space's pages, whose shadow a concrete write has to clear. A
+    /// deserialised state does not know, so it assumes one may.
+    #[serde(skip, default = "yes")]
+    pub register_shadowed: bool,
+    /// The same for unique space, which until then lives in `unique_file`.
+    #[serde(skip, default = "yes")]
+    pub unique_shadowed: bool,
 }
 
 /// How much of register space is mirrored in the flat host array.
@@ -347,7 +518,7 @@ impl MachineState {
     }
 
     pub fn with_layout(layout: SpaceLayout) -> Self {
-        let mut spaces = im::HashMap::new();
+        let mut spaces = AddrMap::default();
         spaces.insert(layout.unique, AddressSpace::new("unique"));
         spaces.insert(layout.register, AddressSpace::new("register"));
         spaces.insert(layout.ram, AddressSpace::new("ram"));
@@ -371,7 +542,63 @@ impl MachineState {
             reg_cache_hits: 0,
             reg_cache_misses: 0,
             host_reg_file: vec![0u8; HOST_REG_FILE_SIZE].into_boxed_slice(),
+            unique_file: UniqueFile::default(),
+            register_shadowed: false,
+            unique_shadowed: false,
         }
+    }
+
+    /// Become a copy of `src`, the way a caller that restores one saved
+    /// state over and over wants it: `self`'s buffers are reused instead of
+    /// reallocated, and what is not part of a saved state stays.
+    ///
+    /// - the register file is copied into this state's own buffer (the same
+    ///   length after [`Self::normalize_host_reg_file`]), not reallocated;
+    /// - the unique (temporary) file is kept: temporaries do not outlive an
+    ///   instruction, and a state is restored between instructions, so what
+    ///   it holds is never read before it is written -- while reallocating
+    ///   its pages cost a zeroed 4 KiB allocation per page per restore;
+    /// - host hooks are kept, and the memory trace buffers emptied.
+    ///
+    /// Destructures `src` in full, so a field added to `MachineState` does
+    /// not compile here until it says how it is restored.
+    pub fn restore_from(&mut self, src: &MachineState) {
+        let MachineState {
+            spaces,
+            page_map,
+            spaces_layout,
+            enforce_page_faults,
+            hooks: _,
+            lazy_memory,
+            tracing_memory,
+            trace_mem_reads: _,
+            trace_mem_writes: _,
+            trace_shadow_writes: _,
+            reg_cache_hits,
+            reg_cache_misses,
+            host_reg_file,
+            unique_file: _,
+            register_shadowed,
+            unique_shadowed,
+        } = src;
+        self.spaces = spaces.clone();
+        self.page_map.clone_from(page_map);
+        self.spaces_layout.clone_from(spaces_layout);
+        self.enforce_page_faults = *enforce_page_faults;
+        self.lazy_memory.clone_from(lazy_memory);
+        self.tracing_memory = *tracing_memory;
+        self.trace_mem_reads.clear();
+        self.trace_mem_writes.clear();
+        self.trace_shadow_writes.clear();
+        self.reg_cache_hits = *reg_cache_hits;
+        self.reg_cache_misses = *reg_cache_misses;
+        if self.host_reg_file.len() == host_reg_file.len() {
+            self.host_reg_file.copy_from_slice(host_reg_file);
+        } else {
+            self.host_reg_file = host_reg_file.clone();
+        }
+        self.register_shadowed = *register_shadowed;
+        self.unique_shadowed = *unique_shadowed;
     }
 
     /// Clear the host register file (TTD restore / snapshot).
@@ -454,19 +681,29 @@ impl MachineState {
             buf.copy_from_slice(&self.host_reg_file[start..start + size]);
             return Ok(());
         }
+        if space_id == self.spaces_layout.unique
+            && !self.unique_shadowed
+            && UniqueFile::covers(addr, size)
+        {
+            self.unique_file.read(addr, buf);
+            return Ok(());
+        }
         self.check_ram_access(
             space_id,
             addr,
             size,
             crate::pcode::page_map::AccessKind::Read,
         )?;
-        // One lookup, not `contains_key` then `get_mut`: `spaces` is a HAMT
-        // too, so the pair hashed the space id twice on every access.
-        let space = self
-            .spaces
-            .entry(space_id)
-            .or_insert_with(|| AddressSpace::new(format!("space_{space_id}")));
-        space.read_into(addr, buf);
+        // A read needs no `get_or_insert_with`: that takes the map's nodes for writing
+        // (a copy-on-write check on each), and memory reads come through
+        // here. A space read before it exists is still created, as before.
+        match self.spaces.get(&space_id) {
+            Some(space) => space.read_into(addr, buf),
+            None => self
+                .spaces
+                .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
+                .read_into(addr, buf),
+        }
 
         if self.tracing_memory && space_id == self.spaces_layout.ram {
             self.trace_mem_reads.push((addr, buf.to_vec()));
@@ -494,8 +731,7 @@ impl MachineState {
                 let ram = self.spaces_layout.ram;
                 let space = self
                     .spaces
-                    .entry(ram)
-                    .or_insert_with(|| AddressSpace::new(format!("space_{ram}")));
+                    .get_or_insert_with(ram, || AddressSpace::new(format!("space_{ram}")));
                 let _ = space.write(page, &bytes);
             }
             if page >= page_align_down(last) {
@@ -676,6 +912,18 @@ impl MachineState {
         if space_id == 0 {
             bail!("Attempted to read from const space via memory read");
         }
+        if space_id == self.spaces_layout.register && self.host_reg_in_range(addr, size) {
+            let start = addr as usize;
+            return Ok(self.host_reg_file[start..start + size].to_vec());
+        }
+        if space_id == self.spaces_layout.unique
+            && !self.unique_shadowed
+            && UniqueFile::covers(addr, size)
+        {
+            let mut out = vec![0; size];
+            self.unique_file.read(addr, &mut out);
+            return Ok(out);
+        }
         if let Some(space) = self.spaces.get(&space_id) {
             space.read(addr, size)
         } else {
@@ -709,26 +957,30 @@ impl MachineState {
             self.trace_mem_writes.push((addr, old, data.to_vec()));
         }
 
-        if !self.spaces.contains_key(&space_id) {
-            self.spaces
-                .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));
-        }
         let is_reg = space_id == self.spaces_layout.register;
         let host_ok = is_reg && self.host_reg_in_range(addr, data.len());
-        {
-            let space = self.spaces.get_mut(&space_id).unwrap();
-            space.write(addr, data)?;
-
-            // When writing concrete bytes, clear their shadow memory taint.
-            for i in 0..data.len() {
-                let curr_addr = addr.wrapping_add(i as u64);
-                let old_node = space.clear_shadow(curr_addr);
-                if self.tracing_memory && old_node.is_some() {
-                    self.trace_shadow_writes
-                        .push((space_id, curr_addr, old_node, None));
-                }
-            }
+        // The register file is register space; its pages only matter once a
+        // shadow may be there to clear.
+        if host_ok && !self.register_shadowed {
+            let start = addr as usize;
+            self.host_reg_file[start..start + data.len()].copy_from_slice(data);
+            return Ok(());
         }
+        if space_id == self.spaces_layout.unique
+            && !self.unique_shadowed
+            && UniqueFile::covers(addr, data.len())
+        {
+            self.unique_file.write(addr, data);
+            return Ok(());
+        }
+        // One lookup: every register and temporary write comes through here. `write` also clears the shadow
+        // of the bytes it writes. (A per-byte `clear_shadow` loop used to
+        // follow it, to trace the shadow it removed; it ran after `write` had
+        // already cleared it, so it never found any and only cost a page
+        // lookup per byte.)
+        self.spaces
+            .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")))
+            .write(addr, data)?;
 
         // The host register file *is* register space, so keeping it current is
         // the whole of the bookkeeping -- there is no cache in front of it to
@@ -742,6 +994,21 @@ impl MachineState {
     }
 
     pub fn set_shadow_memory(&mut self, space_id: u64, addr: u64, node: u32) {
+        if space_id == self.spaces_layout.register {
+            self.register_shadowed = true;
+        }
+        if space_id == self.spaces_layout.unique && !self.unique_shadowed {
+            // From here on the temporaries live in the space's pages, with
+            // their shadow: move what the table holds there first.
+            self.unique_shadowed = true;
+            let pages = self.unique_file.drain();
+            let space = self
+                .spaces
+                .get_or_insert_with(space_id, || AddressSpace::new(format!("space_{space_id}")));
+            for (at, bytes) in pages {
+                let _ = space.write(at, &bytes[..]);
+            }
+        }
         if !self.spaces.contains_key(&space_id) {
             self.spaces
                 .insert(space_id, AddressSpace::new(format!("space_{}", space_id)));

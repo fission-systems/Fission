@@ -504,7 +504,7 @@ fn collect_stmt_read_kinds_uncached<'a>(
         }
     }
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             note(
                 out,
                 crate::guarded_tail_pure::expr_var_names(rhs),
@@ -516,28 +516,29 @@ fn collect_stmt_read_kinds_uncached<'a>(
                 GuardedTailReadKind::NestedExpr,
             );
         }
-        PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => {
+        PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => {
             let mut vars: std::collections::HashSet<&str> = std::collections::HashSet::new();
             for arg in args {
                 vars.extend(crate::guarded_tail_pure::expr_var_names(arg));
             }
             note(out, vars, GuardedTailReadKind::CallArg);
         }
-        PreHirStmt::Expr(expr) => note(
+        PreHirStmt::Expr(expr, _) => note(
             out,
             crate::guarded_tail_pure::expr_var_names(expr),
             GuardedTailReadKind::NestedExpr,
         ),
-        PreHirStmt::Return(Some(expr)) => note(
+        PreHirStmt::Return(Some(expr), _) => note(
             out,
             crate::guarded_tail_pure::expr_var_names(expr),
             GuardedTailReadKind::ReturnExpr,
         ),
-        PreHirStmt::Return(_) => {}
+        PreHirStmt::Return(_, _) => {}
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             note(
                 out,
@@ -552,6 +553,7 @@ fn collect_stmt_read_kinds_uncached<'a>(
             expr,
             cases,
             default,
+            ..
         } => {
             note(
                 out,
@@ -571,7 +573,7 @@ fn collect_stmt_read_kinds_uncached<'a>(
                 collect_stmt_read_kinds_memo(stmt, out, memo);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for stmt in body.iter() {
                 collect_stmt_read_kinds_memo(stmt, out, memo);
             }
@@ -586,6 +588,7 @@ fn collect_stmt_read_kinds_uncached<'a>(
             cond,
             update,
             body,
+            ..
         } => {
             for stmt in init.iter() {
                 collect_stmt_read_kinds_memo(stmt, out, memo);
@@ -615,7 +618,7 @@ fn collect_stmt_read_kinds_uncached<'a>(
 
 pub fn classify_stmt_read_kind(stmt: &PreHirStmt, name: &str) -> Option<GuardedTailReadKind> {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             if expr_contains_var(rhs, name) {
                 Some(GuardedTailReadKind::AssignRhs)
             } else if lvalue_contains_var(lhs, name) {
@@ -624,29 +627,29 @@ pub fn classify_stmt_read_kind(stmt: &PreHirStmt, name: &str) -> Option<GuardedT
                 None
             }
         }
-        PreHirStmt::Expr(PreHirExpr::Call { args, .. })
+        PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _)
             if args.iter().any(|arg| expr_contains_var(arg, name)) =>
         {
             Some(GuardedTailReadKind::CallArg)
         }
-        PreHirStmt::Expr(expr) if expr_contains_var(expr, name) => {
+        PreHirStmt::Expr(expr, _) if expr_contains_var(expr, name) => {
             Some(GuardedTailReadKind::NestedExpr)
         }
-        PreHirStmt::Expr(_) => None,
+        PreHirStmt::Expr(_, _) => None,
         PreHirStmt::If { cond, .. } if expr_contains_var(cond, name) => {
             Some(GuardedTailReadKind::ConditionExpr)
         }
         PreHirStmt::Switch { expr, .. } if expr_contains_var(expr, name) => {
             Some(GuardedTailReadKind::SwitchSelector)
         }
-        PreHirStmt::Return(Some(expr)) if expr_contains_var(expr, name) => {
+        PreHirStmt::Return(Some(expr), _) if expr_contains_var(expr, name) => {
             Some(GuardedTailReadKind::ReturnExpr)
         }
-        PreHirStmt::Return(_) => None,
+        PreHirStmt::Return(_, _) => None,
         PreHirStmt::Block(stmts) | PreHirStmt::While { body: stmts, .. } => stmts
             .iter()
             .find_map(|stmt| classify_stmt_read_kind(stmt, name)),
-        PreHirStmt::DoWhile { body, cond } => body
+        PreHirStmt::DoWhile { body, cond, .. } => body
             .iter()
             .find_map(|stmt| classify_stmt_read_kind(stmt, name))
             .or_else(|| {
@@ -674,6 +677,7 @@ pub fn classify_stmt_read_kind(stmt: &PreHirStmt, name: &str) -> Option<GuardedT
             cond,
             update,
             body,
+            ..
         } => init
             .iter()
             .find_map(|stmt| classify_stmt_read_kind(stmt, name))
@@ -768,12 +772,12 @@ pub fn collapse_top_level_sink_to_return_goto_chain(
             continue;
         }
 
-        let Some(PreHirStmt::Return(ret)) = resolve_terminal_tail_exit_stmt(full_body, &target)
+        let Some(PreHirStmt::Return(ret, _)) = resolve_terminal_tail_exit_stmt(full_body, &target)
         else {
             continue;
         };
 
-        stmts[idx] = PreHirStmt::Return(ret);
+        stmts[idx] = PreHirStmt::Return(ret, stmts[idx].origin());
         rewritten += 1;
     }
 
@@ -877,9 +881,9 @@ pub fn count_goto_refs_in_stmt(stmt: &PreHirStmt, out: &mut HashMap<String, usiz
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -1027,10 +1031,11 @@ pub fn find_guarded_tail_preexisting_source(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if name == binding_name && expr_is_pure_value(rhs) => {
                 return Some(rhs.clone());
             }
-            PreHirStmt::Return(_)
+            PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue
             | PreHirStmt::If { .. }
@@ -1042,7 +1047,7 @@ pub fn find_guarded_tail_preexisting_source(
             | PreHirStmt::Goto(_)
             | PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::Block(_) => {}
         }
     }
@@ -1121,7 +1126,7 @@ fn execution_safe_uncached(
     match stmt {
         PreHirStmt::Assign { .. } => true,
         PreHirStmt::VaStart { .. } => true,
-        PreHirStmt::Expr(_) => true,
+        PreHirStmt::Expr(_, _) => true,
         PreHirStmt::Goto(_) => true,
         PreHirStmt::Block(body) => middle_execution_safe_memo(body, label, memo),
         PreHirStmt::If {
@@ -1137,7 +1142,7 @@ fn execution_safe_uncached(
         | PreHirStmt::While { .. }
         | PreHirStmt::DoWhile { .. }
         | PreHirStmt::For { .. }
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => true,
     }
@@ -1297,7 +1302,8 @@ pub fn local_after_label_ref_is_sink_equivalent(
         return false;
     }
 
-    let Some(PreHirStmt::Return(sink_return)) = resolve_terminal_tail_exit_stmt(full_body, label)
+    let Some(PreHirStmt::Return(sink_return, _)) =
+        resolve_terminal_tail_exit_stmt(full_body, label)
     else {
         return false;
     };
@@ -1483,7 +1489,7 @@ pub fn resolve_terminal_tail_exit_stmt(
             }
 
             match stmt {
-                PreHirStmt::Return(ret) => {
+                PreHirStmt::Return(ret, _) => {
                     if terminal_return.is_some() || terminal_goto.is_some() {
                         return None;
                     }
@@ -1506,13 +1512,13 @@ pub fn resolve_terminal_tail_exit_stmt(
                 | PreHirStmt::Block(_)
                 | PreHirStmt::VaStart { .. }
                 | PreHirStmt::Assign { .. }
-                | PreHirStmt::Expr(_)
+                | PreHirStmt::Expr(_, _)
                 | PreHirStmt::Label(_) => return None,
             }
         }
 
         if let Some(ret) = terminal_return {
-            return Some(PreHirStmt::Return(ret));
+            return Some(PreHirStmt::Return(ret, Default::default()));
         }
         if let Some(next) = terminal_goto {
             current = next;
@@ -1561,9 +1567,9 @@ pub fn rewrite_goto_label_in_stmt(stmt: &mut PreHirStmt, from: &str, to: &str) {
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -1665,6 +1671,8 @@ fn rewrite_sequence_budgeted(
                 cond,
                 then_body,
                 else_body,
+                origin,
+                ..
             } => {
                 if let Some((branch_label, branch_when_true)) =
                     local_forward_branch_target(then_body, else_body)
@@ -1711,12 +1719,13 @@ fn rewrite_sequence_budgeted(
                         };
                         if !skipped_rewritten.stmts.is_empty() {
                             out.push(PreHirStmt::If {
+                                origin: *origin,
                                 cond: guard,
                                 then_body: std::rc::Rc::new(skipped_rewritten.stmts),
                                 else_body: std::rc::Rc::new(Vec::new()),
                             });
                         } else if !expr_is_pure_value(cond) {
-                            out.push(PreHirStmt::Expr(cond.clone()));
+                            out.push(PreHirStmt::Expr(cond.clone(), Default::default()));
                         }
                         // A jump to `L` from inside SKIPPED was not this
                         // branch's to resolve; it still needs its label.
@@ -1773,6 +1782,7 @@ fn rewrite_sequence_budgeted(
                     };
 
                     out.push(PreHirStmt::If {
+                        origin: *origin,
                         cond: cond.clone(),
                         then_body: std::rc::Rc::new(then_result),
                         else_body: std::rc::Rc::new(else_result),
@@ -1830,6 +1840,7 @@ fn rewrite_sequence_budgeted(
                     );
                     if then_rewritten.exits_to_join && else_rewritten.exits_to_join {
                         out.push(PreHirStmt::If {
+                            origin: *origin,
                             cond: cond.clone(),
                             then_body: std::rc::Rc::new(then_rewritten.stmts),
                             else_body: std::rc::Rc::new(else_rewritten.stmts),
@@ -1847,6 +1858,7 @@ fn rewrite_sequence_budgeted(
                         let mut continue_body = else_rewritten.stmts;
                         continue_body.extend(rest.stmts);
                         out.push(PreHirStmt::If {
+                            origin: *origin,
                             cond: cond.clone(),
                             then_body: std::rc::Rc::new(then_rewritten.stmts),
                             else_body: std::rc::Rc::new(continue_body),
@@ -1855,6 +1867,7 @@ fn rewrite_sequence_budgeted(
                         let mut continue_body = then_rewritten.stmts;
                         continue_body.extend(rest.stmts);
                         out.push(PreHirStmt::If {
+                            origin: *origin,
                             cond: cond.clone(),
                             then_body: std::rc::Rc::new(continue_body),
                             else_body: std::rc::Rc::new(else_rewritten.stmts),
@@ -1870,6 +1883,7 @@ fn rewrite_sequence_budgeted(
                 }
 
                 out.push(PreHirStmt::If {
+                    origin: *origin,
                     cond: cond.clone(),
                     then_body: std::rc::Rc::new(then_rewritten.stmts),
                     else_body: std::rc::Rc::new(else_rewritten.stmts),
@@ -1916,7 +1930,7 @@ pub fn statement_sequence_always_terminates(stmts: &[PreHirStmt]) -> bool {
 
 pub fn stmt_always_terminates(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_) | PreHirStmt::Break | PreHirStmt::Continue => true,
+        PreHirStmt::Return(_, _) | PreHirStmt::Break | PreHirStmt::Continue => true,
         PreHirStmt::Block(inner) => statement_sequence_always_terminates(inner),
         PreHirStmt::If {
             then_body,
@@ -2002,9 +2016,9 @@ fn stmt_contains_goto_label_uncached(
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => 0,
     }
@@ -2027,6 +2041,7 @@ pub fn stmt_is_alias_forward_safe(stmt: &PreHirStmt, label: &str, next_label: &s
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_is_pure_value(cond)
                 && then_body
@@ -2077,15 +2092,14 @@ pub fn stmt_is_pure_value_assign(stmt: &PreHirStmt) -> bool {
         stmt,
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
-            rhs,
-        } if expr_is_pure_value(rhs) && !suffix_expr_contains_call(rhs)
+            rhs, .. } if expr_is_pure_value(rhs) && !suffix_expr_contains_call(rhs)
     )
 }
 
 pub fn stmt_is_pure_value_expr(stmt: &PreHirStmt) -> bool {
     matches!(
         stmt,
-        PreHirStmt::Expr(expr)
+        PreHirStmt::Expr(expr, _)
             if expr_is_pure_value(expr) && !suffix_expr_contains_call(expr)
     )
 }
@@ -2108,7 +2122,7 @@ pub fn stmt_is_sink_equivalent_after_label_gap(
     }
     matches!(
         resolve_terminal_tail_exit_stmt(full_body, target),
-        Some(PreHirStmt::Return(ret)) if ret == *sink_return
+        Some(PreHirStmt::Return(ret, _)) if ret == *sink_return
     )
 }
 
@@ -2121,7 +2135,7 @@ pub fn stmt_is_sink_safe_return_goto(stmt: &PreHirStmt, full_body: &[PreHirStmt]
     }
     matches!(
         resolve_terminal_tail_exit_stmt(full_body, target),
-        Some(PreHirStmt::Return(_))
+        Some(PreHirStmt::Return(_, _))
     )
 }
 
@@ -2219,7 +2233,7 @@ pub fn top_level_after_label_ref_is_dead_post_return(
             continue;
         }
         match stmt {
-            PreHirStmt::Return(_) => saw_terminal_return = true,
+            PreHirStmt::Return(_, _) => saw_terminal_return = true,
             _ => saw_terminal_return = false,
         }
     }
@@ -2232,6 +2246,7 @@ pub fn top_level_guard_goto_signature(stmt: &PreHirStmt) -> Option<(&PreHirExpr,
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return None;
@@ -2742,6 +2757,7 @@ pub fn stmt_is_single_branch_if_to_label<'b>(
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return None;
@@ -2767,6 +2783,7 @@ pub fn stmt_is_single_goto_then_if_to_label<'b>(
         cond,
         then_body,
         else_body,
+        ..
     } = stmt
     else {
         return None;
@@ -2814,8 +2831,8 @@ pub fn suffix_stmt_is_terminal_join_owned_safe(
             | PreHirStmt::Block(_)
             | PreHirStmt::VaStart { .. }
             | PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Label(_) => return false,
             PreHirStmt::Goto(_) => return false,
         }
@@ -2918,6 +2935,7 @@ pub fn classify_nested_suffix_shape(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             let then_target = single_goto_target(then_body);
             let else_target = single_goto_target(else_body);
@@ -2973,8 +2991,9 @@ pub fn classify_suffix_call_effect_shape(stmt: &PreHirStmt) -> SuffixCallEffectS
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs: PreHirExpr::Call { target, args, .. },
+            ..
         }
-        | PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }) => {
+        | PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }, _) => {
             if call_target_is_control_effect(target) {
                 return SuffixCallEffectShapeKind::ControlEffectCall;
             }
@@ -2986,16 +3005,18 @@ pub fn classify_suffix_call_effect_shape(stmt: &PreHirStmt) -> SuffixCallEffectS
             }
             match stmt {
                 PreHirStmt::Assign { .. } => SuffixCallEffectShapeKind::ReturnValueAssignedLocal,
-                PreHirStmt::Expr(PreHirExpr::Call { ty, .. }) if matches!(ty, NirType::Unknown) => {
+                PreHirStmt::Expr(PreHirExpr::Call { ty, .. }, _)
+                    if matches!(ty, NirType::Unknown) =>
+                {
                     SuffixCallEffectShapeKind::VoidUnknownCall
                 }
-                PreHirStmt::Expr(PreHirExpr::Call { .. }) => {
+                PreHirStmt::Expr(PreHirExpr::Call { .. }, _) => {
                     SuffixCallEffectShapeKind::ReturnValueIgnoredCall
                 }
                 _ => SuffixCallEffectShapeKind::UnknownCallEffect,
             }
         }
-        PreHirStmt::Assign { .. } | PreHirStmt::Expr(_) | PreHirStmt::VaStart { .. } => {
+        PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _) | PreHirStmt::VaStart { .. } => {
             SuffixCallEffectShapeKind::UnknownCallEffect
         }
         _ => SuffixCallEffectShapeKind::UnknownCallEffect,
@@ -3011,10 +3032,12 @@ pub fn classify_suffix_side_effect_shape(stmt: &PreHirStmt) -> SuffixSideEffectS
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs,
+            ..
         } if suffix_expr_contains_call(rhs) => SuffixSideEffectShapeKind::CallExprSideEffect,
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs,
+            ..
         } if expr_is_pure_value(rhs) => match rhs {
             PreHirExpr::Var(_) | PreHirExpr::AddressOfGlobal(_) | PreHirExpr::AddressOfLocal(_) => {
                 SuffixSideEffectShapeKind::PureTempAssign
@@ -3024,27 +3047,30 @@ pub fn classify_suffix_side_effect_shape(stmt: &PreHirStmt) -> SuffixSideEffectS
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs: PreHirExpr::Load { ptr, .. },
+            ..
         } if expr_is_pure_value(ptr) => SuffixSideEffectShapeKind::MemoryReadOnlyAssign,
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs,
+            ..
         } if expr_contains_load(rhs) => SuffixSideEffectShapeKind::VolatileOrUnknownLoad,
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } if expr_contains_var(rhs, name) || matches!(rhs, PreHirExpr::AggregateCopy { .. }) => {
             SuffixSideEffectShapeKind::CompoundAssignOrPhiLike
         }
-        PreHirStmt::Expr(PreHirExpr::Call { .. }) | PreHirStmt::VaStart { .. } => {
+        PreHirStmt::Expr(PreHirExpr::Call { .. }, _) | PreHirStmt::VaStart { .. } => {
             SuffixSideEffectShapeKind::CallExprSideEffect
         }
-        PreHirStmt::Expr(PreHirExpr::Load { .. }) => {
+        PreHirStmt::Expr(PreHirExpr::Load { .. }, _) => {
             SuffixSideEffectShapeKind::VolatileOrUnknownLoad
         }
-        PreHirStmt::Expr(expr) if suffix_expr_contains_call(expr) => {
+        PreHirStmt::Expr(expr, _) if suffix_expr_contains_call(expr) => {
             SuffixSideEffectShapeKind::CallExprSideEffect
         }
-        PreHirStmt::Expr(expr) if expr_contains_load(expr) => {
+        PreHirStmt::Expr(expr, _) if expr_contains_load(expr) => {
             SuffixSideEffectShapeKind::VolatileOrUnknownLoad
         }
         PreHirStmt::Assign { .. } => SuffixSideEffectShapeKind::UnknownSideEffect,
@@ -3436,7 +3462,7 @@ pub fn resolve_suffix_redirect_to_terminal(
         for stmt in &body[current_idx + 1..next_label_idx] {
             match stmt {
                 PreHirStmt::Goto(target) => terminal_goto = Some(target.clone()),
-                PreHirStmt::Return(_) => terminal_return = true,
+                PreHirStmt::Return(_, _) => terminal_return = true,
                 stmt if is_ignorable_discovery_stmt(stmt) => {}
                 stmt if stmt_is_pure_value_expr(stmt) => {}
                 stmt if stmt_is_pure_value_assign(stmt) => {}
@@ -3479,23 +3505,24 @@ pub fn stmt_is_sink_safe_return_goto_for_owned_tail(
     }
     matches!(
         resolve_terminal_tail_exit_stmt(body, target),
-        Some(PreHirStmt::Return(_))
+        Some(PreHirStmt::Return(_, _))
     )
 }
 
 pub fn stmt_reads_binding_only_in_owned_safe_context(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             if lvalue_contains_var(lhs, name) {
                 return false;
             }
             !expr_contains_var(rhs, name) || expr_is_pure_value(rhs)
         }
-        PreHirStmt::Expr(expr) => !expr_contains_var(expr, name) || expr_is_pure_value(expr),
+        PreHirStmt::Expr(expr, _) => !expr_contains_var(expr, name) || expr_is_pure_value(expr),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             (!expr_contains_var(cond, name) || expr_is_pure_value(cond))
                 && then_body
@@ -3513,6 +3540,7 @@ pub fn stmt_reads_binding_only_in_owned_safe_context(stmt: &PreHirStmt, name: &s
             expr,
             cases,
             default,
+            ..
         } => {
             !expr_contains_var(expr, name)
                 && cases.iter().all(|case| {
@@ -3524,7 +3552,7 @@ pub fn stmt_reads_binding_only_in_owned_safe_context(stmt: &PreHirStmt, name: &s
                     .iter()
                     .all(|stmt| stmt_reads_binding_only_in_owned_safe_context(stmt, name))
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { cond, body } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { cond, body, .. } => {
             !expr_contains_var(cond, name)
                 && body
                     .iter()
@@ -3535,6 +3563,7 @@ pub fn stmt_reads_binding_only_in_owned_safe_context(stmt: &PreHirStmt, name: &s
             cond,
             update,
             body,
+            ..
         } => {
             init.iter()
                 .all(|stmt| stmt_reads_binding_only_in_owned_safe_context(stmt, name))
@@ -3548,10 +3577,10 @@ pub fn stmt_reads_binding_only_in_owned_safe_context(stmt: &PreHirStmt, name: &s
                     .iter()
                     .all(|stmt| stmt_reads_binding_only_in_owned_safe_context(stmt, name))
         }
-        PreHirStmt::Return(Some(expr)) => !expr_contains_var(expr, name),
+        PreHirStmt::Return(Some(expr), _) => !expr_contains_var(expr, name),
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => true,
     }
@@ -3562,8 +3591,9 @@ pub fn suffix_call_expr(stmt: &PreHirStmt) -> Option<(&str, &[PreHirExpr], bool)
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(_),
             rhs: PreHirExpr::Call { target, args, .. },
+            ..
         } => Some((target.as_str(), args.as_slice(), true)),
-        PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }) => {
+        PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }, _) => {
             Some((target.as_str(), args.as_slice(), false))
         }
         _ => None,
@@ -3710,6 +3740,7 @@ pub fn suffix_known_pure_helper_call_is_owned_safe(
     let Some(PreHirStmt::Assign {
         lhs: PreHirLValue::Var(binding_name),
         rhs: PreHirExpr::Call { target, args, .. },
+        ..
     }) = body.get(stmt_idx)
     else {
         return false;
@@ -3766,6 +3797,7 @@ pub fn suffix_memory_read_only_assign_is_owned_safe(
     let Some(PreHirStmt::Assign {
         lhs: PreHirLValue::Var(binding_name),
         rhs: PreHirExpr::Load { ptr, ty },
+        ..
     }) = body.get(stmt_idx)
     else {
         return false;
@@ -3831,6 +3863,7 @@ mod read_kind_index_tests {
 
     fn assign(lhs: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(lhs.to_string()),
             rhs,
         }
@@ -3855,6 +3888,7 @@ mod read_kind_index_tests {
         // `a` is in both the rhs and the lhs pointer: `find_map` checks rhs
         // first, so AssignRhs must win over NestedExpr.
         let stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Deref {
                 ptr: Box::new(var("a")),
                 ty: NirType::Unknown,
@@ -3871,6 +3905,7 @@ mod read_kind_index_tests {
     #[test]
     fn if_condition_beats_a_read_in_the_body() {
         let stmt = PreHirStmt::If {
+            origin: Default::default(),
             cond: var("a"),
             then_body: std::rc::Rc::new(vec![assign("t", var("a"))]),
             else_body: std::rc::Rc::new(Vec::new()),
@@ -3885,6 +3920,7 @@ mod read_kind_index_tests {
     #[test]
     fn do_while_body_beats_its_condition() {
         let stmt = PreHirStmt::DoWhile {
+            origin: Default::default(),
             body: std::rc::Rc::new(vec![assign("t", var("a"))]),
             cond: var("a"),
         };
@@ -3897,18 +3933,21 @@ mod read_kind_index_tests {
 
     #[test]
     fn call_args_and_plain_expr_keep_their_distinct_kinds() {
-        let call = PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "f".to_string(),
-            args: vec![var("a")],
-            ty: NirType::Unknown,
-        });
+        let call = PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "f".to_string(),
+                args: vec![var("a")],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        );
         agrees(&call, &["a", "f"]);
         assert_eq!(
             classify_stmt_read_kind(&call, "a"),
             Some(GuardedTailReadKind::CallArg)
         );
-        let plain = PreHirStmt::Expr(var("a"));
+        let plain = PreHirStmt::Expr(var("a"), Default::default());
         agrees(&plain, &["a"]);
         assert_eq!(
             classify_stmt_read_kind(&plain, "a"),
@@ -3929,16 +3968,20 @@ mod rewrite_sequence_tests {
     use fission_midend_core::ir::NirType;
 
     fn call(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: name.to_string(),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: name.to_string(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )
     }
 
     fn if_goto(cond: &str, label: &str) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var(cond.to_string()),
             then_body: std::rc::Rc::new(vec![PreHirStmt::Goto(label.to_string())]),
             else_body: std::rc::Rc::new(Vec::new()),
@@ -3966,7 +4009,7 @@ mod rewrite_sequence_tests {
             steps += 1;
             assert!(steps < 10_000, "flat program does not terminate");
             let jump = match &stmts[pc] {
-                PreHirStmt::Expr(PreHirExpr::Call { target, .. }) => {
+                PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _) => {
                     calls.push(target.clone());
                     None
                 }
@@ -4000,11 +4043,12 @@ mod rewrite_sequence_tests {
     fn run_structured(stmts: &[PreHirStmt], truthy: &HashSet<String>, calls: &mut Vec<String>) {
         for stmt in stmts {
             match stmt {
-                PreHirStmt::Expr(PreHirExpr::Call { target, .. }) => calls.push(target.clone()),
+                PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _) => calls.push(target.clone()),
                 PreHirStmt::If {
                     cond,
                     then_body,
                     else_body,
+                    ..
                 } => {
                     let value = match cond {
                         PreHirExpr::Var(c) => truthy.contains(c),

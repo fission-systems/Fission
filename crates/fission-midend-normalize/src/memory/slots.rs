@@ -215,6 +215,7 @@ fn collect_single_var_aliases(stmts: &[PreHirStmt]) -> HashMap<String, PreHirExp
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 let entry = counts.entry(name.clone()).or_insert(0);
                 *entry += 1;
@@ -268,8 +269,8 @@ fn collect_single_var_aliases(stmts: &[PreHirStmt]) -> HashMap<String, PreHirExp
             }
             PreHirStmt::Assign { .. }
             | PreHirStmt::VaStart { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue
             | PreHirStmt::Label(_)
@@ -502,14 +503,14 @@ fn rewrite_memory_slot_stmts(
     let mut changed = false;
     for stmt in stmts {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 changed |= rewrite_memory_slot_lvalue(lhs, aliases, pointer_bytes);
                 changed |= rewrite_memory_slot_expr(rhs, aliases, pointer_bytes);
             }
             PreHirStmt::VaStart { va_list, .. } => {
                 changed |= rewrite_memory_slot_expr(va_list, aliases, pointer_bytes);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 changed |= rewrite_memory_slot_expr(expr, aliases, pointer_bytes);
             }
             PreHirStmt::Block(stmts) => {
@@ -519,7 +520,12 @@ fn rewrite_memory_slot_stmts(
                     pointer_bytes,
                 );
             }
-            PreHirStmt::While { cond, body: stmts } | PreHirStmt::DoWhile { body: stmts, cond } => {
+            PreHirStmt::While {
+                cond, body: stmts, ..
+            }
+            | PreHirStmt::DoWhile {
+                body: stmts, cond, ..
+            } => {
                 changed |= rewrite_memory_slot_expr(cond, aliases, pointer_bytes);
                 changed |= rewrite_memory_slot_stmts(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(stmts),
@@ -532,6 +538,7 @@ fn rewrite_memory_slot_stmts(
                 cond,
                 update,
                 body: stmts,
+                ..
             } => {
                 if let Some(init) = init {
                     changed |= rewrite_memory_slot_stmts(
@@ -560,6 +567,7 @@ fn rewrite_memory_slot_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 changed |= rewrite_memory_slot_expr(expr, aliases, pointer_bytes);
                 for case in cases {
@@ -579,6 +587,7 @@ fn rewrite_memory_slot_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed |= rewrite_memory_slot_expr(cond, aliases, pointer_bytes);
                 changed |= rewrite_memory_slot_stmts(
@@ -594,7 +603,7 @@ fn rewrite_memory_slot_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -1097,6 +1106,7 @@ mod tests {
         };
         [
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("v".to_string()),
                 rhs: PreHirExpr::Load {
                     ptr: Box::new(field()),
@@ -1104,6 +1114,7 @@ mod tests {
                 },
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(field()),
                     ty: u32_ty(),
@@ -1120,6 +1131,7 @@ mod tests {
 
     fn cursor_from_param() -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("local_8".to_string()),
             rhs: PreHirExpr::Var("param_1".to_string()),
         }
@@ -1148,6 +1160,7 @@ mod tests {
         let body = ["a", "b"]
             .into_iter()
             .map(|name| PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var(name.to_string()),
                 rhs: field(),
             })
@@ -1184,6 +1197,7 @@ mod tests {
     fn a_cursor_the_body_advances_gets_no_slot_alias() {
         let mut loop_body = field_update(1).to_vec();
         loop_body.push(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("local_8".to_string()),
             rhs: PreHirExpr::PtrOffset {
                 base: Box::new(PreHirExpr::Var("local_8".to_string())),
@@ -1193,6 +1207,7 @@ mod tests {
         let mut func = surfacing_func(vec![
             cursor_from_param(),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("more".to_string()),
                 body: loop_body.into(),
             },
@@ -1240,10 +1255,12 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("a".to_string()),
                     rhs: ptr_load(-16, 4),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Ne,
                         lhs: Box::new(ptr_load(-16, 4)),

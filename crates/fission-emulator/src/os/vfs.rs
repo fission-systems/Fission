@@ -195,6 +195,30 @@ impl SimVFS {
         }
     }
 
+    /// Become a copy of `src`, reusing this VFS's tables. Seeded paths are
+    /// compared before they are copied: they rarely change between two
+    /// restores of one saved state, and they can hold whole images.
+    pub fn restore_from(&mut self, src: &SimVFS) {
+        let SimVFS {
+            files,
+            next_fd,
+            path_seeds,
+            host_aliases,
+            symlinks,
+        } = src;
+        self.files.clone_from(files);
+        self.next_fd = *next_fd;
+        if self.path_seeds != *path_seeds {
+            self.path_seeds.clone_from(path_seeds);
+        }
+        if self.host_aliases != *host_aliases {
+            self.host_aliases.clone_from(host_aliases);
+        }
+        if self.symlinks != *symlinks {
+            self.symlinks.clone_from(symlinks);
+        }
+    }
+
     /// Preload a guest-visible path with bytes (in-memory).
     pub fn seed_path(&mut self, guest_path: impl Into<String>, content: Vec<u8>) {
         let g = guest_path.into();
@@ -273,6 +297,16 @@ impl SimVFS {
             }
         }
         (fallback, None)
+    }
+
+    /// Whether `path` names a file: one the VFS was seeded with, one aliased
+    /// to a host file, or a host file at that path. A path it does not know
+    /// does not exist -- opening it for reading fails rather than reading as
+    /// empty. The rule the CRT's `fopen` and Win32 `CreateFile` share.
+    pub fn path_known(&self, path: &str) -> bool {
+        self.path_seeds.contains_key(path)
+            || self.host_aliases.contains_key(path)
+            || Path::new(path).is_file()
     }
 
     pub fn contains_fd(&self, fd: u64) -> bool {

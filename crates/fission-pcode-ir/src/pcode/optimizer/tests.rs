@@ -3028,8 +3028,10 @@ fn subvariable_flow_masks_narrowed_const_and_allocates_disjoint_unique_temps() {
         is_constant: false,
         constant_val: 0,
     };
+    // `out` and `sum_reg` are temporaries: only for a temporary are the
+    // function's own readers all of its readers (a caller reads registers).
     let out = Varnode {
-        space_id: crate::space::REGISTER_SPACE_ID,
+        space_id: crate::space::UNIQUE_SPACE_ID,
         offset: 0x20,
         size: 4,
         is_constant: false,
@@ -3044,7 +3046,7 @@ fn subvariable_flow_masks_narrowed_const_and_allocates_disjoint_unique_temps() {
     };
     // Narrow `out = (a + a) + 0x1234_5678` where only low byte is consumed via SubPiece.
     let sum_reg = Varnode {
-        space_id: crate::space::REGISTER_SPACE_ID,
+        space_id: crate::space::UNIQUE_SPACE_ID,
         offset: 0x24,
         size: 4,
         is_constant: false,

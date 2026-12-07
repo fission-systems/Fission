@@ -67,6 +67,9 @@ pub struct WorkLimitOverrides {
     pub condition_recovery_subcalls: Option<usize>,
     pub sese_region_proof_calls: Option<u64>,
     pub varnode_lowering_work: Option<u64>,
+    pub nir_build_work: Option<u64>,
+    pub normalize_work: Option<u64>,
+    pub render_work: Option<u64>,
 }
 
 /// Decompiler configuration
@@ -259,15 +262,6 @@ impl LogConfig {
     /// Check if any logging is enabled
     pub fn is_enabled(&self) -> bool {
         self.console_enabled || self.file_enabled
-    }
-
-    /// Get environment variable used for C++ logger initialization
-    pub fn get_cpp_log_file_env(&self) -> Option<(&'static str, String)> {
-        if self.file_enabled && !self.file_path.is_empty() {
-            Some(("FISSION_LOG_FILE", self.file_path.clone()))
-        } else {
-            None
-        }
     }
 }
 

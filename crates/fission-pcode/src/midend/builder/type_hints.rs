@@ -256,6 +256,8 @@ fn rewrite_pre_hir_array_base_scalar_stores(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                origin,
+                ..
             } if arrays.contains_key(name)
                 && !matches!(
                     fission_midend_prehir::expr_type(rhs),
@@ -269,6 +271,7 @@ fn rewrite_pre_hir_array_base_scalar_stores(
                 ) {
                     let array_name = name.clone();
                     *stmt = PreHirStmt::Assign {
+                        origin: *origin,
                         lhs: PreHirLValue::Deref {
                             ptr: Box::new(PreHirExpr::AddressOfLocal(array_name)),
                             ty,
@@ -278,11 +281,11 @@ fn rewrite_pre_hir_array_base_scalar_stores(
                 }
             }
             PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
+            | PreHirStmt::Expr(_, _)
             | PreHirStmt::VaStart { .. }
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
             PreHirStmt::Block(stmts)
@@ -466,15 +469,15 @@ fn restate_signedness_in_stmts(body: &mut [HirStmt], views: &HashMap<String, Nir
 
 fn restate_signedness_in_stmt(stmt: &mut HirStmt, views: &HashMap<String, NirType>) {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             restate_signedness_in_lvalue(lhs, views);
             restate_signedness_in_expr(rhs, views, false);
         }
-        HirStmt::Expr(expr)
-        | HirStmt::Return(Some(expr))
+        HirStmt::Expr(expr, _)
+        | HirStmt::Return(Some(expr), _)
         | HirStmt::VaStart { va_list: expr, .. } => restate_signedness_in_expr(expr, views, false),
         HirStmt::Block(body) => restate_signedness_in_stmts(body, views),
-        HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+        HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
             restate_signedness_in_expr(cond, views, false);
             restate_signedness_in_stmts(body, views);
         }
@@ -483,6 +486,7 @@ fn restate_signedness_in_stmt(stmt: &mut HirStmt, views: &HashMap<String, NirTyp
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(init) = init {
                 restate_signedness_in_stmt(init, views);
@@ -499,6 +503,7 @@ fn restate_signedness_in_stmt(stmt: &mut HirStmt, views: &HashMap<String, NirTyp
             expr,
             cases,
             default,
+            ..
         } => {
             restate_signedness_in_expr(expr, views, false);
             for case in cases {
@@ -510,6 +515,7 @@ fn restate_signedness_in_stmt(stmt: &mut HirStmt, views: &HashMap<String, NirTyp
             cond,
             then_body,
             else_body,
+            ..
         } => {
             restate_signedness_in_expr(cond, views, false);
             restate_signedness_in_stmts(then_body, views);
@@ -517,7 +523,7 @@ fn restate_signedness_in_stmt(stmt: &mut HirStmt, views: &HashMap<String, NirTyp
         }
         HirStmt::Label(_)
         | HirStmt::Goto(_)
-        | HirStmt::Return(None)
+        | HirStmt::Return(None, _)
         | HirStmt::Break
         | HirStmt::Continue => {}
     }
@@ -759,11 +765,11 @@ fn decay_array_addresses_in_stmts(
 ) {
     for stmt in body {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 decay_array_addresses_in_lvalue(lhs, context, arrays, pointer_size);
                 decay_array_addresses_in_expr(rhs, context, arrays, pointer_size);
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 decay_array_addresses_in_expr(expr, context, arrays, pointer_size)
             }
             HirStmt::VaStart { va_list, .. } => {
@@ -779,6 +785,7 @@ fn decay_array_addresses_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 decay_array_addresses_in_expr(expr, context, arrays, pointer_size);
                 for case in cases {
@@ -790,6 +797,7 @@ fn decay_array_addresses_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 decay_array_addresses_in_expr(cond, context, arrays, pointer_size);
                 decay_array_addresses_in_stmts(then_body, context, arrays, pointer_size);
@@ -797,7 +805,7 @@ fn decay_array_addresses_in_stmts(
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -1278,6 +1286,7 @@ fn collect_assign_stats_in_stmts(
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 *assign_counts.entry(name.clone()).or_insert(0) += 1;
                 if let HirExpr::Var(source) = rhs {
@@ -1286,10 +1295,10 @@ fn collect_assign_stats_in_stmts(
             }
             HirStmt::Assign { .. }
             | HirStmt::VaStart { .. }
-            | HirStmt::Expr(_)
+            | HirStmt::Expr(_, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(_)
+            | HirStmt::Return(_, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
             HirStmt::Block(stmts) => {
@@ -1403,6 +1412,7 @@ fn collect_pointer_assignments_in_stmts(
             HirStmt::Assign {
                 lhs: HirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 assignments
                     .entry(name.clone())
@@ -1411,10 +1421,10 @@ fn collect_pointer_assignments_in_stmts(
             }
             HirStmt::Assign { .. }
             | HirStmt::VaStart { .. }
-            | HirStmt::Expr(_)
+            | HirStmt::Expr(_, _)
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(_)
+            | HirStmt::Return(_, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
             HirStmt::Block(stmts) => collect_pointer_assignments_in_stmts(stmts, assignments),
@@ -1641,20 +1651,20 @@ fn preserve_surface_pointer_byte_offsets_in_stmts(
 ) {
     for stmt in body {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 preserve_surface_pointer_byte_offsets_in_lvalue(lhs, known_surfaces);
                 preserve_surface_pointer_byte_offsets_in_expr(rhs, known_surfaces);
             }
             HirStmt::VaStart { va_list, .. } => {
                 preserve_surface_pointer_byte_offsets_in_expr(va_list, known_surfaces)
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 preserve_surface_pointer_byte_offsets_in_expr(expr, known_surfaces)
             }
             HirStmt::Block(stmts) | HirStmt::While { body: stmts, .. } => {
                 preserve_surface_pointer_byte_offsets_in_stmts(stmts, known_surfaces)
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 preserve_surface_pointer_byte_offsets_in_stmts(body, known_surfaces);
                 preserve_surface_pointer_byte_offsets_in_expr(cond, known_surfaces);
             }
@@ -1663,6 +1673,7 @@ fn preserve_surface_pointer_byte_offsets_in_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init {
                     preserve_surface_pointer_byte_offsets_in_stmts(
@@ -1685,6 +1696,7 @@ fn preserve_surface_pointer_byte_offsets_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 preserve_surface_pointer_byte_offsets_in_expr(expr, known_surfaces);
                 for case in cases {
@@ -1696,6 +1708,7 @@ fn preserve_surface_pointer_byte_offsets_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 preserve_surface_pointer_byte_offsets_in_expr(cond, known_surfaces);
                 preserve_surface_pointer_byte_offsets_in_stmts(then_body, known_surfaces);
@@ -1703,7 +1716,7 @@ fn preserve_surface_pointer_byte_offsets_in_stmts(
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -1913,24 +1926,24 @@ fn promote_field_access_in_stmts(
 ) {
     for stmt in body {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 promote_field_access_in_lvalue(lhs, eligible, pointer_size, promoted);
                 promote_field_access_in_expr(rhs, eligible, pointer_size, promoted);
             }
             HirStmt::VaStart { va_list, .. } => {
                 promote_field_access_in_expr(va_list, eligible, pointer_size, promoted)
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 promote_field_access_in_expr(expr, eligible, pointer_size, promoted)
             }
             HirStmt::Block(stmts) => {
                 promote_field_access_in_stmts(stmts, eligible, pointer_size, promoted)
             }
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 promote_field_access_in_expr(cond, eligible, pointer_size, promoted);
                 promote_field_access_in_stmts(body, eligible, pointer_size, promoted);
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 promote_field_access_in_stmts(body, eligible, pointer_size, promoted);
                 promote_field_access_in_expr(cond, eligible, pointer_size, promoted);
             }
@@ -1939,6 +1952,7 @@ fn promote_field_access_in_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init_stmt) = init {
                     promote_field_access_in_stmts(
@@ -1965,6 +1979,7 @@ fn promote_field_access_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 promote_field_access_in_expr(expr, eligible, pointer_size, promoted);
                 for case in cases {
@@ -1976,6 +1991,7 @@ fn promote_field_access_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 promote_field_access_in_expr(cond, eligible, pointer_size, promoted);
                 promote_field_access_in_stmts(then_body, eligible, pointer_size, promoted);
@@ -1983,7 +1999,7 @@ fn promote_field_access_in_stmts(
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -2333,7 +2349,7 @@ fn surface_integer_return_type(type_name: &str) -> Option<NirType> {
 fn elide_surface_return_casts(stmts: &mut [HirStmt], return_bits: u32) {
     for stmt in stmts {
         match stmt {
-            HirStmt::Return(Some(expr)) => {
+            HirStmt::Return(Some(expr), _) => {
                 if return_cast_needs_elision_for_surface_integer(expr, return_bits) {
                     let HirExpr::Cast { expr: inner, .. } = expr else {
                         continue;
@@ -2463,7 +2479,7 @@ fn collect_call_type_hints(
 ) {
     for stmt in body {
         match stmt {
-            HirStmt::Assign { rhs, .. } | HirStmt::Expr(rhs) => {
+            HirStmt::Assign { rhs, .. } | HirStmt::Expr(rhs, _) => {
                 collect_call_hints_from_expr(rhs, context, pointer_hints);
             }
             HirStmt::VaStart { va_list, .. } => {
@@ -2485,17 +2501,18 @@ fn collect_call_type_hints(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 collect_call_hints_from_expr(cond, context, pointer_hints);
                 collect_call_type_hints(then_body, context, pointer_hints);
                 collect_call_type_hints(else_body, context, pointer_hints);
             }
-            HirStmt::Return(Some(expr)) => {
+            HirStmt::Return(Some(expr), _) => {
                 collect_call_hints_from_expr(expr, context, pointer_hints);
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -2573,7 +2590,7 @@ pub(super) fn collect_local_surface_hints(
 ) {
     for stmt in body {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 if let HirLValue::Deref {
                     ptr,
                     ty: NirType::Aggregate { .. } | NirType::Unknown | NirType::Ptr(_),
@@ -2658,11 +2675,11 @@ pub(super) fn collect_local_surface_hints(
                     local_hints,
                 );
             }
-            HirStmt::Expr(_)
+            HirStmt::Expr(_, _)
             | HirStmt::VaStart { .. }
             | HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(_)
+            | HirStmt::Return(_, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -2800,7 +2817,7 @@ fn recover_tail_call_return(body: &mut Vec<HirStmt>) {
     }
     let Some(return_idx) = body
         .iter()
-        .rposition(|stmt| matches!(stmt, HirStmt::Return(None)))
+        .rposition(|stmt| matches!(stmt, HirStmt::Return(None, _)))
     else {
         return;
     };
@@ -2809,13 +2826,13 @@ fn recover_tail_call_return(body: &mut Vec<HirStmt>) {
     };
     // Only a call whose result nothing else consumes: an expression statement.
     // A call already assigned to something has its value accounted for.
-    let HirStmt::Expr(HirExpr::Call { .. }) = &body[call_idx] else {
+    let HirStmt::Expr(HirExpr::Call { .. }, _) = &body[call_idx] else {
         return;
     };
-    let HirStmt::Expr(call) = body.remove(call_idx) else {
+    let HirStmt::Expr(call, _) = body.remove(call_idx) else {
         unreachable!("checked immediately above")
     };
-    body[call_idx] = HirStmt::Return(Some(call));
+    body[call_idx] = HirStmt::Return(Some(call), body[call_idx].origin());
 }
 
 /// Strip the value from every `return` in a function that returns nothing.
@@ -2848,21 +2865,22 @@ fn drop_return_values(body: &mut Vec<HirStmt>) {
     }
     let mut index = 0;
     while index < body.len() {
-        let HirStmt::Return(Some(expr)) = &body[index] else {
+        let HirStmt::Return(Some(expr), origin) = &body[index] else {
             index += 1;
             continue;
         };
+        let origin = *origin;
         if matches!(expr, HirExpr::Call { .. }) {
-            let HirStmt::Return(Some(call)) =
-                std::mem::replace(&mut body[index], HirStmt::Return(None))
+            let HirStmt::Return(Some(call), _) =
+                std::mem::replace(&mut body[index], HirStmt::Return(None, origin))
             else {
                 unreachable!("checked immediately above")
             };
-            body.insert(index, HirStmt::Expr(call));
+            body.insert(index, HirStmt::Expr(call, origin));
             index += 2;
             continue;
         }
-        body[index] = HirStmt::Return(None);
+        body[index] = HirStmt::Return(None, body[index].origin());
         index += 1;
     }
 }

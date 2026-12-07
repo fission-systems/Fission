@@ -101,7 +101,9 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(crate) fn sese_region_proof_budget_exceeded(&self) -> bool {
-        if fission_core::cancellation::is_current_cancelled_hot() {
+        if fission_core::cancellation::is_current_cancelled_hot()
+            || fission_core::work_budget::is_exhausted()
+        {
             return true;
         }
         let calls = self.sese_region_proof_calls.get() + 1;
@@ -189,6 +191,8 @@ pub(crate) fn promote_single_entry_guarded_tail_regions_for_test(
         declared_signatures: Default::default(),
         function_type_aliases: Default::default(),
         calling_convention: Default::default(),
+        language_id: None,
+        compiler_spec_id: None,
         userops: Default::default(),
         cspec_param_offsets: None,
         cspec_float_param_offsets: None,
@@ -200,6 +204,7 @@ pub(crate) fn promote_single_entry_guarded_tail_regions_for_test(
         sla_register_map: None,
         cspec_return_offset: None,
         cspec_float_return_offset: None,
+        cspec_return_live_outs: None,
         cspec_return_target: None,
         cspec_alloca_probe_targets: Vec::new(),
         pspec_programcounter: None,
@@ -240,6 +245,8 @@ pub(crate) fn discover_guarded_tail_candidates_for_stats(body: &[PreHirStmt]) ->
         declared_signatures: Default::default(),
         function_type_aliases: Default::default(),
         calling_convention: Default::default(),
+        language_id: None,
+        compiler_spec_id: None,
         userops: Default::default(),
         cspec_param_offsets: None,
         cspec_float_param_offsets: None,
@@ -251,6 +258,7 @@ pub(crate) fn discover_guarded_tail_candidates_for_stats(body: &[PreHirStmt]) ->
         sla_register_map: None,
         cspec_return_offset: None,
         cspec_float_return_offset: None,
+        cspec_return_live_outs: None,
         cspec_return_target: None,
         cspec_alloca_probe_targets: Vec::new(),
         pspec_programcounter: None,
@@ -286,6 +294,7 @@ mod tests {
     #[test]
     fn switch_scaffold_detection_accepts_goto_only_arms() {
         let stmt = PreHirStmt::Switch {
+            origin: Default::default(),
             expr: const_expr(0),
             cases: vec![
                 PreHirSwitchCase {
@@ -305,10 +314,11 @@ mod tests {
     #[test]
     fn switch_scaffold_detection_rejects_payload_arms() {
         let stmt = PreHirStmt::Switch {
+            origin: Default::default(),
             expr: const_expr(0),
             cases: vec![PreHirSwitchCase {
                 values: vec![0],
-                body: vec![PreHirStmt::Expr(const_expr(1))].into(),
+                body: vec![PreHirStmt::Expr(const_expr(1), Default::default())].into(),
             }],
             default: vec![].into(),
         };
@@ -377,6 +387,8 @@ mod tests {
             declared_signatures: Default::default(),
             function_type_aliases: Default::default(),
             calling_convention: Default::default(),
+            language_id: None,
+            compiler_spec_id: None,
             userops: Default::default(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
@@ -388,6 +400,7 @@ mod tests {
             sla_register_map: None,
             cspec_return_offset: None,
             cspec_float_return_offset: None,
+            cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
             pspec_programcounter: None,
@@ -403,6 +416,7 @@ mod tests {
             node: StructureNode::region(
                 usize::MAX,
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: const_expr(1),
                     then_body: vec![].into(),
                     else_body: vec![].into(),

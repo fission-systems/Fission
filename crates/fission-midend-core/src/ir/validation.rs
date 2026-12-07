@@ -1130,10 +1130,10 @@ fn collect_hir_labels<'a>(
                 collect_hir_labels(body, path, defined_labels, pass, revision, violations);
             }
             HirStmt::Assign { .. }
-            | HirStmt::Expr(_)
+            | HirStmt::Expr(_, _)
             | HirStmt::VaStart { .. }
             | HirStmt::Goto(_)
-            | HirStmt::Return(_)
+            | HirStmt::Return(_, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -1157,7 +1157,7 @@ fn validate_hir_stmt_list(
     for (idx, stmt) in stmts.iter().enumerate() {
         path.push(idx as u32);
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
                     kind: "Assign",
@@ -1181,7 +1181,7 @@ fn validate_hir_stmt_list(
                     violations,
                 );
             }
-            HirStmt::Expr(expr) => {
+            HirStmt::Expr(expr, _) => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
                     kind: "Expr",
@@ -1243,6 +1243,7 @@ fn validate_hir_stmt_list(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
@@ -1315,6 +1316,7 @@ fn validate_hir_stmt_list(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
@@ -1354,7 +1356,7 @@ fn validate_hir_stmt_list(
                     violations,
                 );
             }
-            HirStmt::While { cond, body } | HirStmt::DoWhile { body, cond } => {
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { body, cond, .. } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
                     kind: "Loop",
@@ -1386,6 +1388,7 @@ fn validate_hir_stmt_list(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 let site = ValidationSite::StmtPath {
                     path: path.clone(),
@@ -1488,7 +1491,7 @@ fn validate_hir_stmt_list(
                     }
                 }
             }
-            HirStmt::Return(expr) => {
+            HirStmt::Return(expr, _) => {
                 if let Some(expr) = expr {
                     let site = ValidationSite::StmtPath {
                         path: path.clone(),
@@ -1974,7 +1977,10 @@ mod tests {
 
     #[test]
     fn hir_boundary_rejects_a_local_that_shadows_a_parameter() {
-        let mut func = base_hir_func(vec![HirStmt::Return(Some(HirExpr::Var("p0".to_string())))]);
+        let mut func = base_hir_func(vec![HirStmt::Return(
+            Some(HirExpr::Var("p0".to_string())),
+            Default::default(),
+        )]);
         assert!(validate_hir_function(&func, IrInvariantSet::HIR_STAGE, "ok", 1).is_ok());
 
         let shadow = func.params[0].clone();
@@ -2005,9 +2011,11 @@ mod tests {
     fn valid_nested_loops_switch_and_fallthrough_pass_hir_validation() {
         let func = base_hir_func(vec![
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Var("p0".to_string()),
                 body: vec![
                     HirStmt::Switch {
+                        origin: Default::default(),
                         expr: HirExpr::AddressOfLocal("loc0".to_string()),
                         cases: vec![
                             HirSwitchCase {
@@ -2026,12 +2034,15 @@ mod tests {
             },
             HirStmt::Goto("exit".to_string()),
             HirStmt::Label("exit".to_string()),
-            HirStmt::Return(Some(HirExpr::Binary {
-                op: super::super::HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("p0".to_string())),
-                rhs: Box::new(HirExpr::Const(1, i32_ty())),
-                ty: i32_ty(),
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: super::super::HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("p0".to_string())),
+                    rhs: Box::new(HirExpr::Const(1, i32_ty())),
+                    ty: i32_ty(),
+                }),
+                Default::default(),
+            ),
         ]);
 
         let res = validate_hir_function(&func, IrInvariantSet::HIR_STAGE, "test_valid", 1);
@@ -2055,9 +2066,10 @@ mod tests {
             }
         );
 
-        let undeclared_addr = base_hir_func(vec![HirStmt::Return(Some(HirExpr::AddressOfLocal(
-            "ghost".to_string(),
-        )))]);
+        let undeclared_addr = base_hir_func(vec![HirStmt::Return(
+            Some(HirExpr::AddressOfLocal("ghost".to_string())),
+            Default::default(),
+        )]);
         let err =
             validate_hir_function(&undeclared_addr, IrInvariantSet::HIR_STAGE, "pass_addr", 4)
                 .unwrap_err();
@@ -2113,6 +2125,7 @@ mod tests {
         );
 
         let switch_continue = base_hir_func(vec![HirStmt::Switch {
+            origin: Default::default(),
             expr: HirExpr::Var("p0".to_string()),
             cases: vec![HirSwitchCase {
                 values: vec![1, 1],
@@ -2138,19 +2151,23 @@ mod tests {
 
     #[test]
     fn rejects_effect_representation_mutants_and_bounds_repro_summary() {
-        let mut bad_effect = base_hir_func(vec![HirStmt::Expr(HirExpr::AggregateCopy {
-            src: Box::new(HirExpr::Const(
-                0,
-                NirType::Int {
-                    bits: 0,
-                    signed: false,
-                },
-            )),
-            size: 0,
-        })]);
+        let mut bad_effect = base_hir_func(vec![HirStmt::Expr(
+            HirExpr::AggregateCopy {
+                src: Box::new(HirExpr::Const(
+                    0,
+                    NirType::Int {
+                        bits: 0,
+                        signed: false,
+                    },
+                )),
+                size: 0,
+            },
+            Default::default(),
+        )]);
         bad_effect.callee_summaries = std::sync::Arc::new(IndexMap::from([(
             "callee".to_string(),
             CallSummary {
+                alias_addresses: Vec::new(),
                 target: CallTargetRef {
                     address: Some(0x1000),
                     symbol: "callee".to_string(),

@@ -210,6 +210,112 @@ impl EmulatorBackend {
             });
     }
 
+    /// Launch an already loaded image, as [`ExecutionBackend::launch`] does
+    /// with the file at a path: for a caller that holds the bytes and no file
+    /// (an embedder without a filesystem). The program's name in its own
+    /// `argv[0]` / command line is the binary's `path`.
+    pub fn launch_loaded(
+        &mut self,
+        binary: fission_loader::loader::LoadedBinary,
+        args: &[String],
+    ) -> FissionResult<u32> {
+        let path = binary.path.clone();
+        let path = path.as_str();
+        // The language comes from the image rather than being assumed to be
+        // x86-64, and the OS layer and loader come with it -- an emulator
+        // launched without them has no stack, no image mapped and no syscalls.
+        let load_spec = binary
+            .load_spec()
+            .cloned()
+            .ok_or_else(|| fission_core::err!(debug, "no load spec for {}", path))?;
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .map_err(|e| fission_core::err!(debug, "Sleigh init failed: {}", e))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| fission_core::err!(debug, "no SLEIGH frontend for {}", path))?;
+        let arch = fission_emulator::arch::ArchInfo::from_language_id(
+            load_spec.pair.language_id.as_str(),
+            Some(&binary),
+        )
+        .map_err(|e| fission_core::err!(debug, "Unsupported architecture: {}", e))?;
+
+        let mut state = fission_emulator::pcode::state::MachineState::new();
+        let is_pe = guest_kind(&binary.format)? == GuestKind::Pe;
+        let image = if is_pe {
+            let pe_args = fission_emulator::os::windows::PeProcessArgs {
+                command_line: windows_command_line(path, args),
+                ..Default::default()
+            };
+            fission_emulator::os::windows::loader::load_pe_with_args(&mut state, &binary, &pe_args)
+                .map(Ok)
+                .map_err(|e| fission_core::err!(debug, "PE load failed: {}", e))?
+        } else {
+            // argv[0] is the program, then the caller's arguments: a program
+            // reading `argc`/`argv` must see the invocation it was asked to
+            // debug, not a bare one.
+            let mut argv = vec![path.to_string()];
+            argv.extend(args.iter().cloned());
+            let elf_args = fission_emulator::os::linux::ProcessArgs {
+                argv,
+                ..Default::default()
+            };
+            fission_emulator::os::linux::loader::load_elf_with_args(&mut state, &binary, &elf_args)
+                .map(Err)
+                .map_err(|e| fission_core::err!(debug, "ELF load failed: {}", e))?
+        };
+        let os: Box<dyn fission_emulator::os::OsEnvironment> = if is_pe {
+            Box::new(fission_emulator::os::WindowsEnv::new())
+        } else {
+            Box::new(fission_emulator::os::LinuxEnv::new())
+        };
+
+        let mut emu = Emulator::new(state, binary, sleigh, arch, os)
+            .map_err(|e| fission_core::err!(debug, "Emulator init failed: {}", e))?;
+        // Guest output is reported as OutputString events. Echoing it to the
+        // host would corrupt machine-readable CLI output such as interactive
+        // JSONL sessions.
+        emu.set_host_stdout_echo(false);
+        match image {
+            Ok(pe) => emu
+                .apply_windows_image(pe)
+                .map_err(|e| fission_core::err!(debug, "PE image failed: {}", e))?,
+            Err(elf) => emu
+                .apply_linux_image(elf)
+                .map_err(|e| fission_core::err!(debug, "ELF image failed: {}", e))?,
+        }
+        if let Some(deadline) = self.deadline {
+            emu.set_deadline(Some(deadline));
+        }
+        if self.ttd_interval > 0 {
+            emu = emu.with_ttd(self.ttd_interval);
+            // Step 0, so there is always a snapshot at or before any step to
+            // seek to: single steps never reach the run loop's recording.
+            emu.record_ttd_snapshot();
+        }
+        self.emulator = Some(emu);
+        if let Some(timeline) = &self.timeline {
+            if let Ok(mut timeline) = timeline.lock() {
+                timeline.start_recording();
+            }
+        }
+        // A fresh machine: nothing it did before this belongs to it.
+        self.last_outcome = None;
+        self.events.clear();
+        self.stdout_reported = 0;
+        self.events
+            .push_back(crate::debug::types::DebugEvent::ProcessCreated {
+                pid: EMULATED_PID,
+                main_thread_id: EMULATED_THREAD_ID,
+            });
+
+        // There is no OS process, so there is no pid. This is the handle the
+        // rest of the debug layer uses to refer to "the emulated process".
+        Ok(EMULATED_PID)
+    }
+
     /// Why execution last stopped, or `None` if it has not run yet.
     pub fn last_outcome(&self) -> Option<&RunOutcome> {
         self.last_outcome.as_ref()
@@ -337,7 +443,13 @@ impl ExecutionBackend for EmulatorBackend {
     }
 
     fn stop_reason(&self) -> Option<String> {
+        // A guest a signal killed (SIGSEGV for an unhandled fault) did not
+        // exit: it has no exit code, and "exited" would read as a normal end.
+        let killed_by = self.emulator.as_ref().and_then(|emu| emu.exit_signal);
         let reason = match self.last_outcome? {
+            RunOutcome::ProcessExited | RunOutcome::Halted if let Some(signo) = killed_by => {
+                format!("signal:{signo}")
+            }
             RunOutcome::HitBreakpoint(address) => format!("breakpoint:0x{address:x}"),
             RunOutcome::HitWatchpoint(hit) => format!("watchpoint:0x{:x}", hit.address),
             RunOutcome::Stepped => "stepped".into(),
@@ -759,9 +871,10 @@ impl ExecutionBackend for EmulatorBackend {
         // same thing to the block cache: what it compiled is no longer what is
         // there.
         emu.invalidate_translations(address, data.len());
-        // The recorded future is the unchanged machine's; a seek must not
-        // replay it into this one.
-        emu.ttd_discard_future();
+        // The recorded future is the unchanged machine's, and the snapshot a
+        // seek back replays from predates the write: record the changed
+        // machine at this step.
+        emu.ttd_commit_hand_change();
         Ok(())
     }
 
@@ -780,7 +893,7 @@ impl ExecutionBackend for EmulatorBackend {
                 .state
                 .write_space(write.space_id, write.offset, &write.bytes)
             {
-                emu.ttd_discard_future();
+                emu.ttd_commit_hand_change();
                 return Err(fission_core::err!(
                     debug,
                     "Cannot write {}: {}",
@@ -790,7 +903,7 @@ impl ExecutionBackend for EmulatorBackend {
             }
         }
         emu.pc = planned.pc;
-        emu.ttd_discard_future();
+        emu.ttd_commit_hand_change();
         Ok(())
     }
 
@@ -814,100 +927,7 @@ impl ExecutionBackend for EmulatorBackend {
     fn launch(&mut self, path: &str, args: &[String]) -> FissionResult<u32> {
         let binary = fission_loader::loader::LoadedBinary::from_file(path)
             .map_err(|e| fission_core::err!(debug, "Loader error: {}", e))?;
-
-        // The language comes from the image rather than being assumed to be
-        // x86-64, and the OS layer and loader come with it -- an emulator
-        // launched without them has no stack, no image mapped and no syscalls.
-        let load_spec = binary
-            .load_spec()
-            .cloned()
-            .ok_or_else(|| fission_core::err!(debug, "no load spec for {}", path))?;
-        let sleigh =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                &load_spec,
-            )
-            .map_err(|e| fission_core::err!(debug, "Sleigh init failed: {}", e))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| fission_core::err!(debug, "no SLEIGH frontend for {}", path))?;
-        let arch = fission_emulator::arch::ArchInfo::from_language_id(
-            load_spec.pair.language_id.as_str(),
-            Some(&binary),
-        )
-        .map_err(|e| fission_core::err!(debug, "Unsupported architecture: {}", e))?;
-
-        let mut state = fission_emulator::pcode::state::MachineState::new();
-        let is_pe = guest_kind(&binary.format)? == GuestKind::Pe;
-        let image = if is_pe {
-            let pe_args = fission_emulator::os::windows::PeProcessArgs {
-                command_line: windows_command_line(path, args),
-                ..Default::default()
-            };
-            fission_emulator::os::windows::loader::load_pe_with_args(&mut state, &binary, &pe_args)
-                .map(Ok)
-                .map_err(|e| fission_core::err!(debug, "PE load failed: {}", e))?
-        } else {
-            // argv[0] is the program, then the caller's arguments: a program
-            // reading `argc`/`argv` must see the invocation it was asked to
-            // debug, not a bare one.
-            let mut argv = vec![path.to_string()];
-            argv.extend(args.iter().cloned());
-            let elf_args = fission_emulator::os::linux::ProcessArgs {
-                argv,
-                ..Default::default()
-            };
-            fission_emulator::os::linux::loader::load_elf_with_args(&mut state, &binary, &elf_args)
-                .map(Err)
-                .map_err(|e| fission_core::err!(debug, "ELF load failed: {}", e))?
-        };
-        let os: Box<dyn fission_emulator::os::OsEnvironment> = if is_pe {
-            Box::new(fission_emulator::os::WindowsEnv::new())
-        } else {
-            Box::new(fission_emulator::os::LinuxEnv::new())
-        };
-
-        let mut emu = Emulator::new(state, binary, sleigh, arch, os)
-            .map_err(|e| fission_core::err!(debug, "Emulator init failed: {}", e))?;
-        // Guest output is reported as OutputString events. Echoing it to the
-        // host would corrupt machine-readable CLI output such as interactive
-        // JSONL sessions.
-        emu.set_host_stdout_echo(false);
-        match image {
-            Ok(pe) => emu
-                .apply_windows_image(pe)
-                .map_err(|e| fission_core::err!(debug, "PE image failed: {}", e))?,
-            Err(elf) => emu
-                .apply_linux_image(elf)
-                .map_err(|e| fission_core::err!(debug, "ELF image failed: {}", e))?,
-        }
-        if let Some(deadline) = self.deadline {
-            emu.set_deadline(Some(deadline));
-        }
-        if self.ttd_interval > 0 {
-            emu = emu.with_ttd(self.ttd_interval);
-            // Step 0, so there is always a snapshot at or before any step to
-            // seek to: single steps never reach the run loop's recording.
-            emu.record_ttd_snapshot();
-        }
-        self.emulator = Some(emu);
-        if let Some(timeline) = &self.timeline {
-            if let Ok(mut timeline) = timeline.lock() {
-                timeline.start_recording();
-            }
-        }
-        // A fresh machine: nothing it did before this belongs to it.
-        self.last_outcome = None;
-        self.events.clear();
-        self.stdout_reported = 0;
-        self.events
-            .push_back(crate::debug::types::DebugEvent::ProcessCreated {
-                pid: EMULATED_PID,
-                main_thread_id: EMULATED_THREAD_ID,
-            });
-
-        // There is no OS process, so there is no pid. This is the handle the
-        // rest of the debug layer uses to refer to "the emulated process".
-        Ok(EMULATED_PID)
+        self.launch_loaded(binary, args)
     }
 
     fn get_state(&self) -> crate::debug::types::DebugState {
@@ -1152,14 +1172,20 @@ fn plan_register_writes(
         });
     }
 
-    let target_pc = reconcile_pc_write(
-        emu,
-        regs.pc,
-        pc_slot,
-        ram_space,
-        &planned_bytes,
-        &mut writes,
-    )?;
+    // A raw snapshot's named PC is part of the captured register storage.
+    // Its separate PC field selects where execution resumes.
+    let target_pc = if regs.has_raw_pc_register() {
+        regs.pc
+    } else {
+        reconcile_pc_write(
+            emu,
+            regs.pc,
+            pc_slot,
+            ram_space,
+            &planned_bytes,
+            &mut writes,
+        )?
+    };
     Ok(PlannedRegisterBatch {
         writes,
         pc: target_pc,
@@ -1251,6 +1277,93 @@ fn reconcile_pc_write(
         bytes: pc_bytes[..pc_len].to_vec(),
     });
     Ok(requested_pc)
+}
+
+#[cfg(test)]
+mod hand_change_replay_tests {
+    use super::*;
+
+    /// `sum_bytes(const u8 *buf, size_t n)` in the checked-in fixture: the
+    /// entry, an instruction two in, and `_start` (a self-loop) to return to.
+    const SUM_BYTES: u64 = 0x201470;
+    const AFTER_ZERO_TEST: u64 = 0x201475;
+    const START: u64 = 0x201690;
+    const BUFFER: u64 = 0x7fff_ffff_ec00;
+
+    /// Launch the fixture recording, then set up `sum_bytes(BUFFER, 5)` by
+    /// hand, as a debugger user does: the bytes, a return address, the
+    /// argument registers and the program counter.
+    fn called_by_hand() -> Option<EmulatorBackend> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+        let bytes = std::fs::read(&path).ok()?;
+        let binary =
+            fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
+                .expect("load fixture");
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(64);
+        backend.launch_loaded(binary, &[]).expect("launch fixture");
+        let thread = EMULATED_THREAD_ID;
+        let mut regs = backend.fetch_registers(thread).unwrap();
+        let sp = regs.get("RSP").unwrap() - 8;
+        backend.write_memory(BUFFER, &[1, 2, 3, 4, 5]).unwrap();
+        backend.write_memory(sp, &START.to_le_bytes()).unwrap();
+        regs.set("RSP", sp);
+        regs.set("RDI", BUFFER);
+        regs.set("RSI", 5);
+        regs.set("RIP", SUM_BYTES);
+        backend.set_registers(thread, &regs).unwrap();
+        Some(backend)
+    }
+
+    /// A step back replays from the machine the debugger made, not from the
+    /// launch snapshot taken before it: the program counter returns to where
+    /// the step started, the arguments are still in place, and the call
+    /// still computes 1+2+3+4+5.
+    #[test]
+    fn stepping_back_after_a_hand_made_call_replays_the_changed_machine() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        let thread = EMULATED_THREAD_ID;
+        backend.set_sw_breakpoint(AFTER_ZERO_TEST).unwrap();
+        backend.continue_execution().unwrap();
+        assert_eq!(backend.fetch_registers(thread).unwrap().pc, AFTER_ZERO_TEST);
+        let at_breakpoint = backend.execution_step().unwrap();
+
+        backend.single_step().unwrap();
+        backend.seek_step(at_breakpoint).unwrap();
+        let regs = backend.fetch_registers(thread).unwrap();
+        assert_eq!(
+            regs.pc, AFTER_ZERO_TEST,
+            "step back left the hand-made call"
+        );
+        assert_eq!(regs.get("RDI"), Some(BUFFER));
+        assert_eq!(backend.read_memory(BUFFER, 5).unwrap(), vec![1, 2, 3, 4, 5]);
+
+        backend.remove_sw_breakpoint(AFTER_ZERO_TEST).unwrap();
+        backend.set_sw_breakpoint(START).unwrap();
+        backend.continue_execution().unwrap();
+        let regs = backend.fetch_registers(thread).unwrap();
+        assert_eq!(regs.pc, START);
+        assert_eq!(regs.get("RAX"), Some(15));
+    }
+
+    /// Going back past the change undoes it: before the step the debugger
+    /// changed the machine at, the memory it wrote holds what it held.
+    #[test]
+    fn seeking_before_a_hand_change_undoes_it() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        backend.single_step().unwrap();
+        backend.write_memory(BUFFER, &[9]).unwrap();
+        backend.single_step().unwrap();
+        backend.seek_step(1).unwrap();
+        assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![9]);
+        backend.seek_step(0).unwrap();
+        assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![1]);
+    }
 }
 
 #[cfg(test)]

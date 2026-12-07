@@ -25,10 +25,12 @@ mod calling_convention;
 mod clamp_dump;
 mod cross_pass_validation;
 mod entry_param_promotion;
+mod line_provenance;
 mod normalize_arith;
 mod normalize_defuse;
 mod normalize_flag_recovery;
 mod normalize_slots;
+mod out_param_reload;
 mod relative_branch_targets;
 mod signum_struct;
 mod snapshot_printer;
@@ -45,6 +47,7 @@ mod type_hints_imports;
 mod type_hints_stack_slots;
 mod typed_output;
 mod unique_x86_regs;
+mod work_budget;
 
 fn reg(offset: u64, size: u32) -> Varnode {
     Varnode {
@@ -161,6 +164,12 @@ fn configure_options_for_abi(options: &mut MlilPreviewOptions, abi: CallingConve
             options.is_64bit = true;
             options.pointer_size = 8;
             options.format = "PE".to_string();
+        }
+        CallingConvention::Generic => {
+            options.is_64bit = false;
+            options.pointer_size = 4;
+            options.format = "ELF".to_string();
+            options.pe_x64_only = false;
         }
     }
     apply_cspec_for_convention(options);

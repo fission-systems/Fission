@@ -10,6 +10,7 @@ use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode
 type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBuildHasher>;
 
 const DUPLICATE_BLOCK_KEY_TAG: u64 = 0x8000_0000_0000_0000;
+const DUPLICATE_BLOCK_KEY_ADDRESS_MASK: u64 = 0x0000_ffff_ffff_ffff;
 
 /// Maps each block start address to the index of the first block that starts there.
 pub fn build_address_to_index_map(pcode: &PcodeFunction) -> HashMap<u64, usize> {
@@ -20,8 +21,20 @@ pub fn build_address_to_index_map(pcode: &PcodeFunction) -> HashMap<u64, usize> 
     address_to_index
 }
 
-/// Returns one target key per block, using the start address for the first block at an address and an encoded duplicate key for later ones.
+/// Returns one target key per block.
+///
+/// Invariant: the returned keys are pairwise distinct. A block's key is its
+/// full start address when it is the first block at that address, so branch
+/// targets (raw 64-bit addresses) keep resolving through the same namespace.
+/// A later block at the same address gets a duplicate key from
+/// [`encode_duplicate_block_key`] as a *preferred candidate*; the candidate is
+/// then moved to the next free key if it is already taken. Every first-occurrence
+/// start address is reserved up front, so a duplicate key can never alias a
+/// real block that happens to start later in the function.
 pub fn build_block_target_keys(pcode: &PcodeFunction) -> Vec<u64> {
+    let mut used: std::collections::HashSet<u64, rustc_hash::FxBuildHasher> =
+        std::collections::HashSet::default();
+    used.extend(pcode.blocks.iter().map(|block| block.start_address));
     let mut seen: HashMap<u64, u32> = HashMap::default();
     pcode
         .blocks
@@ -31,7 +44,11 @@ pub fn build_block_target_keys(pcode: &PcodeFunction) -> Vec<u64> {
             let key = if *ordinal == 0 {
                 block.start_address
             } else {
-                encode_duplicate_block_key(block.start_address, *ordinal)
+                let key = first_free_duplicate_key(block.start_address, *ordinal, |candidate| {
+                    used.contains(&candidate)
+                });
+                used.insert(key);
+                key
             };
             *ordinal += 1;
             key
@@ -39,20 +56,50 @@ pub fn build_block_target_keys(pcode: &PcodeFunction) -> Vec<u64> {
         .collect()
 }
 
-/// Encodes a start address and a nonzero duplicate ordinal into a single block key.
+/// Encodes a start address and a nonzero duplicate ordinal into a preferred block key.
+///
+/// The encoding keeps only the low 48 address bits and 15 ordinal bits, so it
+/// is **not injective**; callers that need a unique identity must go through
+/// [`build_block_target_keys`] or [`allocate_virtual_block_target_key`], which
+/// resolve collisions. The tag bit keeps the result out of the address range
+/// below 2^63 that real block starts normally occupy.
 pub fn encode_duplicate_block_key(start_address: u64, ordinal: u32) -> u64 {
     debug_assert!(ordinal > 0);
     DUPLICATE_BLOCK_KEY_TAG
         | ((u64::from(ordinal) & 0x7fff) << 48)
-        | (start_address & 0x0000_ffff_ffff_ffff)
+        | (start_address & DUPLICATE_BLOCK_KEY_ADDRESS_MASK)
+}
+
+/// First duplicate key at or after the preferred encoding for which `is_used` is false.
+///
+/// Probing walks the 63-bit payload below the tag bit, wrapping inside it, so
+/// every probe is a tagged key. The payload space has 2^63 values and
+/// `is_used` can reject only finitely many of them, so a free key always
+/// exists; callers pass a set whose size is bounded by the function's block
+/// count, and the probe count is bounded by that size plus one.
+fn first_free_duplicate_key(
+    start_address: u64,
+    ordinal: u32,
+    is_used: impl Fn(u64) -> bool,
+) -> u64 {
+    const PAYLOAD_MASK: u64 = !DUPLICATE_BLOCK_KEY_TAG;
+    let mut key = encode_duplicate_block_key(start_address, ordinal);
+    loop {
+        if !is_used(key) {
+            return key;
+        }
+        key = DUPLICATE_BLOCK_KEY_TAG | (key.wrapping_add(1) & PAYLOAD_MASK);
+    }
 }
 
 /// Allocate a deterministic target identity for a node-split clone.
 ///
 /// A clone has the same p-code start address as its source, but it is a
 /// distinct CFG node and therefore needs a distinct emitted label. Start with
-/// the first duplicate ordinal after the real blocks at that address and
-/// continue until the key is absent from the identities already allocated.
+/// the first duplicate ordinal after the real blocks at that address and take
+/// the first key not already in `existing_keys`. The result never equals a key
+/// already allocated, including real block start addresses, and the search
+/// terminates because the tagged key space is far larger than any function.
 /// This keeps clone labels in the same namespace as duplicate-address block
 /// labels without relying on a synthetic address or a function-specific rule.
 pub fn allocate_virtual_block_target_key(
@@ -65,19 +112,15 @@ pub fn allocate_virtual_block_target_key(
         .get(original_idx)
         .map(|block| block.start_address)
         .unwrap_or(0);
-    let mut ordinal = pcode
+    let ordinal = pcode
         .blocks
         .iter()
         .filter(|block| block.start_address == start_address)
         .count()
         .max(1) as u32;
-    loop {
-        let key = encode_duplicate_block_key(start_address, ordinal);
-        if !existing_keys.contains(&key) {
-            return key;
-        }
-        ordinal = ordinal.saturating_add(1);
-    }
+    first_free_duplicate_key(start_address, ordinal, |candidate| {
+        existing_keys.contains(&candidate)
+    })
 }
 
 /// Map a code address onto the block that actually contains it.
@@ -348,11 +391,11 @@ pub fn branch_target_address(vn: &Varnode) -> Option<u64> {
 pub fn resolve_branch_target_index(
     pcode: &PcodeFunction,
     address_to_index: &HashMap<u64, usize>,
-    block_idx: usize,
+    _block_idx: usize,
     op: &PcodeOp,
     vn: &Varnode,
 ) -> Option<usize> {
-    resolve_instruction_local_branch_target_index(pcode, block_idx, op, vn).or_else(|| {
+    resolve_instruction_local_branch_target_index(pcode, op, vn).or_else(|| {
         let target = branch_target_address(vn)?;
         canonical_block_index_for_address(pcode, address_to_index, target)
     })
@@ -456,7 +499,6 @@ pub fn same_block_forward_branch_target_op_idx(
 
 fn resolve_instruction_local_branch_target_index(
     pcode: &PcodeFunction,
-    _block_idx: usize,
     op: &PcodeOp,
     vn: &Varnode,
 ) -> Option<usize> {
@@ -493,7 +535,7 @@ fn resolve_instruction_local_branch_target_index(
 pub fn block_label(address: u64) -> String {
     if address & DUPLICATE_BLOCK_KEY_TAG != 0 {
         let ordinal = (address >> 48) & 0x7fff;
-        let raw = address & 0x0000_ffff_ffff_ffff;
+        let raw = address & DUPLICATE_BLOCK_KEY_ADDRESS_MASK;
         format!("block_{raw:x}_dup{ordinal}")
     } else {
         format!("block_{:x}", address)
@@ -1119,5 +1161,98 @@ mod scc_condensation_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod block_target_key_tests {
+    use super::*;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction};
+    use std::collections::HashSet;
+
+    fn function_at(starts: &[u64]) -> PcodeFunction {
+        PcodeFunction {
+            blocks: starts
+                .iter()
+                .enumerate()
+                .map(|(index, start)| PcodeBasicBlock {
+                    index: index as u32,
+                    start_address: *start,
+                    successors: Vec::new(),
+                    ops: Vec::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn assert_pairwise_distinct(keys: &[u64]) {
+        let distinct: HashSet<u64> = keys.iter().copied().collect();
+        assert_eq!(distinct.len(), keys.len(), "duplicate keys in {keys:x?}");
+    }
+
+    #[test]
+    fn duplicates_differing_only_above_bit_47_keep_distinct_keys() {
+        let pcode = function_at(&[
+            0x0000_0000_0000_1000,
+            0x0000_0000_0000_1000,
+            0x0001_0000_0000_1000,
+            0x0001_0000_0000_1000,
+        ]);
+        let keys = build_block_target_keys(&pcode);
+        assert_pairwise_distinct(&keys);
+        // First occurrences keep the full 64-bit address.
+        assert_eq!(keys[0], 0x0000_0000_0000_1000);
+        assert_eq!(keys[2], 0x0001_0000_0000_1000);
+        assert_eq!(keys, build_block_target_keys(&pcode), "deterministic");
+    }
+
+    #[test]
+    fn duplicate_ordinal_past_fifteen_bits_does_not_alias_ordinal_one() {
+        // Ordinal 0x8000 and 0x8001 used to wrap onto ordinals 0 and 1.
+        let pcode = function_at(&vec![0x1000; 0x8002]);
+        let keys = build_block_target_keys(&pcode);
+        assert_eq!(keys.len(), 0x8002);
+        assert_pairwise_distinct(&keys);
+    }
+
+    #[test]
+    fn duplicate_key_never_aliases_a_real_block_start() {
+        // A real block that starts exactly at the encoded duplicate key of an
+        // earlier block must keep its own identity.
+        let aliased = encode_duplicate_block_key(0x1000, 1);
+        let pcode = function_at(&[0x1000, 0x1000, aliased]);
+        let keys = build_block_target_keys(&pcode);
+        assert_pairwise_distinct(&keys);
+        assert_eq!(keys[2], aliased, "first occurrence keeps its address");
+        assert_ne!(keys[1], aliased);
+    }
+
+    #[test]
+    fn virtual_keys_avoid_every_existing_key_including_wrapped_ordinals() {
+        let pcode = function_at(&[0x1000, 0x1000]);
+        let mut keys = build_block_target_keys(&pcode);
+        // Occupy the whole ordinal window so the probe must leave it.
+        for ordinal in 1..=0x7fff {
+            keys.push(encode_duplicate_block_key(0x1000, ordinal));
+        }
+        let before = keys.len();
+        let virtual_key = allocate_virtual_block_target_key(&pcode, &keys, 0);
+        assert!(!keys.contains(&virtual_key));
+        keys.push(virtual_key);
+        let second = allocate_virtual_block_target_key(&pcode, &keys, 0);
+        assert!(!keys.contains(&second));
+        assert_ne!(virtual_key, second);
+        assert_eq!(keys.len(), before + 1);
+    }
+
+    #[test]
+    fn virtual_keys_for_addresses_differing_above_bit_47_are_distinct() {
+        let pcode = function_at(&[0x1000, 0x0001_0000_0000_1000]);
+        let mut keys = build_block_target_keys(&pcode);
+        let a = allocate_virtual_block_target_key(&pcode, &keys, 0);
+        keys.push(a);
+        let b = allocate_virtual_block_target_key(&pcode, &keys, 1);
+        assert_ne!(a, b);
+        assert!(!keys[..2].contains(&a) && !keys[..2].contains(&b));
     }
 }

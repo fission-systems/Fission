@@ -22,7 +22,14 @@ mod materialize;
 mod memory;
 mod pointee_layout;
 mod scalar_ssa;
+mod ssa_dead_pieces;
 mod ssa_emission;
+mod ssa_live_ranges;
+mod ssa_recurrences;
+#[cfg(test)]
+mod ssa_test_support;
+mod ssa_value_facts;
+mod ssa_value_numbering;
 pub(in crate::midend) use scalar_ssa::resolve_lifted_direct_call_target;
 mod stats;
 pub(super) mod switch_table;
@@ -203,25 +210,61 @@ fn seed_callee_summaries_from_type_context(
 ) -> IndexMap<String, CallSummary> {
     // The context names every call target in the program, and a prototype is
     // looked up by symbol. Scanning the targets once per prototype made this
-    // the product of the two on every builder; index them once instead. The
-    // first reference carrying a symbol wins, in the order that scan visited
-    // them: `call_target_refs`, then `iat_target_refs`.
+    // the product of the two on every builder; index them once instead.
+    //
+    // One symbol can name several addresses (an ARM PLT stub and the Thumb
+    // trampoline in front of it, a GOT slot). The context's maps are `HashMap`s
+    // whose order changes per process, so "the first one visited" made the
+    // summary's address, and with it every call that a later pass resolves by
+    // address, differ from run to run. Visit them in a fixed order instead:
+    // `call_target_refs` before `iat_target_refs`, each by ascending address.
+    // The first reference carrying a symbol is its `target`; every other address
+    // is kept as an alias so no call through one of them is lost.
     let mut target_by_symbol: crate::fast_hash::FastMap<&str, &CallTargetRef> =
         crate::fast_hash::FastMap::default();
+    let mut aliases_by_symbol: crate::fast_hash::FastMap<&str, Vec<u64>> =
+        crate::fast_hash::FastMap::default();
     if !context.call_prototype_summaries.is_empty() {
+        fn ordered(
+            refs: &std::collections::HashMap<u64, CallTargetRef>,
+        ) -> Vec<(&u64, &CallTargetRef)> {
+            let mut refs = refs.iter().collect::<Vec<_>>();
+            refs.sort_unstable_by_key(|(address, _)| **address);
+            refs
+        }
         target_by_symbol.reserve(context.call_target_refs.len() + context.iat_target_refs.len());
-        for target in context
-            .call_target_refs
-            .values()
-            .chain(context.iat_target_refs.values())
-        {
-            target_by_symbol
+        // An address in both maps belongs to the program-target symbol, as
+        // `resolve_call_target_by_address` reads it; an import-table entry
+        // never takes it over. (`build_nir_type_context` merges the two maps
+        // the other way round, import last, but only to key its symbol-named
+        // prototype tables; the address-to-symbol read the builder and
+        // `deindirect` share is this one, so the two are kept apart on purpose.)
+        let program_targets = ordered(&context.call_target_refs);
+        let import_targets = ordered(&context.iat_target_refs)
+            .into_iter()
+            .filter(|(address, _)| !context.call_target_refs.contains_key(address));
+        for (&address, target) in program_targets.into_iter().chain(import_targets) {
+            let first = target_by_symbol
                 .entry(target.symbol.as_str())
                 .or_insert(target);
+            if first.address.unwrap_or(address) != address {
+                aliases_by_symbol
+                    .entry(target.symbol.as_str())
+                    .or_default()
+                    .push(address);
+            }
+        }
+        for aliases in aliases_by_symbol.values_mut() {
+            aliases.sort_unstable();
+            aliases.dedup();
         }
     }
+    // Prototype order is the order summaries are stored and hashed in, so it is
+    // by symbol, not by whichever order the `HashMap` happens to yield.
+    let mut prototypes = context.call_prototype_summaries.iter().collect::<Vec<_>>();
+    prototypes.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     let mut summaries = IndexMap::new();
-    for (symbol, prototype) in &context.call_prototype_summaries {
+    for (symbol, prototype) in prototypes {
         let mut param_lattices = vec![NirType::Unknown; prototype.max_arity];
         for (index, pointee) in prototype.param_pointer_pointees.iter().enumerate() {
             let Some(pointee) = pointee else {
@@ -260,6 +303,10 @@ fn seed_callee_summaries_from_type_context(
         summaries.insert(
             symbol.clone(),
             CallSummary {
+                alias_addresses: aliases_by_symbol
+                    .get(symbol.as_str())
+                    .cloned()
+                    .unwrap_or_default(),
                 target,
                 prototype: PrototypeSummary {
                     min_arity: prototype.min_arity,
@@ -674,40 +721,8 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(super) fn build_hir(
-        &mut self,
-        name: &str,
-        address: u64,
-    ) -> Result<PreHirFunction, MlilPreviewError> {
-        self.current_function_name = Some(name.to_string());
-        let _build = trace_span!(
-            "preview_build_hir",
-            fn_name = name,
-            address = address,
-            blocks = self.pcode.blocks.len()
-        )
-        .entered();
-        if self.should_suppress_entry_register_params(name, address) {
-            self.register_param_aliases.clear();
-            self.suppress_entry_register_params = true;
-        }
-        if self.pcode.blocks.is_empty() {
-            return Err(MlilPreviewError::UnsupportedPattern("empty pcode"));
-        }
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-
-        self.run_incremental_heritage()?;
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-        self.prime_call_result_bindings();
-        self.prepare_ssa_emission();
-        if fission_core::cancellation::is_current_cancelled() {
-            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
-        }
-
+    /// Lower every block of the function into its statement list.
+    pub(super) fn lower_function_body(&mut self) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
         let mut body = Vec::new();
         if self.pcode.blocks.len() == 1 {
             if preview_builder_diag_enabled() {
@@ -722,7 +737,9 @@ impl<'a> PreviewBuilder<'a> {
             let mut self_referencing = false;
             body.extend(self.lower_block_stmts(block)?);
             match self.lower_block_terminator(0)? {
-                LoweredTerminator::Return(expr) => body.push(PreHirStmt::Return(expr)),
+                LoweredTerminator::Return(expr, origin) => {
+                    body.push(PreHirStmt::Return(expr, origin))
+                }
                 LoweredTerminator::Fallthrough(None) => {}
                 LoweredTerminator::Fallthrough(Some(target)) | LoweredTerminator::Goto(target) => {
                     self_referencing |= target == own_addr;
@@ -732,9 +749,11 @@ impl<'a> PreviewBuilder<'a> {
                     cond,
                     true_target,
                     false_target,
+                    ..
                 } => {
                     self_referencing |= true_target == own_addr || false_target == Some(own_addr);
                     body.push(PreHirStmt::If {
+                        origin: Default::default(),
                         cond,
                         then_body: vec![PreHirStmt::Goto(block_label(true_target))].into(),
                         else_body: false_target
@@ -767,6 +786,7 @@ impl<'a> PreviewBuilder<'a> {
                     default_target,
                     min_val,
                     proof,
+                    ..
                 } => {
                     self_referencing |=
                         targets.contains(&own_addr) || default_target == Some(own_addr);
@@ -803,6 +823,7 @@ impl<'a> PreviewBuilder<'a> {
                             })
                             .collect();
                         body.push(PreHirStmt::Switch {
+                            origin: Default::default(),
                             expr,
                             cases,
                             default: default_target
@@ -843,18 +864,63 @@ impl<'a> PreviewBuilder<'a> {
             body = self.build_multiblock_body()?;
             self.telemetry.core.structuring_duration_ms +=
                 structuring_start.elapsed().as_millis() as usize;
+            // Structuring treats an exhausted budget like an exhausted
+            // structuring limit and degrades; the function still fails closed.
+            MlilPreviewError::work_budget_checkpoint()?;
             if preview_builder_diag_enabled() {
                 eprintln!("[DIAG] build_hir multiblock_done: stmts={}", body.len());
             }
         }
+        Ok(body)
+    }
+
+    pub(super) fn build_hir(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        self.current_function_name = Some(name.to_string());
+        let _build = trace_span!(
+            "preview_build_hir",
+            fn_name = name,
+            address = address,
+            blocks = self.pcode.blocks.len()
+        )
+        .entered();
+        if self.should_suppress_entry_register_params(name, address) {
+            self.register_param_aliases.clear();
+            self.suppress_entry_register_params = true;
+        }
+        if self.pcode.blocks.is_empty() {
+            return Err(MlilPreviewError::UnsupportedPattern("empty pcode"));
+        }
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+
+        self.run_incremental_heritage()?;
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+        self.prime_call_result_bindings();
+        self.prepare_ssa_emission();
+        self.plan_exact_call_argument_merges();
+        if fission_core::cancellation::is_current_cancelled() {
+            return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
+        }
+        MlilPreviewError::work_budget_checkpoint()?;
+
+        let mut body = self.lower_body_keeping_call_argument_promises()?;
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
             .iter()
             .rev()
             .find_map(|stmt| match stmt {
-                PreHirStmt::Return(Some(expr)) => Some(expr_type(expr)),
-                PreHirStmt::Return(None) => Some(NirType::Unknown),
+                PreHirStmt::Return(Some(expr), _) => Some(expr_type(expr)),
+                PreHirStmt::Return(None, _) => Some(NirType::Unknown),
                 _ => None,
             })
             .unwrap_or(NirType::Unknown);
@@ -977,8 +1043,8 @@ impl<'a> PreviewBuilder<'a> {
         let mut has_value_return = false;
         for stmt in stmts {
             match stmt {
-                PreHirStmt::Return(None) => has_bare_return = true,
-                PreHirStmt::Return(Some(_)) => has_value_return = true,
+                PreHirStmt::Return(None, _) => has_bare_return = true,
+                PreHirStmt::Return(Some(_), _) => has_value_return = true,
                 PreHirStmt::Block(body)
                 | PreHirStmt::While { body, .. }
                 | PreHirStmt::DoWhile { body, .. }
@@ -1008,7 +1074,7 @@ impl<'a> PreviewBuilder<'a> {
                     has_value_return |= value;
                 }
                 PreHirStmt::Assign { .. }
-                | PreHirStmt::Expr(_)
+                | PreHirStmt::Expr(_, _)
                 | PreHirStmt::VaStart { .. }
                 | PreHirStmt::Label(_)
                 | PreHirStmt::Goto(_)
@@ -1063,6 +1129,26 @@ impl<'a> PreviewBuilder<'a> {
         evidence: UnsupportedControlEvidence,
         target_expr: Option<PreHirExpr>,
     ) -> PreHirStmt {
+        // Whatever this becomes -- a tail call, its `return`, an indirect
+        // jump -- stands for the transfer that ends the source block.
+        let origin = evidence
+            .source_block
+            .and_then(|start| self.pcode.blocks.iter().find(|b| b.start_address == start))
+            .and_then(|block| {
+                self.block_terminator_index(block)
+                    .and_then(|term_idx| block.ops.get(term_idx))
+            })
+            .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address));
+        let mut stmt = self.emit_unsupported_control_surface_unstamped(evidence, target_expr);
+        fill_stmt_origins(std::slice::from_mut(&mut stmt), origin);
+        stmt
+    }
+
+    fn emit_unsupported_control_surface_unstamped(
+        &mut self,
+        evidence: UnsupportedControlEvidence,
+        target_expr: Option<PreHirExpr>,
+    ) -> PreHirStmt {
         if matches!(
             evidence.surface,
             IndirectControlSurface::BranchInd | IndirectControlSurface::SwitchLike
@@ -1091,10 +1177,14 @@ impl<'a> PreviewBuilder<'a> {
             if result_is_proven_non_source {
                 let call = target_expr.expect("call target was checked above");
                 return PreHirStmt::Block(
-                    vec![PreHirStmt::Expr(call), PreHirStmt::Return(None)].into(),
+                    vec![
+                        PreHirStmt::Expr(call, Default::default()),
+                        PreHirStmt::Return(None, Default::default()),
+                    ]
+                    .into(),
                 );
             }
-            return PreHirStmt::Return(target_expr);
+            return PreHirStmt::Return(target_expr, Default::default());
         }
 
         // A jump that leaves the function has to end the printed path too.
@@ -1115,16 +1205,18 @@ impl<'a> PreviewBuilder<'a> {
                 return stmt;
             }
             match stmt {
-                PreHirStmt::Expr(call @ PreHirExpr::Call { .. })
+                PreHirStmt::Expr(call @ PreHirExpr::Call { .. }, _)
                     if !matches!(
                         &call,
                         PreHirExpr::Call { target, .. }
                             if this.call_result_is_proven_non_source(target)
                     ) =>
                 {
-                    PreHirStmt::Return(Some(call))
+                    PreHirStmt::Return(Some(call), Default::default())
                 }
-                stmt => PreHirStmt::Block(vec![stmt, PreHirStmt::Return(None)].into()),
+                stmt => PreHirStmt::Block(
+                    vec![stmt, PreHirStmt::Return(None, Default::default())].into(),
+                ),
             }
         };
 
@@ -1136,12 +1228,15 @@ impl<'a> PreviewBuilder<'a> {
         {
             return end_path(
                 self,
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: resolved_target,
-                    args: Vec::new(),
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: resolved_target,
+                        args: Vec::new(),
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             );
         }
 
@@ -1160,22 +1255,28 @@ impl<'a> PreviewBuilder<'a> {
                 .indirect_surface_preserved_count += 1;
             return end_path(
                 self,
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: pseudo_target.to_string(),
-                    args: target_expr.into_iter().collect(),
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: pseudo_target.to_string(),
+                        args: target_expr.into_iter().collect(),
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             );
         }
         end_path(
             self,
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "__fission_indirect_cf_unsupported".to_string(),
-                args: Vec::new(),
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "__fission_indirect_cf_unsupported".to_string(),
+                    args: Vec::new(),
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
         )
     }
 
@@ -1208,6 +1309,7 @@ impl<'a> PreviewBuilder<'a> {
         site: LoweringSite,
         f: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
         self.lowering_site_depth += 1;
         self.current_lowering_site = Some(site);
@@ -1662,5 +1764,73 @@ mod callee_summary_seed_tests {
             summaries["unreferenced"].target.provenance,
             CallTargetProvenance::Reference
         );
+    }
+
+    /// A symbol at several addresses (an ARM PLT stub and the Thumb trampoline
+    /// in front of it, plus its GOT slot) must seed the same summary in every
+    /// process. The context's maps are `HashMap`s whose order is random per
+    /// instance, so each iteration builds fresh ones: with "first one visited
+    /// wins" the target address and the summary order flip between iterations.
+    #[test]
+    fn a_symbol_at_several_addresses_seeds_the_same_summary_every_time() {
+        let build = || {
+            let mut context = PreviewTypeContext::default();
+            for address in [0x2814u64, 0x2818, 0x281c, 0x2820] {
+                context.call_target_refs.insert(
+                    address,
+                    target(address, "printf", CallTargetProvenance::Import),
+                );
+            }
+            context.iat_target_refs.insert(
+                0x30020,
+                target(0x30020, "printf", CallTargetProvenance::Import),
+            );
+            for index in 0..16u64 {
+                let symbol = format!("fn_{index:02}");
+                context.call_target_refs.insert(
+                    0x4000 + index * 4,
+                    target(0x4000 + index * 4, &symbol, CallTargetProvenance::Direct),
+                );
+                context.call_prototype_summaries.insert(
+                    symbol,
+                    NirCallPrototypeSummary {
+                        max_arity: 1,
+                        ..NirCallPrototypeSummary::default()
+                    },
+                );
+            }
+            context.call_prototype_summaries.insert(
+                "printf".to_string(),
+                NirCallPrototypeSummary {
+                    max_arity: 1,
+                    ..NirCallPrototypeSummary::default()
+                },
+            );
+            seed_callee_summaries_from_type_context(&context)
+        };
+
+        let first = build();
+        let printf = &first["printf"];
+        assert_eq!(printf.target.address, Some(0x2814));
+        assert_eq!(
+            printf.alias_addresses,
+            vec![0x2818, 0x281c, 0x2820, 0x30020]
+        );
+        let mut symbols = first.keys().cloned().collect::<Vec<_>>();
+        let seeded_order = symbols.clone();
+        symbols.sort();
+        assert_eq!(
+            seeded_order, symbols,
+            "summaries are stored in symbol order"
+        );
+
+        for _ in 0..64 {
+            let again = build();
+            assert_eq!(again, first);
+            assert!(
+                again.keys().eq(first.keys()),
+                "summary order must not follow the HashMap"
+            );
+        }
     }
 }

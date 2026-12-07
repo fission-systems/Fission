@@ -111,6 +111,16 @@ pub struct ResourceLimits {
     /// Varnode-lowering steps within one call trace before lowering stops
     /// following definitions.
     pub varnode_lowering_work: u64,
+    // The three stage budgets below fail the whole function closed (typed
+    // `budget_exhausted`, assembly fallback) instead of degrading one region:
+    // they bound stages that had only the wall-clock timeout before.
+    /// P-code to NIR: lowering-site visits plus varnode-lowering steps,
+    /// counted across the whole function (every trial and retry).
+    pub nir_build_work: u64,
+    /// Normalization: statements visited, summed over every pass run.
+    pub normalize_work: u64,
+    /// Printing: bytes of rendered pseudocode.
+    pub render_work: u64,
 }
 
 impl ResourceLimits {
@@ -119,8 +129,28 @@ impl ResourceLimits {
         condition_recovery_subcalls: 512,
         sese_region_proof_calls: 20_000,
         varnode_lowering_work: 20_000,
+        nir_build_work: DEFAULT_NIR_BUILD_WORK,
+        normalize_work: DEFAULT_NORMALIZE_WORK,
+        render_work: DEFAULT_RENDER_WORK,
     };
+
+    /// The stage budgets, in the form the work meter takes.
+    pub fn stage_limits(&self) -> fission_core::work_budget::StageWorkLimits {
+        fission_core::work_budget::StageWorkLimits {
+            nir_build: self.nir_build_work,
+            normalize: self.normalize_work,
+            render: self.render_work,
+        }
+    }
 }
+
+// About ten times the largest use measured over the 13,276 functions of the
+// FreshBench sample corpus (27 binaries, x86/x86-64/ARM/AArch64, O0-O3):
+// nir_build 983,735, normalize 849,911, render 201,384. With these values no
+// function there changes outcome; they stop only inputs far past that.
+const DEFAULT_NIR_BUILD_WORK: u64 = 10_000_000;
+const DEFAULT_NORMALIZE_WORK: u64 = 10_000_000;
+const DEFAULT_RENDER_WORK: u64 = 2_000_000;
 
 impl Default for ResourceLimits {
     fn default() -> Self {
@@ -145,6 +175,9 @@ impl ResourceLimits {
             varnode_lowering_work: overrides
                 .varnode_lowering_work
                 .unwrap_or(self.varnode_lowering_work),
+            nir_build_work: overrides.nir_build_work.unwrap_or(self.nir_build_work),
+            normalize_work: overrides.normalize_work.unwrap_or(self.normalize_work),
+            render_work: overrides.render_work.unwrap_or(self.render_work),
         }
     }
 }
@@ -203,6 +236,13 @@ pub struct NirRenderOptions {
     /// Auto-detected from binary format in `from_loaded_binary`; can be overridden.
     #[serde(default)]
     pub calling_convention: CallingConvention,
+    /// Selected SLEIGH language ID (`processor:endian:size:variant`), when known from the loader
+    /// or `--language`.
+    #[serde(default)]
+    pub language_id: Option<String>,
+    /// Selected Ghidra compiler spec ID (e.g. `"default"`, `"gcc"`, `"windows"`), when known.
+    #[serde(default)]
+    pub compiler_spec_id: Option<String>,
     /// User-defined p-code operations (<userop_head> index -> name)
     #[serde(default)]
     pub userops: HashMap<u32, String>,
@@ -266,6 +306,11 @@ pub struct NirRenderOptions {
     /// returns through one or the other depending on its return type.
     #[serde(default, skip)]
     pub cspec_float_return_offset: Option<u64>,
+
+    /// ABI register byte ranges live at return. Sent to the NIR worker for
+    /// raw p-code optimization. An unresolved ABI uses conservative liveness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cspec_return_live_outs: Option<Vec<(u64, u32)>>,
 
     /// Ghidra `.cspec`/`.pspec` return-target (link register) offset when resolved.
     #[serde(default, skip)]
@@ -457,6 +502,13 @@ pub struct NirTypeContext {
     /// keeps a staged argument live across such a call).
     #[serde(default)]
     pub callee_argument_register_writes: HashMap<u64, Vec<usize>>,
+    /// For direct callees, the stack facts their own bodies prove, keyed by
+    /// entry address: what a call does to the stack pointer and how much of
+    /// the caller's stack the callee can reach. Keyed by address because a
+    /// stripped callee has no symbol, and a prototype summary for it would
+    /// claim an arity no one proved.
+    #[serde(default)]
+    pub callee_stack_frames: HashMap<u64, NirCalleeStackFrame>,
     #[serde(default)]
     pub call_prototype_summaries: HashMap<String, NirCallPrototypeSummary>,
     /// Whether a callee's ABI result storage carries a source-language value.
@@ -732,11 +784,16 @@ impl NirRenderOptions {
         }
 
         // Detect calling convention from the selected SLEIGH language first, then format.
+        let load_spec = binary.load_spec();
+        let language_id = load_spec
+            .map(|spec| spec.pair.language_id.as_str().to_string())
+            .or_else(|| binary.sleigh_language_id().map(str::to_string));
+        let compiler_spec_id =
+            load_spec.map(|spec| spec.pair.compiler_spec_id.as_str().to_string());
+
         let fmt_upper = binary.format.to_ascii_uppercase();
-        let lang_upper = binary
-            .sleigh_language_id()
-            .unwrap_or(&binary.arch_spec)
-            .to_ascii_uppercase();
+        let sleigh_language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
+        let lang_upper = sleigh_language.to_ascii_uppercase();
         let calling_convention = if lang_upper.starts_with("AARCH64:") {
             CallingConvention::AArch64
         } else if lang_upper.starts_with("ARM:") {
@@ -769,6 +826,14 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
+        } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
+            // The imported processors promoted out of compile-only have no
+            // ABI table of their own here and rely on their `.cspec`. Every
+            // other language without a table above (RISC-V, SPARC, Hexagon,
+            // ...) keeps the format's x86-64 fallback it had before them;
+            // moving those needs a before/after `decomp`/`verify` measurement
+            // of its own.
+            CallingConvention::Generic
         } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
             CallingConvention::SystemVAmd64
         } else {
@@ -794,6 +859,8 @@ impl NirRenderOptions {
             declared_signatures,
             function_type_aliases: HashMap::new(),
             calling_convention,
+            language_id,
+            compiler_spec_id,
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
@@ -805,6 +872,7 @@ impl NirRenderOptions {
             sla_register_map: None,
             cspec_return_offset: None,
             cspec_float_return_offset: None,
+            cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
             pspec_programcounter: None,
@@ -1004,9 +1072,22 @@ pub enum MlilPreviewError {
     UnsupportedExprMemoryBackedVarnode,
     #[error("IR structural invariant violation")]
     IrInvariantViolation,
+    /// A stage ran past its deterministic work budget; the function fails
+    /// closed. The stage and limit are on the bound work meter.
+    #[error("{0}")]
+    BudgetExhausted(fission_core::work_budget::BudgetExhausted),
 }
 
 impl MlilPreviewError {
+    /// `Err(BudgetExhausted)` once a stage budget of the bound work meter has
+    /// run out: the abort point every stage boundary checks.
+    pub fn work_budget_checkpoint() -> Result<(), Self> {
+        match fission_core::work_budget::current_exhaustion() {
+            Some(exhausted) => Err(Self::BudgetExhausted(exhausted)),
+            None => Ok(()),
+        }
+    }
+
     pub const fn structuring_failure_kind(self) -> Option<StructuringFailureKind> {
         match self {
             MlilPreviewError::UnsupportedCfgRegionShape => {
@@ -1445,6 +1526,33 @@ mod resource_limits_tests {
     }
 
     #[test]
+    fn stage_budgets_take_their_overrides_and_feed_the_work_meter() {
+        let overrides = fission_core::WorkLimitOverrides {
+            nir_build_work: Some(5),
+            normalize_work: Some(6),
+            render_work: Some(7),
+            ..Default::default()
+        };
+        let limits = ResourceLimits::DEFAULT.with_overrides(&overrides);
+        assert_eq!(
+            limits.stage_limits(),
+            fission_core::work_budget::StageWorkLimits {
+                nir_build: 5,
+                normalize: 6,
+                render: 7,
+            }
+        );
+        assert_eq!(
+            limits.structuring_total_work,
+            ResourceLimits::DEFAULT.structuring_total_work
+        );
+        let defaults = ResourceLimits::DEFAULT.stage_limits();
+        assert_eq!(defaults.nir_build, ResourceLimits::DEFAULT.nir_build_work);
+        assert_eq!(defaults.normalize, ResourceLimits::DEFAULT.normalize_work);
+        assert_eq!(defaults.render, ResourceLimits::DEFAULT.render_work);
+    }
+
+    #[test]
     fn options_without_limits_deserialize_to_the_defaults() {
         let mut value = serde_json::to_value(NirRenderOptions::default()).unwrap();
         value.as_object_mut().unwrap().remove("resource_limits");
@@ -1469,5 +1577,76 @@ mod resource_limits_tests {
         let json = serde_json::to_string(&options).unwrap();
         let back: NirRenderOptions = serde_json::from_str(&json).unwrap();
         assert_eq!(back.resource_limits.structuring_total_work, 11);
+    }
+
+    #[test]
+    fn from_loaded_binary_uses_generic_cc_only_for_promoted_imported_processors() {
+        use fission_core::architecture::{ArchitectureDescriptor, BinaryLoadSpec};
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+        let options_for = |lang_id: &str, is_64bit: bool, is_be: bool| {
+            let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
+            let mut parts = lang_id.split(':');
+            let proc_name = parts.next().unwrap_or("");
+            let endian_str = if is_be { "big" } else { "little" };
+            let bits = if is_64bit { 64 } else { 32 };
+            let variant = parts.nth(2).unwrap_or("default");
+            let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .is_64bit(is_64bit)
+                .arch_spec(lang_id)
+                .architecture(ArchitectureDescriptor {
+                    processor: proc_name.into(),
+                    endian: endian_str.into(),
+                    bitness: bits,
+                    variant: variant.into(),
+                    abi: None,
+                    raw_machine: lang_id.into(),
+                })
+                .load_spec(load_spec)
+                .build()
+                .expect("fixture should build");
+            NirRenderOptions::from_loaded_binary(&binary)
+        };
+
+        for (lang_id, is_64bit, is_be) in [
+            ("s390x:BE:64:default", true, true),
+            ("21264:LE:64:unix", true, false),
+            ("MicroBlaze:BE:32:default", false, true),
+            ("nios2:LE:32:R1", false, false),
+            ("RX:LE:32:RXv3", false, false),
+            ("Allegrex:LE:32:default", false, false),
+            ("sh3:LE:32:default", false, false),
+            ("r5900:LE:32:default", false, false),
+        ] {
+            let options = options_for(lang_id, is_64bit, is_be);
+            assert_eq!(options.language_id.as_deref(), Some(lang_id));
+            assert_eq!(options.compiler_spec_id.as_deref(), Some("default"));
+            assert_eq!(options.calling_convention, CallingConvention::Generic);
+            assert_eq!(options.is_64bit, is_64bit);
+            assert_eq!(options.is_big_endian, is_be);
+        }
+
+        // Languages that were supported before the import keep the
+        // format's fallback: Generic changed their output unmeasured.
+        for (lang_id, is_64bit, is_be) in [
+            ("RISCV:LE:64:RV64GC", true, false),
+            ("sparc:BE:64:default", true, true),
+            ("Hexagon:LE:32:default", false, false),
+            // Imported but still compile-only: no oracle has checked them.
+            ("MMIX:BE:64:default", true, true),
+            ("PDP-11:LE:16:default", false, false),
+            // Siblings of a promoted entry that no oracle has run.
+            ("sh3:BE:32:default", false, true),
+            ("21264:LE:64:nt", true, false),
+            ("MicroBlaze:BE:64:default", true, true),
+        ] {
+            let options = options_for(lang_id, is_64bit, is_be);
+            assert_eq!(
+                options.calling_convention,
+                CallingConvention::SystemVAmd64,
+                "{lang_id}"
+            );
+        }
     }
 }

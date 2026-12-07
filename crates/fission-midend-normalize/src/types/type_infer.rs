@@ -70,6 +70,7 @@ fn scan_def_types_stmt(stmt: &PreHirStmt, defs: &mut HashMap<String, DefEntry>) 
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => {
             if defs.contains_key(name.as_str()) {
                 // Only record the first definition (near-SSA assumption).
@@ -330,6 +331,7 @@ mod tests {
 
     fn make_assign(name: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_owned()),
             rhs,
         }
@@ -470,7 +472,7 @@ mod tests {
                     },
                 ),
             ),
-            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_owned()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_owned())), Default::default()),
         ];
         let mut func = make_func(vec![make_binding("x")], body, NirType::Unknown);
         super::apply_type_inference_pass(&mut func);
@@ -486,13 +488,16 @@ mod tests {
     /// If return_type is already known, do not overwrite it.
     #[test]
     fn does_not_overwrite_known_return_type() {
-        let body = vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-            1,
-            NirType::Int {
-                bits: 64,
-                signed: false,
-            },
-        )))];
+        let body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Const(
+                1,
+                NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
+            )),
+            Default::default(),
+        )];
         let existing_type = NirType::Int {
             bits: 32,
             signed: false,
@@ -517,13 +522,16 @@ mod tests {
         let pointer = NirType::Ptr(Box::new(uint.clone()));
         let mut addr = make_binding("addr");
         addr.ty = pointer.clone();
-        let body = vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-            ty: uint.clone(),
-            expr: Box::new(PreHirExpr::Cast {
-                ty: ulonglong,
-                expr: Box::new(PreHirExpr::Var("addr".to_owned())),
+        let body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Cast {
+                ty: uint.clone(),
+                expr: Box::new(PreHirExpr::Cast {
+                    ty: ulonglong,
+                    expr: Box::new(PreHirExpr::Var("addr".to_owned())),
+                }),
             }),
-        }))];
+            Default::default(),
+        )];
         let mut func = make_func(vec![addr], body, uint);
 
         assert!(super::apply_type_inference_pass(&mut func));
@@ -543,15 +551,18 @@ mod tests {
         let pointer = NirType::Ptr(Box::new(uint.clone()));
         let mut addr = make_binding("addr");
         addr.ty = pointer;
-        let body = vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-            op: PreHirBinaryOp::Add,
-            lhs: Box::new(PreHirExpr::Cast {
+        let body = vec![PreHirStmt::Return(
+            Some(PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(PreHirExpr::Cast {
+                    ty: ulonglong.clone(),
+                    expr: Box::new(PreHirExpr::Var("addr".to_owned())),
+                }),
+                rhs: Box::new(PreHirExpr::Const(1, ulonglong.clone())),
                 ty: ulonglong.clone(),
-                expr: Box::new(PreHirExpr::Var("addr".to_owned())),
             }),
-            rhs: Box::new(PreHirExpr::Const(1, ulonglong.clone())),
-            ty: ulonglong.clone(),
-        }))];
+            Default::default(),
+        )];
         let mut func = make_func(vec![addr], body, ulonglong.clone());
 
         super::apply_type_inference_pass(&mut func);
@@ -568,13 +579,21 @@ mod tests {
         let mut addr = make_binding("addr");
         addr.ty = pointer.clone();
         let body = vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("ok".to_owned()),
-            then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: uint.clone(),
-                expr: Box::new(PreHirExpr::Var("addr".to_owned())),
-            }))]
+            then_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: uint.clone(),
+                    expr: Box::new(PreHirExpr::Var("addr".to_owned())),
+                }),
+                Default::default(),
+            )]
             .into(),
-            else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(0, uint.clone())))].into(),
+            else_body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(0, uint.clone())),
+                Default::default(),
+            )]
+            .into(),
         }];
         let mut func = make_func(vec![addr], body, uint);
 
@@ -711,8 +730,7 @@ mod tests {
             &func.body[0],
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
-                rhs: PreHirExpr::Const(0, NirType::Int { bits: 64, signed: false }),
-            } if name == "acc"
+                rhs: PreHirExpr::Const(0, NirType::Int { bits: 64, signed: false }), .. } if name == "acc"
         ));
     }
 
@@ -737,8 +755,7 @@ mod tests {
             &func.body[0],
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
-                rhs: PreHirExpr::Var(src),
-            } if name == "ptr" && src == "rax"
+                rhs: PreHirExpr::Var(src), .. } if name == "ptr" && src == "rax"
         ));
     }
 
@@ -793,11 +810,13 @@ mod tests {
         let containers = vec![
             PreHirStmt::Block(vec![write.clone()].into()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("condition".to_string()),
                 then_body: vec![write.clone()].into(),
                 else_body: vec![].into(),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("condition".to_string()),
                 body: vec![write].into(),
             },
@@ -816,12 +835,15 @@ mod tests {
     #[test]
     fn scalar_zero_alias_lifetime_preserves_address_taken_source() {
         let mut func = zero_alias_lifetime_func(vec![
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "write_value".to_string(),
-                args: vec![PreHirExpr::AddressOfLocal("source".to_string())],
-                ty: NirType::Unknown,
-            }),
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "write_value".to_string(),
+                    args: vec![PreHirExpr::AddressOfLocal("source".to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            ),
             make_assign("result", PreHirExpr::Var("source".to_string())),
         ]);
         let before = func.body.clone();
@@ -1074,6 +1096,7 @@ mod tests {
                 },
             ),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::Var("cursor".to_string())),
                     ty: u8_ty,
@@ -1081,6 +1104,7 @@ mod tests {
                 rhs: PreHirExpr::Const(0, u32_ty.clone()),
             },
             PreHirStmt::DoWhile {
+                origin: Default::default(),
                 body: Vec::new().into(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
@@ -1227,6 +1251,7 @@ mod tests {
         let body = vec![
             make_assign("limit", PreHirExpr::Var("param_1".to_string())),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
                     lhs: Box::new(PreHirExpr::Var("i".to_string())),
@@ -1281,15 +1306,22 @@ mod tests {
             surface_return_type_name: None,
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_owned()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                        ty: u64_ty.clone(),
-                        expr: Box::new(PreHirExpr::Var("param_2".to_owned())),
-                    }))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Cast {
+                            ty: u64_ty.clone(),
+                            expr: Box::new(PreHirExpr::Var("param_2".to_owned())),
+                        }),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: vec![].into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("param_1".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("param_1".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1302,7 +1334,7 @@ mod tests {
         };
         assert!(matches!(
             &then_body[0],
-            PreHirStmt::Return(Some(PreHirExpr::Var(name))) if name == "param_2"
+            PreHirStmt::Return(Some(PreHirExpr::Var(name)), _) if name == "param_2"
         ));
     }
 
@@ -1323,24 +1355,27 @@ mod tests {
             locals: vec![],
             return_type: u32_ty,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Cast {
-                ty: u64_ty,
-                expr: Box::new(PreHirExpr::Binary {
-                    op: PreHirBinaryOp::Add,
-                    lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
-                    rhs: Box::new(PreHirExpr::Const(
-                        10,
-                        NirType::Int {
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: u64_ty,
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Add,
+                        lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
+                        rhs: Box::new(PreHirExpr::Const(
+                            10,
+                            NirType::Int {
+                                bits: 32,
+                                signed: true,
+                            },
+                        )),
+                        ty: NirType::Int {
                             bits: 32,
-                            signed: true,
+                            signed: false,
                         },
-                    )),
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: false,
-                    },
+                    }),
                 }),
-            }))],
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -1349,10 +1384,13 @@ mod tests {
         assert!(changed);
         assert!(matches!(
             &func.body[0],
-            PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Add,
-                ..
-            }))
+            PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    ..
+                }),
+                _
+            )
         ));
     }
 
@@ -1374,11 +1412,17 @@ mod tests {
             return_type: u64_ty.clone(),
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Return(Some(PreHirExpr::Cast {
-                    ty: u64_ty.clone(),
-                    expr: Box::new(PreHirExpr::Var("param_1".to_owned())),
-                })),
-                PreHirStmt::Return(Some(PreHirExpr::Var("unknown_wide".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Cast {
+                        ty: u64_ty.clone(),
+                        expr: Box::new(PreHirExpr::Var("param_1".to_owned())),
+                    }),
+                    Default::default(),
+                ),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("unknown_wide".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1417,14 +1461,16 @@ mod tests {
             surface_return_type_name: None,
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_owned()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                        "param_1".to_owned(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Var("param_1".to_owned())),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: vec![].into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_owned()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("tmp".to_owned())), Default::default()),
             ],
             ..Default::default()
         };
@@ -1475,14 +1521,21 @@ mod tests {
             body: vec![
                 make_assign("rdi", PreHirExpr::Var("param_1".to_owned())),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_owned()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("rdi".to_owned())))]
-                        .into(),
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Var("rdi".to_owned())),
+                        Default::default(),
+                    )]
+                    .into(),
                     else_body: vec![].into(),
                 },
                 make_assign("ret32", PreHirExpr::Var("wide_acc".to_owned())),
                 make_assign("ret64", PreHirExpr::Var("ret32".to_owned())),
-                PreHirStmt::Return(Some(PreHirExpr::Var("ret64".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("ret64".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1533,14 +1586,21 @@ mod tests {
             body: vec![
                 make_assign("rdi", PreHirExpr::Var("param_1".to_owned())),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_owned()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("rdi".to_owned())))]
-                        .into(),
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Var("rdi".to_owned())),
+                        Default::default(),
+                    )]
+                    .into(),
                     else_body: vec![].into(),
                 },
                 make_assign("ret32", PreHirExpr::Var("wide_acc".to_owned())),
                 make_assign("ret64", PreHirExpr::Var("ret32".to_owned())),
-                PreHirStmt::Return(Some(PreHirExpr::Var("ret64".to_owned()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("ret64".to_owned())),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1591,43 +1651,54 @@ mod tests {
             surface_return_type_name: None,
             body: vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c1".to_owned()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        4294967295, // 0xFFFFFFFF = -1 as u32
-                        u64_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(
+                            4294967295, // 0xFFFFFFFF = -1 as u32
+                            u64_ty.clone(),
+                        )),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: vec![].into(),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("c2".to_owned()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        4294967294, // 0xFFFFFFFE = -2 as u32
-                        u64_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(
+                            4294967294, // 0xFFFFFFFE = -2 as u32
+                            u64_ty.clone(),
+                        )),
+                        Default::default(),
+                    )]
                     .into(),
                     else_body: vec![].into(),
                 },
                 // Simulate: return (ulonglong)(uint)(int)(param_1 + param_2)
                 // The outer u64 ZExt cast is what the decompiler produces for x86-64.
-                PreHirStmt::Return(Some(PreHirExpr::Cast {
-                    ty: u64_ty.clone(),
-                    expr: Box::new(PreHirExpr::Cast {
-                        ty: NirType::Int {
-                            bits: 32,
-                            signed: false,
-                        },
-                        expr: Box::new(PreHirExpr::Binary {
-                            op: PreHirBinaryOp::Add,
-                            lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
-                            rhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Cast {
+                        ty: u64_ty.clone(),
+                        expr: Box::new(PreHirExpr::Cast {
                             ty: NirType::Int {
                                 bits: 32,
-                                signed: true,
+                                signed: false,
                             },
+                            expr: Box::new(PreHirExpr::Binary {
+                                op: PreHirBinaryOp::Add,
+                                lhs: Box::new(PreHirExpr::Var("param_1".to_owned())),
+                                rhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+                                ty: NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            }),
                         }),
                     }),
-                })),
+                    Default::default(),
+                ),
             ],
             ..Default::default()
         };
@@ -1641,7 +1712,7 @@ mod tests {
         let PreHirStmt::If { then_body, .. } = &func.body[0] else {
             panic!("expected if statement");
         };
-        let PreHirStmt::Return(Some(PreHirExpr::Const(v, ty))) = &then_body[0] else {
+        let PreHirStmt::Return(Some(PreHirExpr::Const(v, ty)), _) = &then_body[0] else {
             panic!("expected return const");
         };
         assert_eq!(*v, -1i64, "0xFFFFFFFF should become -1");
@@ -1699,13 +1770,17 @@ mod tests {
                     },
                 ),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".into()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("uVar2".into())))]
-                        .into(),
-                    else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                        1,
-                        i32_ty.clone(),
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Var("uVar2".into())),
+                        Default::default(),
+                    )]
+                    .into(),
+                    else_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Const(1, i32_ty.clone())),
+                        Default::default(),
+                    )]
                     .into(),
                 },
             ],
@@ -1770,7 +1845,7 @@ mod tests {
                         ty: i32_ty.clone(),
                     },
                 ),
-                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -1820,7 +1895,7 @@ mod tests {
                         ty: u64_ty.clone(),
                     },
                 ),
-                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -1890,7 +1965,7 @@ mod tests {
                             ty: u64_ty.clone(),
                         },
                     ),
-                    PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+                    PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into())), Default::default()),
                 ],
                 ..Default::default()
             };
@@ -1949,7 +2024,7 @@ mod tests {
                         ty: u64_ty.clone(),
                     },
                 ),
-                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -2019,7 +2094,7 @@ mod tests {
                         ty: u64_ty.clone(),
                     },
                 ),
-                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -2082,6 +2157,7 @@ mod tests {
             body: vec![
                 make_assign("local_4", PreHirExpr::Const(0, u64_ty.clone())),
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("overflow_pos".into()),
                     then_body: vec![make_assign(
                         "xVar39",
@@ -2091,6 +2167,7 @@ mod tests {
                     else_body: vec![].into(),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("overflow_neg".into()),
                     then_body: vec![make_assign(
                         "xVar39",
@@ -2100,7 +2177,7 @@ mod tests {
                     else_body: vec![].into(),
                 },
                 make_assign("xVar39", PreHirExpr::Var("local_4".into())),
-                PreHirStmt::Return(Some(PreHirExpr::Var("xVar39".into()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar39".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -2154,6 +2231,7 @@ mod tests {
                 },
             ),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
                     lhs: Box::new(PreHirExpr::Var("ecx".into())),
@@ -2466,6 +2544,7 @@ mod tests {
         induction.ty = u64_ty.clone();
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Lt,
                     lhs: Box::new(PreHirExpr::Var("induction".into())),
@@ -2552,6 +2631,7 @@ mod tests {
                 },
             ),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Ne,
                     lhs: Box::new(PreHirExpr::Var("cursor".into())),
@@ -2622,6 +2702,7 @@ mod tests {
                 make_typed_binding("p", ptr_to_i32.clone(), NirBindingOrigin::Temp),
             ],
             vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Eq,
                     lhs: Box::new(PreHirExpr::Load {
@@ -2664,15 +2745,23 @@ mod tests {
                 NirBindingOrigin::Temp,
             )],
             vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".into()),
-                then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var("p".into())))].into(),
-                else_body: vec![PreHirStmt::Return(Some(PreHirExpr::Const(
-                    0,
-                    NirType::Int {
-                        bits: 64,
-                        signed: false,
-                    },
-                )))]
+                then_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Var("p".into())),
+                    Default::default(),
+                )]
+                .into(),
+                else_body: vec![PreHirStmt::Return(
+                    Some(PreHirExpr::Const(
+                        0,
+                        NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
+                    )),
+                    Default::default(),
+                )]
                 .into(),
             }],
             NirType::Unknown,
@@ -2699,9 +2788,10 @@ mod tests {
                 i32_ty.clone(),
                 NirBindingOrigin::StackOffset(4),
             )],
-            vec![PreHirStmt::Return(Some(PreHirExpr::AddressOfLocal(
-                "local_var".into(),
-            )))],
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::AddressOfLocal("local_var".into())),
+                Default::default(),
+            )],
             NirType::Unknown,
         );
         super::apply_type_inference_pass(&mut func);
@@ -2713,9 +2803,10 @@ mod tests {
 
         let mut func_global = make_func(
             vec![],
-            vec![PreHirStmt::Return(Some(PreHirExpr::AddressOfGlobal(
-                "s_msg".into(),
-            )))],
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::AddressOfGlobal("s_msg".into())),
+                Default::default(),
+            )],
             NirType::Unknown,
         );
         super::apply_type_inference_pass(&mut func_global);
@@ -2743,10 +2834,13 @@ mod tests {
                 ptr_to_u8.clone(),
                 NirBindingOrigin::Temp,
             )],
-            vec![PreHirStmt::Return(Some(PreHirExpr::Load {
-                ptr: Box::new(PreHirExpr::Var("ptr".into())),
-                ty: u8_ty.clone(),
-            }))],
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Load {
+                    ptr: Box::new(PreHirExpr::Var("ptr".into())),
+                    ty: u8_ty.clone(),
+                }),
+                Default::default(),
+            )],
             u8_ty.clone(),
         );
 

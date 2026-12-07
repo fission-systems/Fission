@@ -199,12 +199,14 @@ macro_rules! define_interp {
             use super::{CallEvent, Run, Value, World};
 
             #[derive(Debug, Clone)]
-            enum Flow {
+            enum Flow<'s> {
                 Normal,
                 Break,
                 Continue,
                 Return(Option<Value>),
-                Goto(String),
+                /// The label, borrowed from the `goto` itself: a loop built
+                /// from gotos jumps every iteration.
+                Goto(&'s str),
             }
 
             /// An address's own type. Pointer arithmetic produces an address
@@ -286,36 +288,67 @@ macro_rules! define_interp {
                     }
                 }
 
+                /// Whether `n` bytes from `addr` lie in one page, so the page
+                /// can be looked up once for all of them.
+                fn one_page(addr: u64, n: u32) -> bool {
+                    addr % PAGE + u64::from(n) <= PAGE
+                }
+
                 /// Little-endian, matching every target in the corpus this
                 /// verifies against.
                 fn read(&self, addr: u64, bits: u32) -> Result<Value> {
                     let n = bytes_for(bits);
+                    // `None` when the access spans pages: each byte then
+                    // finds its own.
+                    let page = Self::one_page(addr, n).then(|| self.pages.get(&(addr / PAGE)));
                     let mut raw: u64 = 0;
                     for i in 0..n {
                         let at = addr.wrapping_add(i as u64);
-                        if self.byte(at).is_none()
-                            && self.undefined.as_ref().is_some_and(|r| r.contains(&at))
-                        {
-                            return Err(anyhow::Error::new(super::UndefinedRead {
-                                what: format!("frame byte {at:#x}, which nothing in this run wrote"),
-                            }));
-                        }
-                        let b = self
-                            .byte(at)
-                            .or_else(|| self.backing.and_then(|read| read(at)))
-                            .ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "interp: load from unmapped address {at:#x} -- neither \
-                                     written by the body nor present in the program image"
-                                )
-                            })?;
+                        let own = match page {
+                            Some(page) => page.and_then(|page| {
+                                let offset = at % PAGE;
+                                let (word, bit) = Page::bit(offset);
+                                (page.present[word] & bit != 0).then(|| page.data[offset as usize])
+                            }),
+                            None => self.byte(at),
+                        };
+                        let b = match own {
+                            Some(b) => b,
+                            None => {
+                                if self.undefined.as_ref().is_some_and(|r| r.contains(&at)) {
+                                    return Err(anyhow::Error::new(super::UndefinedRead {
+                                        what: format!(
+                                            "frame byte {at:#x}, which nothing in this run wrote"
+                                        ),
+                                    }));
+                                }
+                                self.backing.and_then(|read| read(at)).ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "interp: load from unmapped address {at:#x} -- neither \
+                                         written by the body nor present in the program image"
+                                    )
+                                })?
+                            }
+                        };
                         raw |= (b as u64) << (8 * i);
                     }
                     Ok(raw as i64)
                 }
 
                 fn write(&mut self, addr: u64, bits: u32, value: Value) {
-                    for i in 0..bytes_for(bits) {
+                    let n = bytes_for(bits);
+                    if Self::one_page(addr, n) {
+                        let page = self.pages.entry(addr / PAGE).or_insert_with(Page::new);
+                        for i in 0..n {
+                            let offset = addr % PAGE + u64::from(i);
+                            let (word, bit) = Page::bit(offset);
+                            page.data[offset as usize] = ((value as u64) >> (8 * i)) as u8;
+                            page.present[word] |= bit;
+                            page.written[word] |= bit;
+                        }
+                        return;
+                    }
+                    for i in 0..n {
                         let b = ((value as u64) >> (8 * i)) as u8;
                         self.put(addr.wrapping_add(i as u64), b, true);
                     }
@@ -358,6 +391,10 @@ macro_rules! define_interp {
                 /// Calls made so far, in order. Behind a cell because
                 /// evaluating an expression is otherwise read-only.
                 calls: RefCell<Vec<CallEvent>>,
+                /// The returned value is not part of what this run observes
+                /// (the function is declared `void`): a `return e` whose `e`
+                /// makes no call is not evaluated, and none yields a value.
+                discard_return: bool,
                 /// Statements left to execute before this call gives up.
                 ///
                 /// A decompiled body is not a program anyone has checked
@@ -428,6 +465,13 @@ macro_rules! define_interp {
                     if let Some(addr) = self.local_address(name) {
                         let bits = self.types.get(name).map_or(64, width_of);
                         self.mem.borrow_mut().write(addr, bits, v);
+                        return;
+                    }
+                    // Overwrite in place: allocating the name again on every
+                    // assignment to a variable that already has a value is
+                    // pure overhead.
+                    if let Some(slot) = self.values.get_mut(name) {
+                        *slot = v;
                         return;
                     }
                     self.values.insert(name.to_string(), v);
@@ -650,81 +694,37 @@ macro_rules! define_interp {
             /// target still bails -- a small, fixed, well-known whitelist
             /// of *pure* intrinsics, not general interprocedural support.
             fn is_modeled_intrinsic(target: &str) -> bool {
-                matches!(target, "__carry" | "__scarry" | "__sborrow" | "__popcount")
+                crate::scalar_semantics::Intrinsic::from_target(target).is_some()
             }
 
+            /// The pure flag intrinsics, by the shared contract
+            /// ([`crate::scalar_semantics::Intrinsic`]): operands at the first
+            /// operand's width.
             fn eval_builtin_call(
                 target: &str,
                 args: &[$Expr],
                 ty: &NirType,
                 env: &Env,
             ) -> Result<Value> {
-                match target {
-                    "__carry" | "__scarry" | "__sborrow" => {
-                        anyhow::ensure!(args.len() == 2, "interp: {target} needs 2 args");
-                        let l = eval_expr(&args[0], env)?;
-                        let r = eval_expr(&args[1], env)?;
-                        let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
-                        let flag = match target {
-                            "__carry" => unsigned_add_carries(l, r, bits),
-                            "__scarry" => signed_add_overflows(l, r, bits),
-                            "__sborrow" => signed_sub_overflows(l, r, bits),
-                            _ => unreachable!(),
-                        };
-                        Ok(normalize(bool_to_raw(flag), ty))
-                    }
-                    "__popcount" => {
-                        anyhow::ensure!(args.len() == 1, "interp: __popcount needs 1 arg");
-                        let v = eval_expr(&args[0], env)?;
-                        let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
-                        let count = unsigned_masked(v, bits).count_ones() as i64;
-                        Ok(normalize(count, ty))
-                    }
-                    other => bail!(
-                        "interp: unsupported call target '{other}' -- only the pure x86-flag \
+                let Some(op) = crate::scalar_semantics::Intrinsic::from_target(target) else {
+                    bail!(
+                        "interp: unsupported call target '{target}' -- only the pure x86-flag \
                          intrinsics (__carry/__scarry/__sborrow/__popcount) are modeled, see \
                          module docs"
-                    ),
-                }
-            }
-
-            /// Unsigned carry-out of `l + r` at `bits` width (`INT_CARRY`'s
-            /// definition: CF after an unsigned add) -- computed in `u128`
-            /// to sidestep width-64 wraparound edge cases entirely rather
-            /// than reasoning about it bitwise.
-            fn unsigned_add_carries(l: i64, r: i64, bits: u32) -> bool {
-                let mask = if bits >= 64 {
-                    u64::MAX
-                } else {
-                    (1u64 << bits) - 1
+                    );
                 };
-                let sum = unsigned_masked(l, bits) as u128 + unsigned_masked(r, bits) as u128;
-                sum > mask as u128
-            }
-
-            /// Signed overflow of `l + r` at `bits` width (`INT_SCARRY`'s
-            /// definition: OF after a signed add), via `i128` arithmetic
-            /// against the true signed range for `bits`.
-            fn signed_add_overflows(l: i64, r: i64, bits: u32) -> bool {
-                let (min, max) = signed_range(bits);
-                let sum = sign_extend_i128(l, bits) + sign_extend_i128(r, bits);
-                sum < min || sum > max
-            }
-
-            /// Signed overflow of `l - r` at `bits` width (`INT_SBORROW`'s
-            /// definition: OF after a signed subtract / `cmp`).
-            fn signed_sub_overflows(l: i64, r: i64, bits: u32) -> bool {
-                let (min, max) = signed_range(bits);
-                let diff = sign_extend_i128(l, bits) - sign_extend_i128(r, bits);
-                diff < min || diff > max
-            }
-
-            fn signed_range(bits: u32) -> (i128, i128) {
-                if bits >= 64 {
-                    (i64::MIN as i128, i64::MAX as i128)
-                } else {
-                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-                }
+                anyhow::ensure!(
+                    args.len() == op.arity(),
+                    "interp: {target} needs {} arg(s)",
+                    op.arity()
+                );
+                let l = eval_expr(&args[0], env)?;
+                let r = match args.get(1) {
+                    Some(arg) => eval_expr(arg, env)?,
+                    None => 0,
+                };
+                let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
+                Ok(normalize(op.apply(l as u64, r as u64, bits) as i64, ty))
             }
 
             fn sign_extend_i128(raw: i64, bits: u32) -> i128 {
@@ -766,10 +766,34 @@ macro_rules! define_interp {
                 // at x == -1, a comparison C evaluates as false. Each value is
                 // already held extended by its own type's signedness, so
                 // masking at the wider width compares what C compares.
-                let common_bits = infer_ty(rhs, env)
-                    .ok()
-                    .map(|ty| width_of(ty).clamp(1, 64))
-                    .map_or(operand_bits, |rhs_bits| rhs_bits.max(operand_bits));
+                //
+                // Only division and comparisons read it. The right operand's
+                // type is looked up for nothing else, and a failed lookup
+                // only falls back to the left's width, so the other ops skip
+                // the lookup without changing any result.
+                let reads_common_bits = matches!(
+                    op,
+                    $BinaryOp::Div
+                        | $BinaryOp::Mod
+                        | $BinaryOp::Eq
+                        | $BinaryOp::Ne
+                        | $BinaryOp::Lt
+                        | $BinaryOp::Le
+                        | $BinaryOp::Gt
+                        | $BinaryOp::Ge
+                        | $BinaryOp::SLt
+                        | $BinaryOp::SLe
+                        | $BinaryOp::SGt
+                        | $BinaryOp::SGe
+                );
+                let common_bits = if reads_common_bits {
+                    infer_ty(rhs, env)
+                        .ok()
+                        .map(|ty| width_of(ty).clamp(1, 64))
+                        .map_or(operand_bits, |rhs_bits| rhs_bits.max(operand_bits))
+                } else {
+                    operand_bits
+                };
 
                 let raw = match op {
                     $BinaryOp::Add => l.wrapping_add(r),
@@ -887,10 +911,10 @@ macro_rules! define_interp {
                 Ok(())
             }
 
-            fn exec_stmt(stmt: &$Stmt, env: &mut Env) -> Result<Flow> {
+            fn exec_stmt<'s>(stmt: &'s $Stmt, env: &mut Env) -> Result<Flow<'s>> {
                 charge(env)?;
                 match stmt {
-                    $Stmt::Assign { lhs, rhs } => {
+                    $Stmt::Assign { lhs, rhs, .. } => {
                         // Stores go to memory; only a plain variable falls
                         // through to the environment below.
                         if let Some((addr, bits)) = eval_store_target(lhs, env)? {
@@ -911,6 +935,22 @@ macro_rules! define_interp {
                         // Rather than bailing on every such case, infer
                         // the type from the RHS and register it as a
                         // fresh variable the first time it's assigned.
+                        //
+                        // A name this body already typed keeps that type:
+                        // reassigning it changes only the value, so nothing
+                        // is cloned or re-inserted. Loops assign the same
+                        // few names every iteration, and cloning the name
+                        // and its type there was most of a statement's cost.
+                        if let Some(ty) = env.types.get(name.as_str()) {
+                            let v = normalize(eval_expr(rhs, env)?, ty);
+                            let bits = width_of(ty);
+                            if let Some(addr) = env.global(name) {
+                                env.mem.borrow_mut().write(addr, bits, v);
+                                return Ok(Flow::Normal);
+                            }
+                            env.set(name, v);
+                            return Ok(Flow::Normal);
+                        }
                         let ty = match env.ty(name) {
                             Ok(ty) => ty.clone(),
                             Err(_) => infer_ty(rhs, env)?.clone(),
@@ -925,7 +965,7 @@ macro_rules! define_interp {
                         env.set(name, v);
                         Ok(Flow::Normal)
                     }
-                    $Stmt::Expr(e) => {
+                    $Stmt::Expr(e, _) => {
                         eval_expr(e, env)?;
                         Ok(Flow::Normal)
                     }
@@ -936,8 +976,7 @@ macro_rules! define_interp {
                     $Stmt::Switch {
                         expr,
                         cases,
-                        default,
-                    } => {
+                        default, .. } => {
                         let v = eval_expr(expr, env)?;
                         let body = cases
                             .iter()
@@ -955,15 +994,14 @@ macro_rules! define_interp {
                     $Stmt::If {
                         cond,
                         then_body,
-                        else_body,
-                    } => {
+                        else_body, .. } => {
                         if eval_expr(cond, env)? != 0 {
                             exec_block(then_body, env)
                         } else {
                             exec_block(else_body, env)
                         }
                     }
-                    $Stmt::While { cond, body } => loop {
+                    $Stmt::While { cond, body, .. } => loop {
                         charge(env)?;
                         if eval_expr(cond, env)? == 0 {
                             return Ok(Flow::Normal);
@@ -974,7 +1012,7 @@ macro_rules! define_interp {
                             other => return Ok(other),
                         }
                     },
-                    $Stmt::DoWhile { body, cond } => loop {
+                    $Stmt::DoWhile { body, cond, .. } => loop {
                         charge(env)?;
                         match exec_block(body, env)? {
                             Flow::Normal | Flow::Continue => {}
@@ -989,8 +1027,7 @@ macro_rules! define_interp {
                         init,
                         cond,
                         update,
-                        body,
-                    } => {
+                        body, .. } => {
                         if let Some(init) = init {
                             match exec_stmt(init, env)? {
                                 Flow::Normal => {}
@@ -1018,8 +1055,16 @@ macro_rules! define_interp {
                         }
                     }
                     $Stmt::Label(_) => Ok(Flow::Normal),
-                    $Stmt::Goto(label) => Ok(Flow::Goto(label.clone())),
-                    $Stmt::Return(expr) => match expr {
+                    $Stmt::Goto(label) => Ok(Flow::Goto(label.as_str())),
+                    $Stmt::Return(expr, _) => match expr {
+                        Some(e) if env.discard_return => {
+                            // Calls are effects the machine makes whatever
+                            // the value is used for; a bare read is not.
+                            if expr_has_call(e) {
+                                eval_expr(e, env)?;
+                            }
+                            Ok(Flow::Return(None))
+                        }
                         Some(e) => Ok(Flow::Return(Some(eval_expr(e, env)?))),
                         None => Ok(Flow::Return(None)),
                     },
@@ -1035,12 +1080,12 @@ macro_rules! define_interp {
             /// its own (enclosing) statement list next. This is what lets
             /// a label at function-body scope catch a `goto` issued from
             /// inside a deeply nested `If`/`Block`.
-            fn exec_block(stmts: &[$Stmt], env: &mut Env) -> Result<Flow> {
+            fn exec_block<'s>(stmts: &'s [$Stmt], env: &mut Env) -> Result<Flow<'s>> {
                 let mut idx = 0usize;
                 while idx < stmts.len() {
                     match exec_stmt(&stmts[idx], env)? {
                         Flow::Normal => idx += 1,
-                        Flow::Goto(label) => match find_label(stmts, &label) {
+                        Flow::Goto(label) => match find_label(stmts, label) {
                             Some(target) => idx = target + 1,
                             None => return Ok(Flow::Goto(label)),
                         },
@@ -1087,6 +1132,28 @@ macro_rules! define_interp {
                 bound: &[(String, Value)],
             ) -> Result<Option<Value>> {
                 interpret_inner(body, params, locals, args, image, bound)
+            }
+
+            /// Whether evaluating `e` can make a call.
+            fn expr_has_call(e: &$Expr) -> bool {
+                match e {
+                    $Expr::Call { .. } => true,
+                    $Expr::Unary { expr, .. } | $Expr::Cast { expr, .. } => expr_has_call(expr),
+                    $Expr::Binary { lhs, rhs, .. } => expr_has_call(lhs) || expr_has_call(rhs),
+                    $Expr::Select {
+                        cond,
+                        then_expr,
+                        else_expr,
+                        ..
+                    } => expr_has_call(cond) || expr_has_call(then_expr) || expr_has_call(else_expr),
+                    $Expr::Load { ptr, .. } => expr_has_call(ptr),
+                    $Expr::PtrOffset { base, .. } | $Expr::FieldAccess { base, .. } => {
+                        expr_has_call(base)
+                    }
+                    $Expr::Index { base, index, .. } => expr_has_call(base) || expr_has_call(index),
+                    $Expr::AggregateCopy { src, .. } => expr_has_call(src),
+                    _ => false,
+                }
             }
 
             fn collect_expr_reads(
@@ -1154,7 +1221,7 @@ macro_rules! define_interp {
                 addressed: &mut Vec<String>,
             ) {
                 match stmt {
-                    $Stmt::Assign { lhs, rhs } => {
+                    $Stmt::Assign { lhs, rhs, .. } => {
                         match lhs {
                             $LValue::Var(name) => {
                                 if !name.is_empty() && !assigned.contains(name) {
@@ -1174,7 +1241,7 @@ macro_rules! define_interp {
                         }
                         collect_expr_reads(rhs, reads, addressed);
                     }
-                    $Stmt::Expr(e) => {
+                    $Stmt::Expr(e, _) => {
                         collect_expr_reads(e, reads, addressed);
                     }
                     $Stmt::Block(stmts) => {
@@ -1182,7 +1249,7 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::Switch { expr, cases, default } => {
+                    $Stmt::Switch { expr, cases, default, .. } => {
                         collect_expr_reads(expr, reads, addressed);
                         for c in cases {
                             for s in c.body.iter() {
@@ -1193,7 +1260,7 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::If { cond, then_body, else_body } => {
+                    $Stmt::If { cond, then_body, else_body, .. } => {
                         collect_expr_reads(cond, reads, addressed);
                         for s in then_body.iter() {
                             collect_stmt_names(s, reads, assigned, addressed);
@@ -1202,19 +1269,19 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::While { cond, body } => {
+                    $Stmt::While { cond, body, .. } => {
                         collect_expr_reads(cond, reads, addressed);
                         for s in body.iter() {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::DoWhile { body, cond } => {
+                    $Stmt::DoWhile { body, cond, .. } => {
                         for s in body.iter() {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                         collect_expr_reads(cond, reads, addressed);
                     }
-                    $Stmt::For { init, cond, update, body } => {
+                    $Stmt::For { init, cond, update, body, .. } => {
                         if let Some(init) = init {
                             collect_stmt_names(init, reads, assigned, addressed);
                         }
@@ -1228,7 +1295,7 @@ macro_rules! define_interp {
                             collect_stmt_names(s, reads, assigned, addressed);
                         }
                     }
-                    $Stmt::Return(Some(e)) => {
+                    $Stmt::Return(Some(e), _) => {
                         collect_expr_reads(e, reads, addressed);
                     }
                     _ => {}
@@ -1270,6 +1337,116 @@ macro_rules! define_interp {
                     collect_expr_reads(init, &mut reads, &mut addressed);
                 }
                 addressed
+            }
+
+            /// Every declared local the body reads and nothing assigns or
+            /// initializes: its value can only come from outside the tree.
+            pub fn read_unassigned_locals(func: &$Function) -> Vec<String> {
+                let mut reads: Vec<String> = Vec::new();
+                let mut assigned: Vec<String> = Vec::new();
+                let mut addressed: Vec<String> = Vec::new();
+                for stmt in &func.body {
+                    collect_stmt_names(stmt, &mut reads, &mut assigned, &mut addressed);
+                }
+                for init in func.locals.iter().filter_map(|l| l.initializer.as_ref()) {
+                    collect_expr_reads(init, &mut reads, &mut addressed);
+                }
+                func.locals
+                    .iter()
+                    .filter(|l| l.initializer.is_none())
+                    .map(|l| &l.name)
+                    .filter(|name| reads.contains(name) && !assigned.contains(name))
+                    .cloned()
+                    .collect()
+            }
+
+            /// Whether the body uses the address of a local as anything but
+            /// the whole of a call argument: added to, indexed, dereferenced,
+            /// stored or cast. A pointer so used can reach the frame bytes
+            /// beside the local it started from, which the tree then names as
+            /// separate locals.
+            pub fn local_addresses_reach_frame(body: &[$Stmt], locals: &[$Binding]) -> bool {
+                fn expr(e: &$Expr, whole_call_arg: bool) -> bool {
+                    match e {
+                        $Expr::AddressOfLocal(_) => !whole_call_arg,
+                        $Expr::Unary { expr: inner, .. } | $Expr::Cast { expr: inner, .. } => {
+                            expr(inner, false)
+                        }
+                        $Expr::Binary { lhs, rhs, .. } => expr(lhs, false) || expr(rhs, false),
+                        $Expr::Select {
+                            cond,
+                            then_expr,
+                            else_expr,
+                            ..
+                        } => expr(cond, false) || expr(then_expr, false) || expr(else_expr, false),
+                        $Expr::Call { args, .. } => args.iter().any(|arg| expr(arg, true)),
+                        $Expr::Load { ptr, .. } => expr(ptr, false),
+                        $Expr::PtrOffset { base, .. } | $Expr::FieldAccess { base, .. } => {
+                            expr(base, false)
+                        }
+                        $Expr::Index { base, index, .. } => expr(base, false) || expr(index, false),
+                        $Expr::AggregateCopy { src, .. } => expr(src, false),
+                        _ => false,
+                    }
+                }
+                fn stmts(body: &[$Stmt]) -> bool {
+                    body.iter().any(stmt)
+                }
+                fn stmt(s: &$Stmt) -> bool {
+                    match s {
+                        $Stmt::Assign { lhs, rhs, .. } => {
+                            expr(rhs, false)
+                                || match lhs {
+                                    $LValue::Var(_) => false,
+                                    $LValue::Deref { ptr, .. } => expr(ptr, false),
+                                    $LValue::Index { base, index, .. } => {
+                                        expr(base, false) || expr(index, false)
+                                    }
+                                    $LValue::FieldAccess { base, .. } => expr(base, false),
+                                }
+                        }
+                        $Stmt::Expr(e, _) => expr(e, false),
+                        $Stmt::Block(inner) => stmts(inner),
+                        $Stmt::Switch {
+                            expr: scrutinee,
+                            cases,
+                            default,
+                            ..
+                        } => {
+                            expr(scrutinee, false)
+                                || cases.iter().any(|c| stmts(&c.body))
+                                || stmts(default)
+                        }
+                        $Stmt::If {
+                            cond,
+                            then_body,
+                            else_body,
+                            ..
+                        } => expr(cond, false) || stmts(then_body) || stmts(else_body),
+                        $Stmt::While { cond, body, .. } | $Stmt::DoWhile { body, cond, .. } => {
+                            expr(cond, false) || stmts(body)
+                        }
+                        $Stmt::For {
+                            init,
+                            cond,
+                            update,
+                            body,
+                            ..
+                        } => {
+                            init.as_deref().is_some_and(stmt)
+                                || cond.as_ref().is_some_and(|c| expr(c, false))
+                                || update.as_deref().is_some_and(stmt)
+                                || stmts(body)
+                        }
+                        $Stmt::Return(Some(e), _) => expr(e, false),
+                        _ => false,
+                    }
+                }
+                stmts(body)
+                    || locals
+                        .iter()
+                        .filter_map(|l| l.initializer.as_ref())
+                        .any(|init| expr(init, false))
             }
 
             /// Every name the body reads or assigns.
@@ -1325,6 +1502,29 @@ macro_rules! define_interp {
                 args: &[i64],
                 world: &World<'_>,
             ) -> Result<Run> {
+                run_observing(body, params, locals, args, world, true)
+            }
+
+            /// As [`interpret`] for a function whose returned value nobody
+            /// observes (declared `void`): what it does, not what it hands
+            /// back. Returns `None` when it finishes.
+            pub fn interpret_discarding_return(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                args: &[i64],
+            ) -> Result<Option<Value>> {
+                Ok(run_observing(body, params, locals, args, &World::default(), false)?.ret)
+            }
+
+            fn run_observing(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                args: &[i64],
+                world: &World<'_>,
+                observe_return: bool,
+            ) -> Result<Run> {
                 let image = world.image;
                 let bound = world.bound;
                 anyhow::ensure!(
@@ -1352,6 +1552,7 @@ macro_rules! define_interp {
                     no_return_sites: world.no_return_sites,
                     local_addresses: world.local_addresses,
                     calls: RefCell::new(Vec::new()),
+                    discard_return: !observe_return,
                     fuel: STEP_FUEL,
                 };
                 // Machine state first, so a real declaration below wins.
@@ -1450,15 +1651,21 @@ define_interp!(
 pub use hir::addressed_locals as hir_addressed_locals;
 pub use hir::free_names as hir_free_names;
 pub use hir::interpret as interpret_hir;
+pub use hir::interpret_discarding_return as interpret_hir_discarding_return;
 pub use hir::interpret_with_memory as interpret_hir_with_memory;
 pub use hir::interpret_with_state as interpret_hir_with_state;
+pub use hir::local_addresses_reach_frame as hir_local_addresses_reach_frame;
 pub use hir::mentioned_names as hir_mentioned_names;
+pub use hir::read_unassigned_locals as hir_read_unassigned_locals;
 pub use hir::run as run_hir;
 pub use prehir::addressed_locals as prehir_addressed_locals;
 pub use prehir::free_names as prehir_free_names;
 pub use prehir::interpret as interpret_prehir;
+pub use prehir::interpret_discarding_return as interpret_prehir_discarding_return;
 pub use prehir::interpret_with_memory as interpret_prehir_with_memory;
 pub use prehir::interpret_with_state as interpret_prehir_with_state;
+pub use prehir::local_addresses_reach_frame as prehir_local_addresses_reach_frame;
+pub use prehir::read_unassigned_locals as prehir_read_unassigned_locals;
 pub use prehir::run as run_prehir;
 
 #[cfg(test)]
@@ -1495,12 +1702,10 @@ mod tests {
         let zero = u32_const(0);
         let eval = |op| {
             interpret_hir(
-                &[HirStmt::Return(Some(binary(
-                    op,
-                    int_min.clone(),
-                    zero.clone(),
-                    boolean.clone(),
-                )))],
+                &[HirStmt::Return(
+                    Some(binary(op, int_min.clone(), zero.clone(), boolean.clone())),
+                    Default::default(),
+                )],
                 &[],
                 &[],
                 &[],
@@ -1516,12 +1721,15 @@ mod tests {
         // opposite, and a small positive pair is unaffected.
         assert_eq!(eval(HirBinaryOp::Gt), Some(1));
         let small = interpret_hir(
-            &[HirStmt::Return(Some(binary(
-                HirBinaryOp::SLt,
-                u32_const(1),
-                u32_const(2),
-                boolean,
-            )))],
+            &[HirStmt::Return(
+                Some(binary(
+                    HirBinaryOp::SLt,
+                    u32_const(1),
+                    u32_const(2),
+                    boolean,
+                )),
+                Default::default(),
+            )],
             &[],
             &[],
             &[],
@@ -1538,12 +1746,15 @@ mod tests {
         };
         // 0x80000000 >> 4 arithmetically, as a 32-bit value, is 0xF8000000.
         let value = interpret_hir(
-            &[HirStmt::Return(Some(binary(
-                HirBinaryOp::Sar,
-                u32_const(0x8000_0000),
-                u32_const(4),
-                result_ty,
-            )))],
+            &[HirStmt::Return(
+                Some(binary(
+                    HirBinaryOp::Sar,
+                    u32_const(0x8000_0000),
+                    u32_const(4),
+                    result_ty,
+                )),
+                Default::default(),
+            )],
             &[],
             &[],
             &[],
@@ -1574,7 +1785,10 @@ mod tests {
         };
         let eval = |op, value: HirExpr, count: HirExpr, ty: &NirType| {
             interpret_hir(
-                &[HirStmt::Return(Some(binary(op, value, count, ty.clone())))],
+                &[HirStmt::Return(
+                    Some(binary(op, value, count, ty.clone())),
+                    Default::default(),
+                )],
                 &[],
                 &[],
                 &[],
@@ -1616,12 +1830,15 @@ mod tests {
             signed: false,
         };
         let value = interpret_hir(
-            &[HirStmt::Return(Some(binary(
-                HirBinaryOp::Shr,
-                HirExpr::Const(0x0100, u16_ty.clone()),
-                HirExpr::Const(1, u16_ty),
-                u8_ty,
-            )))],
+            &[HirStmt::Return(
+                Some(binary(
+                    HirBinaryOp::Shr,
+                    HirExpr::Const(0x0100, u16_ty.clone()),
+                    HirExpr::Const(1, u16_ty),
+                    u8_ty,
+                )),
+                Default::default(),
+            )],
             &[],
             &[],
             &[],
@@ -1649,7 +1866,10 @@ mod tests {
                 },
             )),
         }];
-        let body = vec![HirStmt::Return(Some(HirExpr::Var("x".to_string())))];
+        let body = vec![HirStmt::Return(
+            Some(HirExpr::Var("x".to_string())),
+            Default::default(),
+        )];
         let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
         assert_eq!(val, Some(-1));
     }
@@ -1681,6 +1901,7 @@ mod tests {
         };
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Index {
                     base: Box::new(HirExpr::Var("base".to_string())),
                     index: Box::new(HirExpr::Const(
@@ -1694,17 +1915,20 @@ mod tests {
                 },
                 rhs: HirExpr::Const(42, elem_ty.clone()),
             },
-            HirStmt::Return(Some(HirExpr::Index {
-                base: Box::new(HirExpr::Var("base".to_string())),
-                index: Box::new(HirExpr::Const(
-                    2,
-                    NirType::Int {
-                        bits: 32,
-                        signed: true,
-                    },
-                )),
-                elem_ty,
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Index {
+                    base: Box::new(HirExpr::Var("base".to_string())),
+                    index: Box::new(HirExpr::Const(
+                        2,
+                        NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
+                    )),
+                    elem_ty,
+                }),
+                Default::default(),
+            ),
         ];
         let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
         assert_eq!(val, Some(42));
@@ -1734,6 +1958,7 @@ mod tests {
         };
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::FieldAccess {
                     base: Box::new(HirExpr::Var("st".to_string())),
                     field_name: "field".to_string(),
@@ -1742,12 +1967,15 @@ mod tests {
                 },
                 rhs: HirExpr::Const(99, ty.clone()),
             },
-            HirStmt::Return(Some(HirExpr::FieldAccess {
-                base: Box::new(HirExpr::Var("st".to_string())),
-                field_name: "field".to_string(),
-                offset: 16,
-                ty,
-            })),
+            HirStmt::Return(
+                Some(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Var("st".to_string())),
+                    field_name: "field".to_string(),
+                    offset: 16,
+                    ty,
+                }),
+                Default::default(),
+            ),
         ];
         let val = interpret_hir(&body, &[], &locals, &[]).expect("interpret");
         assert_eq!(val, Some(99));
@@ -1757,7 +1985,9 @@ mod tests {
 #[cfg(test)]
 mod world_tests {
     use super::*;
-    use fission_midend_core::ir::{CallOrigin, HirExpr, HirLValue, HirStmt, NirBinding, NirType};
+    use fission_midend_core::ir::{
+        CallOrigin, HirExpr, HirFunction, HirLValue, HirStmt, NirBinding, NirType,
+    };
 
     fn u32_ty() -> NirType {
         NirType::Int {
@@ -1783,6 +2013,7 @@ mod world_tests {
     fn a_global_is_memory_read_from_the_image_and_stored_back() {
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("g".to_string()),
                 rhs: HirExpr::Binary {
                     op: fission_midend_core::ir::HirBinaryOp::Add,
@@ -1791,7 +2022,7 @@ mod world_tests {
                     ty: u32_ty(),
                 },
             },
-            HirStmt::Return(Some(HirExpr::Var("g".to_string()))),
+            HirStmt::Return(Some(HirExpr::Var("g".to_string())), Default::default()),
         ];
         let image_byte = |addr: u64| (addr == 0x5000).then_some(41u8).or(Some(0));
         let globals: HashMap<String, u64> = [("g".to_string(), 0x5000)].into_iter().collect();
@@ -1808,6 +2039,178 @@ mod world_tests {
         assert!(run_hir(&body, &[], &[local("g")], &[], &World::default()).is_err());
     }
 
+    fn assign(name: &str, rhs: HirExpr) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(name.to_string()),
+            rhs,
+        }
+    }
+
+    fn var(name: &str) -> HirExpr {
+        HirExpr::Var(name.to_string())
+    }
+
+    fn add(lhs: HirExpr, rhs: HirExpr, ty: NirType) -> HirExpr {
+        HirExpr::Binary {
+            op: fission_midend_core::ir::HirBinaryOp::Add,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty,
+        }
+    }
+
+    /// A variable assigned again keeps its declared width: `u8 x = 0x1ff`
+    /// holds 0xff on the first assignment and on every later one, and a
+    /// name the declarations never listed keeps the type its first
+    /// assignment inferred, not the next right-hand side's.
+    #[test]
+    fn reassigning_a_typed_variable_keeps_its_declared_width() {
+        let u8_ty = NirType::Int {
+            bits: 8,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let x = NirBinding {
+            ty: u8_ty.clone(),
+            ..local("x")
+        };
+        let body = vec![
+            assign("x", HirExpr::Const(0x1ff, u32_ty())),
+            assign(
+                "x",
+                add(var("x"), HirExpr::Const(0x1ff, u32_ty()), u32_ty()),
+            ),
+            // `t` is undeclared: its first assignment types it u8 ...
+            assign("t", HirExpr::Const(0x80, u8_ty.clone())),
+            // ... and a 64-bit right-hand side later is still stored as u8.
+            assign("t", HirExpr::Const(0x1_0000_0001, u64_ty.clone())),
+            HirStmt::Return(
+                Some(add(
+                    HirExpr::Cast {
+                        ty: u64_ty.clone(),
+                        expr: Box::new(var("x")),
+                    },
+                    HirExpr::Cast {
+                        ty: u64_ty.clone(),
+                        expr: Box::new(var("t")),
+                    },
+                    u64_ty,
+                )),
+                Default::default(),
+            ),
+        ];
+        let run = run_hir(&body, &[], &[x], &[], &World::default()).expect("run");
+        // x: 0x1ff -> 0xff, then (0xff + 0x1ff) & 0xff = 0xfe; t: 0x01.
+        assert_eq!(run.ret, Some(0xfe + 0x01));
+    }
+
+    /// A store and a load that straddle a page boundary see the same bytes
+    /// as ones inside a page, and a load whose first bytes the body stored
+    /// takes the rest from the image.
+    #[test]
+    fn memory_accesses_that_span_a_page_boundary() {
+        let ptr_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let deref = |addr: i64| HirLValue::Deref {
+            ptr: Box::new(HirExpr::Const(addr, ptr_ty.clone())),
+            ty: u32_ty(),
+        };
+        let load = |addr: i64| HirExpr::Load {
+            ptr: Box::new(HirExpr::Const(addr, ptr_ty.clone())),
+            ty: u32_ty(),
+        };
+        let body = vec![
+            // Bytes 0x1ffe..0x2002: two in each page.
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: deref(0x1ffe),
+                rhs: HirExpr::Const(0x4433_2211, u32_ty()),
+            },
+            // One byte inside a page, at 0x3fff.
+            HirStmt::Assign {
+                origin: Default::default(),
+                lhs: HirLValue::Deref {
+                    ptr: Box::new(HirExpr::Const(0x3fff, ptr_ty.clone())),
+                    ty: NirType::Int {
+                        bits: 8,
+                        signed: false,
+                    },
+                },
+                rhs: HirExpr::Const(0xaa, u32_ty()),
+            },
+            assign("a", load(0x1ffe)),
+            // 0x3fff stored, 0x4000..0x4002 from the image (0xbb each).
+            assign("b", load(0x3fff)),
+            HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: fission_midend_core::ir::HirBinaryOp::Xor,
+                    lhs: Box::new(var("a")),
+                    rhs: Box::new(var("b")),
+                    ty: u32_ty(),
+                }),
+                Default::default(),
+            ),
+        ];
+        let image_byte = |addr: u64| (0x4000..0x4003).contains(&addr).then_some(0xbbu8);
+        let world = World {
+            backing: Some(&image_byte),
+            ..World::default()
+        };
+        let run = run_hir(&body, &[], &[local("a"), local("b")], &[], &world).expect("run");
+        assert_eq!(run.ret, Some(0x4433_2211 ^ 0xbbbb_bbaa));
+        let stored: Vec<(u64, u8)> = run.writes.into_iter().collect();
+        assert_eq!(
+            stored,
+            vec![
+                (0x1ffe, 0x11),
+                (0x1fff, 0x22),
+                (0x2000, 0x33),
+                (0x2001, 0x44),
+                (0x3fff, 0xaa)
+            ]
+        );
+        // The image ends at 0x4002, so a load reaching 0x4003 is refused.
+        let past_end = vec![HirStmt::Return(Some(load(0x4000)), Default::default())];
+        assert!(run_hir(&past_end, &[], &[], &[], &world).is_err());
+    }
+
+    /// `i = 0; top: i += 1; if (i != 5) goto top; return i;` -- a loop
+    /// made of a backward goto -- and a forward goto out of a nested block.
+    #[test]
+    fn gotos_resolve_backward_forward_and_out_of_nested_blocks() {
+        let ne5 = HirExpr::Binary {
+            op: fission_midend_core::ir::HirBinaryOp::Ne,
+            lhs: Box::new(var("i")),
+            rhs: Box::new(HirExpr::Const(5, u32_ty())),
+            ty: NirType::Bool,
+        };
+        let body = vec![
+            assign("i", HirExpr::Const(0, u32_ty())),
+            HirStmt::Label("top".to_string()),
+            assign("i", add(var("i"), HirExpr::Const(1, u32_ty()), u32_ty())),
+            HirStmt::If {
+                cond: ne5,
+                then_body: vec![HirStmt::Block(vec![HirStmt::Goto("top".to_string())])],
+                else_body: vec![HirStmt::Goto("out".to_string())],
+                origin: Default::default(),
+            },
+            assign("i", HirExpr::Const(99, u32_ty())),
+            HirStmt::Label("out".to_string()),
+            HirStmt::Return(Some(var("i")), Default::default()),
+        ];
+        let run = run_hir(&body, &[], &[local("i")], &[], &World::default()).expect("run");
+        assert_eq!(run.ret, Some(5));
+        // A goto to a label nowhere in the body is not silently dropped.
+        let dangling = vec![HirStmt::Goto("nowhere".to_string())];
+        assert!(run_hir(&dangling, &[], &[], &[], &World::default()).is_err());
+    }
+
     /// `while (1) {}`, `do {} while (1);` and `for (;;) {}` execute no
     /// statement per iteration; each must still run out of fuel and be
     /// refused instead of spinning. Run on a thread so a regression fails
@@ -1817,14 +2220,17 @@ mod world_tests {
         let one = || HirExpr::Const(1, u32_ty());
         let loops = vec![
             HirStmt::While {
+                origin: Default::default(),
                 cond: one(),
                 body: vec![],
             },
             HirStmt::DoWhile {
+                origin: Default::default(),
                 body: vec![HirStmt::Continue],
                 cond: one(),
             },
             HirStmt::For {
+                origin: Default::default(),
                 init: None,
                 cond: None,
                 update: None,
@@ -1834,7 +2240,10 @@ mod world_tests {
         for stmt in loops {
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let body = vec![stmt, HirStmt::Return(Some(HirExpr::Const(0, u32_ty())))];
+                let body = vec![
+                    stmt,
+                    HirStmt::Return(Some(HirExpr::Const(0, u32_ty())), Default::default()),
+                ];
                 let _ = tx.send(run_hir(&body, &[], &[], &[], &World::default()).is_err());
             });
             let refused = rx
@@ -1853,10 +2262,12 @@ mod world_tests {
         let i = || HirExpr::Var("i".to_string());
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("i".to_string()),
                 rhs: HirExpr::Const(0, u32_ty()),
             },
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::Lt,
                     lhs: Box::new(i()),
@@ -1864,6 +2275,7 @@ mod world_tests {
                     ty: NirType::Bool,
                 },
                 body: vec![HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("i".to_string()),
                     rhs: HirExpr::Binary {
                         op: HirBinaryOp::Add,
@@ -1873,7 +2285,7 @@ mod world_tests {
                     },
                 }],
             },
-            HirStmt::Return(Some(i())),
+            HirStmt::Return(Some(i()), Default::default()),
         ];
         let run = run_hir(&body, &[], &[local("i")], &[], &World::default())
             .expect("a 300k-iteration loop terminates within the step fuel");
@@ -1896,15 +2308,19 @@ mod world_tests {
         };
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("x".to_string()),
                 rhs: call(0x100, "f", HirExpr::Const(7, u32_ty())),
             },
-            HirStmt::Return(Some(HirExpr::Binary {
-                op: fission_midend_core::ir::HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("x".to_string())),
-                rhs: Box::new(call(0x108, "g", HirExpr::Var("x".to_string()))),
-                ty: u32_ty(),
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: fission_midend_core::ir::HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("x".to_string())),
+                    rhs: Box::new(call(0x108, "g", HirExpr::Var("x".to_string()))),
+                    ty: u32_ty(),
+                }),
+                Default::default(),
+            ),
         ];
         let returns = |n: usize| [10u64, 20][n];
         let world = World {
@@ -1966,21 +2382,27 @@ mod world_tests {
             ..World::default()
         };
         for (op, left, value) in [(LogicalAnd, 0, 0), (LogicalOr, 1, 1)] {
-            let body = vec![HirStmt::Return(Some(binary(
-                op,
-                HirExpr::Const(left, u32_ty()),
-                call_at(0x100, "f"),
-            )))];
+            let body = vec![HirStmt::Return(
+                Some(binary(
+                    op,
+                    HirExpr::Const(left, u32_ty()),
+                    call_at(0x100, "f"),
+                )),
+                Default::default(),
+            )];
             let run = run_hir(&body, &[], &[], &[], &world).expect("run");
             assert_eq!(run.ret, Some(value));
             assert!(run.calls.is_empty(), "{op:?}: {:?}", run.calls);
         }
         // Control: when the left operand does not decide, the call runs.
-        let body = vec![HirStmt::Return(Some(binary(
-            LogicalAnd,
-            HirExpr::Const(1, u32_ty()),
-            call_at(0x100, "f"),
-        )))];
+        let body = vec![HirStmt::Return(
+            Some(binary(
+                LogicalAnd,
+                HirExpr::Const(1, u32_ty()),
+                call_at(0x100, "f"),
+            )),
+            Default::default(),
+        )];
         assert_eq!(
             run_hir(&body, &[], &[], &[], &world)
                 .expect("run")
@@ -1999,11 +2421,14 @@ mod world_tests {
             fission_midend_core::ir::HirBinaryOp::Mod,
             fission_midend_core::ir::HirBinaryOp::Div,
         ] {
-            let body = vec![HirStmt::Return(Some(binary(
-                op,
-                HirExpr::Const(5, u32_ty()),
-                HirExpr::Const(0x1_0000_0000, u32_ty()),
-            )))];
+            let body = vec![HirStmt::Return(
+                Some(binary(
+                    op,
+                    HirExpr::Const(5, u32_ty()),
+                    HirExpr::Const(0x1_0000_0000, u32_ty()),
+                )),
+                Default::default(),
+            )];
             let outcome = std::panic::catch_unwind(|| {
                 run_hir(&body, &[], &[], &[], &World::default()).is_err()
             });
@@ -2025,11 +2450,14 @@ mod world_tests {
             (fission_midend_core::ir::HirBinaryOp::Mod, 5),
             (fission_midend_core::ir::HirBinaryOp::Div, 0),
         ] {
-            let body = vec![HirStmt::Return(Some(binary(
-                op,
-                HirExpr::Const(5, u32_ty()),
-                HirExpr::Const(0x1_0000_0003, wide.clone()),
-            )))];
+            let body = vec![HirStmt::Return(
+                Some(binary(
+                    op,
+                    HirExpr::Const(5, u32_ty()),
+                    HirExpr::Const(0x1_0000_0003, wide.clone()),
+                )),
+                Default::default(),
+            )];
             let got = run_hir(&body, &[], &[], &[], &World::default())
                 .expect("run")
                 .ret;
@@ -2046,11 +2474,14 @@ mod world_tests {
             call_return: Some(&returns),
             ..World::default()
         };
-        let body = vec![HirStmt::Return(Some(binary(
-            fission_midend_core::ir::HirBinaryOp::Eq,
-            call_at(0x100, "f"),
-            HirExpr::Const(7, u32_ty()),
-        )))];
+        let body = vec![HirStmt::Return(
+            Some(binary(
+                fission_midend_core::ir::HirBinaryOp::Eq,
+                call_at(0x100, "f"),
+                HirExpr::Const(7, u32_ty()),
+            )),
+            Default::default(),
+        )];
         assert_eq!(
             run_hir(&body, &[], &[], &[], &world).expect("run").ret,
             Some(1)
@@ -2073,9 +2504,27 @@ mod world_tests {
             args: vec![],
             ty: u32_ty(),
         };
-        assert!(run_hir(&[HirStmt::Expr(pseudo)], &[], &[], &[], &world).is_err());
+        assert!(
+            run_hir(
+                &[HirStmt::Expr(pseudo, Default::default())],
+                &[],
+                &[],
+                &[],
+                &world
+            )
+            .is_err()
+        );
         // Control: the same call with an instruction behind it is stubbed.
-        assert!(run_hir(&[HirStmt::Expr(call_at(0x100, "f"))], &[], &[], &[], &world).is_ok());
+        assert!(
+            run_hir(
+                &[HirStmt::Expr(call_at(0x100, "f"), Default::default())],
+                &[],
+                &[],
+                &[],
+                &world
+            )
+            .is_ok()
+        );
     }
 
     /// `if (g) return 1; return 0;` with `g` a 32-bit global holding 0 next to
@@ -2088,11 +2537,15 @@ mod world_tests {
         let types: HashMap<String, NirType> = [("g".to_string(), u32_ty())].into_iter().collect();
         let body = vec![
             HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Var("g".to_string()),
-                then_body: vec![HirStmt::Return(Some(HirExpr::Const(1, u32_ty())))],
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Const(1, u32_ty())),
+                    Default::default(),
+                )],
                 else_body: vec![],
             },
-            HirStmt::Return(Some(HirExpr::Const(0, u32_ty()))),
+            HirStmt::Return(Some(HirExpr::Const(0, u32_ty())), Default::default()),
         ];
         let world = World {
             backing: Some(&image_byte),
@@ -2120,14 +2573,15 @@ mod world_tests {
         let sites: std::collections::BTreeSet<u64> = [0x200].into_iter().collect();
         let body = vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Deref {
                     ptr: Box::new(HirExpr::Const(0x6000, u32_ty())),
                     ty: u32_ty(),
                 },
                 rhs: HirExpr::Const(1, u32_ty()),
             },
-            HirStmt::Expr(call_at(0x200, "exit")),
-            HirStmt::Return(Some(HirExpr::Const(5, u32_ty()))),
+            HirStmt::Expr(call_at(0x200, "exit"), Default::default()),
+            HirStmt::Return(Some(HirExpr::Const(5, u32_ty())), Default::default()),
         ];
         let world = World {
             call_return: Some(&returns),
@@ -2160,12 +2614,15 @@ mod world_tests {
         };
         let eval_one =
             |op: fission_midend_core::ir::HirBinaryOp, l: HirExpr, r: HirExpr, ty: NirType| {
-                let body = vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op,
-                    lhs: Box::new(l),
-                    rhs: Box::new(r),
-                    ty,
-                }))];
+                let body = vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op,
+                        lhs: Box::new(l),
+                        rhs: Box::new(r),
+                        ty,
+                    }),
+                    Default::default(),
+                )];
                 run_hir(&body, &[], &[], &[], &World::default())
                     .expect("run")
                     .ret
@@ -2260,6 +2717,84 @@ mod world_tests {
             Some(0)
         );
     }
+
+    /// `bump(&x)` hands a callee the whole object; `*(&x + i)` can name any
+    /// byte beside it. Only the second makes the locals around `x` part of
+    /// the frame the tree reads.
+    #[test]
+    fn an_address_that_is_not_a_whole_call_argument_reaches_the_frame() {
+        let addr = || HirExpr::AddressOfLocal("x".to_string());
+        let call = HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "bump".to_string(),
+                args: vec![addr()],
+                ty: u32_ty(),
+            },
+            Default::default(),
+        );
+        assert!(!hir_local_addresses_reach_frame(&[call], &[local("x")]));
+
+        let indexed = HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(add(addr(), var("i"), u32_ty())),
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        );
+        assert!(hir_local_addresses_reach_frame(&[indexed], &[local("x")]));
+
+        let stored = assign("p", addr());
+        assert!(hir_local_addresses_reach_frame(&[stored], &[local("x")]));
+    }
+
+    /// A declared local the body reads and never assigns holds a value from
+    /// outside the tree; one it assigns first, or declares with a value, does
+    /// not.
+    #[test]
+    fn a_local_only_read_is_read_unassigned() {
+        let func = HirFunction {
+            name: "f".to_string(),
+            params: vec![],
+            locals: vec![local("never"), local("first")],
+            body: vec![
+                assign("first", HirExpr::Const(1, u32_ty())),
+                HirStmt::Return(
+                    Some(add(var("never"), var("first"), u32_ty())),
+                    Default::default(),
+                ),
+            ],
+            ..HirFunction::default()
+        };
+        assert_eq!(hir_read_unassigned_locals(&func), vec!["never".to_string()]);
+    }
+
+    /// `return rax;` in a function nobody reads a result from: the register
+    /// is not evaluated, so one nothing bound is no error; a call in the
+    /// returned expression still happens.
+    #[test]
+    fn a_returned_value_nobody_observes_is_not_evaluated() {
+        let read = [HirStmt::Return(Some(var("rax")), Default::default())];
+        assert!(interpret_hir(&read, &[], &[], &[]).is_err());
+        assert_eq!(
+            interpret_hir_discarding_return(&read, &[], &[], &[]).expect("value is discarded"),
+            None
+        );
+
+        let call = [HirStmt::Return(
+            Some(HirExpr::Call {
+                origin: None,
+                target: "user_op".to_string(),
+                args: vec![],
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        )];
+        assert!(
+            interpret_hir_discarding_return(&call, &[], &[], &[]).is_err(),
+            "the call is still made, and a stub-less call is refused"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -2273,6 +2808,7 @@ mod free_names_tests {
             body: vec![
                 // Assigned local temporary: should NOT be in free_names
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("uVar1".to_string()),
                     rhs: HirExpr::Const(
                         10,
@@ -2284,10 +2820,11 @@ mod free_names_tests {
                 },
                 // Read of free variable "RBX" (e.g. caller saved register)
                 HirStmt::Assign {
+                    origin: Default::default(),
                     lhs: HirLValue::Var("uVar2".to_string()),
                     rhs: HirExpr::Var("RBX".to_string()),
                 },
-                HirStmt::Return(Some(HirExpr::Var("uVar1".to_string()))),
+                HirStmt::Return(Some(HirExpr::Var("uVar1".to_string())), Default::default()),
             ],
             params: Vec::new(),
             locals: Vec::new(),

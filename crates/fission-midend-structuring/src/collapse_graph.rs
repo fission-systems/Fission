@@ -369,7 +369,7 @@ mod tests {
     use fission_midend_prehir::PreHirExpr;
 
     fn stmt(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Var(name.to_string()))
+        PreHirStmt::Expr(PreHirExpr::Var(name.to_string()), Default::default())
     }
 
     /// 0 -> 1 -> 2, plus 0 -> 2 (a diamond-free triangle).

@@ -11,10 +11,58 @@ Ghidra
 Copyright (C) National Security Agency
 Licensed under the Apache License, Version 2.0.
 
-  Sleigh specifications, processor definitions, and the opinion/data tables
-  under utils/ghidra-data/ are derived from Ghidra releases. Algorithms in
+  The Sleigh specifications and processor definitions under
+  crates/fission-sleigh/specs/ are derived from Ghidra releases, and so is
+  this data; all of it is compiled into fission_cli. Under
+  crates/fission-resources/data/:
+    - the opinion files, no-return tables and DLL hints in ghidra-data/;
+    - the function-start patterns in signatures/patterns/ghidra/;
+    - the DLL export tables in signatures/ordinals/ghidra_exports.fpk
+      (from Ghidra's .exports files);
+    - function signatures and struct layouts extracted from Ghidra's data
+      type archives (generic_clib, generic_clib_64, windows_vs12_32/64,
+      mac_osx, rust-common .gdt) in signatures/typeinfo/generic/,
+      signatures/typeinfo/mac_10.9/ and the win32 win_api_signatures and
+      structures packs;
+    - the Go API snapshots in signatures/typeinfo/golang/. Algorithms in
   crates/fission-sleigh/ and crates/fission-pcode/ follow Ghidra's published
-  semantics. See utils/ghidra-data/NOTICE for the upstream notice.
+  semantics. crates/fission-slacomp/ is a port of Ghidra's C++ SLEIGH
+  compiler, made through kuna (below). The upstream LICENSE, NOTICE and
+  DISCLAIMER are in crates/fission-resources/data/ghidra-data/ and are
+  compiled into fission_cli: `fission_cli resources notices` prints them.
+  Additional SLEIGH processor packages imported from coleleavitt/unlace
+  (Apache-2.0, Copyright 2026 Cole Leavitt) are attributed in
+  licenses/sleigh/unlace/NOTICE; Unlace's LICENSE and the individual license
+  texts are embedded beside it and printed by the same command, and
+  licenses/sleigh/unlace/PROVENANCE.md records each processor's origin.
+
+------------------------------------------------------------------------------
+kuna
+Copyright 2026 The kuna Authors
+Licensed under the Apache License, Version 2.0.
+
+  The SLEIGH compiler in crates/fission-slacomp/ is adapted from kuna's
+  kuna-slacomp, kuna-sleigh, kuna-base and kuna-num crates, a Rust port of
+  Ghidra's C++ SLEIGH compiler (sleigh_opt), at kuna commit
+  c6cf22c45f5eb608808e71d6f1e85ff59d243cfe; Fission modified those files
+  (crates/fission-slacomp/README.md lists each one). kuna is derived from
+  Ghidra: see the Ghidra entry above.
+
+------------------------------------------------------------------------------
+fdlibm
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+  crates/fission-slacomp/src/sleigh/fdlibm_log.rs transcribes fdlibm's
+  e_log.c. Permission to use, copy, modify, and distribute this software is
+  freely granted, provided that this notice is preserved.
+
+------------------------------------------------------------------------------
+zlib
+Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+Licensed under the zlib License.
+
+  crates/fission-slacomp/src/base/deflate.rs is an altered Rust transcription
+  of zlib 1.3.1's deflate.c and trees.c (level 6 only).
 
 ------------------------------------------------------------------------------
 Z3 Theorem Prover
@@ -30,9 +78,62 @@ Detect It Easy
 Copyright (c) hors<horsicq@gmail.com>
 Licensed under the MIT License.
 
-  Signature databases and rules under utils/signatures/die/detect-it-easy/
-  are redistributed as versioned corpus data. See the bundled LICENSE in
-  that directory.
+  Signature databases and rules under
+  crates/fission-resources/data/signatures/die/detect-it-easy/ are
+  redistributed as versioned corpus data, compiled into fission_cli. See the
+  LICENSE in that directory, which `fission_cli resources notices` prints.
+
+------------------------------------------------------------------------------
+RetDec
+Copyright (c) 2017 Avast Software
+Licensed under the MIT License.
+
+  The DLL ordinal tables in
+  crates/fission-resources/data/signatures/ordinals/ordinals.fpk (compiled
+  into fission_cli) are packed from RetDec's x86 and ARM ordinal tables.
+
+  The licence text is compiled in as licenses/retdec/LICENSE, which
+  `fission_cli resources notices` prints.
+
+------------------------------------------------------------------------------
+angr
+Copyright (c) 2015, The Regents of the University of California
+Copyright (c) 2017, The Arizona Board of Regents
+Copyright (c) 2022, Emotion Labs, LLC
+Copyright (c) 2023, Microsoft Corporation
+Licensed under the BSD 2-Clause License.
+
+  Windows kernel-mode (WDK) prototypes in
+  crates/fission-resources/data/signatures/typeinfo/win32/wdk_signatures.fpk
+  and part of ntoskrnl_signatures.fpk (compiled into fission_cli) are
+  extracted from angr's procedures/definitions/wdk prototype database.
+
+  The licence text is compiled in as licenses/angr/LICENSE, which
+  `fission_cli resources notices` prints.
+
+------------------------------------------------------------------------------
+phnt (System Informer)
+Copyright (c) 2022 Winsider Seminars & Solutions, Inc.
+Licensed under the MIT License.
+
+  Struct layouts in the win32 structures packs under
+  crates/fission-resources/data/signatures/typeinfo/win32/ (compiled into
+  fission_cli) are computed from phnt's Native API headers.
+
+  The licence text is compiled in as licenses/phnt/LICENSE, which
+  `fission_cli resources notices` prints.
+
+------------------------------------------------------------------------------
+Windows metadata (win32metadata)
+Copyright (c) Microsoft Corporation
+Licensed under the MIT License.
+
+  The Win32 enum groups in
+  crates/fission-resources/data/signatures/typeinfo/win32/enum_groups.json
+  (compiled into fission_cli) are built from microsoft/win32metadata.
+
+  The licence text is compiled in as licenses/win32metadata/LICENSE, which
+  `fission_cli resources notices` prints.
 
 ------------------------------------------------------------------------------
 Reference-only trees

@@ -1,16 +1,13 @@
-//! P-code-rooted DIR product contracts and verification backends.
+//! Fission's internal verification tool (ADR 0021): it checks the decompiler
+//! against the p-code foundation and produces no output of its own.
 //!
-//! [`product`] owns the public, independent DIR artifact: a readable candidate
-//! plus an explicit assurance report tied to an immutable validated P-code
-//! foundation.  HIR and PreHIR are candidate sources, never the oracle.
+//! [`product`]'s DIR artifact and assurance report, and [`native`] (a
+//! reconstruction of pure single-block integer P-code), are the retired
+//! DIR-product slice of ADR 0014, superseded by ADR 0021. They are kept until a
+//! removal PR confirms they have no user, and are not extended.
+//! [`PcodeFoundation`] stays: it identifies the p-code a check ran against.
 //!
-//! [`native`] implements the first real product slice: a typed reconstruction
-//! of pure single-block integer P-code, concrete observations through
-//! `fission-emulator`, and universal proof or counterexample search through
-//! `fission-solver`.
-//!
-//! The legacy PreHIR/HIR comparison modules below remain transitional backend
-//! infrastructure.  Their three tiers are increasingly expensive and strong:
+//! The verification tiers, increasingly expensive and strong:
 //!
 //! - **concrete** ([`eval`]/[`diff`]): a shared tree-walking evaluator over
 //!   `PreHirStmt`/`HirStmt`, diffed on a fixed cross-product of boundary-value
@@ -34,16 +31,21 @@
 //! `crates/fission-dir`'s design note in `PROJECT.md` for the full
 //! rationale and phasing.
 
+#![forbid(unsafe_code)]
+
 pub mod call_sites;
 pub mod decompile;
 pub mod diff;
 pub mod emu_driver;
 pub mod eval;
+pub mod formal;
 pub mod ground_truth;
 pub mod initial_state;
 pub mod lower_sym;
 pub mod metamorphic;
+pub mod mutate;
 pub mod native;
+pub mod oracle_cross;
 pub mod product;
 pub mod report;
 pub(crate) mod scalar_semantics;
@@ -56,21 +58,21 @@ pub use call_sites::{MachineFlow, call_sites};
 pub use decompile::{DecompileError, PreHirHirPair, decompile_one};
 pub use diff::{
     ConcreteDiffReport, ConcreteDiffStatus, ConcreteSampleCounts, SampleErrorKind, default_samples,
-    diff_prehir_hir, diff_prehir_hir_detailed,
+    diff_prehir_hir, diff_prehir_hir_declared, diff_prehir_hir_detailed,
 };
 pub use emu_driver::{
     CallOutcome, CallStub, EmulatorHarness, EscapedFramePointer, FrameExclusionAudit,
-    FrameExclusionJustification, FrameExclusionSpec, MemoryAccessAudit, ObservedCall, StubbedEnd,
-    StubbedRun,
+    FrameExclusionJustification, FrameExclusionSpec, MemoryAccessAudit, ObservedCall, ReturnPair,
+    StubbedEnd, StubbedRun,
 };
 pub use eval::{
     hir_free_names, interpret_hir, interpret_hir_with_memory, interpret_hir_with_state,
     interpret_prehir, interpret_prehir_with_memory, interpret_prehir_with_state, prehir_free_names,
 };
 pub use ground_truth::{
-    AdmissibleCase, CallComparisonKind, ConcreteObservationScope, ConcreteWitness,
-    GroundTruthDenominators, GroundTruthReport, Grounding, MemoryComparisonKind, StubSummary,
-    TerminationKind, WitnessKind, check_admissible_case, check_ground_truth,
+    AdmissibleCase, BUDGET_STOP_RUNS, CallComparisonKind, ConcreteObservationScope,
+    ConcreteWitness, GroundTruthDenominators, GroundTruthReport, Grounding, MemoryComparisonKind,
+    StubSummary, TerminationKind, WitnessKind, check_admissible_case, check_ground_truth,
     check_ground_truth_report, check_ground_truth_with,
 };
 pub use initial_state::{

@@ -45,7 +45,9 @@ mod call_target_surface;
 mod direct_callee_pointer;
 mod format_inference;
 
-pub use super::api_signature::{api_signature, is_known_api_signature, win_type_name_to_nir};
+pub use super::api_signature::{
+    api_param_string_literal_width, api_signature, is_known_api_signature, win_type_name_to_nir,
+};
 use super::api_signature::{api_signature_via_import_aliases, resolve_return_ty};
 use call_arity::{
     drop_unused_call_receivers, drop_void_call_receivers, prune_known_api_call_args_stmts,
@@ -123,6 +125,63 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
     }
 }
 
+/// A string literal passed where a known API's prototype reads characters of
+/// the other width is spelled the way that callee reads it.
+///
+/// The same bytes can be two strings. `3b 00 00 00` is `";"` and `L";"`, and
+/// `41 00 42 00 00 00` is `L"AB"` and the byte string `"A"` followed by
+/// `"B"`. The builder spells one from the bytes and records the other beside
+/// it ([`crate::pipeline::GlobalSymbolContext::string_literal_alternates`]),
+/// only when the bytes at the literal's one address really are a string of
+/// that width. A `LPCWSTR` / `wchar_t *` parameter says the callee reads
+/// UTF-16, a `LPCSTR` / `char *` one that it reads bytes. Any other
+/// parameter, an unknown callee, or a literal with no alternate leaves it as
+/// it is.
+fn spell_string_literal_args_as_the_callee_reads_them(func: &mut PreHirFunction) -> bool {
+    use fission_midend_core::ir::string_literal_width;
+    use fission_midend_prehir::action_pipeline::{Rule, apply_rules_to_stmts};
+
+    struct StringLiteralArgs(HashMap<String, String>);
+    impl Rule for StringLiteralArgs {
+        fn name(&self) -> &'static str {
+            "string_literal_args"
+        }
+        fn apply_expr(&self, expr: &mut PreHirExpr) -> bool {
+            let PreHirExpr::Call { target, args, .. } = expr else {
+                return false;
+            };
+            let mut changed = false;
+            for (index, arg) in args.iter_mut().enumerate() {
+                let PreHirExpr::AddressOfGlobal(name) = arg else {
+                    continue;
+                };
+                let Some(alternate) = self.0.get(name.as_str()) else {
+                    continue;
+                };
+                let Some(read) = api_param_string_literal_width(target, index) else {
+                    continue;
+                };
+                if string_literal_width(name) == Some(read)
+                    || string_literal_width(alternate) != Some(read)
+                {
+                    continue;
+                }
+                *name = alternate.clone();
+                changed = true;
+            }
+            changed
+        }
+    }
+
+    let alternates: HashMap<String, String> = crate::pipeline::string_literal_alternates()
+        .into_iter()
+        .collect();
+    if alternates.is_empty() {
+        return false;
+    }
+    apply_rules_to_stmts(&mut func.body, &[Box::new(StringLiteralArgs(alternates))])
+}
+
 /// Apply call-site type propagation to a function.
 ///
 /// Collects all `Call` expressions, looks up each target in the API type provider, and
@@ -131,7 +190,7 @@ pub(super) fn tighten_binding_ty_from_pointer_contract(
 /// Returns `true` if any binding type was updated.
 pub fn apply_callsite_type_prop_pass(func: &mut PreHirFunction) -> bool {
     // Build a lookup map from binding name to index in func.locals / func.params.
-    let mut changed = false;
+    let mut changed = spell_string_literal_args_as_the_callee_reads_them(func);
     let pointer_bits = if func.is_64bit { 64 } else { 32 };
     let void_receivers = drop_void_call_receivers(&mut func.body, &func.callee_summaries);
     let unused_receivers = drop_unused_call_receivers(func);
@@ -454,6 +513,7 @@ fn strip_pointer_width_integer_copy_casts_in_stmts(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(destination),
                 rhs,
+                ..
             } => {
                 let destination_is_pointer = binding_type(locals, params, destination)
                     .is_some_and(|ty| matches!(ty, NirType::Ptr(_)));
@@ -587,6 +647,7 @@ fn collect_pointer_copy_sources(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(destination),
                 rhs,
+                ..
             } => {
                 if let Some(source) = pointer_copy_source(rhs, pointer_bits) {
                     out.insert(destination.clone(), source.to_string());
@@ -725,11 +786,11 @@ fn apply_api_pointer_return_types_in_stmt(
     pointer_bits: u32,
 ) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             apply_api_pointer_return_types_in_lvalue(lhs, summaries, pointer_bits)
                 | apply_api_pointer_return_types_in_expr(rhs, summaries, pointer_bits)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             apply_api_pointer_return_types_in_expr(expr, summaries, pointer_bits)
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -742,6 +803,7 @@ fn apply_api_pointer_return_types_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             let mut changed = apply_api_pointer_return_types_in_expr(expr, summaries, pointer_bits);
             for case in cases {
@@ -757,6 +819,7 @@ fn apply_api_pointer_return_types_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             let cond_changed =
                 apply_api_pointer_return_types_in_expr(cond, summaries, pointer_bits);
@@ -766,14 +829,14 @@ fn apply_api_pointer_return_types_in_stmt(
                 apply_api_pointer_return_types_in_rc_stmts(else_body, summaries, pointer_bits);
             cond_changed | then_changed | else_changed
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             let cond_changed =
                 apply_api_pointer_return_types_in_expr(cond, summaries, pointer_bits);
             let body_changed =
                 apply_api_pointer_return_types_in_rc_stmts(body, summaries, pointer_bits);
             cond_changed | body_changed
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             let body_changed =
                 apply_api_pointer_return_types_in_rc_stmts(body, summaries, pointer_bits);
             let cond_changed =
@@ -785,6 +848,7 @@ fn apply_api_pointer_return_types_in_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             let init_changed = init.as_deref_mut().is_some_and(|init| {
                 apply_api_pointer_return_types_in_stmt(init, summaries, pointer_bits)
@@ -799,7 +863,7 @@ fn apply_api_pointer_return_types_in_stmt(
                 apply_api_pointer_return_types_in_rc_stmts(body, summaries, pointer_bits);
             init_changed | cond_changed | update_changed | body_changed
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -914,7 +978,7 @@ fn collect_callsites_stmt(
     out: &mut Vec<(Option<String>, String, Vec<Option<String>>)>,
 ) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             if let PreHirExpr::Call { target, args, .. } = rhs {
                 let recv = match lhs {
                     PreHirLValue::Var(name) => Some(name.clone()),
@@ -926,24 +990,25 @@ fn collect_callsites_stmt(
             // Also recurse in case call appears inside a more complex rhs.
             collect_callsites_expr(rhs, out);
         }
-        PreHirStmt::Expr(expr) => {
+        PreHirStmt::Expr(expr, _) => {
             if let PreHirExpr::Call { target, args, .. } = expr {
                 let arg_vars = args.iter().map(arg_var_name).collect();
                 out.push((None, target.clone(), arg_vars));
             }
         }
-        PreHirStmt::Return(Some(expr)) => collect_callsites_expr(expr, out),
+        PreHirStmt::Return(Some(expr), _) => collect_callsites_expr(expr, out),
         PreHirStmt::Block(body) => collect_callsites_stmts(body, out),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             collect_callsites_expr(cond, out);
             collect_callsites_stmts(then_body, out);
             collect_callsites_stmts(else_body, out);
         }
-        PreHirStmt::While { cond, body } | PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
             collect_callsites_expr(cond, out);
             collect_callsites_stmts(body, out);
         }
@@ -952,6 +1017,7 @@ fn collect_callsites_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 collect_callsites_stmt(i, out);
@@ -968,6 +1034,7 @@ fn collect_callsites_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             collect_callsites_expr(expr, out);
             for case in cases {
@@ -1053,22 +1120,25 @@ mod tests {
                 origin: Some(NirBindingOrigin::StackOffset(-32)),
                 initializer: None,
             }],
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "strncpy".to_owned(),
-                args: vec![
-                    PreHirExpr::AddressOfLocal("buffer".to_owned()),
-                    PreHirExpr::AddressOfGlobal("\"seed\"".to_owned()),
-                    PreHirExpr::Const(
-                        12,
-                        NirType::Int {
-                            bits: 64,
-                            signed: false,
-                        },
-                    ),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "strncpy".to_owned(),
+                    args: vec![
+                        PreHirExpr::AddressOfLocal("buffer".to_owned()),
+                        PreHirExpr::AddressOfGlobal("\"seed\"".to_owned()),
+                        PreHirExpr::Const(
+                            12,
+                            NirType::Int {
+                                bits: 64,
+                                signed: false,
+                            },
+                        ),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..Default::default()
         };
 
@@ -1085,6 +1155,7 @@ mod tests {
         surface: Option<&str>,
     ) -> CallSummary {
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x2000),
                 symbol: target.to_string(),
@@ -1118,6 +1189,7 @@ mod tests {
 
     fn imported_variadic_summary(target: &str, fixed_arity: usize) -> CallSummary {
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x3000),
                 symbol: target.to_string(),
@@ -1168,6 +1240,7 @@ mod tests {
             surface_return_type_name: None,
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("format_result".to_string()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -1179,21 +1252,25 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("name_alias".to_string()),
                     rhs: PreHirExpr::Var("param_name".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "error".to_string(),
-                    args: vec![
-                        PreHirExpr::Const(0, NirType::Unknown),
-                        PreHirExpr::Const(0, NirType::Unknown),
-                        PreHirExpr::Var("format_result".to_string()),
-                        PreHirExpr::Var("name_alias".to_string()),
-                        PreHirExpr::Var("param_count".to_string()),
-                    ],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "error".to_string(),
+                        args: vec![
+                            PreHirExpr::Const(0, NirType::Unknown),
+                            PreHirExpr::Const(0, NirType::Unknown),
+                            PreHirExpr::Var("format_result".to_string()),
+                            PreHirExpr::Var("name_alias".to_string()),
+                            PreHirExpr::Var("param_count".to_string()),
+                        ],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
@@ -1232,15 +1309,19 @@ mod tests {
             )],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("alias".to_string()),
                     rhs: PreHirExpr::Var("param_1".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "sub_2000".to_string(),
-                    args: vec![PreHirExpr::Var("alias".to_string())],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "sub_2000".to_string(),
+                        args: vec![PreHirExpr::Var("alias".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             is_64bit: caller_bits == 64,
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
@@ -1282,18 +1363,24 @@ mod tests {
             name: "caller".to_string(),
             locals: vec![scalar],
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "typed_target".to_string(),
-                    args: vec![PreHirExpr::Var("scalar".to_string())],
-                    ty: NirType::Unknown,
-                }),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "typed_target".to_string(),
-                    args: vec![PreHirExpr::AddressOfGlobal("buffer".to_string())],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "typed_target".to_string(),
+                        args: vec![PreHirExpr::Var("scalar".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "typed_target".to_string(),
+                        args: vec![PreHirExpr::AddressOfGlobal("buffer".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "typed_target".to_string(),
@@ -1303,7 +1390,7 @@ mod tests {
         };
 
         assert!(apply_callsite_type_prop_pass(&mut func));
-        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }) = &func.body[0] else {
+        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &func.body[0] else {
             panic!("first statement remains the typed call");
         };
         assert_eq!(
@@ -1313,7 +1400,7 @@ mod tests {
                 expr: Box::new(PreHirExpr::Var("scalar".to_string())),
             }
         );
-        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }) = &func.body[1] else {
+        let PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) = &func.body[1] else {
             panic!("second statement remains the typed call");
         };
         assert_eq!(args[0], PreHirExpr::AddressOfGlobal("buffer".to_string()));
@@ -1371,13 +1458,16 @@ mod tests {
             signed: false,
         }));
         let mut func = caller_with_direct_pointer_summary(64, None, char_ptr, None);
-        func.body.push(PreHirStmt::Expr(PreHirExpr::Load {
-            ptr: Box::new(PreHirExpr::Var("param_1".to_string())),
-            ty: NirType::Int {
-                bits: 64,
-                signed: false,
+        func.body.push(PreHirStmt::Expr(
+            PreHirExpr::Load {
+                ptr: Box::new(PreHirExpr::Var("param_1".to_string())),
+                ty: NirType::Int {
+                    bits: 64,
+                    signed: false,
+                },
             },
-        }));
+            Default::default(),
+        ));
 
         assert!(!apply_callsite_type_prop_pass(&mut func));
         assert!(matches!(func.params[0].ty, NirType::Int { bits: 64, .. }));
@@ -1438,6 +1528,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rax".to_string()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -1456,10 +1547,14 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("saved".to_string()),
                     rhs: PreHirExpr::Var("rax".to_string()),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("saved".to_string()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("saved".to_string())),
+                    Default::default(),
+                ),
             ],
             is_64bit: true,
             ..Default::default()
@@ -1507,6 +1602,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("eax".to_string()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -1519,12 +1615,15 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("saved".to_string()),
                     rhs: PreHirExpr::Var("eax".to_string()),
                 },
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("eax".to_string()),
                     then_body: vec![PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("eax".to_string()),
                         rhs: PreHirExpr::Call {
                             origin: None,
@@ -1539,7 +1638,10 @@ mod tests {
                     .into(),
                     else_body: Vec::new().into(),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("saved".to_string()))),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Var("saved".to_string())),
+                    Default::default(),
+                ),
             ],
             is_64bit: false,
             ..Default::default()
@@ -1550,7 +1652,7 @@ mod tests {
             panic!("expected conditional setvbuf call");
         };
         assert!(
-            matches!(then_body.as_slice(), [PreHirStmt::Expr(PreHirExpr::Call { target, .. })] if target == "setvbuf")
+            matches!(then_body.as_slice(), [PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _)] if target == "setvbuf")
         );
 
         let file_ptr = NirType::Ptr(Box::new(NirType::Unknown));
@@ -1588,6 +1690,7 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("round_trip".to_string()),
                     rhs: PreHirExpr::Cast {
                         ty: NirType::Int {
@@ -1604,6 +1707,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("narrowed".to_string()),
                     rhs: PreHirExpr::Cast {
                         ty: NirType::Int {
@@ -1653,6 +1757,7 @@ mod tests {
             locals: vec![source, destination],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("file_slot".to_string()),
                     rhs: PreHirExpr::Cast {
                         ty: NirType::Int {
@@ -1668,38 +1773,41 @@ mod tests {
                         }),
                     },
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "setvbuf".to_string(),
-                    args: vec![
-                        PreHirExpr::Var("file_slot".to_string()),
-                        PreHirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 64,
-                                signed: false,
-                            },
-                        ),
-                        PreHirExpr::Const(
-                            0,
-                            NirType::Int {
-                                bits: 32,
-                                signed: true,
-                            },
-                        ),
-                        PreHirExpr::Const(
-                            4096,
-                            NirType::Int {
-                                bits: 64,
-                                signed: false,
-                            },
-                        ),
-                    ],
-                    ty: NirType::Int {
-                        bits: 32,
-                        signed: true,
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "setvbuf".to_string(),
+                        args: vec![
+                            PreHirExpr::Var("file_slot".to_string()),
+                            PreHirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 64,
+                                    signed: false,
+                                },
+                            ),
+                            PreHirExpr::Const(
+                                0,
+                                NirType::Int {
+                                    bits: 32,
+                                    signed: true,
+                                },
+                            ),
+                            PreHirExpr::Const(
+                                4096,
+                                NirType::Int {
+                                    bits: 64,
+                                    signed: false,
+                                },
+                            ),
+                        ],
+                        ty: NirType::Int {
+                            bits: 32,
+                            signed: true,
+                        },
                     },
-                }),
+                    Default::default(),
+                ),
             ],
             is_64bit: true,
             ..Default::default()
@@ -1735,15 +1843,18 @@ mod tests {
             )],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "GetWindowRect".to_string(),
-                args: vec![
-                    PreHirExpr::Var("param_1".to_string()),
-                    PreHirExpr::Var("local_2".to_string()),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "GetWindowRect".to_string(),
+                    args: vec![
+                        PreHirExpr::Var("param_1".to_string()),
+                        PreHirExpr::Var("local_2".to_string()),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -1785,15 +1896,18 @@ mod tests {
             locals: vec![locked],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "GetWindowRect".to_string(),
-                args: vec![
-                    PreHirExpr::Var("param_1".to_string()),
-                    PreHirExpr::Var("local_2".to_string()),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "GetWindowRect".to_string(),
+                    args: vec![
+                        PreHirExpr::Var("param_1".to_string()),
+                        PreHirExpr::Var("local_2".to_string()),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -1831,18 +1945,22 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("alias".to_string()),
                     rhs: PreHirExpr::Var("source".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "GetWindowRect".to_string(),
-                    args: vec![
-                        PreHirExpr::Var("window".to_string()),
-                        PreHirExpr::Var("alias".to_string()),
-                    ],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "GetWindowRect".to_string(),
+                        args: vec![
+                            PreHirExpr::Var("window".to_string()),
+                            PreHirExpr::Var("alias".to_string()),
+                        ],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             is_64bit: true,
             ..Default::default()
@@ -1878,15 +1996,19 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("alias".to_string()),
                     rhs: PreHirExpr::Var("source".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "free".to_string(),
-                    args: vec![PreHirExpr::Var("alias".to_string())],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "free".to_string(),
+                        args: vec![PreHirExpr::Var("alias".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             is_64bit: true,
             ..Default::default()
@@ -1908,12 +2030,15 @@ mod tests {
             signed: false,
         };
         let free_call = |arg: &str| {
-            PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "free".to_string(),
-                args: vec![PreHirExpr::Var(arg.to_string())],
-                ty: NirType::Unknown,
-            })
+            PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "free".to_string(),
+                    args: vec![PreHirExpr::Var(arg.to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )
         };
         let mut func = PreHirFunction {
             name: "release".to_string(),
@@ -1928,10 +2053,12 @@ mod tests {
                 // `rax` holds two values; the call proves only the second is
                 // a pointer.
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rax".to_string()),
                     rhs: PreHirExpr::Const(1, uint64.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rax".to_string()),
                     rhs: PreHirExpr::Const(2, uint64.clone()),
                 },
@@ -1962,26 +2089,32 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("source".to_string()),
                     rhs: PreHirExpr::Const(1, uint64.clone()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("source".to_string()),
                     rhs: PreHirExpr::Const(2, uint64),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("alias".to_string()),
                     rhs: PreHirExpr::Var("source".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "GetWindowRect".to_string(),
-                    args: vec![
-                        PreHirExpr::Var("window".to_string()),
-                        PreHirExpr::Var("alias".to_string()),
-                    ],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "GetWindowRect".to_string(),
+                        args: vec![
+                            PreHirExpr::Var("window".to_string()),
+                            PreHirExpr::Var("alias".to_string()),
+                        ],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             is_64bit: true,
             ..Default::default()
@@ -2007,6 +2140,7 @@ mod tests {
             locals: vec![unsigned_binding("rax", 64, Some(NirBindingOrigin::Temp))],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rax".to_string()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -2016,6 +2150,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("rax".to_string()),
                     rhs: PreHirExpr::Call {
                         origin: None,
@@ -2058,12 +2193,15 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "wrapper_foo".to_string(),
-                args: vec![],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "wrapper_foo".to_string(),
+                    args: vec![],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -2072,6 +2210,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "wrapper_foo".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "wrapper_foo".to_string(),
@@ -2112,7 +2251,7 @@ mod tests {
 
         assert!(apply_callsite_type_prop_pass(&mut func));
         match &func.body[0] {
-            PreHirStmt::Expr(PreHirExpr::Call { target, .. }) => {
+            PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _) => {
                 assert_eq!(target, "MessageBoxA");
             }
             other => panic!("unexpected stmt: {other:?}"),
@@ -2133,29 +2272,35 @@ mod tests {
             return_type: NirType::Unknown,
             surface_return_type_name: None,
             body: vec![
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "MessageBoxA".to_string(),
-                    args: vec![
-                        PreHirExpr::Const(0, NirType::Unknown),
-                        PreHirExpr::Const(1, NirType::Unknown),
-                        PreHirExpr::Const(2, NirType::Unknown),
-                        PreHirExpr::Const(3, NirType::Unknown),
-                        PreHirExpr::Const(4, NirType::Unknown),
-                        PreHirExpr::Const(5, NirType::Unknown),
-                    ],
-                    ty: NirType::Unknown,
-                }),
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "unresolved_target".to_string(),
-                    args: vec![
-                        PreHirExpr::Const(0, NirType::Unknown),
-                        PreHirExpr::Const(1, NirType::Unknown),
-                        PreHirExpr::Const(2, NirType::Unknown),
-                    ],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "MessageBoxA".to_string(),
+                        args: vec![
+                            PreHirExpr::Const(0, NirType::Unknown),
+                            PreHirExpr::Const(1, NirType::Unknown),
+                            PreHirExpr::Const(2, NirType::Unknown),
+                            PreHirExpr::Const(3, NirType::Unknown),
+                            PreHirExpr::Const(4, NirType::Unknown),
+                            PreHirExpr::Const(5, NirType::Unknown),
+                        ],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "unresolved_target".to_string(),
+                        args: vec![
+                            PreHirExpr::Const(0, NirType::Unknown),
+                            PreHirExpr::Const(1, NirType::Unknown),
+                            PreHirExpr::Const(2, NirType::Unknown),
+                        ],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
@@ -2172,11 +2317,11 @@ mod tests {
         assert_eq!(stats.call_prototype_signature_missing_count, 0);
         assert_eq!(stats.call_prototype_wrapper_resolved_count, 0);
         match &func.body[0] {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => assert_eq!(args.len(), 4),
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 4),
             other => panic!("unexpected first stmt: {other:?}"),
         }
         match &func.body[1] {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => assert_eq!(args.len(), 3),
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 3),
             other => panic!("unexpected second stmt: {other:?}"),
         }
     }
@@ -2194,19 +2339,22 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "printf".to_string(),
-                args: vec![
-                    PreHirExpr::Const(0, NirType::Unknown),
-                    PreHirExpr::Const(1, NirType::Unknown),
-                    PreHirExpr::Const(2, NirType::Unknown),
-                    PreHirExpr::Const(3, NirType::Unknown),
-                    PreHirExpr::Const(4, NirType::Unknown),
-                    PreHirExpr::Const(5, NirType::Unknown),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "printf".to_string(),
+                    args: vec![
+                        PreHirExpr::Const(0, NirType::Unknown),
+                        PreHirExpr::Const(1, NirType::Unknown),
+                        PreHirExpr::Const(2, NirType::Unknown),
+                        PreHirExpr::Const(3, NirType::Unknown),
+                        PreHirExpr::Const(4, NirType::Unknown),
+                        PreHirExpr::Const(5, NirType::Unknown),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -2215,6 +2363,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "printf".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: Some(0x140007000),
                         symbol: "printf".to_string(),
@@ -2251,7 +2400,7 @@ mod tests {
         let stats = take_normalize_wave_stats();
         assert_eq!(stats.call_prototype_exact_api_arity_pruned_count, 0);
         match &func.body[0] {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => assert_eq!(args.len(), 6),
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 6),
             other => panic!("unexpected stmt: {other:?}"),
         }
     }
@@ -2323,23 +2472,28 @@ mod tests {
             surface_return_type_name: None,
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("arg_tmp".to_string()),
                     rhs: PreHirExpr::Var("param_1".to_string()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("arg_tmp2".to_string()),
                     rhs: PreHirExpr::Var("param_2".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "printf".to_string(),
-                    args: vec![
-                        PreHirExpr::AddressOfGlobal("\"value=%d name=%s\\n\"".to_string()),
-                        PreHirExpr::Var("arg_tmp".to_string()),
-                        PreHirExpr::Var("arg_tmp2".to_string()),
-                    ],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "printf".to_string(),
+                        args: vec![
+                            PreHirExpr::AddressOfGlobal("\"value=%d name=%s\\n\"".to_string()),
+                            PreHirExpr::Var("arg_tmp".to_string()),
+                            PreHirExpr::Var("arg_tmp2".to_string()),
+                        ],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
@@ -2480,6 +2634,7 @@ mod tests {
         overwritten.body.insert(
             1,
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("format_result".to_string()),
                 rhs: PreHirExpr::Const(0, NirType::Unknown),
             },
@@ -2519,17 +2674,20 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "fib".to_string(),
-                args: vec![
-                    PreHirExpr::Const(1, NirType::Unknown),
-                    PreHirExpr::Const(2, NirType::Unknown),
-                    PreHirExpr::Const(3, NirType::Unknown),
-                    PreHirExpr::Const(4, NirType::Unknown),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "fib".to_string(),
+                    args: vec![
+                        PreHirExpr::Const(1, NirType::Unknown),
+                        PreHirExpr::Const(2, NirType::Unknown),
+                        PreHirExpr::Const(3, NirType::Unknown),
+                        PreHirExpr::Const(4, NirType::Unknown),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -2543,7 +2701,7 @@ mod tests {
         assert_eq!(stats.call_prototype_exact_api_arity_pruned_count, 0);
         assert_eq!(stats.call_signature_refined_count, 3);
         match &func.body[0] {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => assert_eq!(args.len(), 1),
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 1),
             other => panic!("unexpected stmt: {other:?}"),
         }
     }
@@ -2561,18 +2719,21 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "wrapper_message_box".to_string(),
-                args: vec![
-                    PreHirExpr::Const(0, NirType::Unknown),
-                    PreHirExpr::Const(1, NirType::Unknown),
-                    PreHirExpr::Const(2, NirType::Unknown),
-                    PreHirExpr::Const(3, NirType::Unknown),
-                    PreHirExpr::Const(4, NirType::Unknown),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "wrapper_message_box".to_string(),
+                    args: vec![
+                        PreHirExpr::Const(0, NirType::Unknown),
+                        PreHirExpr::Const(1, NirType::Unknown),
+                        PreHirExpr::Const(2, NirType::Unknown),
+                        PreHirExpr::Const(3, NirType::Unknown),
+                        PreHirExpr::Const(4, NirType::Unknown),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -2581,6 +2742,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "wrapper_message_box".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "wrapper_message_box".to_string(),
@@ -2626,7 +2788,7 @@ mod tests {
         assert_eq!(stats.call_prototype_signature_missing_count, 0);
         assert_eq!(stats.call_prototype_unknown_target_kept_count, 0);
         match &func.body[0] {
-            PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }) => {
+            PreHirStmt::Expr(PreHirExpr::Call { target, args, .. }, _) => {
                 assert_eq!(target, "MessageBoxA");
                 assert_eq!(args.len(), 4);
             }
@@ -2647,16 +2809,19 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "recursive_fib".to_string(),
-                args: vec![
-                    PreHirExpr::Const(0, NirType::Unknown),
-                    PreHirExpr::Const(1, NirType::Unknown),
-                    PreHirExpr::Const(2, NirType::Unknown),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "recursive_fib".to_string(),
+                    args: vec![
+                        PreHirExpr::Const(0, NirType::Unknown),
+                        PreHirExpr::Const(1, NirType::Unknown),
+                        PreHirExpr::Const(2, NirType::Unknown),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -2665,6 +2830,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "recursive_fib".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: Some(0x100000),
                         symbol: "recursive_fib".to_string(),
@@ -2701,7 +2867,7 @@ mod tests {
         let stats = take_normalize_wave_stats();
         assert_eq!(stats.call_prototype_exact_api_arity_pruned_count, 2);
         match &func.body[0] {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => assert_eq!(args.len(), 1),
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 1),
             other => panic!("unexpected stmt: {other:?}"),
         }
     }
@@ -2719,15 +2885,18 @@ mod tests {
             locals: vec![],
             return_type: NirType::Unknown,
             surface_return_type_name: None,
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "known_without_signature".to_string(),
-                args: vec![
-                    PreHirExpr::Const(0, NirType::Unknown),
-                    PreHirExpr::Const(1, NirType::Unknown),
-                ],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "known_without_signature".to_string(),
+                    args: vec![
+                        PreHirExpr::Const(0, NirType::Unknown),
+                        PreHirExpr::Const(1, NirType::Unknown),
+                    ],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             calling_convention: CallingConvention::default(),
             is_64bit: true,
             is_big_endian: false,
@@ -2736,6 +2905,7 @@ mod tests {
             callee_summaries: std::sync::Arc::new(indexmap::IndexMap::from([(
                 "known_without_signature".to_string(),
                 CallSummary {
+                    alias_addresses: Vec::new(),
                     target: CallTargetRef {
                         address: None,
                         symbol: "known_without_signature".to_string(),
@@ -2775,7 +2945,7 @@ mod tests {
         assert_eq!(stats.call_prototype_signature_missing_count, 1);
         assert_eq!(stats.call_prototype_unknown_target_kept_count, 0);
         match &func.body[0] {
-            PreHirStmt::Expr(PreHirExpr::Call { args, .. }) => assert_eq!(args.len(), 2),
+            PreHirStmt::Expr(PreHirExpr::Call { args, .. }, _) => assert_eq!(args.len(), 2),
             other => panic!("unexpected stmt: {other:?}"),
         }
     }

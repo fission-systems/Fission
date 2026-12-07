@@ -112,6 +112,25 @@ fn glibc_i386_stat_calls_write_their_declared_layouts() {
     }
 }
 
+/// A call frame's return address is a guest pointer. One wider than an
+/// i386 guest's four bytes is refused rather than written truncated, which
+/// would send the callee back to an address the caller is not waiting at.
+#[test]
+fn an_i386_call_frame_refuses_a_return_address_wider_than_a_pointer() {
+    let mut emu = guest("linux_x86_32_abi.elf");
+    let sp = emu.read_register_u64("ESP").unwrap() - 0x40;
+    emu.write_register_u64("ESP", sp).unwrap();
+    let error = emu
+        .set_call_frame(&[1, 2], 0x7FF0_F155_0000)
+        .expect_err("a 47-bit return address on a 32-bit guest");
+    assert!(error.to_string().contains("does not fit"), "{error}");
+
+    emu.set_call_frame(&[1, 2], 0xF155_0000).unwrap();
+    assert_eq!(read_u32(&mut emu, sp), 0xF155_0000);
+    assert_eq!(read_u32(&mut emu, sp + 4), 1);
+    assert_eq!(read_u32(&mut emu, sp + 8), 2);
+}
+
 /// An i386 guest's `writev` reads 8-byte `struct iovec`s and its `fstat64`
 /// fills a 96-byte `struct stat64`.
 ///
@@ -304,4 +323,65 @@ fn a_library_linked_at_a_non_zero_base_is_bound_where_it_is_mapped() {
     );
     emu.run().expect("run to exit");
     assert_eq!(emu.exit_code, Some(84), "answer() + (*answer_ptr)()");
+}
+
+/// `time_t`, `long` and `size_t` are four bytes on a 32-bit Linux guest, so
+/// `time`, `clock_gettime`, `gettimeofday` and `getline` write four-byte
+/// fields there. They wrote eight: `time` ran over the word after `*tloc`,
+/// and a `struct timespec` came back with the seconds in `tv_sec` and its
+/// zero high half in `tv_nsec`, then overran the eight-byte struct.
+#[test]
+fn an_i386_guest_gets_four_byte_time_and_getline_fields() {
+    use fission_emulator::os::linux::syscall::{SysClockGettime, SysGettimeofday, SysTime};
+    use fission_emulator::os::procedure::SimProcedure;
+
+    let mut emu = guest("linux_x86_32_abi.elf");
+    let ram = emu.state.ram_space();
+    let buf = emu.heap_alloc(64).unwrap();
+    const SECONDS: u32 = 1_700_000_000;
+
+    // time(tloc): EBX holds the pointer.
+    emu.state.write_space(ram, buf, &[0xaa; 16]).unwrap();
+    emu.write_register_u64("EBX", buf).unwrap();
+    SysTime.run(&mut emu).unwrap();
+    assert_eq!(read_u32(&mut emu, buf), SECONDS, "*tloc");
+    assert_eq!(read(&mut emu, buf + 4, 4), [0xaa; 4], "past *tloc");
+
+    // clock_gettime(clock, tp): an 8-byte struct of two longs.
+    emu.state.write_space(ram, buf, &[0xaa; 16]).unwrap();
+    emu.write_register_u64("EBX", 0).unwrap();
+    emu.write_register_u64("ECX", buf).unwrap();
+    SysClockGettime.run(&mut emu).unwrap();
+    assert_eq!(read_u32(&mut emu, buf), SECONDS, "tv_sec");
+    assert_eq!(read_u32(&mut emu, buf + 4), 0, "tv_nsec");
+    assert_eq!(read(&mut emu, buf + 8, 4), [0xaa; 4], "past the timespec");
+
+    // gettimeofday(tv, tz).
+    emu.state.write_space(ram, buf, &[0xaa; 16]).unwrap();
+    emu.write_register_u64("EBX", buf).unwrap();
+    SysGettimeofday.run(&mut emu).unwrap();
+    assert_eq!(read_u32(&mut emu, buf), SECONDS, "tv_sec");
+    assert_eq!(read_u32(&mut emu, buf + 4), 0, "tv_usec");
+    assert_eq!(read(&mut emu, buf + 8, 4), [0xaa; 4], "past the timeval");
+
+    // getline(&lineptr, &n, stream): `*lineptr` is a pointer, `*n` a size_t.
+    // The fd goes where the HLE reads it today (musl x86-64's FILE.fd); this
+    // checks the widths of what it writes back, not the FILE layout.
+    let sp = emu.read_register_u64("ESP").unwrap() - 0x40;
+    emu.write_register_u64("ESP", sp).unwrap();
+    let stream = emu.heap_alloc(0x100).unwrap();
+    emu.state.write_space(ram, stream, &[0xff; 0x100]).unwrap();
+    emu.state.write_space(ram, stream + 0x78, &[0; 4]).unwrap();
+    emu.seed_stdin(b"hi\n");
+    let (lineptr, n) = (buf, buf + 8);
+    emu.state.write_space(ram, buf, &[0xaa; 16]).unwrap();
+    emu.set_call_frame(&[lineptr, n, stream], 0).unwrap();
+    let env = LinuxEnv::new();
+    env.simos.procedures["getline"].run(&mut emu).unwrap();
+    assert_eq!(emu.read_register_u64("EAX").unwrap(), 3, "bytes read");
+    let line = u64::from(read_u32(&mut emu, lineptr));
+    assert_eq!(read(&mut emu, line, 4), b"hi\n\0", "*lineptr");
+    assert_eq!(read(&mut emu, lineptr + 4, 4), [0xaa; 4], "past *lineptr");
+    assert_eq!(read_u32(&mut emu, n), 4, "*n");
+    assert_eq!(read(&mut emu, n + 4, 4), [0xaa; 4], "past *n");
 }

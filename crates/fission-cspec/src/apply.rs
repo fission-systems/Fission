@@ -1,4 +1,4 @@
-//! Apply Ghidra `.cspec` data from `utils/sleigh-specs/languages` onto [`NirRenderOptions`].
+//! Apply Ghidra `.cspec` data from `crates/fission-sleigh/specs/languages` onto [`NirRenderOptions`].
 //!
 //! Production binaries get `(language_id, compiler_spec_id)` from the loader and a register
 //! map from SLEIGH; unit tests supply a minimal [`SlaRegisterMap`] for the target arch.
@@ -8,7 +8,7 @@ use super::register_model::{apply_register_model_for_options, register_model_for
 use super::{ResolvedPrototype, SlaRegisterMap};
 use crate::{CallingConvention, NirRenderOptions};
 
-/// Root of the checked-in Ghidra language tree (`utils/sleigh-specs/languages`).
+/// Root of the checked-in Ghidra language tree (`crates/fission-sleigh/specs/languages`).
 ///
 /// Honors the `FISSION_SLEIGH_SPEC_DIR` override so this crate resolves to the same tree as
 /// `fission-sleigh` / `fission-core`. The override may point at either the specs root (which
@@ -19,6 +19,17 @@ pub fn sleigh_languages_root() -> std::path::PathBuf {
 
 /// Default `(language_id, compiler_spec_id)` for preview/tests when no binary load spec exists.
 pub fn default_cspec_pair(options: &NirRenderOptions) -> Option<(String, String)> {
+    // A Generic-ABI language (an imported processor with no table here) is
+    // described only by its own `.cspec`. The others keep the pair their
+    // calling convention names, as before the import.
+    if options.calling_convention == CallingConvention::Generic {
+        let lang = options.language_id.as_deref()?;
+        let cspec = options
+            .compiler_spec_id
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        return Some((lang.to_string(), cspec));
+    }
     let fmt = options.format.to_ascii_uppercase();
     let pair = match options.calling_convention {
         CallingConvention::WindowsX64 => ("x86:LE:64:default", "windows"),
@@ -53,10 +64,13 @@ pub fn default_cspec_pair(options: &NirRenderOptions) -> Option<(String, String)
                 ("MIPS:LE:64:default", "default")
             }
         }
+        CallingConvention::Generic => unreachable!("handled above"),
     };
     Some((pair.0.to_string(), pair.1.to_string()))
 }
 
+/// Populate cspec parameter, return, stack-pointer, and unaffected-register fields on
+/// `options` from `proto`.
 pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &ResolvedPrototype) {
     options.cspec_param_offsets = Some(proto.int_param_offsets.clone());
     if proto.float_param_offsets.is_empty() {
@@ -72,6 +86,7 @@ pub fn apply_resolved_proto_to_options(options: &mut NirRenderOptions, proto: &R
     options.cspec_extrapop = proto.extrapop;
     options.cspec_return_offset = proto.return_offset;
     options.cspec_float_return_offset = proto.float_return_offset;
+    options.cspec_return_live_outs = proto.return_live_outs.clone();
 }
 
 /// Load `.cspec` for `options.calling_convention` and populate cspec override fields.
@@ -92,7 +107,7 @@ pub fn apply_cspec_for_pair(
     reg_map: &SlaRegisterMap,
 ) -> bool {
     let languages_root = sleigh_languages_root();
-    if !languages_root.is_dir() {
+    if !fission_core::resource_fs::is_dir(&languages_root) {
         return false;
     }
     let Some(resolved) =
@@ -172,6 +187,7 @@ mod tests {
             ..Default::default()
         };
         let proto = ResolvedPrototype {
+            return_live_outs: None,
             name: "__stdcall".to_string(),
             int_param_offsets: Vec::new(),
             float_param_offsets: Vec::new(),

@@ -48,21 +48,21 @@ fn walk_stmts(
 ) {
     for stmt in stmts.iter_mut() {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 walk_lvalue(lhs, local_types, changed);
                 rewrite(rhs, local_types, changed);
             }
-            PreHirStmt::Expr(expr) => rewrite(expr, local_types, changed),
+            PreHirStmt::Expr(expr, _) => rewrite(expr, local_types, changed),
             PreHirStmt::VaStart { va_list, .. } => rewrite(va_list, local_types, changed),
-            PreHirStmt::Return(Some(expr)) => rewrite(expr, local_types, changed),
+            PreHirStmt::Return(Some(expr), _) => rewrite(expr, local_types, changed),
             PreHirStmt::Block(body) => {
                 walk_stmts(Rc::<Vec<PreHirStmt>>::make_mut(body), local_types, changed)
             }
-            PreHirStmt::While { cond, body } => {
+            PreHirStmt::While { cond, body, .. } => {
                 rewrite(cond, local_types, changed);
                 walk_stmts(Rc::<Vec<PreHirStmt>>::make_mut(body), local_types, changed);
             }
-            PreHirStmt::DoWhile { body, cond } => {
+            PreHirStmt::DoWhile { body, cond, .. } => {
                 walk_stmts(Rc::<Vec<PreHirStmt>>::make_mut(body), local_types, changed);
                 rewrite(cond, local_types, changed);
             }
@@ -71,6 +71,7 @@ fn walk_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init) = init.as_mut() {
                     walk_one(init, local_types, changed);
@@ -87,6 +88,7 @@ fn walk_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 rewrite(cond, local_types, changed);
                 walk_stmts(
@@ -104,6 +106,7 @@ fn walk_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 rewrite(expr, local_types, changed);
                 for case in cases {
@@ -121,7 +124,7 @@ fn walk_stmts(
             }
             PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
-            | PreHirStmt::Return(None)
+            | PreHirStmt::Return(None, _)
             | PreHirStmt::Break
             | PreHirStmt::Continue => {}
         }
@@ -357,6 +360,7 @@ mod tests {
 
     fn set(rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("x".to_string()),
             rhs,
         }
@@ -448,6 +452,7 @@ mod tests {
     #[test]
     fn hoists_inside_a_branch_body() {
         let mut f = func(vec![PreHirStmt::If {
+            origin: Default::default(),
             cond: Box::new(var("c")).as_ref().clone(),
             then_body: Rc::new(vec![set(select(
                 cast(ptr_ty(), var("a")),

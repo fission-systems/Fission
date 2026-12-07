@@ -92,67 +92,10 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             let unit = dwarf.unit(unit_header)?;
             let mut type_cache: HashMap<UnitOffset<usize>, String> = HashMap::new();
             self.collect_type_names(&unit, &dwarf, &mut type_cache)?;
-
-            let mut pointer_targets = HashMap::new();
-            let mut typedefs = Vec::new();
-            let mut entries = unit.entries();
-            while let Some((_, entry)) = entries.next_dfs()? {
-                match entry.tag() {
-                    DwTag(0x16) => {
-                        // DW_TAG_typedef
-                        let Some(name) = self
-                            .get_attr_string(entry, DwAt(0x03), &unit, &dwarf)?
-                            .filter(|name| !name.is_empty())
-                        else {
-                            continue;
-                        };
-                        let Some(AttributeValue::UnitRef(type_ref)) =
-                            entry.attr_value(DwAt(0x49))?
-                        else {
-                            continue;
-                        };
-                        typedefs.push((name, type_ref));
-                    }
-                    DwTag(0x0f) => {
-                        // DW_TAG_pointer_type
-                        if let Some(AttributeValue::UnitRef(type_ref)) =
-                            entry.attr_value(DwAt(0x49))?
-                        {
-                            pointer_targets.insert(entry.offset(), type_ref);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-
-            for (name, typedef_target) in typedefs {
-                // A pointer DIE that refers back to itself, directly or through
-                // others, has no pointee; skip the typedef rather than follow it.
-                let Some((target, pointer_depth)) =
-                    follow_pointer_chain(&pointer_targets, typedef_target)
-                else {
-                    continue;
-                };
-                if pointer_depth == 0 {
-                    continue;
-                }
-                let Some(pointee_name) = type_cache.get(&target).cloned() else {
-                    // Function-pointer typedefs are handled by
-                    // `analyze_function_types_inner`; unresolved targets are
-                    // not safe to use as ordinary data pointers here.
-                    continue;
-                };
-                pointer_types.push(DwarfPointerTypeInfo {
-                    name,
-                    pointee_name,
-                    pointer_depth,
-                });
-            }
+            self.pointer_types_in_unit(&unit, &dwarf, &type_cache, &mut pointer_types)?;
         }
 
-        pointer_types.sort_by(|left, right| left.name.cmp(&right.name));
-        pointer_types.dedup_by(|left, right| left.name == right.name);
-        Ok(pointer_types)
+        Ok(finish_pointer_types(pointer_types))
     }
 
     /// Extract named function-pointer typedefs from DWARF.
@@ -167,107 +110,10 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             let unit = dwarf.unit(unit_header)?;
             let mut type_cache: HashMap<UnitOffset<usize>, String> = HashMap::new();
             self.collect_type_names(&unit, &dwarf, &mut type_cache)?;
-
-            let mut pointer_targets = HashMap::new();
-            let mut subroutine_types = HashMap::new();
-            let mut typedefs = Vec::new();
-            let mut entries = unit.entries();
-            while let Some((_, entry)) = entries.next_dfs()? {
-                match entry.tag() {
-                    DwTag(0x16) => {
-                        // DW_TAG_typedef
-                        let Some(name) = self
-                            .get_attr_string(entry, DwAt(0x03), &unit, &dwarf)?
-                            .filter(|name| !name.is_empty())
-                        else {
-                            continue;
-                        };
-                        let Some(AttributeValue::UnitRef(type_ref)) =
-                            entry.attr_value(DwAt(0x49))?
-                        else {
-                            continue;
-                        };
-                        typedefs.push((name, type_ref));
-                    }
-                    DwTag(0x0f) => {
-                        // DW_TAG_pointer_type
-                        if let Some(AttributeValue::UnitRef(type_ref)) =
-                            entry.attr_value(DwAt(0x49))?
-                        {
-                            pointer_targets.insert(entry.offset(), type_ref);
-                        }
-                    }
-                    DwTag(0x15) => {
-                        // DW_TAG_subroutine_type
-                        let return_type = match entry.attr_value(DwAt(0x49))? {
-                            Some(AttributeValue::UnitRef(type_ref)) => Some(type_ref),
-                            _ => None,
-                        };
-                        let mut param_types = Vec::new();
-                        let mut variadic = false;
-                        let mut tree = unit.entries_tree(Some(entry.offset()))?;
-                        let root = tree.root()?;
-                        let mut children = root.children();
-                        while let Some(child) = children.next()? {
-                            match child.entry().tag() {
-                                DwTag(0x05) => {
-                                    // DW_TAG_formal_parameter
-                                    if let Some(AttributeValue::UnitRef(type_ref)) =
-                                        child.entry().attr_value(DwAt(0x49))?
-                                    {
-                                        param_types.push(type_ref);
-                                    }
-                                }
-                                DwTag(0x18) => {
-                                    // DW_TAG_unspecified_parameters
-                                    variadic = true;
-                                }
-                                _ => {}
-                            }
-                        }
-                        subroutine_types
-                            .insert(entry.offset(), (return_type, param_types, variadic));
-                    }
-                    _ => {}
-                }
-            }
-
-            for (name, typedef_target) in typedefs {
-                let Some(subroutine_target) = pointer_targets
-                    .get(&typedef_target)
-                    .copied()
-                    .filter(|target| subroutine_types.contains_key(target))
-                else {
-                    continue;
-                };
-                let (return_type_ref, param_type_refs, variadic) = subroutine_types
-                    .get(&subroutine_target)
-                    .expect("checked above");
-                let return_type = return_type_ref
-                    .and_then(|type_ref| type_cache.get(&type_ref).cloned())
-                    .unwrap_or_else(|| "void".to_string());
-                let Some(param_types) = param_type_refs
-                    .iter()
-                    .map(|type_ref| type_cache.get(type_ref).cloned())
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    // An unresolved parameter type is not safe to render as a
-                    // source declaration. Keep the alias on its existing
-                    // conservative path until the producer supplies it.
-                    continue;
-                };
-                function_types.push(DwarfFunctionTypeInfo {
-                    name,
-                    return_type,
-                    param_types,
-                    variadic: *variadic,
-                });
-            }
+            self.function_types_in_unit(&unit, &dwarf, &type_cache, &mut function_types)?;
         }
 
-        function_types.sort_by(|left, right| left.name.cmp(&right.name));
-        function_types.dedup_by(|left, right| left.name == right.name);
-        Ok(function_types)
+        Ok(finish_function_types(function_types))
     }
 
     /// Extract all type information from DWARF
@@ -282,28 +128,7 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             // Build a type name cache for cross-referencing within this CU
             let mut type_cache: HashMap<UnitOffset<usize>, String> = HashMap::new();
             self.collect_type_names(&unit, &dwarf, &mut type_cache)?;
-
-            // Re-iterate for type extraction
-            let mut entries = unit.entries();
-            while let Some((_, entry)) = entries.next_dfs()? {
-                match entry.tag() {
-                    DwTag(0x13) | DwTag(0x02) | DwTag(0x17) => {
-                        // DW_TAG_structure_type | DW_TAG_class_type | DW_TAG_union_type
-                        if let Some(ti) =
-                            self.extract_type_info(entry, &unit, &dwarf, &type_cache)?
-                        {
-                            types.push(ti);
-                        }
-                    }
-                    DwTag(0x04) => {
-                        // DW_TAG_enumeration_type
-                        if let Some(ti) = self.extract_enum_info(entry, &unit, &dwarf)? {
-                            types.push(ti);
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            self.types_in_unit(&unit, &dwarf, &type_cache, &mut types)?;
         }
 
         Ok(types)
@@ -659,6 +484,14 @@ fn resolve_type_name(
     result
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`DwarfAnalyzer::collect_type_names`] ran on this
+    /// thread, for the test that one load builds each unit's map once.
+    pub(super) static TYPE_NAME_COLLECTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 impl<'a> super::analyzer::DwarfAnalyzer<'a> {
     /// Collect all type names in a compilation unit for cross-referencing
     pub(super) fn collect_type_names(
@@ -667,6 +500,8 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
         dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
         cache: &mut HashMap<UnitOffset<usize>, String>,
     ) -> Result<(), gimli::Error> {
+        #[cfg(test)]
+        TYPE_NAME_COLLECTIONS.with(|count| count.set(count.get() + 1));
         let mut all_types = HashMap::new();
         let mut entries = unit.entries();
         while let Some((_, entry)) = entries.next_dfs()? {
@@ -732,6 +567,47 @@ impl<'a> super::analyzer::DwarfAnalyzer<'a> {
             Some(AttributeValue::UnitRef(ref_offset)) => Ok(type_cache.get(&ref_offset).cloned()),
             _ => Ok(None),
         }
+    }
+
+    /// Bytes a value of `entry`'s `DW_AT_type` occupies: the `DW_AT_byte_size`
+    /// reached through typedefs and qualifiers, or the unit's address size for
+    /// a pointer, reference, array (which decays) or function. `None` when the
+    /// chain ends without one.
+    pub(super) fn resolve_type_byte_size(
+        &self,
+        entry: &DebuggingInformationEntry<EndianSlice<'a, RunTimeEndian>, usize>,
+        unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+    ) -> Result<Option<u64>, gimli::Error> {
+        let mut next = match entry.attr_value(DwAt(0x49))? {
+            Some(AttributeValue::UnitRef(offset)) => offset,
+            _ => return Ok(None),
+        };
+        for _ in 0..32 {
+            let Ok(die) = unit.entry(next) else {
+                return Ok(None);
+            };
+            match die.tag() {
+                // pointer, reference, rvalue reference, ptr-to-member,
+                // array, subroutine
+                DwTag(0x0f) | DwTag(0x10) | DwTag(0x42) | DwTag(0x1f) | DwTag(0x01)
+                | DwTag(0x15) => return Ok(Some(u64::from(unit.encoding().address_size))),
+                _ => {}
+            }
+            if let Some(size) = self.get_attr_u64(&die, DwAt(0x0b))? {
+                return Ok(Some(size));
+            }
+            match die.tag() {
+                // typedef, const, volatile, restrict, atomic
+                DwTag(0x16) | DwTag(0x26) | DwTag(0x35) | DwTag(0x37) | DwTag(0x47) => {
+                    match die.attr_value(DwAt(0x49))? {
+                        Some(AttributeValue::UnitRef(offset)) => next = offset,
+                        _ => return Ok(None),
+                    }
+                }
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
     }
 
     /// A subprogram's return type, where an absent `DW_AT_type` means `void`.
@@ -923,5 +799,222 @@ mod inheritance_tests {
             1,
             "{names:?}"
         );
+    }
+}
+
+/// The name-sorted, name-unique list a pointer-typedef pass returns.
+pub(super) fn finish_pointer_types(
+    mut pointer_types: Vec<DwarfPointerTypeInfo>,
+) -> Vec<DwarfPointerTypeInfo> {
+    pointer_types.sort_by(|left, right| left.name.cmp(&right.name));
+    pointer_types.dedup_by(|left, right| left.name == right.name);
+    pointer_types
+}
+
+/// The name-sorted, name-unique list a function-typedef pass returns.
+pub(super) fn finish_function_types(
+    mut function_types: Vec<DwarfFunctionTypeInfo>,
+) -> Vec<DwarfFunctionTypeInfo> {
+    function_types.sort_by(|left, right| left.name.cmp(&right.name));
+    function_types.dedup_by(|left, right| left.name == right.name);
+    function_types
+}
+
+/// Per-unit bodies of the passes above, so one walk over the units can run
+/// them all with one type-name map per unit (`DwarfAnalyzer::analyze_all`).
+impl<'a> super::analyzer::DwarfAnalyzer<'a> {
+    /// One unit of [`Self::analyze_pointer_types_inner`].
+    pub(super) fn pointer_types_in_unit(
+        &self,
+        unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+        dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
+        type_cache: &HashMap<UnitOffset<usize>, String>,
+        pointer_types: &mut Vec<DwarfPointerTypeInfo>,
+    ) -> Result<(), gimli::Error> {
+        let mut pointer_targets = HashMap::new();
+        let mut typedefs = Vec::new();
+        let mut entries = unit.entries();
+        while let Some((_, entry)) = entries.next_dfs()? {
+            match entry.tag() {
+                DwTag(0x16) => {
+                    // DW_TAG_typedef
+                    let Some(name) = self
+                        .get_attr_string(entry, DwAt(0x03), &unit, &dwarf)?
+                        .filter(|name| !name.is_empty())
+                    else {
+                        continue;
+                    };
+                    let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))?
+                    else {
+                        continue;
+                    };
+                    typedefs.push((name, type_ref));
+                }
+                DwTag(0x0f) => {
+                    // DW_TAG_pointer_type
+                    if let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))? {
+                        pointer_targets.insert(entry.offset(), type_ref);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for (name, typedef_target) in typedefs {
+            // A pointer DIE that refers back to itself, directly or through
+            // others, has no pointee; skip the typedef rather than follow it.
+            let Some((target, pointer_depth)) =
+                follow_pointer_chain(&pointer_targets, typedef_target)
+            else {
+                continue;
+            };
+            if pointer_depth == 0 {
+                continue;
+            }
+            let Some(pointee_name) = type_cache.get(&target).cloned() else {
+                // Function-pointer typedefs are handled by
+                // `analyze_function_types_inner`; unresolved targets are
+                // not safe to use as ordinary data pointers here.
+                continue;
+            };
+            pointer_types.push(DwarfPointerTypeInfo {
+                name,
+                pointee_name,
+                pointer_depth,
+            });
+        }
+        Ok(())
+    }
+
+    /// One unit of [`Self::analyze_function_types_inner`].
+    pub(super) fn function_types_in_unit(
+        &self,
+        unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+        dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
+        type_cache: &HashMap<UnitOffset<usize>, String>,
+        function_types: &mut Vec<DwarfFunctionTypeInfo>,
+    ) -> Result<(), gimli::Error> {
+        let mut pointer_targets = HashMap::new();
+        let mut subroutine_types = HashMap::new();
+        let mut typedefs = Vec::new();
+        let mut entries = unit.entries();
+        while let Some((_, entry)) = entries.next_dfs()? {
+            match entry.tag() {
+                DwTag(0x16) => {
+                    // DW_TAG_typedef
+                    let Some(name) = self
+                        .get_attr_string(entry, DwAt(0x03), &unit, &dwarf)?
+                        .filter(|name| !name.is_empty())
+                    else {
+                        continue;
+                    };
+                    let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))?
+                    else {
+                        continue;
+                    };
+                    typedefs.push((name, type_ref));
+                }
+                DwTag(0x0f) => {
+                    // DW_TAG_pointer_type
+                    if let Some(AttributeValue::UnitRef(type_ref)) = entry.attr_value(DwAt(0x49))? {
+                        pointer_targets.insert(entry.offset(), type_ref);
+                    }
+                }
+                DwTag(0x15) => {
+                    // DW_TAG_subroutine_type
+                    let return_type = match entry.attr_value(DwAt(0x49))? {
+                        Some(AttributeValue::UnitRef(type_ref)) => Some(type_ref),
+                        _ => None,
+                    };
+                    let mut param_types = Vec::new();
+                    let mut variadic = false;
+                    let mut tree = unit.entries_tree(Some(entry.offset()))?;
+                    let root = tree.root()?;
+                    let mut children = root.children();
+                    while let Some(child) = children.next()? {
+                        match child.entry().tag() {
+                            DwTag(0x05) => {
+                                // DW_TAG_formal_parameter
+                                if let Some(AttributeValue::UnitRef(type_ref)) =
+                                    child.entry().attr_value(DwAt(0x49))?
+                                {
+                                    param_types.push(type_ref);
+                                }
+                            }
+                            DwTag(0x18) => {
+                                // DW_TAG_unspecified_parameters
+                                variadic = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    subroutine_types.insert(entry.offset(), (return_type, param_types, variadic));
+                }
+                _ => {}
+            }
+        }
+
+        for (name, typedef_target) in typedefs {
+            let Some(subroutine_target) = pointer_targets
+                .get(&typedef_target)
+                .copied()
+                .filter(|target| subroutine_types.contains_key(target))
+            else {
+                continue;
+            };
+            let (return_type_ref, param_type_refs, variadic) = subroutine_types
+                .get(&subroutine_target)
+                .expect("checked above");
+            let return_type = return_type_ref
+                .and_then(|type_ref| type_cache.get(&type_ref).cloned())
+                .unwrap_or_else(|| "void".to_string());
+            let Some(param_types) = param_type_refs
+                .iter()
+                .map(|type_ref| type_cache.get(type_ref).cloned())
+                .collect::<Option<Vec<_>>>()
+            else {
+                // An unresolved parameter type is not safe to render as a
+                // source declaration. Keep the alias on its existing
+                // conservative path until the producer supplies it.
+                continue;
+            };
+            function_types.push(DwarfFunctionTypeInfo {
+                name,
+                return_type,
+                param_types,
+                variadic: *variadic,
+            });
+        }
+        Ok(())
+    }
+
+    /// One unit of [`Self::analyze_types_inner`].
+    pub(super) fn types_in_unit(
+        &self,
+        unit: &gimli::Unit<EndianSlice<'a, RunTimeEndian>, usize>,
+        dwarf: &gimli::Dwarf<EndianSlice<'a, RunTimeEndian>>,
+        type_cache: &HashMap<UnitOffset<usize>, String>,
+        types: &mut Vec<DwarfTypeInfo>,
+    ) -> Result<(), gimli::Error> {
+        // Re-iterate for type extraction
+        let mut entries = unit.entries();
+        while let Some((_, entry)) = entries.next_dfs()? {
+            match entry.tag() {
+                DwTag(0x13) | DwTag(0x02) | DwTag(0x17) => {
+                    // DW_TAG_structure_type | DW_TAG_class_type | DW_TAG_union_type
+                    if let Some(ti) = self.extract_type_info(entry, &unit, &dwarf, &type_cache)? {
+                        types.push(ti);
+                    }
+                }
+                DwTag(0x04) => {
+                    // DW_TAG_enumeration_type
+                    if let Some(ti) = self.extract_enum_info(entry, &unit, &dwarf)? {
+                        types.push(ti);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }

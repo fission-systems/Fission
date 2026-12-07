@@ -1,5 +1,8 @@
 use super::*;
-use fission_midend_core::ir::{SelectionAxis, sanitize_c_identifier};
+use fission_midend_core::ir::{
+    FormatFamily, SelectionAxis, StringLiteralWidth, Utf16LiteralPrefix, narrow_string_literal,
+    sanitize_c_identifier, string_literal_width, utf16_string_literal,
+};
 use fission_midend_core::ir::{
     SsaGuardRangePrecision, SsaMemoryRegion, SsaMemoryValueId, SsaOpSite, SsaValueDefinition,
 };
@@ -582,7 +585,8 @@ impl<'a> PreviewBuilder<'a> {
         self.read_scalar_from_binary(address, size, true)
     }
 
-    /// The C string literal at `address`, when the bytes there are one.
+    /// The string literal at `address`, spelled as the name it prints as,
+    /// when the bytes there are one.
     ///
     /// Strings are scanned blindly at load time, and that scan has to keep a
     /// minimum length: across twenty test binaries a data section holds 9,120
@@ -597,13 +601,89 @@ impl<'a> PreviewBuilder<'a> {
     /// `FUN_0x140002700(5368725523, x)` -- both are two- and three-byte
     /// strings the blind scan is right to skip and this is right to read.
     ///
-    /// Deliberately strict: read-only storage, a null immediately before so
-    /// the run is a whole string rather than somebody's suffix, and printable
-    /// bytes all the way to the terminator.
-    pub(in crate::midend::builder) fn read_c_string_from_binary(
+    /// Deliberately strict: read-only storage, a terminator immediately before
+    /// so the run is a whole string rather than somebody's suffix, and
+    /// printable characters all the way to the terminator.
+    ///
+    /// The same bytes can also be UTF-16. `L"path"` is `70 00 61 00 ...`, and
+    /// read a byte at a time it stops after one character: the call printed
+    /// as `GetEnvironmentVariableW("p")`. A byte string of two or more
+    /// characters cannot also be UTF-16 text (its first code unit would have
+    /// a printable high byte, which no accepted unit has), so the UTF-16
+    /// reading is only consulted when the byte reading is one character or
+    /// none. It is taken when it is a whole UTF-16 string of at least two
+    /// code units from the printable set the `strings` extractor reports wide
+    /// text with, ended by a zero code unit (see `read_utf16le_string` for
+    /// what counts as whole). A lone `70 00 00 00` stays `"p"`:
+    /// the bytes cannot say which it is -- see
+    /// [`Self::read_string_literal_with_width`] for when a prototype can.
+    pub(in crate::midend::builder) fn read_string_literal_from_binary(
         &self,
         address: u64,
     ) -> Option<String> {
+        let readings = self.string_literal_readings(address)?;
+        let narrow = readings.narrow.as_ref();
+        if narrow.is_some_and(|text| text.len() >= 2) {
+            return narrow.map(|text| narrow_string_literal(text));
+        }
+        // From the bytes alone, only where `wchar_t` is 16 bits (the Windows
+        // ABI), which is where UTF-16 strings are everyday data. Elsewhere a
+        // run of one-character byte strings (`"A" "B"` is `41 00 42 00 00`)
+        // is the likelier reading of the same bytes, and only a prototype is
+        // evidence for UTF-16.
+        if let Some((text, prefix)) = &readings.utf16
+            && *prefix == Utf16LiteralPrefix::WideChar
+            && text.chars().count() >= MIN_UTF16_UNITS_FROM_BYTES
+        {
+            return Some(utf16_string_literal(text, *prefix));
+        }
+        narrow.map(|text| narrow_string_literal(text))
+    }
+
+    /// The string literal at `address` read with characters of `width`, when
+    /// the bytes there are one: what a callee whose prototype reads that
+    /// width sees. Unlike [`Self::read_string_literal_from_binary`] a single
+    /// UTF-16 character is accepted, since the evidence for the width comes
+    /// from the prototype rather than from the bytes.
+    pub(in crate::midend::builder) fn read_string_literal_with_width(
+        &self,
+        address: u64,
+        width: StringLiteralWidth,
+    ) -> Option<String> {
+        let readings = self.string_literal_readings(address)?;
+        match width {
+            StringLiteralWidth::Narrow => readings.narrow.map(|text| narrow_string_literal(&text)),
+            StringLiteralWidth::Utf16 => readings
+                .utf16
+                .map(|(text, prefix)| utf16_string_literal(&text, prefix)),
+        }
+    }
+
+    /// Every literal this function read whose bytes are also a string of the
+    /// other width, mapped to that other spelling: `";"` -> `L";"` for
+    /// `3b 00 00 00`, and `L"AB"` -> `"A"` for `41 00 42 00 00 00`. Only
+    /// literals read from a single address: a text read from two no longer
+    /// names one set of bytes. Normalize re-spells one where a prototype
+    /// reads the argument with the other width.
+    pub(in crate::midend) fn string_literal_alternates(
+        &self,
+    ) -> std::collections::HashMap<String, String> {
+        self.string_literal_addresses
+            .iter()
+            .filter_map(|(name, address)| {
+                let other = match string_literal_width(name)? {
+                    StringLiteralWidth::Narrow => StringLiteralWidth::Utf16,
+                    StringLiteralWidth::Utf16 => StringLiteralWidth::Narrow,
+                };
+                let alternate = self.read_string_literal_with_width((*address)?, other)?;
+                Some((name.clone(), alternate))
+            })
+            .collect()
+    }
+
+    /// Both readings of the bytes at `address`: as a byte string and as
+    /// UTF-16LE (one code unit or more).
+    fn string_literal_readings(&self, address: u64) -> Option<StringLiteralReadings> {
         const MAX_INLINE_STRING_LEN: usize = 512;
         let binary = self.binary?;
         let inner = binary.inner();
@@ -625,31 +705,25 @@ impl<'a> PreviewBuilder<'a> {
         }
         let offset_in_section = address.checked_sub(section.virtual_address)?;
         let file_offset = section.file_offset.checked_add(offset_in_section)? as usize;
-        let bytes = inner.data.as_slice();
-        // A run that starts mid-string is a suffix pointer, not a literal.
-        if file_offset == 0 || bytes.get(file_offset - 1) != Some(&0) {
-            return None;
-        }
         let section_end = (section.file_offset + section.file_size) as usize;
-        let limit = section_end.min(file_offset + MAX_INLINE_STRING_LEN);
-        let mut end = file_offset;
-        while end < limit {
-            match bytes.get(end) {
-                Some(0) => break,
-                Some(&byte)
-                    if matches!(byte, 0x09 | 0x0a | 0x0d) || (0x20..0x7f).contains(&byte) =>
-                {
-                    end += 1
-                }
-                _ => return None,
-            }
-        }
-        if end == file_offset || bytes.get(end) != Some(&0) {
-            return None;
-        }
-        std::str::from_utf8(&bytes[file_offset..end])
-            .ok()
-            .map(str::to_string)
+        let data = inner.data.as_slice();
+        let bytes = data.get(..section_end.min(data.len()))?;
+        let narrow = read_narrow_string(bytes, file_offset, MAX_INLINE_STRING_LEN);
+        // A UTF-16 string is an array of 16-bit units, aligned to 2 like any
+        // `wchar_t` / `char16_t` array; an odd address is a byte string's.
+        let utf16 = (binary.is_little_endian() && address % 2 == 0)
+            .then(|| read_utf16le_string(bytes, file_offset, MAX_INLINE_STRING_LEN))
+            .flatten()
+            .map(|text| {
+                // `wchar_t` is 16 bits only under the Windows ABI.
+                let prefix = if inner.format.starts_with("PE") || inner.format.contains("COFF") {
+                    Utf16LiteralPrefix::WideChar
+                } else {
+                    Utf16LiteralPrefix::Char16
+                };
+                (text, prefix)
+            });
+        Some(StringLiteralReadings { narrow, utf16 })
     }
 
     fn read_pointer_from_binary(&self, address: u64) -> Option<u64> {
@@ -670,7 +744,7 @@ impl<'a> PreviewBuilder<'a> {
                 .checked_add(section.file_size.min(section.virtual_size))
                 .is_some_and(|end| (start..end).contains(&address))
         })?;
-        // Same exposure as `read_c_string_from_binary`: an unmapped section
+        // Same exposure as `read_string_literal_from_binary`: an unmapped section
         // reports virtual address zero, so a small constant resolves into it.
         if !section.is_readable {
             return None;
@@ -1225,14 +1299,14 @@ impl<'a> PreviewBuilder<'a> {
         }
 
         let visit_key = (VarnodeKey::from(ptr), use_site);
-        if !visiting.insert(visit_key.clone()) {
+        if visiting.contains(&visit_key) {
             return None;
         }
-        let resolved = self
-            .lookup_def_site_at(ptr, Some(use_site))
-            .and_then(|(def_site, op)| {
-                self.resolve_fixed_frame_stack_address_of_op_at(op, def_site, visiting)
-            });
+        let Some((def_site, op)) = self.lookup_def_site_at(ptr, Some(use_site)) else {
+            return None;
+        };
+        visiting.insert(visit_key.clone());
+        let resolved = self.resolve_fixed_frame_stack_address_of_op_at(op, def_site, visiting);
         visiting.remove(&visit_key);
         resolved
     }
@@ -1487,6 +1561,11 @@ impl<'a> PreviewBuilder<'a> {
                     0x14 => Some((StackBase::Rbp, self.rbp_frame_bias)),
                     _ => None,
                 },
+                CallingConvention::Generic => self
+                    .options
+                    .cspec_stack_pointer_offset
+                    .filter(|&off| ptr.offset == off)
+                    .map(|_| (StackBase::Rsp, 0)),
             };
             if whitelisted.is_some() {
                 return whitelisted;
@@ -1617,21 +1696,15 @@ impl<'a> PreviewBuilder<'a> {
     /// when it's computed as `(FS_OFFSET|GS_OFFSET) + K` for a compile-
     /// time-constant `K`, mirroring `resolve_stack_address_inner`'s own
     /// recursive `Copy`/`Cast`/`IntZExt`/`IntSExt`/`IntAdd`/`PtrAdd`
-    /// structure (reusing `resolve_constant_operand` for the delta) but
-    /// against a single fixed base register instead of a
-    /// calling-convention-specific table, since there's exactly one
-    /// segment-base register that matters here regardless of `x86_32`
-    /// vs `WindowsX64`. Confirmed via a real `x86_64-w64-mingw32-gcc`
-    /// build (`movq %gs:0x60, %rax`) that SLEIGH lifts this exactly as
-    /// `IntAdd(GS_OFFSET, const(0x60))` -- `FS_OFFSET`/`GS_OFFSET` are
-    /// real named registers in `utils/sleigh-specs/languages/x86/
-    /// ia.sinc`, both at register-space offset `0x110` (the applicable
-    /// one selected by bitness at assemble time, so no separate 32-
-    /// vs-64-bit branch is needed here).
+    /// structure. The register model selects the Windows ABI's exact
+    /// segment base, and the target must support that storage contract.
     pub(in crate::midend::builder) fn resolve_teb_field_offset(
         &self,
         ptr: &Varnode,
     ) -> Option<i64> {
+        if self.options.target_profile().format_family != FormatFamily::Pe {
+            return None;
+        }
         self.resolve_teb_field_offset_inner(ptr, &mut HashSet::default())
     }
 
@@ -1672,17 +1745,7 @@ impl<'a> PreviewBuilder<'a> {
         ptr: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Option<i64> {
-        // `FS_OFFSET`/`GS_OFFSET` are declared as a 2-entry register array
-        // starting at 0x110 (`ia.sinc`: `define register offset=0x110
-        // size=$(SIZE) [ FS_OFFSET GS_OFFSET ]`) -- `FS_OFFSET` occupies
-        // `[0x110, 0x110+size)`, `GS_OFFSET` immediately follows at
-        // `0x110+size`. Confirmed empirically: a real 64-bit build's
-        // `gs:0x60` access lifts with base register offset `0x118`
-        // (`0x110 + 8`), not `0x110` itself -- checking only the literal
-        // `0x110` (which would only ever match a 32-bit `fs:` access)
-        // silently failed to recognize the far more common 64-bit `gs:`
-        // case entirely.
-        if is_register_space_id(ptr.space_id) && matches!(ptr.offset, 0x110 | 0x114 | 0x118) {
+        if self.register_namer().is_windows_teb_base(ptr) {
             return Some(0);
         }
 
@@ -1739,6 +1802,9 @@ impl<'a> PreviewBuilder<'a> {
         &self,
         ptr: &Varnode,
     ) -> Option<i64> {
+        if self.options.target_profile().format_family != FormatFamily::Pe {
+            return None;
+        }
         self.resolve_peb_field_offset_inner(ptr, &mut HashSet::default())
     }
 
@@ -1866,20 +1932,20 @@ impl<'a> PreviewBuilder<'a> {
             return None;
         }
         let key = VarnodeKey::from(vn);
-        if !visiting.insert(key.clone()) {
+        if visiting.contains(&key) {
             return None;
         }
-        let resolved = match self.lookup_def_site_at(vn, use_site) {
-            Some((definition_site, op)) => match op.opcode {
-                PcodeOpcode::Copy
-                | PcodeOpcode::Cast
-                | PcodeOpcode::IntZExt
-                | PcodeOpcode::IntSExt => op.inputs.first().and_then(|input| {
+        let Some((definition_site, op)) = self.lookup_def_site_at(vn, use_site) else {
+            return None;
+        };
+        visiting.insert(key.clone());
+        let resolved = match op.opcode {
+            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                op.inputs.first().and_then(|input| {
                     self.resolve_constant_operand_at(input, Some(definition_site), visiting)
-                }),
-                _ => None,
-            },
-            None => None,
+                })
+            }
+            _ => None,
         };
         visiting.remove(&key);
         resolved
@@ -2407,6 +2473,54 @@ fn is_slot_param_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod thread_context_tests {
+    use super::*;
+    use crate::pcode::PcodeFunction;
+
+    #[test]
+    fn teb_fields_require_the_windows_segment_base() {
+        let pcode = PcodeFunction { blocks: vec![] };
+        for (format, abi, size, expected) in [
+            ("ELF64", CallingConvention::SystemVAmd64, 8, [false, false]),
+            ("ELF32", CallingConvention::X86_32, 4, [false, false]),
+            ("PE", CallingConvention::WindowsX64, 8, [false, true]),
+            ("PE", CallingConvention::X86_32, 4, [true, false]),
+        ] {
+            let fs = 0x110;
+            let gs = fs + u64::from(size);
+            let options = NirRenderOptions {
+                format: format.into(),
+                calling_convention: abi,
+                pointer_size: size,
+                is_64bit: size == 8,
+                sla_register_map: Some(
+                    [
+                        ((fs, size), "FS_OFFSET".into()),
+                        ((gs, size), "GS_OFFSET".into()),
+                    ]
+                    .into_iter()
+                    .collect(),
+                ),
+                ..NirRenderOptions::default()
+            };
+            let builder = PreviewBuilder::new(&pcode, &options, None);
+            let actual = [fs, gs].map(|offset| {
+                builder
+                    .try_teb_field_var(&Varnode {
+                        space_id: fission_pcode_ir::space::REGISTER_SPACE_ID,
+                        offset,
+                        size,
+                        is_constant: false,
+                        constant_val: 0,
+                    })
+                    .is_some()
+            });
+            assert_eq!(actual, expected, "{format} / {abi:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod slot_param_name_tests {
     use super::is_slot_param_name;
 
@@ -2439,4 +2553,107 @@ mod slot_param_name_tests {
         assert_ne!(name, "param_10", "slot local took a parameter's name");
         assert!(name.starts_with("param_10_"), "unexpected name {name}");
     }
+}
+
+/// The NUL-terminated byte string starting at `start`: printable ASCII (and
+/// tab/newline/return) up to a terminator within `max_len` bytes, preceded by
+/// a NUL so it is not the tail of a longer string.
+fn read_narrow_string(bytes: &[u8], start: usize, max_len: usize) -> Option<String> {
+    if start == 0 || bytes.get(start - 1) != Some(&0) {
+        return None;
+    }
+    let limit = bytes.len().min(start.saturating_add(max_len));
+    let mut end = start;
+    while end < limit {
+        match bytes[end] {
+            0 => break,
+            byte if matches!(byte, 0x09 | 0x0a | 0x0d) || (0x20..0x7f).contains(&byte) => end += 1,
+            _ => return None,
+        }
+    }
+    if end == start || bytes.get(end) != Some(&0) {
+        return None;
+    }
+    std::str::from_utf8(&bytes[start..end])
+        .ok()
+        .map(str::to_string)
+}
+
+/// Code units a UTF-16 reading needs before the bytes alone make it the
+/// literal: the `strings` extractor's minimum for wide text.
+const MIN_UTF16_UNITS_FROM_BYTES: usize = 2;
+
+/// The two ways the bytes at one address can be a string.
+struct StringLiteralReadings {
+    narrow: Option<String>,
+    utf16: Option<(String, Utf16LiteralPrefix)>,
+}
+
+/// A UTF-16 code unit of text: printable ASCII, Latin-1 or Latin Extended-A,
+/// the set the `strings` extractor accepts for wide text
+/// (`fission_static::analysis::strings`). Every such unit has a high byte of
+/// 0 or 1, so a pair of printable ASCII bytes is never one.
+fn is_utf16_text_unit(unit: u16) -> bool {
+    matches!(unit, 0x09 | 0x0a | 0x0d | 0x20..=0x7e | 0xa0..=0x17f)
+}
+
+/// The UTF-16LE string starting at `start`: text code units
+/// ([`is_utf16_text_unit`]) ended by a zero code unit within `max_units`.
+/// At least one unit must be ASCII. One unit is enough here; how many make
+/// the bytes alone sufficient evidence is the caller's
+/// [`MIN_UTF16_UNITS_FROM_BYTES`].
+///
+/// It must also be a whole string, not the tail of a longer one, and the
+/// byte before it has to be zero either way. A string after a UTF-16 one
+/// follows its zero code unit. One after a byte string follows that string's
+/// NUL with no padding, so the code unit straddling the boundary is text
+/// (`... 'W' 00 | 'U' 00 'S' 00 ...`, `L"USER32.DLL"` right after
+/// `"...ExW"`). The two differ further back: a tail of `L"xpath"` reaches the
+/// zero unit before `x` through text units only, while the units before a
+/// byte string's last character pair printable ASCII bytes, which are never
+/// text units.
+fn read_utf16le_string(bytes: &[u8], start: usize, max_units: usize) -> Option<String> {
+    const MIN_UNITS: usize = 1;
+    let unit_at = |offset: usize| -> Option<u16> {
+        let pair = bytes.get(offset..offset.checked_add(2)?)?;
+        Some(u16::from_le_bytes([pair[0], pair[1]]))
+    };
+    if bytes.get(start.checked_sub(1)?) != Some(&0) {
+        return None;
+    }
+    let mut cursor = start;
+    for walked in 0..=max_units {
+        let Some(unit) = cursor.checked_sub(2).and_then(unit_at) else {
+            break;
+        };
+        if unit == 0 {
+            if walked == 0 {
+                break;
+            }
+            return None;
+        }
+        if !is_utf16_text_unit(unit) {
+            break;
+        }
+        cursor -= 2;
+    }
+    let mut units = Vec::new();
+    loop {
+        let unit = unit_at(start + 2 * units.len())?;
+        if unit == 0 {
+            break;
+        }
+        if units.len() == max_units || !is_utf16_text_unit(unit) {
+            return None;
+        }
+        units.push(unit);
+    }
+    // Text has an ASCII character somewhere. A run of only Latin-1 and
+    // Latin Extended-A units is what byte data reads as -- `01 01 01 01` is
+    // `U+0101 U+0101` -- and a table of small integers became
+    // `L"\u{101}\u{101}\u{101}\u{101}\u{101}"` without this.
+    if units.len() < MIN_UNITS || !units.iter().any(|&unit| unit < 0x80) {
+        return None;
+    }
+    String::from_utf16(&units).ok()
 }

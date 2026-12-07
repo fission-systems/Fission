@@ -21,10 +21,12 @@
 //! every staging ID to its canonical index and turns references that name no
 //! unique staged row into dangling references.
 
+#![forbid(unsafe_code)]
+
 use fission_loader::{FunctionInfo, LoadedBinary, LoaderSymbolKind};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -725,15 +727,29 @@ struct AddressIntervalIndex {
 
 impl AddressIntervalIndex {
     fn from_items<T>(items: &[T], mut range: impl FnMut(&T) -> Option<(u64, u64)>) -> Self {
-        let mut intervals = items
-            .iter()
-            .enumerate()
-            .filter_map(|(index, item)| {
-                let (start, end) = range(item)?;
-                (start < end).then_some(AddressInterval { start, end, index })
-            })
-            .collect::<Vec<_>>();
-        intervals.sort_unstable_by_key(|interval| (interval.start, interval.end, interval.index));
+        let mut intervals = Vec::with_capacity(items.len());
+        let mut sorted = true;
+        let mut prev_key: Option<(u64, u64, usize)> = None;
+        for (index, item) in items.iter().enumerate() {
+            let Some((start, end)) = range(item) else {
+                continue;
+            };
+            if start >= end {
+                continue;
+            }
+            let key = (start, end, index);
+            if let Some(prev) = prev_key
+                && key < prev
+            {
+                sorted = false;
+            }
+            prev_key = Some(key);
+            intervals.push(AddressInterval { start, end, index });
+        }
+        if !sorted {
+            intervals
+                .sort_unstable_by_key(|interval| (interval.start, interval.end, interval.index));
+        }
 
         let mut prefix_max_end = Vec::with_capacity(intervals.len());
         let mut max_end = 0;
@@ -1173,12 +1189,17 @@ impl fmt::Display for SnapshotUpdateError {
 
 impl std::error::Error for SnapshotUpdateError {}
 
+const TABLE_MEMORY_BLOCKS: usize = 0;
+const TABLE_FUNCTIONS: usize = 1;
+const TABLE_SYMBOLS: usize = 2;
+const TABLE_RELOCATIONS: usize = 3;
+
 /// Staged builder used to construct or derive replacement snapshots prior to
 /// validation at [`Self::publish`] / [`Self::build`].
 ///
 /// Rows are changed only through typed deltas ([`Self::apply_delta`]), which
 /// resolve IDs in the builder's staging scope (see the crate docs).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct ProgramSnapshotBuilder {
     schema: String,
     binary: BinaryMetadata,
@@ -1187,17 +1208,55 @@ pub struct ProgramSnapshotBuilder {
     symbols: Vec<SymbolRecord>,
     relocations: Vec<RelocationRecord>,
     staging_ids: StagingIds,
+    /// Per-table flag tracking whether `rows[i].id == i` (all IDs unique and `< UNRESOLVED_ID`).
+    dense_unique_ids: [bool; 4],
     project_decision_revision: IdentityField<u64>,
     has_project_decisions: bool,
+}
+
+impl PartialEq for ProgramSnapshotBuilder {
+    fn eq(&self, other: &Self) -> bool {
+        self.schema == other.schema
+            && self.binary == other.binary
+            && self.memory_blocks == other.memory_blocks
+            && self.functions == other.functions
+            && self.symbols == other.symbols
+            && self.relocations == other.relocations
+            && self.staging_ids == other.staging_ids
+            && self.project_decision_revision == other.project_decision_revision
+            && self.has_project_decisions == other.has_project_decisions
+    }
+}
+
+fn is_dense_unique_ids<T>(rows: &[T], get_id: impl Fn(&T) -> u32) -> bool {
+    rows.len() < UNRESOLVED_ID as usize
+        && rows
+            .iter()
+            .enumerate()
+            .all(|(index, row)| get_id(row) as usize == index)
+}
+
+fn is_sorted_by<T>(rows: &[T], order: impl Fn(&T, &T) -> Ordering) -> bool {
+    rows.windows(2)
+        .all(|pair| order(&pair[0], &pair[1]) != Ordering::Greater)
 }
 
 /// Index of the single staged row carrying `id`.
 fn unique_row<T>(
     rows: &[T],
+    dense: bool,
     table: SnapshotTable,
     id: u32,
     get_id: impl Fn(&T) -> u32,
 ) -> Result<usize, SnapshotDeltaError> {
+    if dense {
+        let index = id as usize;
+        return if index < rows.len() {
+            Ok(index)
+        } else {
+            Err(SnapshotDeltaError::UnknownTarget { table, id })
+        };
+    }
     let mut found = None;
     let mut count = 0;
     for (index, row) in rows.iter().enumerate() {
@@ -1216,13 +1275,14 @@ fn unique_row<T>(
 /// Check that an added row's foreign key names exactly one live staged row.
 fn resolve_reference<T>(
     rows: &[T],
+    dense: bool,
     table: SnapshotTable,
     field: &str,
     target_table: SnapshotTable,
     target_id: u32,
     get_id: impl Fn(&T) -> u32,
 ) -> Result<(), SnapshotDeltaError> {
-    match unique_row(rows, target_table, target_id, get_id) {
+    match unique_row(rows, dense, target_table, target_id, get_id) {
         Ok(_) => Ok(()),
         Err(SnapshotDeltaError::UnknownTarget { .. }) => {
             Err(SnapshotDeltaError::DanglingReference {
@@ -1236,21 +1296,86 @@ fn resolve_reference<T>(
     }
 }
 
+enum IdRemap {
+    Identity { len: usize },
+    Dense(Vec<u32>),
+    Map(HashMap<u32, u32>),
+}
+
+impl IdRemap {
+    fn remap(&self, old: u32) -> u32 {
+        match self {
+            Self::Identity { len } => {
+                if (old as usize) < *len {
+                    old
+                } else {
+                    UNRESOLVED_ID
+                }
+            }
+            Self::Dense(map) => map.get(old as usize).copied().unwrap_or(UNRESOLVED_ID),
+            Self::Map(map) => map.get(&old).copied().unwrap_or(UNRESOLVED_ID),
+        }
+    }
+}
+
+fn canonicalize_ids_no_map<T>(
+    rows: &mut [T],
+    dense: bool,
+    order: impl Fn(&T, &T) -> Ordering,
+    set_id: impl Fn(&mut T, u32),
+) -> bool {
+    let already_sorted = is_sorted_by(rows, &order);
+    if dense && already_sorted {
+        return true;
+    }
+    if !already_sorted {
+        rows.sort_by(order);
+    }
+    for (index, row) in rows.iter_mut().enumerate() {
+        // A table too long for a `u32` index cannot be published; the
+        // out-of-range rows get an ID that validation rejects.
+        let new_id = u32::try_from(index)
+            .ok()
+            .filter(|&id| id < UNRESOLVED_ID)
+            .unwrap_or(UNRESOLVED_ID);
+        set_id(row, new_id);
+    }
+    rows.len() < UNRESOLVED_ID as usize
+}
+
 /// Sort `rows` into canonical order, renumber them by position, and return
-/// the staging-ID to canonical-ID map. Staging IDs carried by more than one
+/// the staging-ID to canonical-ID remap. Staging IDs carried by more than one
 /// row are left out of the map, so references to them become dangling
 /// instead of picking one of the rows.
-fn canonicalize_ids<T>(
+fn canonicalize_ids_with_remap<T>(
     rows: &mut [T],
+    dense: bool,
     order: impl Fn(&T, &T) -> Ordering,
     get_id: impl Fn(&T) -> u32,
     set_id: impl Fn(&mut T, u32),
-) -> HashMap<u32, u32> {
+) -> (IdRemap, bool) {
+    let already_sorted = is_sorted_by(rows, &order);
+    if dense && already_sorted {
+        return (IdRemap::Identity { len: rows.len() }, true);
+    }
+    if dense {
+        rows.sort_by(order);
+        let mut dense_map = vec![UNRESOLVED_ID; rows.len()];
+        for (index, row) in rows.iter_mut().enumerate() {
+            let old_id = get_id(row);
+            let new_id = index as u32;
+            dense_map[old_id as usize] = new_id;
+            set_id(row, new_id);
+        }
+        return (IdRemap::Dense(dense_map), true);
+    }
     let mut id_counts: HashMap<u32, usize> = HashMap::with_capacity(rows.len());
     for row in rows.iter() {
         *id_counts.entry(get_id(row)).or_default() += 1;
     }
-    rows.sort_by(order);
+    if !already_sorted {
+        rows.sort_by(order);
+    }
     let mut old_to_new = HashMap::with_capacity(rows.len());
     for (index, row) in rows.iter_mut().enumerate() {
         let old_id = get_id(row);
@@ -1265,7 +1390,10 @@ fn canonicalize_ids<T>(
         }
         set_id(row, new_id);
     }
-    old_to_new
+    (
+        IdRemap::Map(old_to_new),
+        rows.len() < UNRESOLVED_ID as usize,
+    )
 }
 
 pub(crate) fn memory_block_order(left: &MemoryBlock, right: &MemoryBlock) -> Ordering {
@@ -1312,6 +1440,12 @@ impl ProgramSnapshotBuilder {
         relocations: Vec<RelocationRecord>,
     ) -> Self {
         let staging_ids = StagingIds::above(&memory_blocks, &functions, &symbols, &relocations);
+        let dense_unique_ids = [
+            is_dense_unique_ids(&memory_blocks, |row| row.id.0),
+            is_dense_unique_ids(&functions, |row| row.id.0),
+            is_dense_unique_ids(&symbols, |row| row.id.0),
+            is_dense_unique_ids(&relocations, |row| row.id.0),
+        ];
         Self {
             schema,
             binary,
@@ -1320,6 +1454,7 @@ impl ProgramSnapshotBuilder {
             symbols,
             relocations,
             staging_ids,
+            dense_unique_ids,
             project_decision_revision: IdentityField::Unavailable,
             has_project_decisions: false,
         }
@@ -1393,12 +1528,15 @@ impl ProgramSnapshotBuilder {
         &mut self,
         mut block: MemoryBlock,
     ) -> Result<MemoryBlockId, SnapshotDeltaError> {
+        let expected_dense_id = self.memory_blocks.len();
         let id = MemoryBlockId(
             self.staging_ids
                 .memory_blocks
                 .allocate(SnapshotTable::MemoryBlocks)?,
         );
         block.id = id;
+        self.dense_unique_ids[TABLE_MEMORY_BLOCKS] &=
+            (id.0 as usize) == expected_dense_id && expected_dense_id < UNRESOLVED_ID as usize;
         self.memory_blocks.push(block);
         Ok(id)
     }
@@ -1412,6 +1550,7 @@ impl ProgramSnapshotBuilder {
         if let Some(block) = function.memory_block {
             resolve_reference(
                 &self.memory_blocks,
+                self.dense_unique_ids[TABLE_MEMORY_BLOCKS],
                 SnapshotTable::Functions,
                 "memory_block",
                 SnapshotTable::MemoryBlocks,
@@ -1419,20 +1558,26 @@ impl ProgramSnapshotBuilder {
                 |row| row.id.0,
             )?;
         }
+        let expected_dense_id = self.functions.len();
         let id = FunctionId(
             self.staging_ids
                 .functions
                 .allocate(SnapshotTable::Functions)?,
         );
         function.id = id;
+        self.dense_unique_ids[TABLE_FUNCTIONS] &=
+            (id.0 as usize) == expected_dense_id && expected_dense_id < UNRESOLVED_ID as usize;
         self.functions.push(function);
         Ok(id)
     }
 
     /// Stage a symbol under a fresh staging ID.
     pub fn add_symbol(&mut self, mut symbol: SymbolRecord) -> Result<SymbolId, SnapshotDeltaError> {
+        let expected_dense_id = self.symbols.len();
         let id = SymbolId(self.staging_ids.symbols.allocate(SnapshotTable::Symbols)?);
         symbol.id = id;
+        self.dense_unique_ids[TABLE_SYMBOLS] &=
+            (id.0 as usize) == expected_dense_id && expected_dense_id < UNRESOLVED_ID as usize;
         self.symbols.push(symbol);
         Ok(id)
     }
@@ -1446,6 +1591,7 @@ impl ProgramSnapshotBuilder {
         if let Some(symbol) = relocation.symbol {
             resolve_reference(
                 &self.symbols,
+                self.dense_unique_ids[TABLE_SYMBOLS],
                 SnapshotTable::Relocations,
                 "symbol",
                 SnapshotTable::Symbols,
@@ -1453,12 +1599,15 @@ impl ProgramSnapshotBuilder {
                 |row| row.id.0,
             )?;
         }
+        let expected_dense_id = self.relocations.len();
         let id = RelocationId(
             self.staging_ids
                 .relocations
                 .allocate(SnapshotTable::Relocations)?,
         );
         relocation.id = id;
+        self.dense_unique_ids[TABLE_RELOCATIONS] &=
+            (id.0 as usize) == expected_dense_id && expected_dense_id < UNRESOLVED_ID as usize;
         self.relocations.push(relocation);
         Ok(id)
     }
@@ -1482,31 +1631,47 @@ impl ProgramSnapshotBuilder {
                 self.binary = binary;
             }
             ProgramSnapshotDelta::UpdateFunctionRange { id, entry, size } => {
-                let index = unique_row(&self.functions, SnapshotTable::Functions, id.0, |row| {
-                    row.id.0
-                })?;
+                let index = unique_row(
+                    &self.functions,
+                    self.dense_unique_ids[TABLE_FUNCTIONS],
+                    SnapshotTable::Functions,
+                    id.0,
+                    |row| row.id.0,
+                )?;
                 let row = &mut self.functions[index];
                 row.entry = entry;
                 row.size = size;
             }
             ProgramSnapshotDelta::RenameFunction { id, name } => {
-                let index = unique_row(&self.functions, SnapshotTable::Functions, id.0, |row| {
-                    row.id.0
-                })?;
+                let index = unique_row(
+                    &self.functions,
+                    self.dense_unique_ids[TABLE_FUNCTIONS],
+                    SnapshotTable::Functions,
+                    id.0,
+                    |row| row.id.0,
+                )?;
                 self.functions[index].name = name;
             }
             ProgramSnapshotDelta::AddFunction(function) => {
                 self.add_function(function)?;
             }
             ProgramSnapshotDelta::RemoveFunction(id) => {
-                let index = unique_row(&self.functions, SnapshotTable::Functions, id.0, |row| {
-                    row.id.0
-                })?;
+                let index = unique_row(
+                    &self.functions,
+                    self.dense_unique_ids[TABLE_FUNCTIONS],
+                    SnapshotTable::Functions,
+                    id.0,
+                    |row| row.id.0,
+                )?;
+                if index + 1 < self.functions.len() {
+                    self.dense_unique_ids[TABLE_FUNCTIONS] = false;
+                }
                 self.functions.remove(index);
             }
             ProgramSnapshotDelta::UpdateMemoryBlockRange { id, start, size } => {
                 let index = unique_row(
                     &self.memory_blocks,
+                    self.dense_unique_ids[TABLE_MEMORY_BLOCKS],
                     SnapshotTable::MemoryBlocks,
                     id.0,
                     |row| row.id.0,
@@ -1521,33 +1686,56 @@ impl ProgramSnapshotBuilder {
             ProgramSnapshotDelta::RemoveMemoryBlock(id) => {
                 let index = unique_row(
                     &self.memory_blocks,
+                    self.dense_unique_ids[TABLE_MEMORY_BLOCKS],
                     SnapshotTable::MemoryBlocks,
                     id.0,
                     |row| row.id.0,
                 )?;
+                if index + 1 < self.memory_blocks.len() {
+                    self.dense_unique_ids[TABLE_MEMORY_BLOCKS] = false;
+                }
                 self.memory_blocks.remove(index);
             }
             ProgramSnapshotDelta::AddSymbol(symbol) => {
                 self.add_symbol(symbol)?;
             }
             ProgramSnapshotDelta::RenameSymbol { id, name } => {
-                let index =
-                    unique_row(&self.symbols, SnapshotTable::Symbols, id.0, |row| row.id.0)?;
+                let index = unique_row(
+                    &self.symbols,
+                    self.dense_unique_ids[TABLE_SYMBOLS],
+                    SnapshotTable::Symbols,
+                    id.0,
+                    |row| row.id.0,
+                )?;
                 self.symbols[index].name = name;
             }
             ProgramSnapshotDelta::RemoveSymbol(id) => {
-                let index =
-                    unique_row(&self.symbols, SnapshotTable::Symbols, id.0, |row| row.id.0)?;
+                let index = unique_row(
+                    &self.symbols,
+                    self.dense_unique_ids[TABLE_SYMBOLS],
+                    SnapshotTable::Symbols,
+                    id.0,
+                    |row| row.id.0,
+                )?;
+                if index + 1 < self.symbols.len() {
+                    self.dense_unique_ids[TABLE_SYMBOLS] = false;
+                }
                 self.symbols.remove(index);
             }
             ProgramSnapshotDelta::AddRelocation(relocation) => {
                 self.add_relocation(relocation)?;
             }
             ProgramSnapshotDelta::RemoveRelocation(id) => {
-                let index =
-                    unique_row(&self.relocations, SnapshotTable::Relocations, id.0, |row| {
-                        row.id.0
-                    })?;
+                let index = unique_row(
+                    &self.relocations,
+                    self.dense_unique_ids[TABLE_RELOCATIONS],
+                    SnapshotTable::Relocations,
+                    id.0,
+                    |row| row.id.0,
+                )?;
+                if index + 1 < self.relocations.len() {
+                    self.dense_unique_ids[TABLE_RELOCATIONS] = false;
+                }
                 self.relocations.remove(index);
             }
         }
@@ -1563,8 +1751,9 @@ impl ProgramSnapshotBuilder {
     /// mean nothing afterwards, and new rows are numbered after the canonical
     /// ones.
     pub fn canonicalize(mut self) -> Self {
-        let block_map = canonicalize_ids(
+        let (block_map, block_dense) = canonicalize_ids_with_remap(
             &mut self.memory_blocks,
+            self.dense_unique_ids[TABLE_MEMORY_BLOCKS],
             memory_block_order,
             |row| row.id.0,
             |row, id| row.id = MemoryBlockId(id),
@@ -1572,11 +1761,12 @@ impl ProgramSnapshotBuilder {
         for function in &mut self.functions {
             function.memory_block = function
                 .memory_block
-                .map(|old| MemoryBlockId(block_map.get(&old.0).copied().unwrap_or(UNRESOLVED_ID)));
+                .map(|old| MemoryBlockId(block_map.remap(old.0)));
         }
 
-        let symbol_map = canonicalize_ids(
+        let (symbol_map, symbol_dense) = canonicalize_ids_with_remap(
             &mut self.symbols,
+            self.dense_unique_ids[TABLE_SYMBOLS],
             symbol_order,
             |row| row.id.0,
             |row, id| row.id = SymbolId(id),
@@ -1584,21 +1774,22 @@ impl ProgramSnapshotBuilder {
         for relocation in &mut self.relocations {
             relocation.symbol = relocation
                 .symbol
-                .map(|old| SymbolId(symbol_map.get(&old.0).copied().unwrap_or(UNRESOLVED_ID)));
+                .map(|old| SymbolId(symbol_map.remap(old.0)));
         }
 
-        canonicalize_ids(
+        let fn_dense = canonicalize_ids_no_map(
             &mut self.functions,
+            self.dense_unique_ids[TABLE_FUNCTIONS],
             function_order,
-            |row| row.id.0,
             |row, id| row.id = FunctionId(id),
         );
-        canonicalize_ids(
+        let reloc_dense = canonicalize_ids_no_map(
             &mut self.relocations,
+            self.dense_unique_ids[TABLE_RELOCATIONS],
             relocation_order,
-            |row| row.id.0,
             |row, id| row.id = RelocationId(id),
         );
+        self.dense_unique_ids = [block_dense, fn_dense, symbol_dense, reloc_dense];
         self.staging_ids = StagingIds::above(
             &self.memory_blocks,
             &self.functions,
@@ -2242,10 +2433,15 @@ fn build_functions(
 }
 
 fn build_symbols(binary: &LoadedBinary, functions: &[FunctionRecord]) -> Vec<SymbolRecord> {
-    type SymbolKey = (u64, SymbolKind, String);
-    type SymbolFacts = (Option<u64>, Option<String>, FactSource);
-
-    let mut rows: BTreeMap<SymbolKey, SymbolFacts> = BTreeMap::new();
+    struct RawSymbol<'a> {
+        address: u64,
+        kind: SymbolKind,
+        name: &'a str,
+        seq: usize,
+        is_iat: bool,
+        size: Option<u64>,
+        source: FactSource,
+    }
 
     let lookup_version = |name: &str, addr: &u64| {
         binary
@@ -2259,6 +2455,13 @@ fn build_symbols(binary: &LoadedBinary, functions: &[FunctionRecord]) -> Vec<Sym
             .cloned()
     };
 
+    let capacity = functions.len()
+        + binary.iat_symbols.len()
+        + binary.global_symbols.len()
+        + binary.loader_symbols.len();
+    let mut raw: Vec<RawSymbol<'_>> = Vec::with_capacity(capacity);
+    let mut seq = 0usize;
+
     for function in functions {
         if function.name.is_empty() {
             continue;
@@ -2270,33 +2473,40 @@ fn build_symbols(binary: &LoadedBinary, functions: &[FunctionRecord]) -> Vec<Sym
         } else {
             SymbolKind::Function
         };
-        rows.insert(
-            (function.entry, kind, function.name.clone()),
-            (
-                (function.size != 0).then_some(function.size),
-                lookup_version(&function.name, &function.entry),
-                function.provenance.source,
-            ),
-        );
+        raw.push(RawSymbol {
+            address: function.entry,
+            kind,
+            name: function.name.as_str(),
+            seq,
+            is_iat: false,
+            size: (function.size != 0).then_some(function.size),
+            source: function.provenance.source,
+        });
+        seq += 1;
     }
     for (address, name) in &binary.iat_symbols {
-        rows.entry((*address, SymbolKind::Import, name.clone()))
-            .and_modify(|facts| {
-                if facts.1.is_none() {
-                    facts.1 = lookup_version(name, address);
-                }
-            })
-            .or_insert_with(|| (None, lookup_version(name, address), FactSource::ImportTable));
+        raw.push(RawSymbol {
+            address: *address,
+            kind: SymbolKind::Import,
+            name: name.as_str(),
+            seq,
+            is_iat: true,
+            size: None,
+            source: FactSource::ImportTable,
+        });
+        seq += 1;
     }
     for (address, name) in &binary.global_symbols {
-        rows.insert(
-            (*address, SymbolKind::Data, name.clone()),
-            (
-                binary.global_symbol_sizes.get(address).copied(),
-                lookup_version(name, address),
-                FactSource::SymbolTable,
-            ),
-        );
+        raw.push(RawSymbol {
+            address: *address,
+            kind: SymbolKind::Data,
+            name: name.as_str(),
+            seq,
+            is_iat: false,
+            size: binary.global_symbol_sizes.get(address).copied(),
+            source: FactSource::SymbolTable,
+        });
+        seq += 1;
     }
     for symbol in &binary.loader_symbols {
         let (kind, size) = match symbol.kind {
@@ -2308,67 +2518,133 @@ fn build_symbols(binary: &LoadedBinary, functions: &[FunctionRecord]) -> Vec<Sym
             // Exported by name, implemented elsewhere: an export of this
             // image whose address is its forwarder string, not code.
             LoaderSymbolKind::ExportForwarder => (SymbolKind::Export, None),
+            // Not projected yet. Every symbol row becomes a name fact for its
+            // address, and the decompiler picks among equal-priority facts by
+            // order, so a second name for a function would change which one
+            // its output prints. The loader keeps aliases for consumers that
+            // resolve calls by name (`fission_decompiler::fid::build`).
+            LoaderSymbolKind::FunctionAlias { .. } => continue,
         };
-        rows.insert(
-            (symbol.address, kind, symbol.name.clone()),
-            (
-                size,
-                lookup_version(&symbol.name, &symbol.address),
-                FactSource::SymbolTable,
-            ),
-        );
+        raw.push(RawSymbol {
+            address: symbol.address,
+            kind,
+            name: symbol.name.as_str(),
+            seq,
+            is_iat: false,
+            size,
+            source: FactSource::SymbolTable,
+        });
+        seq += 1;
     }
-    let existing_addr_names: std::collections::HashSet<(u64, String)> = rows
-        .keys()
-        .map(|(addr, _, name)| (*addr, name.clone()))
-        .collect();
+
+    raw.sort_unstable_by(|left, right| {
+        (left.address, left.kind, left.name, left.seq).cmp(&(
+            right.address,
+            right.kind,
+            right.name,
+            right.seq,
+        ))
+    });
+
+    let mut records: Vec<SymbolRecord> =
+        Vec::with_capacity(raw.len() + binary.relocation_symbols.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let mut winner = &raw[i];
+        let mut j = i + 1;
+        while j < raw.len()
+            && raw[j].address == winner.address
+            && raw[j].kind == winner.kind
+            && raw[j].name == winner.name
+        {
+            if !raw[j].is_iat {
+                winner = &raw[j];
+            }
+            j += 1;
+        }
+        records.push(SymbolRecord {
+            id: SymbolId(0),
+            name: winner.name.to_string(),
+            address: winner.address,
+            kind: winner.kind,
+            size: winner.size,
+            version: lookup_version(winner.name, &winner.address),
+            provenance: Provenance {
+                source: winner.source,
+                confidence: confidence_for_source(winner.source),
+                detail: None,
+            },
+        });
+        i = j;
+    }
+
+    let base_len = records.len();
     for (&address, name) in &binary.relocation_symbols {
-        if existing_addr_names.contains(&(address, name.clone())) {
+        let start = records[..base_len].partition_point(|row| row.address < address);
+        let already_exists = records[start..base_len]
+            .iter()
+            .take_while(|row| row.address == address)
+            .any(|row| row.name == *name);
+        if already_exists {
             continue;
         }
-        rows.entry((address, SymbolKind::RelocationTarget, name.clone()))
-            .or_insert_with(|| {
-                (
-                    binary.global_symbol_sizes.get(&address).copied(),
-                    lookup_version(name, &address),
-                    FactSource::RelocationTable,
-                )
-            });
-    }
-    rows.into_iter()
-        .enumerate()
-        .map(
-            |(index, ((address, kind, name), (size, version, source)))| SymbolRecord {
-                id: SymbolId(index as u32),
-                name,
-                address,
-                kind,
-                size,
-                version,
-                provenance: Provenance {
-                    source,
-                    confidence: confidence_for_source(source),
-                    detail: None,
-                },
+        records.push(SymbolRecord {
+            id: SymbolId(0),
+            name: name.clone(),
+            address,
+            kind: SymbolKind::RelocationTarget,
+            size: binary.global_symbol_sizes.get(&address).copied(),
+            version: lookup_version(name, &address),
+            provenance: Provenance {
+                source: FactSource::RelocationTable,
+                confidence: confidence_for_source(FactSource::RelocationTable),
+                detail: None,
             },
-        )
-        .collect()
+        });
+    }
+    if records.len() > base_len {
+        records.sort_by(symbol_order);
+    }
+    for (index, row) in records.iter_mut().enumerate() {
+        row.id = SymbolId(index as u32);
+    }
+    records
+}
+
+fn lookup_symbol_at_address(
+    symbols: &[SymbolRecord],
+    address: u64,
+    name: &str,
+) -> Option<SymbolId> {
+    let start = symbols.partition_point(|symbol| symbol.address < address);
+    for symbol in &symbols[start..] {
+        if symbol.address != address {
+            break;
+        }
+        if symbol.name == name {
+            return Some(symbol.id);
+        }
+    }
+    None
 }
 
 fn build_relocations(binary: &LoadedBinary, symbols: &[SymbolRecord]) -> Vec<RelocationRecord> {
-    let mut symbol_ids_at_address: HashMap<(u64, &str), SymbolId> =
-        HashMap::with_capacity(symbols.len());
-    for symbol in symbols {
-        symbol_ids_at_address
-            .entry((symbol.address, symbol.name.as_str()))
-            .or_insert(symbol.id);
+    if binary.relocations.is_empty() {
+        return Vec::new();
     }
-    let mut first_symbol_id_by_name = HashMap::with_capacity(symbols.len());
-    for symbol in symbols {
-        first_symbol_id_by_name
-            .entry(symbol.name.as_str())
-            .or_insert(symbol.id);
-    }
+    let first_symbol_id_by_name: std::cell::OnceCell<HashMap<&str, SymbolId>> =
+        std::cell::OnceCell::new();
+    let lookup_first_by_name = |name: &str| -> Option<SymbolId> {
+        let map = first_symbol_id_by_name.get_or_init(|| {
+            let mut map = HashMap::with_capacity(symbols.len());
+            for symbol in symbols {
+                map.entry(symbol.name.as_str()).or_insert(symbol.id);
+            }
+            map
+        });
+        map.get(name).copied()
+    };
+
     let mut rows = binary.relocations.clone();
     rows.sort_by(|left, right| {
         left.address
@@ -2385,13 +2661,9 @@ fn build_relocations(binary: &LoadedBinary, symbols: &[SymbolRecord]) -> Vec<Rel
                 // symbols it means. Without one, the first of that name.
                 relocation
                     .symbol_address
-                    .and_then(|address| symbol_ids_at_address.get(&(address, name)).copied())
-                    .or_else(|| {
-                        symbol_ids_at_address
-                            .get(&(relocation.address, name))
-                            .copied()
-                    })
-                    .or_else(|| first_symbol_id_by_name.get(name).copied())
+                    .and_then(|address| lookup_symbol_at_address(symbols, address, name))
+                    .or_else(|| lookup_symbol_at_address(symbols, relocation.address, name))
+                    .or_else(|| lookup_first_by_name(name))
             });
             RelocationRecord {
                 id: RelocationId(index as u32),
@@ -3520,5 +3792,241 @@ mod tests {
         // Tampering schema in JSON must be rejected.
         value["schema"] = serde_json::json!("evil-schema");
         assert!(serde_json::from_value::<ProgramSnapshot>(value).is_err());
+    }
+
+    #[test]
+    fn canonicalize_handles_identity_dense_and_duplicate_staging_ids() {
+        let mut binary = fixture(false);
+        binary.iat_symbols.clear();
+        let snap = ProgramSnapshot::try_from_loaded_binary(&binary).expect("fixture snapshot");
+
+        // Identity path: already sorted and dense, preserves valid FKs and resolves dangling to UNRESOLVED_ID.
+        let mut builder = snap.to_builder();
+        let mut dangling_fn = snap.functions()[0].clone();
+        dangling_fn.id = FunctionId(99);
+        dangling_fn.entry = 0x1080;
+        dangling_fn.size = 8;
+        dangling_fn.name = "dangling_fn".into();
+        dangling_fn.memory_block = Some(MemoryBlockId(999));
+        builder.functions.push(dangling_fn);
+        builder.dense_unique_ids[TABLE_FUNCTIONS] = false;
+        let canonical = builder.canonicalize();
+        assert_eq!(
+            canonical.functions()[0].memory_block,
+            Some(MemoryBlockId(0))
+        );
+        assert_eq!(
+            canonical
+                .functions()
+                .iter()
+                .find(|f| f.name == "dangling_fn")
+                .unwrap()
+                .memory_block,
+            Some(MemoryBlockId(UNRESOLVED_ID))
+        );
+
+        // Dense-unsorted path: unsorted memory blocks and symbols with dense unique IDs 0..N.
+        let mut blk0 = snap.memory_blocks()[0].clone();
+        blk0.id = MemoryBlockId(0);
+        blk0.start = 0x2000;
+        let mut blk1 = snap.memory_blocks()[0].clone();
+        blk1.id = MemoryBlockId(1);
+        blk1.start = 0x1000;
+
+        let mut sym0 = snap.symbols()[0].clone();
+        sym0.id = SymbolId(0);
+        sym0.address = 0x2020;
+        let mut sym1 = snap.symbols()[0].clone();
+        sym1.id = SymbolId(1);
+        sym1.address = 0x1020;
+
+        let mut fn_row = snap.functions()[0].clone();
+        fn_row.id = FunctionId(0);
+        fn_row.memory_block = Some(MemoryBlockId(0));
+
+        let mut reloc_row = snap.relocations()[0].clone();
+        reloc_row.id = RelocationId(0);
+        reloc_row.symbol = Some(SymbolId(0));
+
+        let dense_unsorted = ProgramSnapshotBuilder::from_raw_parts(
+            PROGRAM_SNAPSHOT_SCHEMA.to_string(),
+            snap.binary().clone(),
+            vec![blk0.clone(), blk1.clone()],
+            vec![fn_row.clone()],
+            vec![sym0.clone(), sym1.clone()],
+            vec![reloc_row.clone()],
+        );
+        let dense_canon = dense_unsorted.canonicalize();
+        assert_eq!(dense_canon.memory_blocks()[0].start, 0x1000);
+        assert_eq!(dense_canon.memory_blocks()[1].start, 0x2000);
+        assert_eq!(
+            dense_canon.functions()[0].memory_block,
+            Some(MemoryBlockId(1))
+        );
+        assert_eq!(dense_canon.symbols()[0].address, 0x1020);
+        assert_eq!(dense_canon.relocations()[0].symbol, Some(SymbolId(1)));
+
+        // Duplicate staging IDs must remap to UNRESOLVED_ID rather than guessing.
+        let mut dup_blk1 = blk1;
+        dup_blk1.id = MemoryBlockId(0);
+        let dup_builder = ProgramSnapshotBuilder::from_raw_parts(
+            PROGRAM_SNAPSHOT_SCHEMA.to_string(),
+            snap.binary().clone(),
+            vec![blk0, dup_blk1],
+            vec![fn_row],
+            vec![sym0, sym1],
+            vec![reloc_row],
+        );
+        let dup_canon = dup_builder.canonicalize();
+        assert_eq!(
+            dup_canon.functions()[0].memory_block,
+            Some(MemoryBlockId(UNRESOLVED_ID))
+        );
+    }
+
+    #[test]
+    fn build_symbols_preserves_precedence_and_relocation_lookup() {
+        let functions = vec![FunctionInfo {
+            name: "imp_fn".into(),
+            address: 0x1000,
+            size: 16,
+            is_import: true,
+            origin: Some("import_table".into()),
+            kind: Some("import".into()),
+            ..FunctionInfo::default()
+        }];
+        let sections = vec![SectionInfo {
+            name: ".text".into(),
+            virtual_address: 0x1000,
+            virtual_size: 0x200,
+            file_offset: 0x200,
+            file_size: 0x200,
+            is_executable: true,
+            is_readable: true,
+            is_writable: false,
+        }];
+        let bin = LoadedBinaryBuilder::new("precedence.bin".into(), DataBuffer::Heap(vec![0; 16]))
+            .format("ELF")
+            .image_base(0x1000)
+            .entry_point(0x1000)
+            .is_64bit(true)
+            .add_functions(functions)
+            .add_sections(sections)
+            .add_iat_symbol(0x1000, "imp_fn".into())
+            .add_iat_symbol(0x1040, "iat_only".into())
+            .add_global_symbol(0x1080, "g_sym".into())
+            .add_loader_symbols([fission_loader::loader::LoaderSymbolInfo {
+                address: 0x1080,
+                name: "g_sym".into(),
+                kind: LoaderSymbolKind::Data,
+                origin: "symtab".into(),
+            }])
+            .add_relocation_symbols(std::collections::HashMap::from([
+                (0x1080, "g_sym".into()),
+                (0x10c0, "reloc_only".into()),
+            ]))
+            .add_relocations([
+                RelocationEntry {
+                    address: 0x1008,
+                    r_type: 7,
+                    size: 8,
+                    addend: 0,
+                    symbol_name: Some("reloc_only".into()),
+                    symbol_address: Some(0x10c0),
+                },
+                RelocationEntry {
+                    address: 0x1010,
+                    r_type: 7,
+                    size: 8,
+                    addend: 0,
+                    symbol_name: Some("g_sym".into()),
+                    symbol_address: None,
+                },
+            ])
+            .build()
+            .expect("binary should build");
+
+        let snap = ProgramSnapshot::try_from_loaded_binary(&bin).expect("snapshot builds");
+        // Function+IAT merge preserves function size on imp_fn.
+        let imp = snap
+            .symbols()
+            .iter()
+            .find(|s| s.address == 0x1000 && s.name == "imp_fn")
+            .unwrap();
+        assert_eq!(imp.kind, SymbolKind::Import);
+        assert_eq!(imp.size, Some(16));
+
+        // iat_only becomes Import.
+        assert!(
+            snap.symbols().iter().any(|s| s.address == 0x1040
+                && s.kind == SymbolKind::Import
+                && s.name == "iat_only")
+        );
+
+        // g_sym already present at 0x1080 must NOT emit a duplicate RelocationTarget row.
+        assert_eq!(
+            snap.symbols()
+                .iter()
+                .filter(|s| s.address == 0x1080)
+                .count(),
+            1
+        );
+
+        // reloc_only becomes RelocationTarget and both relocations resolve their SymbolId.
+        let reloc_sym = snap
+            .symbols()
+            .iter()
+            .find(|s| s.address == 0x10c0 && s.name == "reloc_only")
+            .unwrap();
+        assert_eq!(reloc_sym.kind, SymbolKind::RelocationTarget);
+        let g_sym = snap
+            .symbols()
+            .iter()
+            .find(|s| s.address == 0x1080 && s.name == "g_sym")
+            .unwrap();
+        assert_eq!(snap.relocations()[0].symbol, Some(reloc_sym.id));
+        assert_eq!(snap.relocations()[1].symbol, Some(g_sym.id));
+    }
+
+    #[test]
+    fn apply_delta_after_remove_and_add_maintains_id_lookup() {
+        let snap = ProgramSnapshot::try_from_loaded_binary(&fixture(false)).expect("valid");
+        let mut builder = snap.to_builder();
+        let sym0_id = builder.symbols()[0].id;
+        builder
+            .apply_delta(ProgramSnapshotDelta::RemoveSymbol(sym0_id))
+            .unwrap();
+        let added_id = builder
+            .add_symbol(SymbolRecord {
+                id: SymbolId(0),
+                name: "added_sym".into(),
+                address: 0x1090,
+                kind: SymbolKind::Data,
+                size: Some(4),
+                version: None,
+                provenance: Provenance {
+                    source: FactSource::StaticDiscovery,
+                    confidence: FactConfidence::Low,
+                    detail: None,
+                },
+            })
+            .unwrap();
+        builder
+            .apply_delta(ProgramSnapshotDelta::RenameSymbol {
+                id: added_id,
+                name: "renamed_added_sym".into(),
+            })
+            .unwrap();
+        let published = builder
+            .canonicalize()
+            .publish()
+            .into_result()
+            .expect("publishes");
+        assert!(
+            published
+                .symbols()
+                .iter()
+                .any(|s| s.name == "renamed_added_sym")
+        );
     }
 }

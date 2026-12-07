@@ -13,6 +13,7 @@ fn collect_assignments(stmts: &[PreHirStmt], assigns: &mut Vec<SimpleAssign>) {
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } => {
                 assigns.push(SimpleAssign {
                     lhs: name.clone(),
@@ -319,7 +320,7 @@ fn verify_reads_in_stmt(stmt: &PreHirStmt, x_name: &str, shift_bits: u32, valid:
         return;
     }
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(_) => {}
                 PreHirLValue::Deref { ptr, .. } => {
@@ -335,7 +336,7 @@ fn verify_reads_in_stmt(stmt: &PreHirStmt, x_name: &str, shift_bits: u32, valid:
             }
             verify_reads(rhs, x_name, shift_bits, valid);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             verify_reads(expr, x_name, shift_bits, valid);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -346,13 +347,13 @@ fn verify_reads_in_stmt(stmt: &PreHirStmt, x_name: &str, shift_bits: u32, valid:
                 verify_reads_in_stmt(s, x_name, shift_bits, valid);
             }
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             verify_reads(cond, x_name, shift_bits, valid);
             for s in body.iter() {
                 verify_reads_in_stmt(s, x_name, shift_bits, valid);
             }
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             for s in body.iter() {
                 verify_reads_in_stmt(s, x_name, shift_bits, valid);
             }
@@ -363,6 +364,7 @@ fn verify_reads_in_stmt(stmt: &PreHirStmt, x_name: &str, shift_bits: u32, valid:
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 verify_reads_in_stmt(i, x_name, shift_bits, valid);
@@ -381,6 +383,7 @@ fn verify_reads_in_stmt(stmt: &PreHirStmt, x_name: &str, shift_bits: u32, valid:
             cond,
             then_body,
             else_body,
+            ..
         } => {
             verify_reads(cond, x_name, shift_bits, valid);
             for s in then_body.iter() {
@@ -394,6 +397,7 @@ fn verify_reads_in_stmt(stmt: &PreHirStmt, x_name: &str, shift_bits: u32, valid:
             expr,
             cases,
             default,
+            ..
         } => {
             verify_reads(expr, x_name, shift_bits, valid);
             for case in cases {
@@ -483,6 +487,8 @@ fn rewrite_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            origin,
+            ..
         } if name == x_name => {
             if let Some((mut hi, mut lo, _)) = match_piece_concat(rhs, type_map) {
                 rewrite_expr(&mut lo, x_name, x_low, x_high, shift_bits);
@@ -491,10 +497,12 @@ fn rewrite_stmt(
                     *stmt = PreHirStmt::Block(
                         vec![
                             PreHirStmt::Assign {
+                                origin: *origin,
                                 lhs: PreHirLValue::Var(x_high.to_string()),
                                 rhs: hi,
                             },
                             PreHirStmt::Assign {
+                                origin: *origin,
                                 lhs: PreHirLValue::Var(x_low.to_string()),
                                 rhs: lo,
                             },
@@ -507,14 +515,17 @@ fn rewrite_stmt(
                     *stmt = PreHirStmt::Block(
                         vec![
                             PreHirStmt::Assign {
+                                origin: *origin,
                                 lhs: PreHirLValue::Var(tmp_name.clone()),
                                 rhs: lo,
                             },
                             PreHirStmt::Assign {
+                                origin: *origin,
                                 lhs: PreHirLValue::Var(x_high.to_string()),
                                 rhs: hi,
                             },
                             PreHirStmt::Assign {
+                                origin: *origin,
                                 lhs: PreHirLValue::Var(x_low.to_string()),
                                 rhs: PreHirExpr::Var(tmp_name),
                             },
@@ -525,10 +536,12 @@ fn rewrite_stmt(
                     *stmt = PreHirStmt::Block(
                         vec![
                             PreHirStmt::Assign {
+                                origin: *origin,
                                 lhs: PreHirLValue::Var(x_low.to_string()),
                                 rhs: lo,
                             },
                             PreHirStmt::Assign {
+                                origin: *origin,
                                 lhs: PreHirLValue::Var(x_high.to_string()),
                                 rhs: hi,
                             },
@@ -542,10 +555,12 @@ fn rewrite_stmt(
                 *stmt = PreHirStmt::Block(
                     vec![
                         PreHirStmt::Assign {
+                            origin: *origin,
                             lhs: PreHirLValue::Var(x_low.to_string()),
                             rhs: lo,
                         },
                         PreHirStmt::Assign {
+                            origin: *origin,
                             lhs: PreHirLValue::Var(x_high.to_string()),
                             rhs: hi,
                         },
@@ -554,7 +569,7 @@ fn rewrite_stmt(
                 );
             }
         }
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Deref { ptr, .. } => {
                     rewrite_expr(ptr, x_name, x_low, x_high, shift_bits);
@@ -570,7 +585,7 @@ fn rewrite_stmt(
             }
             rewrite_expr(rhs, x_name, x_low, x_high, shift_bits);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             rewrite_expr(expr, x_name, x_low, x_high, shift_bits);
         }
         PreHirStmt::VaStart { va_list, .. } => {
@@ -588,7 +603,7 @@ fn rewrite_stmt(
                 used_tmp,
             );
         }
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             rewrite_expr(cond, x_name, x_low, x_high, shift_bits);
             rewrite_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
@@ -601,7 +616,7 @@ fn rewrite_stmt(
                 used_tmp,
             );
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             rewrite_stmts(
                 std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 x_name,
@@ -619,6 +634,7 @@ fn rewrite_stmt(
             cond,
             update,
             body,
+            ..
         } => {
             if let Some(i) = init {
                 rewrite_stmt(
@@ -648,6 +664,7 @@ fn rewrite_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             rewrite_expr(cond, x_name, x_low, x_high, shift_bits);
             rewrite_stmts(
@@ -675,6 +692,7 @@ fn rewrite_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             rewrite_expr(expr, x_name, x_low, x_high, shift_bits);
             for case in cases {
@@ -790,12 +808,14 @@ fn lvalue_reads_name(lhs: &PreHirLValue, name: &str) -> bool {
 
 fn stmt_reads_name(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_reads_name(lhs, name) || expr_reads_name(rhs, name)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => expr_reads_name(expr, name),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            expr_reads_name(expr, name)
+        }
         PreHirStmt::VaStart { va_list, .. } => expr_reads_name(va_list, name),
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -811,22 +831,25 @@ fn stmt_reads_name(stmt: &PreHirStmt, name: &str) -> bool {
 
 fn stmt_reads_name_deep(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_reads_name(lhs, name) || expr_reads_name(rhs, name)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => expr_reads_name(expr, name),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            expr_reads_name(expr, name)
+        }
         PreHirStmt::VaStart { va_list, .. } => expr_reads_name(va_list, name),
         PreHirStmt::Block(body) => body.iter().any(|stmt| stmt_reads_name_deep(stmt, name)),
-        PreHirStmt::While { cond, body } => {
+        PreHirStmt::While { cond, body, .. } => {
             expr_reads_name(cond, name) || body.iter().any(|stmt| stmt_reads_name_deep(stmt, name))
         }
-        PreHirStmt::DoWhile { body, cond } => {
+        PreHirStmt::DoWhile { body, cond, .. } => {
             body.iter().any(|stmt| stmt_reads_name_deep(stmt, name)) || expr_reads_name(cond, name)
         }
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_reads_name(cond, name)
                 || then_body
@@ -841,6 +864,7 @@ fn stmt_reads_name_deep(stmt: &PreHirStmt, name: &str) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_deref()
                 .is_some_and(|stmt| stmt_reads_name_deep(stmt, name))
@@ -856,6 +880,7 @@ fn stmt_reads_name_deep(stmt: &PreHirStmt, name: &str) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_reads_name(expr, name)
                 || cases.iter().any(|case| {
@@ -865,7 +890,7 @@ fn stmt_reads_name_deep(stmt: &PreHirStmt, name: &str) -> bool {
                 })
                 || default.iter().any(|stmt| stmt_reads_name_deep(stmt, name))
         }
-        PreHirStmt::Return(None)
+        PreHirStmt::Return(None, _)
         | PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
         | PreHirStmt::Break
@@ -914,7 +939,7 @@ fn expr_reads_name_as_address(expr: &PreHirExpr, name: &str) -> bool {
 
 fn stmt_reads_name_as_address(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             let lhs_address = match lhs {
                 PreHirLValue::Var(_) => false,
                 PreHirLValue::Deref { ptr, .. } => expr_reads_name(ptr, name),
@@ -923,7 +948,7 @@ fn stmt_reads_name_as_address(stmt: &PreHirStmt, name: &str) -> bool {
             };
             lhs_address || expr_reads_name_as_address(rhs, name)
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             expr_reads_name_as_address(expr, name)
         }
         PreHirStmt::VaStart { va_list, .. } => expr_reads_name_as_address(va_list, name),
@@ -935,8 +960,8 @@ fn is_linear_phase_stmt(stmt: &PreHirStmt) -> bool {
     matches!(
         stmt,
         PreHirStmt::Assign { .. }
-            | PreHirStmt::Expr(_)
-            | PreHirStmt::Return(_)
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Return(_, _)
             | PreHirStmt::VaStart { .. }
     )
 }
@@ -982,7 +1007,7 @@ fn rename_expr_var(expr: &mut PreHirExpr, old: &str, new: &str) {
 
 fn rename_stmt_reads(stmt: &mut PreHirStmt, old: &str, new: &str) {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(_) => {}
                 PreHirLValue::Deref { ptr, .. } => rename_expr_var(ptr, old, new),
@@ -994,7 +1019,9 @@ fn rename_stmt_reads(stmt: &mut PreHirStmt, old: &str, new: &str) {
             }
             rename_expr_var(rhs, old, new);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => rename_expr_var(expr, old, new),
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
+            rename_expr_var(expr, old, new)
+        }
         PreHirStmt::VaStart { va_list, .. } => rename_expr_var(va_list, old, new),
         _ => {}
     }
@@ -1113,6 +1140,7 @@ fn split_scalar_role_phases(
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs,
+                ..
             } if pointer_locals.contains(name)
                 && stmts[..index]
                     .iter()
@@ -1172,6 +1200,7 @@ fn split_scalar_role_phases(
         if let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(lhs),
             rhs,
+            ..
         } = &mut stmts[index]
         {
             *lhs = new_name.clone();
@@ -1398,14 +1427,17 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Var("base".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: narrow_pointer_cast("value", &pointer_ty),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("acc".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1431,8 +1463,7 @@ mod tests {
                 rhs: PreHirExpr::Cast {
                     ty: NirType::Int { bits: 8, .. },
                     ..
-                },
-            } if name == "slot_value"
+                }, .. } if name == "slot_value"
         ));
         assert!(matches!(
             &func.body[2],
@@ -1456,10 +1487,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Var("base".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Cast {
                         ty: uint(8),
@@ -1467,6 +1500,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("acc".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1507,10 +1541,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Var("base".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Cast {
                         ty: uint(8),
@@ -1518,6 +1554,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("acc".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1527,7 +1564,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Label("next".into()),
-                PreHirStmt::Return(Some(PreHirExpr::Var("acc".into()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("acc".into())), Default::default()),
             ],
             ..Default::default()
         };
@@ -1553,14 +1590,17 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Var("base".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: narrow_pointer_cast("value", &pointer_ty),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("loaded".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("slot".into())),
@@ -1634,6 +1674,7 @@ mod tests {
     #[test]
     fn self_referential_split_evaluates_hi_before_lo_when_hi_reads_lo() {
         let mut stmt = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("pair".into()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Or,
@@ -1700,10 +1741,12 @@ mod tests {
             ],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Var("base".into()),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Cast {
                         ty: uint(8),
@@ -1711,6 +1754,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("acc".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1720,6 +1764,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("slot".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -1754,13 +1799,16 @@ mod tests {
                 binding("cond", NirType::Bool),
             ],
             body: vec![PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".into()),
                 then_body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("slot".into()),
                         rhs: PreHirExpr::Var("base".into()),
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("slot".into()),
                         rhs: PreHirExpr::Cast {
                             ty: uint(8),
@@ -1768,6 +1816,7 @@ mod tests {
                         },
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("acc".into()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -1806,6 +1855,7 @@ mod tests {
                 binding("lo", i32_ty.clone()),
             ],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("pair".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Or,
@@ -1841,6 +1891,7 @@ mod tests {
             name: "swap_concat".into(),
             locals: vec![binding("pair", uint(64))],
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("pair".into()),
                 rhs: PreHirExpr::Binary {
                     op: PreHirBinaryOp::Or,

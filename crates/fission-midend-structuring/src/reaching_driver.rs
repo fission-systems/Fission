@@ -48,7 +48,8 @@ use crate::reaching_emit::{
     Branch, emit_acyclic_region, inline_single_use_guards, materialize_branch_conditions,
 };
 use fission_midend_core::ir::{MlilPreviewError, NirType};
-use fission_midend_prehir::PreHirStmt;
+use fission_midend_prehir::util::negate_expr;
+use fission_midend_prehir::{PreHirExpr, PreHirStmt};
 
 /// Why a region could not be described by reaching conditions.
 ///
@@ -588,7 +589,7 @@ fn returning_nodes(
         .copied()
         .filter(|n| {
             bodies.get(n).is_some_and(|stmts| {
-                matches!(stmts.last(), Some(PreHirStmt::Return(_)))
+                matches!(stmts.last(), Some(PreHirStmt::Return(_, _)))
                     && !escapes_by_break_or_continue(stmts, false, false)
             })
         })
@@ -776,6 +777,7 @@ struct VirtualGotoFact {
     source: NodeId,
     target: NodeId,
     label: String,
+    cond: Option<PreHirExpr>,
 }
 
 fn apply_virtual_goto_facts(
@@ -786,7 +788,16 @@ fn apply_virtual_goto_facts(
         let Some(source) = bodies.get_mut(&fact.source) else {
             return false;
         };
-        source.push(PreHirStmt::Goto(fact.label.clone()));
+        let transfer = match &fact.cond {
+            Some(cond) => PreHirStmt::If {
+                origin: Default::default(),
+                cond: cond.clone(),
+                then_body: std::rc::Rc::new(vec![PreHirStmt::Goto(fact.label.clone())]),
+                else_body: std::rc::Rc::new(Vec::new()),
+            },
+            None => PreHirStmt::Goto(fact.label.clone()),
+        };
+        source.push(transfer);
 
         let Some(target) = bodies.get_mut(&fact.target) else {
             return false;
@@ -851,8 +862,23 @@ pub fn virtual_gotos_absent_without_lowering(host: &mut impl StructuringHost) ->
     )
 }
 
+fn resolve_virtual_target<H: StructuringHost>(
+    host: &H,
+    graph: &CollapseGraph,
+    target_block: usize,
+) -> Option<(NodeId, String)> {
+    let target_node = graph.live_nodes().find(|&n| {
+        graph
+            .node(n)
+            .is_some_and(|x| x.members.contains(target_block))
+    })?;
+    let label = crate::helpers::block_label(host.block_target_key(target_block));
+    Some((target_node, label))
+}
+
 /// The transfers [`materialize_virtual_gotos`] places on `graph`: blocks left
-/// with no successor whose terminator is a `goto` into this function.
+/// with removed CFG edges whose terminator targets another block in this
+/// function (`Goto`, virtualized `Fallthrough`, or virtualized `Cond` arm).
 ///
 /// `terminator` supplies a block's lowered terminator. When it answers
 /// `Ok(None)` for a block that needs one, the facts cannot be known and the
@@ -869,31 +895,123 @@ fn collect_virtual_goto_facts<H: StructuringHost>(
             continue;
         }
         let block = node.entry_block;
-        if !host.successors()[block].is_empty() {
+        let succs = host.successors()[block].clone();
+        let virtual_targets: Vec<usize> = host
+            .fas_virtual_edges()
+            .iter()
+            .filter(|&&(from, to)| from == block && !succs.contains(&to))
+            .map(|&(_, to)| to)
+            .collect();
+        if !succs.is_empty() && virtual_targets.is_empty() {
             continue;
         }
         let Some(lowered) = terminator(host, block)? else {
             return Ok(None);
         };
-        let LoweredTerminator::Goto(target) = lowered else {
-            continue;
-        };
-        let Some(target_block) = host.find_block_index_by_address(target) else {
-            continue;
-        };
-        let Some(target_node) = graph.live_nodes().find(|&n| {
-            graph
-                .node(n)
-                .is_some_and(|x| x.members.contains(target_block))
-        }) else {
-            continue;
-        };
-        let label = crate::helpers::block_label(host.block_target_key(target_block));
-        facts.push(VirtualGotoFact {
-            source: id,
-            target: target_node,
-            label,
-        });
+        match lowered {
+            LoweredTerminator::Goto(target) if succs.is_empty() => {
+                let Some(target_block) = host.find_block_index_by_address(target) else {
+                    continue;
+                };
+                let Some((target_node, label)) = resolve_virtual_target(host, graph, target_block)
+                else {
+                    continue;
+                };
+                facts.push(VirtualGotoFact {
+                    source: id,
+                    target: target_node,
+                    label,
+                    cond: None,
+                });
+            }
+            LoweredTerminator::Fallthrough(Some(target)) if succs.is_empty() => {
+                let Some(target_block) = host
+                    .find_block_index_by_address(target)
+                    .filter(|tb| virtual_targets.contains(tb))
+                else {
+                    continue;
+                };
+                let Some((target_node, label)) = resolve_virtual_target(host, graph, target_block)
+                else {
+                    continue;
+                };
+                facts.push(VirtualGotoFact {
+                    source: id,
+                    target: target_node,
+                    label,
+                    cond: None,
+                });
+            }
+            LoweredTerminator::Cond {
+                cond,
+                true_target,
+                false_target,
+                ..
+            } if !virtual_targets.is_empty() => {
+                let true_virtual = host
+                    .find_block_index_by_address(true_target)
+                    .filter(|tb| virtual_targets.contains(tb));
+                let false_virtual = false_target
+                    .and_then(|t| host.find_block_index_by_address(t))
+                    .filter(|fb| virtual_targets.contains(fb));
+                match (true_virtual, false_virtual) {
+                    (Some(tb), Some(fb)) if tb == fb => {
+                        if let Some((target_node, label)) = resolve_virtual_target(host, graph, tb)
+                        {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: target_node,
+                                label,
+                                cond: None,
+                            });
+                        }
+                    }
+                    (Some(tb), Some(fb)) => {
+                        if let (Some((t_node, t_label)), Some((f_node, f_label))) = (
+                            resolve_virtual_target(host, graph, tb),
+                            resolve_virtual_target(host, graph, fb),
+                        ) {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: t_node,
+                                label: t_label,
+                                cond: Some(cond),
+                            });
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: f_node,
+                                label: f_label,
+                                cond: None,
+                            });
+                        }
+                    }
+                    (Some(tb), None) => {
+                        if let Some((target_node, label)) = resolve_virtual_target(host, graph, tb)
+                        {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: target_node,
+                                label,
+                                cond: Some(cond),
+                            });
+                        }
+                    }
+                    (None, Some(fb)) => {
+                        if let Some((target_node, label)) = resolve_virtual_target(host, graph, fb)
+                        {
+                            facts.push(VirtualGotoFact {
+                                source: id,
+                                target: target_node,
+                                label,
+                                cond: Some(negate_expr(cond)),
+                            });
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            _ => {}
+        }
     }
     Ok(Some(facts))
 }
@@ -1010,10 +1128,11 @@ pub(crate) fn materialize_concession(
             let Some(other) = outs.iter().copied().find(|s| *s != to) else {
                 return Ok(false);
             };
-            let Some(cond) = condition_towards(host, graph, from, to, other)? else {
+            let Some((cond, origin)) = condition_towards(host, graph, from, to, other)? else {
                 return Ok(false);
             };
             source.push(PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(vec![PreHirStmt::Goto(label.clone())]),
                 else_body: std::rc::Rc::new(Vec::new()),
@@ -1445,10 +1564,11 @@ fn collect_branches_for(
             0 | 1 => continue,
             2 => {
                 let (t, f) = (outs[0], outs[1]);
-                let Some(cond) = condition_towards(host, graph, n, t, f)? else {
+                let Some((cond, origin)) = condition_towards(host, graph, n, t, f)? else {
                     return Ok(Err(DeclineReason::ConditionUnrecoverable));
                 };
                 branches.push(Branch {
+                    origin: Default::default(),
                     node: n,
                     cond,
                     true_target: t,
@@ -1467,7 +1587,7 @@ mod tests {
     use fission_midend_prehir::PreHirExpr;
 
     fn expr(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Var(name.to_string()))
+        PreHirStmt::Expr(PreHirExpr::Var(name.to_string()), Default::default())
     }
 
     #[test]
@@ -1578,17 +1698,19 @@ mod tests {
         let mut bodies = crate::HashMap::default();
         bodies.insert(0, vec![expr("source")]);
         bodies.insert(1, vec![expr("middle")]);
-        bodies.insert(2, vec![PreHirStmt::Return(None)]);
+        bodies.insert(2, vec![PreHirStmt::Return(None, Default::default())]);
         let facts = [
             VirtualGotoFact {
                 source: 0,
                 target: 1,
                 label: "L1".to_string(),
+                cond: None,
             },
             VirtualGotoFact {
                 source: 1,
                 target: 2,
                 label: "L2".to_string(),
+                cond: None,
             },
         ];
 
@@ -1609,7 +1731,7 @@ mod tests {
             bodies[&2],
             vec![
                 PreHirStmt::Label("L2".to_string()),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ]
         );
     }
@@ -1625,11 +1747,13 @@ mod tests {
                 source: 0,
                 target: 2,
                 label: "join".to_string(),
+                cond: None,
             },
             VirtualGotoFact {
                 source: 1,
                 target: 2,
                 label: "join".to_string(),
+                cond: None,
             },
         ];
 
@@ -1651,7 +1775,10 @@ mod tests {
     fn a_node_ending_in_return_returns() {
         let bodies = bodies_of(vec![
             (0, vec![expr("a")]),
-            (1, vec![expr("b"), PreHirStmt::Return(None)]),
+            (
+                1,
+                vec![expr("b"), PreHirStmt::Return(None, Default::default())],
+            ),
         ]);
         let leaves = returning_nodes(&[0, 1], &bodies);
         assert_eq!(leaves.into_iter().collect::<Vec<_>>(), vec![1]);
@@ -1660,19 +1787,27 @@ mod tests {
     #[test]
     fn a_return_behind_an_escaping_break_does_not_count() {
         let escape = PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             then_body: std::rc::Rc::new(vec![PreHirStmt::Break]),
             else_body: std::rc::Rc::new(vec![]),
         };
-        let bodies = bodies_of(vec![(0, vec![escape, PreHirStmt::Return(None)])]);
+        let bodies = bodies_of(vec![(
+            0,
+            vec![escape, PreHirStmt::Return(None, Default::default())],
+        )]);
         assert!(returning_nodes(&[0], &bodies).is_empty());
 
         // A `break` that belongs to a loop inside the node stays inside it.
         let inner = PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Var("c".to_string()),
             body: std::rc::Rc::new(vec![PreHirStmt::Break]),
         };
-        let bodies = bodies_of(vec![(0, vec![inner, PreHirStmt::Return(None)])]);
+        let bodies = bodies_of(vec![(
+            0,
+            vec![inner, PreHirStmt::Return(None, Default::default())],
+        )]);
         assert_eq!(returning_nodes(&[0], &bodies).len(), 1);
     }
 
@@ -1681,7 +1816,7 @@ mod tests {
         // Control can reach a label without passing the guards before it, so
         // no guard may assume that an earlier return was not taken.
         let bodies = bodies_of(vec![
-            (0, vec![PreHirStmt::Return(None)]),
+            (0, vec![PreHirStmt::Return(None, Default::default())]),
             (1, vec![PreHirStmt::Label("L".to_string()), expr("x")]),
         ]);
         assert!(returning_nodes(&[0, 1], &bodies).is_empty());

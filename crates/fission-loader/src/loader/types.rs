@@ -32,15 +32,15 @@ pub use string_utils::{extract_cstring, extract_fixed_string};
 // rkyv Wrappers for Arc<T> types (COW optimization)
 // ============================================================================
 
-/// Unified buffer that can be either on the heap or memory-mapped from a file.
+/// The bytes of a loaded binary, owned in memory.
 ///
-/// This allows Fission to handle multi-gigabyte binaries without loading
-/// them entirely into RAM, while still supporting in-memory buffers
-/// (e.g., from snapshots or unpacking).
-#[derive(Debug)]
+/// `LoadedBinary::from_file` reads the whole file instead of memory-mapping it:
+/// a mapping turns a file truncated by another process into SIGBUS on the next
+/// read past the new end, and an in-place rewrite changes bytes behind a live
+/// `&[u8]`. The price is that a file is resident in full while it is loaded.
+#[derive(Debug, Clone)]
 pub enum DataBuffer {
     Heap(Vec<u8>),
-    Mapped(memmap2::Mmap),
 }
 
 impl DataBuffer {
@@ -49,28 +49,13 @@ impl DataBuffer {
     pub fn as_slice(&self) -> &[u8] {
         match self {
             Self::Heap(v) => v.as_slice(),
-            Self::Mapped(m) => m,
         }
     }
 
-    /// Convert to a mutable Vec<u8> (triggers copy if mapped)
+    /// The owned bytes, mutable.
     pub fn to_mut_vec(&mut self) -> &mut Vec<u8> {
-        if let Self::Mapped(_) = self {
-            let vec = self.as_slice().to_vec();
-            *self = Self::Heap(vec);
-        }
         match self {
             Self::Heap(v) => v,
-            _ => unreachable!(),
-        }
-    }
-}
-
-impl Clone for DataBuffer {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Heap(v) => Self::Heap(v.clone()),
-            Self::Mapped(m) => Self::Heap(m.to_vec()),
         }
     }
 }
@@ -238,6 +223,11 @@ pub struct DwarfParamInfo {
     pub type_name: String,
     /// Parameter location (register or stack)
     pub location: DwarfLocation,
+    /// Bytes the parameter's type occupies when passed by value: the
+    /// `DW_AT_byte_size` reached through typedefs and qualifiers, the address
+    /// size for a pointer, reference or array. `None` when the chain ends
+    /// without a size.
+    pub byte_size: Option<u64>,
 }
 
 /// Local variable information from DWARF DW_TAG_variable
@@ -354,6 +344,15 @@ pub enum LoaderSymbolKind {
     /// forwarder string (`OTHERDLL.Function`), which names where it lives.
     /// Not code, so never a function of this image.
     ExportForwarder,
+    /// Another name of a function entry: the address is a function's, whose
+    /// [`FunctionInfo`] carries the first name the symbol table gave it.
+    /// glibc names one routine three or four times (`strlen`, `__GI_strlen`,
+    /// an ifunc variant); code inside the library calls the hidden alias, so
+    /// resolving a call by name needs all of them. `exported` is the alias's
+    /// own binding: whether another object can link against it.
+    FunctionAlias {
+        exported: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Archive, Deserialize, Serialize)]
@@ -609,7 +608,7 @@ impl LoadedBinary {
         let detection = crate::detector::detect(self);
         let is_pe = self.format.to_ascii_uppercase().starts_with("PE");
         detection.compiler().map(|d| {
-            // DIE's DetectIt Easy signature DB (utils/signatures/die/) recognizes
+            // DIE's DetectIt Easy signature DB (compiled into the binary from `fission-resources`) recognizes
             // ~50 distinct compilers/languages by name (see the `meta("compiler", ...)`
             // declaration in each .sg detection script) -- this used to collapse
             // everything outside msvc/gcc/clang straight to "default", silently

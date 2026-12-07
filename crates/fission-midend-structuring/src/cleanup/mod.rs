@@ -159,6 +159,9 @@ pub fn eliminate_nonfallthrough_label_aliases(
 ) -> (Vec<PreHirStmt>, usize) {
     let mut definition_counts = HashMap::default();
     collect_defined_label_counts_in(&body, &mut definition_counts);
+    if definition_counts.is_empty() {
+        return (body, 0);
+    }
 
     let mut aliases = HashMap::default();
     collect_nonfallthrough_label_aliases(&body, protected, &definition_counts, &mut aliases);
@@ -274,15 +277,15 @@ fn collect_nonfallthrough_label_aliases(
 fn is_total_transfer(stmt: &PreHirStmt) -> bool {
     matches!(
         stmt,
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue
+        PreHirStmt::Return(_, _) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue
     )
 }
 
 fn alias_chain_is_cyclic(start: &str, aliases: &HashMap<String, String>) -> bool {
     let mut current = start;
-    let mut seen = HashSet::default();
+    let mut seen: HashSet<&str> = HashSet::default();
     while let Some(next) = aliases.get(current) {
-        if !seen.insert(current.to_string()) {
+        if !seen.insert(current) {
             return true;
         }
         current = next;
@@ -309,35 +312,47 @@ fn remove_nonfallthrough_alias_segments_in_place(
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
-            | PreHirStmt::For { body, .. } => remove_nonfallthrough_alias_segments_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                aliases,
-            ),
+            | PreHirStmt::For { body, .. }
+                if !body.is_empty() =>
+            {
+                remove_nonfallthrough_alias_segments_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    aliases,
+                );
+            }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                remove_nonfallthrough_alias_segments_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    aliases,
-                );
-                remove_nonfallthrough_alias_segments_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    aliases,
-                );
-            }
-            PreHirStmt::Switch { cases, default, .. } => {
-                for case in cases.iter_mut() {
+                if !then_body.is_empty() {
                     remove_nonfallthrough_alias_segments_in_place(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                         aliases,
                     );
                 }
-                remove_nonfallthrough_alias_segments_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    aliases,
-                );
+                if !else_body.is_empty() {
+                    remove_nonfallthrough_alias_segments_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                        aliases,
+                    );
+                }
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases.iter_mut() {
+                    if !case.body.is_empty() {
+                        remove_nonfallthrough_alias_segments_in_place(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            aliases,
+                        );
+                    }
+                }
+                if !default.is_empty() {
+                    remove_nonfallthrough_alias_segments_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        aliases,
+                    );
+                }
             }
             _ => {}
         }
@@ -366,27 +381,35 @@ fn strip_duplicate_label_definitions_in_place(
                     continue;
                 }
             }
-            PreHirStmt::Block(body) => strip_duplicate_label_definitions_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-                seen,
-            ),
+            PreHirStmt::Block(body) if !body.is_empty() => {
+                strip_duplicate_label_definitions_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                    seen,
+                );
+            }
             PreHirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                strip_duplicate_label_definitions_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                    seen,
-                );
-                strip_duplicate_label_definitions_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                    seen,
-                );
+                if !then_body.is_empty() {
+                    strip_duplicate_label_definitions_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                        seen,
+                    );
+                }
+                if !else_body.is_empty() {
+                    strip_duplicate_label_definitions_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                        seen,
+                    );
+                }
             }
             PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
-            | PreHirStmt::For { body, .. } => {
+            | PreHirStmt::For { body, .. }
+                if !body.is_empty() =>
+            {
                 strip_duplicate_label_definitions_in_place(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     seen,
@@ -394,15 +417,19 @@ fn strip_duplicate_label_definitions_in_place(
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases.iter_mut() {
+                    if !case.body.is_empty() {
+                        strip_duplicate_label_definitions_in_place(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            seen,
+                        );
+                    }
+                }
+                if !default.is_empty() {
                     strip_duplicate_label_definitions_in_place(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                         seen,
                     );
                 }
-                strip_duplicate_label_definitions_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                    seen,
-                );
             }
             _ => {}
         }
@@ -427,7 +454,9 @@ fn strip_post_total_infloop_label_residuals_in_place(stmts: &mut Vec<PreHirStmt>
             PreHirStmt::Block(body)
             | PreHirStmt::While { body, .. }
             | PreHirStmt::DoWhile { body, .. }
-            | PreHirStmt::For { body, .. } => {
+            | PreHirStmt::For { body, .. }
+                if !body.is_empty() =>
+            {
                 strip_post_total_infloop_label_residuals_in_place(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                 );
@@ -437,27 +466,37 @@ fn strip_post_total_infloop_label_residuals_in_place(stmts: &mut Vec<PreHirStmt>
                 else_body,
                 ..
             } => {
-                strip_post_total_infloop_label_residuals_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-                );
-                strip_post_total_infloop_label_residuals_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-                );
+                if !then_body.is_empty() {
+                    strip_post_total_infloop_label_residuals_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                    );
+                }
+                if !else_body.is_empty() {
+                    strip_post_total_infloop_label_residuals_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                    );
+                }
             }
             PreHirStmt::Switch { cases, default, .. } => {
                 for case in cases.iter_mut() {
+                    if !case.body.is_empty() {
+                        strip_post_total_infloop_label_residuals_in_place(std::rc::Rc::<
+                            Vec<PreHirStmt>,
+                        >::make_mut(
+                            &mut case.body
+                        ));
+                    }
+                }
+                if !default.is_empty() {
                     strip_post_total_infloop_label_residuals_in_place(
-                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     );
                 }
-                strip_post_total_infloop_label_residuals_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-                );
             }
             _ => {}
         }
 
-        if let PreHirStmt::While { cond, body } = &stmts[i] {
+        if let PreHirStmt::While { cond, body, .. } = &stmts[i] {
             if is_constant_true_cond(cond) && while_body_ends_with_total_break_continue(body) {
                 let inner_labels = collect_defined_labels(body);
                 if !inner_labels.is_empty() {
@@ -486,7 +525,7 @@ fn residual_suffix_end_after_total_infloop(
     }
     let mut end = from;
     while end < stmts.len() {
-        if matches!(stmts[end], PreHirStmt::Return(_)) {
+        if matches!(stmts[end], PreHirStmt::Return(_, _)) {
             break;
         }
         end += 1;
@@ -674,25 +713,32 @@ fn first_meaningful_label(stmts: &[PreHirStmt]) -> Option<&str> {
 fn dedupe_structured_region_entry_labels_in_place(stmts: &mut Vec<PreHirStmt>) {
     let mut i = 0;
     while i < stmts.len() {
-        if let PreHirStmt::Label(outer) = stmts[i].clone() {
-            if i + 1 < stmts.len() {
-                let inner_matches = match &mut stmts[i + 1] {
-                    PreHirStmt::While { body, .. }
-                    | PreHirStmt::DoWhile { body, .. }
-                    | PreHirStmt::For { body, .. } => {
+        if i + 1 < stmts.len()
+            && matches!(
+                stmts[i + 1],
+                PreHirStmt::While { .. } | PreHirStmt::DoWhile { .. } | PreHirStmt::For { .. }
+            )
+            && let PreHirStmt::Label(outer) = &stmts[i]
+        {
+            let outer = outer.clone();
+            let inner_matches = match &mut stmts[i + 1] {
+                PreHirStmt::While { body, .. }
+                | PreHirStmt::DoWhile { body, .. }
+                | PreHirStmt::For { body, .. } => {
+                    if !body.is_empty() {
                         dedupe_structured_region_entry_labels_in_place(std::rc::Rc::<
                             Vec<PreHirStmt>,
                         >::make_mut(
                             body
                         ));
-                        first_meaningful_label(body) == Some(outer.as_str())
                     }
-                    _ => false,
-                };
-                if inner_matches {
-                    stmts.remove(i);
-                    continue;
+                    first_meaningful_label(body) == Some(outer.as_str())
                 }
+                _ => false,
+            };
+            if inner_matches {
+                stmts.remove(i);
+                continue;
             }
         }
         dedupe_structured_region_entry_labels_stmt(&mut stmts[i]);
@@ -703,61 +749,80 @@ fn dedupe_structured_region_entry_labels_in_place(stmts: &mut Vec<PreHirStmt>) {
 fn dedupe_structured_region_entry_labels_stmt(stmt: &mut PreHirStmt) {
     match stmt {
         PreHirStmt::Block(body) => {
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-            )
+            if !body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                );
+            }
         }
         PreHirStmt::If {
             then_body,
             else_body,
             ..
         } => {
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
-            );
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
-            );
+            if !then_body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                );
+            }
+            if !else_body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                );
+            }
         }
         PreHirStmt::While { body, .. }
         | PreHirStmt::DoWhile { body, .. }
         | PreHirStmt::For { body, .. } => {
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
-            );
+            if !body.is_empty() {
+                dedupe_structured_region_entry_labels_in_place(
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                );
+            }
         }
         PreHirStmt::Switch { cases, default, .. } => {
             for case in cases.iter_mut() {
-                if case.body.len() >= 2 {
-                    if let PreHirStmt::Label(outer) = case.body[0].clone() {
-                        let inner_matches = match &mut std::rc::Rc::<Vec<PreHirStmt>>::make_mut(
-                            &mut case.body,
-                        )[1]
-                        {
+                if case.body.len() >= 2
+                    && matches!(
+                        case.body[1],
+                        PreHirStmt::While { .. }
+                            | PreHirStmt::DoWhile { .. }
+                            | PreHirStmt::For { .. }
+                    )
+                    && let PreHirStmt::Label(outer) = &case.body[0]
+                {
+                    let outer = outer.clone();
+                    let inner_matches =
+                        match &mut std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body)[1] {
                             PreHirStmt::While { body, .. }
                             | PreHirStmt::DoWhile { body, .. }
                             | PreHirStmt::For { body, .. } => {
-                                dedupe_structured_region_entry_labels_in_place(std::rc::Rc::<
-                                    Vec<PreHirStmt>,
-                                >::make_mut(
-                                    body
-                                ));
+                                if !body.is_empty() {
+                                    dedupe_structured_region_entry_labels_in_place(std::rc::Rc::<
+                                        Vec<PreHirStmt>,
+                                    >::make_mut(
+                                        body
+                                    ));
+                                }
                                 first_meaningful_label(body) == Some(outer.as_str())
                             }
                             _ => false,
                         };
-                        if inner_matches {
-                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body).remove(0);
-                        }
+                    if inner_matches {
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body).remove(0);
                     }
                 }
+                if !case.body.is_empty() {
+                    dedupe_structured_region_entry_labels_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    );
+                }
+            }
+            if !default.is_empty() {
                 dedupe_structured_region_entry_labels_in_place(
-                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                    std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                 );
             }
-            dedupe_structured_region_entry_labels_in_place(
-                std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
-            );
         }
         _ => {}
     }
@@ -843,9 +908,9 @@ fn collect_stmt_declared_labels(stmt: &PreHirStmt, declared: &mut HashSet<String
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -882,22 +947,19 @@ pub fn canonicalize_top_level_forward_label_aliases(
 
     let rewritten = rewrite_stmt_labels(body, &aliases);
     let mut out = Vec::with_capacity(rewritten.len());
-    let mut idx = 0usize;
     let mut range_idx = 0usize;
 
-    while idx < rewritten.len() {
+    for (idx, stmt) in rewritten.into_iter().enumerate() {
         while range_idx < alias_ranges.len() && alias_ranges[range_idx].1 <= idx {
             range_idx += 1;
         }
         if range_idx < alias_ranges.len() {
             let (start, end) = alias_ranges[range_idx];
             if idx >= start && idx < end {
-                idx = end;
                 continue;
             }
         }
-        out.push(rewritten[idx].clone());
-        idx += 1;
+        out.push(stmt);
     }
 
     (out, aliases.len())
@@ -1007,7 +1069,9 @@ fn rewrite_stmt_label(stmt: PreHirStmt, aliases: &HashMap<String, String>) -> Pr
             expr,
             cases,
             default,
+            origin,
         } => PreHirStmt::Switch {
+            origin,
             expr,
             cases: cases
                 .into_iter()
@@ -1028,7 +1092,9 @@ fn rewrite_stmt_label(stmt: PreHirStmt, aliases: &HashMap<String, String>) -> Pr
             cond,
             then_body,
             else_body,
+            origin,
         } => PreHirStmt::If {
+            origin,
             cond,
             then_body: std::rc::Rc::new(rewrite_stmt_labels(
                 std::rc::Rc::unwrap_or_clone(then_body),
@@ -1039,14 +1105,16 @@ fn rewrite_stmt_label(stmt: PreHirStmt, aliases: &HashMap<String, String>) -> Pr
                 aliases,
             )),
         },
-        PreHirStmt::While { cond, body } => PreHirStmt::While {
+        PreHirStmt::While { cond, body, origin } => PreHirStmt::While {
+            origin,
             cond,
             body: std::rc::Rc::new(rewrite_stmt_labels(
                 std::rc::Rc::unwrap_or_clone(body),
                 aliases,
             )),
         },
-        PreHirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
+        PreHirStmt::DoWhile { body, cond, origin } => PreHirStmt::DoWhile {
+            origin,
             body: std::rc::Rc::new(rewrite_stmt_labels(
                 std::rc::Rc::unwrap_or_clone(body),
                 aliases,
@@ -1058,7 +1126,9 @@ fn rewrite_stmt_label(stmt: PreHirStmt, aliases: &HashMap<String, String>) -> Pr
             cond,
             update,
             body,
+            origin,
         } => PreHirStmt::For {
+            origin,
             init: init.map(|s| {
                 Box::new(
                     rewrite_stmt_labels(vec![*s], aliases)
@@ -1140,9 +1210,9 @@ fn collect_stmt_referenced_labels(stmt: &PreHirStmt, referenced: &mut HashSet<St
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -1185,9 +1255,9 @@ fn collect_stmt_referenced_label_counts(stmt: &PreHirStmt, counts: &mut HashMap<
         }
         PreHirStmt::Assign { .. }
         | PreHirStmt::VaStart { .. }
-        | PreHirStmt::Expr(_)
+        | PreHirStmt::Expr(_, _)
         | PreHirStmt::Label(_)
-        | PreHirStmt::Return(_)
+        | PreHirStmt::Return(_, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => {}
     }
@@ -1233,6 +1303,7 @@ mod tests {
 
     fn goto_if(cond: &str, label: &str) -> PreHirStmt {
         PreHirStmt::If {
+            origin: Default::default(),
             cond: PreHirExpr::Var(cond.to_string()),
             then_body: vec![PreHirStmt::Goto(label.to_string())].into(),
             else_body: Vec::new().into(),
@@ -1240,12 +1311,15 @@ mod tests {
     }
 
     fn call(name: &str) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: name.to_string(),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: name.to_string(),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )
     }
 
     /// `if (c) goto L; L: rest` runs `rest` on both paths -- when the goto is
@@ -1270,22 +1344,26 @@ mod tests {
         let body = vec![
             goto_if("c", "L"),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("d".to_string()),
                 then_body: Vec::new().into(),
-                else_body: vec![PreHirStmt::Return(None)].into(),
+                else_body: vec![PreHirStmt::Return(None, Default::default())].into(),
             },
             PreHirStmt::Label("L".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Const(
-                42,
-                NirType::Int {
-                    bits: 32,
-                    signed: true,
-                },
-            ))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(
+                    42,
+                    NirType::Int {
+                        bits: 32,
+                        signed: true,
+                    },
+                )),
+                Default::default(),
+            ),
         ];
         let out = eliminate_redundant_gotos(body);
         assert!(
-            matches!(out.last(), Some(PreHirStmt::Return(Some(_)))),
+            matches!(out.last(), Some(PreHirStmt::Return(Some(_), _))),
             "tail return reachable via empty then_body must remain in sequence: {out:?}"
         );
     }
@@ -1299,6 +1377,7 @@ mod tests {
             PreHirStmt::Label("L".to_string()),
             call("rest"),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("again".to_string()),
                 body: vec![goto_if("d", "L")].into(),
             },
@@ -1316,18 +1395,20 @@ mod tests {
     #[test]
     fn nonfallthrough_aliases_retarget_function_scoped_gotos() {
         for transfer in [
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
             PreHirStmt::Goto("escape".to_string()),
             PreHirStmt::Break,
             PreHirStmt::Continue,
         ] {
             let body = vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_string()),
                     then_body: vec![PreHirStmt::Goto("alias".to_string())].into(),
                     else_body: Vec::new().into(),
                 },
                 PreHirStmt::While {
+                    origin: Default::default(),
                     cond: PreHirExpr::Const(1, NirType::Bool),
                     body: vec![
                         transfer,
@@ -1338,7 +1419,7 @@ mod tests {
                 },
                 PreHirStmt::Label("escape".to_string()),
                 PreHirStmt::Label("target".to_string()),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ];
 
             let (rewritten, count) =
@@ -1359,39 +1440,39 @@ mod tests {
     fn nonfallthrough_aliases_keep_protected_and_unproven_shapes() {
         let cases = [
             vec![
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
                 PreHirStmt::Label("protected".to_string()),
                 PreHirStmt::Goto("target".to_string()),
                 PreHirStmt::Label("target".to_string()),
             ],
             vec![
-                PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
                 PreHirStmt::Label("fallthrough".to_string()),
                 PreHirStmt::Goto("target".to_string()),
                 PreHirStmt::Label("target".to_string()),
             ],
             vec![
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
                 PreHirStmt::Label("duplicate".to_string()),
                 PreHirStmt::Goto("target".to_string()),
                 PreHirStmt::Label("duplicate".to_string()),
                 PreHirStmt::Label("target".to_string()),
             ],
             vec![
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
                 PreHirStmt::Label("undefined".to_string()),
                 PreHirStmt::Goto("missing".to_string()),
             ],
             vec![
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
                 PreHirStmt::Label("self_alias".to_string()),
                 PreHirStmt::Goto("self_alias".to_string()),
             ],
             vec![
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
                 PreHirStmt::Label("cycle_a".to_string()),
                 PreHirStmt::Goto("cycle_b".to_string()),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
                 PreHirStmt::Label("cycle_b".to_string()),
                 PreHirStmt::Goto("cycle_a".to_string()),
             ],
@@ -1411,14 +1492,14 @@ mod tests {
         let stmts = vec![
             PreHirStmt::Goto("exit".to_string()),
             PreHirStmt::Label("exit".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let result = eliminate_redundant_gotos(stmts);
         assert_eq!(
             result,
             vec![
                 PreHirStmt::Label("exit".to_string()),
-                PreHirStmt::Return(None)
+                PreHirStmt::Return(None, Default::default())
             ]
         );
     }
@@ -1428,13 +1509,13 @@ mod tests {
         let stmts = vec![
             PreHirStmt::Block(
                 vec![
-                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
                     PreHirStmt::Goto("join".to_string()),
                 ]
                 .into(),
             ),
             PreHirStmt::Label("join".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let result = eliminate_redundant_gotos(stmts);
@@ -1443,7 +1524,10 @@ mod tests {
         };
         assert_eq!(
             **body,
-            vec![PreHirStmt::Expr(PreHirExpr::Var("work".to_string()))]
+            vec![PreHirStmt::Expr(
+                PreHirExpr::Var("work".to_string()),
+                Default::default()
+            )]
         );
     }
 
@@ -1451,16 +1535,17 @@ mod tests {
     fn goto_elim_removes_if_arm_fallthrough_to_enclosing_label() {
         let stmts = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("join".to_string())].into(),
                 else_body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
                     PreHirStmt::Goto("join".to_string()),
                 ]
                 .into(),
             },
             PreHirStmt::Label("join".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let result = eliminate_redundant_gotos(stmts);
@@ -1475,7 +1560,10 @@ mod tests {
         assert!(then_body.is_empty());
         assert_eq!(
             **else_body,
-            vec![PreHirStmt::Expr(PreHirExpr::Var("work".to_string()))]
+            vec![PreHirStmt::Expr(
+                PreHirExpr::Var("work".to_string()),
+                Default::default()
+            )]
         );
     }
 
@@ -1488,6 +1576,7 @@ mod tests {
         let mut stmts = Vec::new();
         if jump_from_outside {
             stmts.push(PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("inner".to_string())].into(),
                 else_body: vec![].into(),
@@ -1496,15 +1585,16 @@ mod tests {
         stmts.extend([
             PreHirStmt::Goto("end".to_string()),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![
                     PreHirStmt::Label("inner".to_string()),
-                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
                 ]
                 .into(),
             },
             PreHirStmt::Label("end".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ]);
         stmts
     }
@@ -1561,6 +1651,7 @@ mod tests {
         // Counting references over the whole function treated each loop's
         // `goto` as an outside reference to the other loop and kept both.
         let loop_with = |defines: &str, jumps_to: &str| PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: vec![
                 PreHirStmt::Label(defines.to_string()),
@@ -1573,7 +1664,7 @@ mod tests {
             loop_with("a", "b"),
             loop_with("b", "a"),
             PreHirStmt::Label("end".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let result = goto::eliminate_redundant_gotos_with(stmts, true);
@@ -1591,16 +1682,19 @@ mod tests {
         // it must stay too.
         let stmts = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("inner".to_string())].into(),
                 else_body: vec![].into(),
             },
             PreHirStmt::Goto("end".to_string()),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![PreHirStmt::Label("first".to_string())].into(),
             },
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![
                     PreHirStmt::Label("inner".to_string()),
@@ -1609,7 +1703,7 @@ mod tests {
                 .into(),
             },
             PreHirStmt::Label("end".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let result = goto::eliminate_redundant_gotos_with(stmts, true);
@@ -1628,21 +1722,23 @@ mod tests {
     fn post_layout_finalization_removes_fallthrough_created_by_guard_inversion() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("skip".to_string()),
                 then_body: vec![PreHirStmt::Goto("join".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("inner".to_string()),
                 then_body: vec![
-                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
                     PreHirStmt::Goto("join".to_string()),
                 ]
                 .into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("join".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let (inverted, removed) = invert_forward_guard_gotos(body, &HashSet::default());
@@ -1663,11 +1759,12 @@ mod tests {
     fn goto_elim_keeps_loop_tail_goto_to_enclosing_label() {
         let stmts = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 body: vec![PreHirStmt::Goto("exit".to_string())].into(),
             },
             PreHirStmt::Label("exit".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let result = eliminate_redundant_gotos(stmts);
@@ -1681,6 +1778,7 @@ mod tests {
     fn goto_elim_keeps_switch_case_tail_goto_to_enclosing_label() {
         let stmts = vec![
             PreHirStmt::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Var("selector".to_string()),
                 cases: vec![PreHirSwitchCase {
                     values: vec![1],
@@ -1689,7 +1787,7 @@ mod tests {
                 default: Vec::new().into(),
             },
             PreHirStmt::Label("join".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
 
         let result = eliminate_redundant_gotos(stmts);
@@ -1705,7 +1803,7 @@ mod tests {
         let stmts = vec![
             PreHirStmt::Goto("lbl".to_string()),
             PreHirStmt::Label("lbl".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let result = eliminate_redundant_gotos(stmts);
         // After empty-jump removal, Label(lbl) + Return remains.
@@ -1723,15 +1821,16 @@ mod tests {
         // so the no-op branch and label disappear and `Return` stays unconditional.
         let stmts = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("tail".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("tail".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let result = eliminate_redundant_gotos(stmts);
-        assert_eq!(result, vec![PreHirStmt::Return(None)]);
+        assert_eq!(result, vec![PreHirStmt::Return(None, Default::default())]);
     }
 
     #[test]
@@ -1739,12 +1838,14 @@ mod tests {
         // 1. Multiple statements after Label(L) remain unconditional.
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -1754,12 +1855,13 @@ mod tests {
                     },
                 ),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
         ];
         assert_eq!(
             eliminate_redundant_gotos(body),
             vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("x".to_string()),
                     rhs: PreHirExpr::Const(
                         1,
@@ -1769,7 +1871,7 @@ mod tests {
                         }
                     ),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("x".to_string())), Default::default()),
             ]
         );
 
@@ -1782,32 +1884,38 @@ mod tests {
         };
         let with_call = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: call_expr.clone(),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("L".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         assert_eq!(
             eliminate_redundant_gotos(with_call),
-            vec![PreHirStmt::Expr(call_expr), PreHirStmt::Return(None)]
+            vec![
+                PreHirStmt::Expr(call_expr, Default::default()),
+                PreHirStmt::Return(None, Default::default())
+            ]
         );
 
         // 3. Another `Goto(L)` keeps `Label(L)`.
         let shared = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Label("L".to_string()),
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("again".to_string()),
                 then_body: vec![PreHirStmt::Goto("L".to_string())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let result = eliminate_redundant_gotos(shared);
         assert!(
@@ -1822,6 +1930,7 @@ mod tests {
     fn normalize_guarded_tail_layout_collapses_adjacent_labels_before_alias_rewrite() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("block_alias_a".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -1830,7 +1939,7 @@ mod tests {
             PreHirStmt::Label("block_alias_b".to_string()),
             PreHirStmt::Goto("block_tail".to_string()),
             PreHirStmt::Label("block_tail".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         let (normalized, _) = normalize_guarded_tail_layout(body, &HashSet::default());
@@ -1838,12 +1947,13 @@ mod tests {
             normalized,
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_string()),
                     then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
                     else_body: Vec::new().into(),
                 },
                 PreHirStmt::Label("block_tail".to_string()),
-                PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
             ]
         );
     }
@@ -1852,6 +1962,7 @@ mod tests {
     fn canonicalize_top_level_forward_aliases_rewrites_and_prunes_alias_segment() {
         let body = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("block_alias".to_string())].into(),
                 else_body: Vec::new().into(),
@@ -1859,7 +1970,7 @@ mod tests {
             PreHirStmt::Label("block_alias".to_string()),
             PreHirStmt::Goto("block_tail".to_string()),
             PreHirStmt::Label("block_tail".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         let (normalized, rewritten) = canonicalize_top_level_forward_label_aliases(body);
@@ -1868,12 +1979,13 @@ mod tests {
             normalized,
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_string()),
                     then_body: vec![PreHirStmt::Goto("block_tail".to_string())].into(),
                     else_body: Vec::new().into(),
                 },
                 PreHirStmt::Label("block_tail".to_string()),
-                PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
             ]
         );
     }
@@ -1882,10 +1994,10 @@ mod tests {
     fn canonicalize_top_level_forward_aliases_preserves_nontrivial_alias_payload() {
         let body = vec![
             PreHirStmt::Label("block_alias".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
             PreHirStmt::Goto("block_tail".to_string()),
             PreHirStmt::Label("block_tail".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         let (normalized, rewritten) = canonicalize_top_level_forward_label_aliases(body.clone());
@@ -1896,6 +2008,7 @@ mod tests {
     #[test]
     fn orphan_goto_labels_detects_missing_declarations() {
         let body = vec![PreHirStmt::While {
+            origin: Default::default(),
             cond: PreHirExpr::Const(1, NirType::Bool),
             body: vec![PreHirStmt::Goto("block_140001890".to_string())].into(),
         }];
@@ -1910,7 +2023,7 @@ mod tests {
     fn orphan_goto_labels_empty_when_all_targets_declared() {
         let body = vec![
             PreHirStmt::Label("block_140001890".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         assert!(orphan_goto_labels(&body).is_empty());
         assert!(!has_orphan_goto_labels(&body));
@@ -1920,16 +2033,22 @@ mod tests {
     fn finalize_structured_body_inlines_single_predecessor_dead_forward_segment() {
         let body = vec![
             PreHirStmt::Goto("block_join".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("dead_unreachable".to_string())),
+            PreHirStmt::Expr(
+                PreHirExpr::Var("dead_unreachable".to_string()),
+                Default::default(),
+            ),
             PreHirStmt::Goto("block_join".to_string()),
             PreHirStmt::Label("block_join".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
 
         let finalized = finalize_structured_body(&HashSet::default(), body);
         assert_eq!(
             finalized,
-            vec![PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())))]
+            vec![PreHirStmt::Return(
+                Some(PreHirExpr::Var("ret".to_string())),
+                Default::default()
+            )]
         );
     }
 
@@ -1944,10 +2063,13 @@ mod tests {
         let body = vec![
             PreHirStmt::Goto("block_join".to_string()),
             PreHirStmt::Label("block_landing_pad".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("catch_handler_call".to_string())),
+            PreHirStmt::Expr(
+                PreHirExpr::Var("catch_handler_call".to_string()),
+                Default::default(),
+            ),
             PreHirStmt::Goto("block_join".to_string()),
             PreHirStmt::Label("block_join".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
         ];
         let protected: HashSet<String> = ["block_landing_pad".to_string()].into_iter().collect();
 
@@ -1961,9 +2083,12 @@ mod tests {
             vec![
                 PreHirStmt::Goto("block_join".to_string()),
                 PreHirStmt::Label("block_landing_pad".to_string()),
-                PreHirStmt::Expr(PreHirExpr::Var("catch_handler_call".to_string())),
+                PreHirStmt::Expr(
+                    PreHirExpr::Var("catch_handler_call".to_string()),
+                    Default::default()
+                ),
                 PreHirStmt::Label("block_join".to_string()),
-                PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("ret".to_string())), Default::default()),
             ]
         );
     }
@@ -1975,9 +2100,9 @@ mod tests {
         // unrelated statement first exercises the actual `referenced`/
         // `protected` check this test is pinning.
         let body = vec![
-            PreHirStmt::Expr(PreHirExpr::Var("leading".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("leading".to_string()), Default::default()),
             PreHirStmt::Label("block_unreferenced".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let protected: HashSet<String> = ["block_unreferenced".to_string()].into_iter().collect();
 
@@ -1988,8 +2113,8 @@ mod tests {
         assert_eq!(
             unprotected,
             vec![
-                PreHirStmt::Expr(PreHirExpr::Var("leading".to_string())),
-                PreHirStmt::Return(None),
+                PreHirStmt::Expr(PreHirExpr::Var("leading".to_string()), Default::default()),
+                PreHirStmt::Return(None, Default::default()),
             ]
         );
 
@@ -1997,9 +2122,9 @@ mod tests {
         assert_eq!(
             protected_result,
             vec![
-                PreHirStmt::Expr(PreHirExpr::Var("leading".to_string())),
+                PreHirStmt::Expr(PreHirExpr::Var("leading".to_string()), Default::default()),
                 PreHirStmt::Label("block_unreferenced".to_string()),
-                PreHirStmt::Return(None),
+                PreHirStmt::Return(None, Default::default()),
             ]
         );
     }
@@ -2008,8 +2133,9 @@ mod tests {
     fn strip_duplicate_label_definitions_keeps_first_only() {
         let body = vec![
             PreHirStmt::Label("L".to_string()),
-            PreHirStmt::Expr(PreHirExpr::Var("a".to_string())),
+            PreHirStmt::Expr(PreHirExpr::Var("a".to_string()), Default::default()),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![PreHirStmt::Label("L".to_string()), PreHirStmt::Continue].into(),
             },
@@ -2036,11 +2162,13 @@ mod tests {
         // goto L;
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![
                     PreHirStmt::Label("block_inner".to_string()),
-                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string())),
+                    PreHirStmt::Expr(PreHirExpr::Var("work".to_string()), Default::default()),
                     PreHirStmt::If {
+                        origin: Default::default(),
                         cond: PreHirExpr::Var("done".to_string()),
                         then_body: vec![PreHirStmt::Break].into(),
                         else_body: vec![PreHirStmt::Continue].into(),
@@ -2049,16 +2177,21 @@ mod tests {
                 .into(),
             },
             PreHirStmt::DoWhile {
-                body: vec![PreHirStmt::Expr(PreHirExpr::Var("work".to_string()))].into(),
+                origin: Default::default(),
+                body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Var("work".to_string()),
+                    Default::default(),
+                )]
+                .into(),
                 cond: PreHirExpr::Var("more".to_string()),
             },
             PreHirStmt::Goto("block_inner".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         let cleaned = strip_post_total_infloop_label_residuals(body);
         assert_eq!(cleaned.len(), 2, "{cleaned:?}");
         assert!(matches!(cleaned[0], PreHirStmt::While { .. }));
-        assert!(matches!(cleaned[1], PreHirStmt::Return(None)));
+        assert!(matches!(cleaned[1], PreHirStmt::Return(None, _)));
     }
 
     #[test]
@@ -2066,10 +2199,12 @@ mod tests {
         let body = vec![
             PreHirStmt::Label("block_140001890".to_string()),
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![
                     PreHirStmt::Label("block_140001890".to_string()),
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("x".to_string()),
                         rhs: PreHirExpr::Const(
                             0,
@@ -2097,11 +2232,13 @@ mod tests {
     fn duplicate_structured_label_keeps_unique_residual_statements() {
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Const(1, NirType::Bool),
                 body: vec![PreHirStmt::Label("block_residual".to_string())].into(),
             },
             PreHirStmt::Label("block_residual".to_string()),
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("output".to_string()),
                 rhs: PreHirExpr::Const(
                     7,
@@ -2138,35 +2275,43 @@ mod tests {
         // Expected: if (n <= 0) { return 0 }; loop_body; return sum
         let stmts = vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("cond".to_string()),
                 then_body: vec![PreHirStmt::Goto("block_end".to_string())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("sum".to_string()),
                 rhs: PreHirExpr::Var("work".to_string()),
             },
-            PreHirStmt::Return(Some(PreHirExpr::Var("sum".to_string()))),
+            PreHirStmt::Return(Some(PreHirExpr::Var("sum".to_string())), Default::default()),
             PreHirStmt::Label("block_end".to_string()),
-            PreHirStmt::Return(Some(PreHirExpr::Var("zero".to_string()))),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Var("zero".to_string())),
+                Default::default(),
+            ),
         ];
         let result = eliminate_redundant_gotos(stmts);
         assert_eq!(
             result,
             vec![
                 PreHirStmt::If {
+                    origin: Default::default(),
                     cond: PreHirExpr::Var("cond".to_string()),
-                    then_body: vec![PreHirStmt::Return(Some(PreHirExpr::Var(
-                        "zero".to_string()
-                    )))]
+                    then_body: vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Var("zero".to_string())),
+                        Default::default()
+                    )]
                     .into(),
                     else_body: Vec::new().into(),
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("sum".to_string()),
                     rhs: PreHirExpr::Var("work".to_string()),
                 },
-                PreHirStmt::Return(Some(PreHirExpr::Var("sum".to_string()))),
+                PreHirStmt::Return(Some(PreHirExpr::Var("sum".to_string())), Default::default()),
             ]
         );
     }

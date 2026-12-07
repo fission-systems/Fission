@@ -5,7 +5,7 @@ use super::*;
 
 pub(crate) fn print_stmt(stmt: &HirStmt) -> String {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             format!(
                 "{} = {};",
                 print_lvalue(lhs, 0),
@@ -20,7 +20,7 @@ pub(crate) fn print_stmt(stmt: &HirStmt) -> String {
             print_expr(expr_fallback(va_list, 0)),
             last_named_param
         ),
-        HirStmt::Expr(expr) => format!("{};", print_expr(expr_fallback(expr, 0))),
+        HirStmt::Expr(expr, _) => format!("{};", print_expr(expr_fallback(expr, 0))),
         HirStmt::Label(label) => format!("{}:", label),
         HirStmt::Goto(label) if label == crate::render::SWITCH_FALLTHROUGH_SENTINEL => {
             "/* fallthrough */".to_string()
@@ -32,8 +32,8 @@ pub(crate) fn print_stmt(stmt: &HirStmt) -> String {
         HirStmt::While { .. } => "while (...) { ... }".to_string(),
         HirStmt::DoWhile { .. } => "do { ... } while (...);".to_string(),
         HirStmt::For { .. } => "for (...) { ... }".to_string(),
-        HirStmt::Return(Some(expr)) => format!("return {};", print_expr(expr_fallback(expr, 0))),
-        HirStmt::Return(None) => "return;".to_string(),
+        HirStmt::Return(Some(expr), _) => format!("return {};", print_expr(expr_fallback(expr, 0))),
+        HirStmt::Return(None, _) => "return;".to_string(),
         HirStmt::Break => "break;".to_string(),
         HirStmt::Continue => "continue;".to_string(),
     }
@@ -54,8 +54,8 @@ pub(super) fn print_stmt_with_indent(
     match stmt {
         HirStmt::Assign { .. }
         | HirStmt::VaStart { .. }
-        | HirStmt::Expr(_)
-        | HirStmt::Return(_)
+        | HirStmt::Expr(_, _)
+        | HirStmt::Return(_, _)
         | HirStmt::Break
         | HirStmt::Continue
         | HirStmt::Goto(_) => {
@@ -73,6 +73,7 @@ pub(super) fn print_stmt_with_indent(
             for stmt in stmts {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
@@ -80,6 +81,7 @@ pub(super) fn print_stmt_with_indent(
             expr,
             cases,
             default,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str(&format!("switch ({}) {{\n", print_expr(expr)));
@@ -117,7 +119,7 @@ pub(super) fn print_stmt_with_indent(
                 }
                 if !matches!(
                     case.body.last(),
-                    Some(HirStmt::Break | HirStmt::Return(_) | HirStmt::Goto(_))
+                    Some(HirStmt::Break | HirStmt::Return(_, _) | HirStmt::Goto(_))
                 ) {
                     out.push_str(&pad);
                     out.push_str("        break;\n");
@@ -131,7 +133,7 @@ pub(super) fn print_stmt_with_indent(
                 }
                 if !matches!(
                     default.last(),
-                    Some(HirStmt::Break | HirStmt::Return(_) | HirStmt::Goto(_))
+                    Some(HirStmt::Break | HirStmt::Return(_, _) | HirStmt::Goto(_))
                 ) {
                     out.push_str(&pad);
                     out.push_str("        break;\n");
@@ -144,12 +146,14 @@ pub(super) fn print_stmt_with_indent(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str(&format!("if ({}) {{\n", print_expr_prec(cond, 0, 0)));
             for stmt in then_body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push('}');
             if else_body.is_empty() {
@@ -159,25 +163,28 @@ pub(super) fn print_stmt_with_indent(
                 for stmt in else_body {
                     print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
                 }
+                super::terminate_trailing_label(out);
                 out.push_str(&pad);
                 out.push_str("}\n");
             }
         }
-        HirStmt::While { cond, body } => {
+        HirStmt::While { cond, body, .. } => {
             out.push_str(&pad);
             out.push_str(&format!("while ({}) {{\n", print_expr_prec(cond, 0, 0)));
             for stmt in body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
-        HirStmt::DoWhile { body, cond } => {
+        HirStmt::DoWhile { body, cond, .. } => {
             out.push_str(&pad);
             out.push_str("do {\n");
             for stmt in body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str(&format!("}} while ({});\n", print_expr_prec(cond, 0, 0)));
         }
@@ -186,6 +193,7 @@ pub(super) fn print_stmt_with_indent(
             cond,
             update,
             body,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str("for (");
@@ -206,6 +214,7 @@ pub(super) fn print_stmt_with_indent(
             for stmt in body {
                 print_stmt_with_indent(stmt, indent + 1, depth + 1, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
@@ -220,7 +229,7 @@ pub(super) fn print_lvalue(lhs: &HirLValue, depth: usize) -> String {
         HirLValue::Var(name) => name.clone(),
         HirLValue::Deref { ptr, ty } => {
             if let Some(target) = peel_simple_deref_target(ptr) {
-                format!("*{target}")
+                format!("*{}", print_literal_name(target))
             } else {
                 format!(
                     "*({} *)({})",
@@ -246,7 +255,7 @@ pub(super) fn print_lvalue(lhs: &HirLValue, depth: usize) -> String {
                     HirExpr::Var(name)
                     | HirExpr::AddressOfGlobal(name)
                     | HirExpr::AddressOfLocal(name) => {
-                        format!("{name}[{index}]")
+                        format!("{}[{index}]", print_literal_name(name))
                     }
                     _ => format!("(({} *)({inner}))[{index}]", print_type(elem_ty)),
                 }
@@ -281,14 +290,14 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
     let (text, prec) = match expr {
         HirExpr::AddressOfLocal(name) => (format!("&{name}"), 110),
         HirExpr::AddressOfGlobal(name) => {
-            if name.starts_with('"') {
-                (name.clone(), 120)
+            if fission_midend_core::ir::is_string_literal_name(name) {
+                (print_literal_name(name).into_owned(), 120)
             } else {
                 (format!("&{name}"), 110)
             }
         }
-        HirExpr::Var(name) => (name.clone(), 120),
-        HirExpr::Const(value, ty) => (print_integer_const(*value, ty), 120),
+        HirExpr::Var(name) => (print_literal_name(name).into_owned(), 120),
+        HirExpr::Const(value, ty) => (print_const(*value, ty), 120),
         HirExpr::Cast { ty, expr } => {
             if matches!(ty, NirType::Ptr(_))
                 && let HirExpr::Const(value, source_ty) = expr.as_ref()
@@ -387,7 +396,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         HirExpr::Call {
             target, args, ty, ..
         } => {
-            if target == "__fission_callind_opaque" && !args.is_empty() {
+            if target == fission_midend_core::labels::OPAQUE_INDIRECT_CALL && !args.is_empty() {
                 let fn_ptr = print_expr_prec(&args[0], 0, depth + 1);
                 let remaining_args = args[1..]
                     .iter()
@@ -426,7 +435,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
         }
         HirExpr::Load { ptr, ty } => {
             if let Some(target) = peel_simple_deref_target(ptr) {
-                (format!("*{target}"), 110)
+                (format!("*{}", print_literal_name(target)), 110)
             } else {
                 let inner = print_expr_prec(ptr, 0, depth + 1);
                 (format!("*({} *)({inner})", print_type(ty)), 110)
@@ -457,7 +466,7 @@ pub(super) fn print_expr_prec(expr: &HirExpr, parent_prec: u8, depth: usize) -> 
                     HirExpr::Var(name)
                     | HirExpr::AddressOfGlobal(name)
                     | HirExpr::AddressOfLocal(name) => {
-                        format!("{name}[{index}]")
+                        format!("{}[{index}]", print_literal_name(name))
                     }
                     _ => format!("(({} *)({inner}))[{index}]", print_type(elem_ty)),
                 }

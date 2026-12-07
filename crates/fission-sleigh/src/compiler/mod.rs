@@ -10,6 +10,7 @@ mod preprocessor;
 pub mod sla;
 mod token;
 
+use fission_core::resource_fs as rfs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
@@ -28,11 +29,13 @@ pub use ast::{AstConstructor, AstItem, SpecAst, WithContextFrame};
 pub use codegen::{GeneratedArtifact, GeneratedArtifactSet};
 use discovery::generated_output_root_for_entry_spec;
 pub use discovery::{
-    checked_in_compiled_sla_available, entry_id_from_path, entry_spec_from_path, generated_root,
-    generated_root_for_arch, generated_root_for_entry_spec, ghidra_language_manifest_path,
-    infer_arch_from_entry_spec, packaged_sla_for_entry_spec, require_packaged_sla_for_entry_spec,
-    sleigh_build_cache_root, sleigh_compiled_root, sleigh_languages_root, sleigh_specs_root,
-    spec_root_for_arch,
+    compiled_language_entries, compiled_sla_from_source, entry_id_from_path, entry_spec_from_path,
+    generated_root, generated_root_for_arch, generated_root_for_entry_spec,
+    ghidra_language_manifest_path, infer_arch_from_entry_spec, packaged_sla_for_entry_spec,
+    packaged_sla_image_for_entry_spec, require_packaged_sla_for_entry_spec,
+    require_packaged_sla_image_for_entry_spec, sla_for_language, sla_image_for_language,
+    sleigh_build_cache_root, sleigh_languages_root, sleigh_specs_root, spec_root_for_arch,
+    VerifiedSla,
 };
 pub use equivalence::{
     build_runtime_fixture_report, EquivalenceMismatchKind, RuntimeParityFixture,
@@ -53,7 +56,8 @@ pub use ir::{
     CompiledSemanticTemplate, CompiledSlaConstructorIdentity, CompiledSlaDecodeStatus,
     CompiledSpaceRef, CompiledSpaceTpl, CompiledSpecDefinition, CompiledSubtable,
     CompiledSubtableDefinition, CompiledTemplateSource, CompiledTokenField, CompiledVarnodeTpl,
-    ControlFlowClass, PatternConstraint,
+    ConstructorDecodeError, ControlFlowClass, ExecutableConstructors, LazyConstructorEntry,
+    PatternConstraint,
 };
 pub use preprocessor::{expand_entry_spec, ExpandedSpec, IncludeManifestEntry, PreprocessedLine};
 pub use sla::{
@@ -223,16 +227,9 @@ fn ldefs_metadata_for_processor(
     processor_root: &Path,
 ) -> Result<BTreeMap<String, LdefsLanguageMetadata>> {
     let mut metadata: BTreeMap<String, LdefsLanguageMetadata> = BTreeMap::new();
-    for entry in fs::read_dir(processor_root)
+    for path in rfs::read_dir(processor_root)
         .with_context(|| format!("read processor root {}", processor_root.display()))?
     {
-        let entry = entry.with_context(|| {
-            format!(
-                "read processor file entry under {}",
-                processor_root.display()
-            )
-        })?;
-        let path = entry.path();
         if is_hidden_or_appledouble_path(&path) {
             continue;
         }
@@ -243,7 +240,7 @@ fn ldefs_metadata_for_processor(
         if !is_ldefs {
             continue;
         }
-        let contents = fs::read_to_string(&path)
+        let contents = rfs::read_to_string(&path)
             .with_context(|| format!("read ldefs file {}", path.display()))?;
         for attrs in parse_ldefs_language_attrs(&contents, "language") {
             let Some(slafile) = attrs.get("slafile") else {
@@ -386,7 +383,7 @@ pub fn build_ghidra_language_manifest() -> Result<GhidraLanguageManifest> {
                 processor_spec,
                 variant_class,
                 imported_aux_files: aux_files.clone(),
-                runtime_status: if is_executable_candidate_entry(&spec.entry_id)? {
+                runtime_status: if is_executable_candidate_entry(&spec.arch, &spec.entry_id)? {
                     "executable_candidate".to_string()
                 } else {
                     "registered_compile_only".to_string()
@@ -435,16 +432,16 @@ pub fn write_ghidra_language_manifest() -> Result<GhidraLanguageManifest> {
 
 fn discover_all_entry_specs_from_manifest() -> Result<Option<Vec<EntrySpec>>> {
     let manifest_path = ghidra_language_manifest_path();
-    if !manifest_path.exists() {
+    if !rfs::exists(&manifest_path) {
         return Ok(None);
     }
     let manifest: GhidraLanguageManifest = serde_json::from_str(
-        &fs::read_to_string(&manifest_path)
+        &rfs::read_to_string(&manifest_path)
             .with_context(|| format!("read manifest {}", manifest_path.display()))?,
     )
     .with_context(|| format!("parse manifest {}", manifest_path.display()))?;
     // `spec_root_for_arch` would re-read and re-parse the manifest once per
-    // entry (150 times) just to canonicalise a processor name this loop already
+    // entry (394 times) just to canonicalise a processor name this loop already
     // holds; resolve each distinct processor once against the parsed manifest.
     let languages_root = sleigh_languages_root();
     let mut processor_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -482,12 +479,9 @@ pub fn discover_entry_specs_for_arch(arch: &str) -> Result<Vec<EntrySpec>> {
     let arch_root = spec_root_for_arch(arch);
     let metadata = ldefs_metadata_for_processor(&arch_root).unwrap_or_default();
     let mut entries = Vec::new();
-    for entry in fs::read_dir(&arch_root)
+    for path in rfs::read_dir(&arch_root)
         .with_context(|| format!("read spec arch root {}", arch_root.display()))?
     {
-        let entry =
-            entry.with_context(|| format!("read spec dir entry under {}", arch_root.display()))?;
-        let path = entry.path();
         let is_slaspec = path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -547,29 +541,73 @@ fn discover_all_entry_specs_uncached() -> Result<Vec<EntrySpec>> {
 /// not rejected with an error but misread, and a misread length prefix aborts
 /// the process on a multi-exabyte allocation. Folding the layout into the file
 /// name means an old cache is never opened.
-const FRONTEND_CACHE_LAYOUT: u32 = 4;
+///
+/// The runtime's frontend artifact (`runtime::frontend_artifact`) holds the
+/// same bincode data and keys itself by this constant too.
+pub const FRONTEND_CACHE_LAYOUT: u32 = 6;
 
 pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFrontend> {
-    let entry_id = entry_id_from_path(entry_spec)?;
-    let cache_dir = sleigh_build_cache_root().join("cache");
-    let cache_path = cache_dir.join(format!("{entry_id}.v{FRONTEND_CACHE_LAYOUT}.bin"));
+    let sla = discovery::require_packaged_sla_image_for_entry_spec(entry_spec)?;
+    compile_frontend_with_image(
+        entry_spec,
+        &sla.path,
+        &sla.image,
+        &sleigh_build_cache_root().join("cache"),
+    )
+}
 
-    // Try to load from cache
-    if let Ok(cache_file) = fs::File::open(&cache_path) {
-        let cache_metadata = cache_file.metadata().ok();
-        let cache_mtime = cache_metadata.and_then(|m| m.modified().ok());
-        drop(cache_file);
-        if let Some(cache_time) = cache_mtime {
-            if let Some(compiled) = frontend_cache::read(&cache_path) {
-                if !frontend_cache_is_stale(entry_spec, &compiled, cache_time) {
-                    tracing::info!(
-                        "Loaded compiled Sleigh frontend for {} from cache",
-                        entry_id
-                    );
-                    return Ok(compiled);
-                }
-            }
+/// [`compile_frontend_for_entry_spec`] with the `.sla` at `sla_path` and its
+/// on-disk cache in `cache_dir`.
+///
+/// The cache lives in one directory per user, shared by every checkout,
+/// worktree and installed version that runs as that user, while the `.sla`
+/// and spec files it is built from belong to one resource root each. A cache
+/// file is therefore named after the content of the `.sla` it was built from
+/// and records a fingerprint of every source file (see
+/// [`frontend_source_key`]); it is used only when both still match.
+/// Modification times decided this before and were wrong in both directions:
+/// a cache written from one root's `.sla` was served for another root whose
+/// `.sla` differed but was older (a checkout made earlier, an archive that
+/// keeps its build time), so the lift of the other specification ran.
+#[cfg(test)]
+fn compile_frontend_for_entry_spec_in(
+    entry_spec: &Path,
+    sla_path: &Path,
+    cache_dir: &Path,
+) -> Result<CompiledFrontend> {
+    let sla_bytes = rfs::read(sla_path)
+        .with_context(|| format!("read compiled SLEIGH artifact {}", sla_path.display()))?;
+    compile_frontend_with_image(entry_spec, sla_path, &sla_bytes, cache_dir)
+}
+
+/// The body of [`compile_frontend_for_entry_spec`]: the frontend for
+/// `entry_spec` from the `.sla` image `sla_bytes` (already checked; cached at
+/// `sla_path`, which only names it), cached in `cache_dir`.
+fn compile_frontend_with_image(
+    entry_spec: &Path,
+    sla_path: &Path,
+    sla_bytes: &[u8],
+    cache_dir: &Path,
+) -> Result<CompiledFrontend> {
+    let entry_id = entry_id_from_path(entry_spec)?;
+    let sla_key = content_fingerprint(&[sla_bytes]);
+    let cache_path = cache_dir.join(format!(
+        "{entry_id}.v{FRONTEND_CACHE_LAYOUT}.{sla_key:016x}.bin"
+    ));
+
+    if let Some((stored_key, compiled)) = frontend_cache::read(&cache_path) {
+        if frontend_source_key(entry_spec, &compiled.include_manifest, sla_key) == Some(stored_key)
+        {
+            tracing::info!(
+                "Loaded compiled Sleigh frontend for {} from cache",
+                entry_id
+            );
+            return Ok(compiled);
         }
+        tracing::debug!(
+            "Cache invalid for {}: spec sources differ from the ones it was built from",
+            entry_spec.display()
+        );
     }
 
     // Cache miss: perform full compilation
@@ -577,32 +615,217 @@ pub fn compile_frontend_for_entry_spec(entry_spec: &Path) -> Result<CompiledFron
         "Cache miss/invalid for {}, performing full compilation",
         entry_id
     );
-    let arch = infer_arch_from_entry_spec(entry_spec)?;
-    let expanded = preprocessor::expand_entry_spec(entry_spec)
-        .with_context(|| format!("expand entry spec {}", entry_spec.display()))?;
-    let ast_result = ast::parse_expanded_spec(&expanded);
-    let processor_spec = processor_spec_for_entry_spec(entry_spec)?;
-    let mut compiled = ir::compile_frontend(
-        &arch,
-        &expanded,
-        ast_result,
-        entry_spec,
-        processor_spec.as_deref(),
-    )
-    .with_context(|| format!("compile frontend {}", entry_spec.display()))?;
-    apply_required_sla_overlay(&mut compiled, entry_spec)?;
+    let mut compiled = compile_frontend_uncached(entry_spec, |compiled| {
+        apply_sla_overlay(compiled, sla_path, sla_bytes)
+    })?;
 
-    // Save to cache
-    if let Err(e) = fs::create_dir_all(&cache_dir) {
+    // Save to cache. Sources that changed while this compile ran give a key
+    // the next reader does not reproduce, so it compiles again.
+    let Some(source_key) = frontend_source_key(entry_spec, &compiled.include_manifest, sla_key)
+    else {
+        tracing::warn!(
+            "Not caching the Sleigh frontend for {}: a spec source could not be read",
+            entry_id
+        );
+        return Ok(compiled);
+    };
+    if let Err(e) = rfs::create_dir_all(cache_dir) {
         tracing::warn!("Failed to create Sleigh cache directory: {}", e);
     } else {
-        match frontend_cache::write(&cache_path, &mut compiled) {
+        match frontend_cache::write(&cache_path, source_key, &mut compiled) {
             Ok(()) => tracing::info!("Cached compiled Sleigh frontend for {}", entry_id),
             Err(e) => tracing::warn!("Failed to write Sleigh cache: {:#}", e),
         }
     }
 
     Ok(compiled)
+}
+
+/// What a frontend for an entry is built from, for a caller that keeps its
+/// own artifact of it (the runtime's lazily decoded one): the entry id, a key
+/// for its `.sla` image, and the image itself, read only when asked for.
+///
+/// The key needs no image: it is derived from the entry's pinned
+/// element-stream digest (compiled into the binary). The image is compiled
+/// from source and refused unless its stream has that digest, so the digest
+/// fixes the tables exactly. A caller whose artifact is still valid never
+/// compiles or reads the image.
+#[derive(Clone)]
+pub struct FrontendSources {
+    pub entry_id: String,
+    pub sla_key: u64,
+    entry_spec: PathBuf,
+    image: std::sync::Arc<OnceLock<std::result::Result<discovery::VerifiedSla, String>>>,
+}
+
+/// Shows the image by path and length: the bytes are megabytes.
+impl std::fmt::Debug for FrontendSources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let image = match self.image.get() {
+            None => "unresolved".to_string(),
+            Some(Ok(sla)) => format!("{} ({} bytes)", sla.path.display(), sla.image.len()),
+            Some(Err(e)) => format!("error: {e}"),
+        };
+        f.debug_struct("FrontendSources")
+            .field("entry_id", &self.entry_id)
+            .field("sla_key", &format_args!("{:016x}", self.sla_key))
+            .field("entry_spec", &self.entry_spec)
+            .field("image", &image)
+            .finish()
+    }
+}
+
+impl FrontendSources {
+    /// Whether [`Self::sla`] has been resolved.
+    pub fn image_resolved(&self) -> bool {
+        self.image.get().is_some()
+    }
+
+    /// The `.sla` image (path, bytes): read, or compiled from source, and
+    /// checked against its pinned digest, on the first call. The bytes are
+    /// the ones checked; the path only names them.
+    pub fn sla(&self) -> Result<(&Path, &[u8])> {
+        let image = self.image.get_or_init(|| {
+            discovery::require_packaged_sla_image_for_entry_spec(&self.entry_spec)
+                .map_err(|e| format!("{e:#}"))
+        });
+        match image {
+            Ok(sla) => Ok((sla.path.as_path(), &sla.image[..])),
+            Err(e) => Err(anyhow!("{e}")),
+        }
+    }
+}
+
+/// The sources [`compile_frontend_for_entry_spec`] builds `entry_spec` from,
+/// with the image left unread when its key does not need it.
+pub fn frontend_sources(entry_spec: &Path) -> Result<FrontendSources> {
+    let entry_id = entry_id_from_path(entry_spec)?;
+    let identity = discovery::sla_identity_for_entry_spec(entry_spec)?
+        .ok_or_else(|| discovery::missing_compiled_sla(entry_spec))?;
+    Ok(FrontendSources {
+        entry_id,
+        sla_key: sla_key_for_identity(&identity),
+        entry_spec: entry_spec.to_path_buf(),
+        image: std::sync::Arc::new(OnceLock::new()),
+    })
+}
+
+/// The artifact key for an image identity: a fingerprint of its pinned
+/// digest. Reads nothing.
+fn sla_key_for_identity(identity: &discovery::SlaIdentity) -> u64 {
+    content_fingerprint(&[b"pinned-stream", identity.digest.as_bytes()])
+}
+
+/// The frontend [`compile_frontend_for_entry_spec`] returns for `entry_spec`,
+/// compiled from `sources` without reading or writing the compiler's cache.
+pub fn compile_frontend_from_sources(
+    entry_spec: &Path,
+    sources: &FrontendSources,
+) -> Result<CompiledFrontend> {
+    let (sla_path, sla_bytes) = sources.sla()?;
+    compile_frontend_uncached(entry_spec, |compiled| {
+        apply_sla_overlay(compiled, sla_path, sla_bytes)
+    })
+}
+
+/// The fingerprint of every source a frontend of `entry_spec` was built from
+/// (see [`frontend_source_key`]); `None` if a source cannot be read.
+pub fn frontend_source_fingerprint(
+    entry_spec: &Path,
+    include_manifest: &[String],
+    sla_key: u64,
+) -> Option<u64> {
+    frontend_source_key(entry_spec, include_manifest, sla_key)
+}
+
+/// A fingerprint of everything a cached frontend was compiled from: the
+/// `.sla` (by its content key), the entry spec and each file it includes,
+/// in the order the compile recorded them, and the processor spec (`.pspec`)
+/// the compile reads its default context from, chosen through the processor's
+/// `.ldefs`. Those are all the files lowering reads (`.cspec` is not one); the
+/// `.ldefs` contributes only that choice, which the `.pspec`'s path records.
+/// `None` if one cannot be read.
+fn frontend_source_key(
+    entry_spec: &Path,
+    include_manifest: &[String],
+    sla_key: u64,
+) -> Option<u64> {
+    // The same lookup the compile uses (`processor_spec_for_entry_spec`, by
+    // way of the processor's `.ldefs`), so the key covers the file it read.
+    let processor_spec = processor_spec_for_entry_spec(entry_spec).ok()?;
+    frontend_source_key_with(
+        entry_spec,
+        include_manifest,
+        sla_key,
+        processor_spec.as_deref(),
+    )
+}
+
+/// [`frontend_source_key`] with the processor spec given.
+fn frontend_source_key_with(
+    entry_spec: &Path,
+    include_manifest: &[String],
+    sla_key: u64,
+    processor_spec: Option<&Path>,
+) -> Option<u64> {
+    let spec_dir = entry_spec.parent()?;
+    let mut parts: Vec<Vec<u8>> = Vec::with_capacity(include_manifest.len() + 4);
+    parts.push(sla_key.to_le_bytes().to_vec());
+    parts.push(rfs::read(entry_spec).ok()?);
+    for include_file in include_manifest {
+        let path_part = match include_file.rsplit_once('@') {
+            Some((path, _depth)) => path,
+            None => include_file.as_str(),
+        };
+        parts.push(include_file.as_bytes().to_vec());
+        parts.push(rfs::read(spec_dir.join(path_part)).ok()?);
+    }
+    match processor_spec {
+        Some(pspec) => {
+            // Relative to the entry's directory, as the includes are, so the
+            // same sources in another checkout share the key.
+            let path = pspec.strip_prefix(spec_dir).unwrap_or(pspec);
+            parts.push(b"pspec".to_vec());
+            parts.push(path.as_os_str().as_encoded_bytes().to_vec());
+            parts.push(rfs::read(pspec).ok()?);
+        }
+        None => parts.push(b"no pspec".to_vec()),
+    }
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    Some(content_fingerprint(&parts))
+}
+
+/// A 64-bit fingerprint of a sequence of byte strings, for telling whether
+/// cache inputs changed (not a defence against crafted collisions: the cache
+/// is the user's own). Eight bytes per step and each part's length folded
+/// in, so a part boundary that moves changes the result; every step is a
+/// bijection of the state, so changing any one word always changes it.
+/// A 64-bit content fingerprint (not cryptographic): every byte and every
+/// part boundary changes it.
+pub fn content_fingerprint(parts: &[&[u8]]) -> u64 {
+    const K: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut state: u64 = 0x5149_5f53_4c45_4947; // "QI_SLEIG"
+    let mut mix = |word: u64| {
+        state = (state.rotate_left(23) ^ word).wrapping_mul(K);
+    };
+    for part in parts {
+        mix(part.len() as u64);
+        let mut words = part.chunks_exact(8);
+        for word in &mut words {
+            mix(u64::from_le_bytes(word.try_into().expect("8-byte chunk")));
+        }
+        let mut tail = [0u8; 8];
+        let rest = words.remainder();
+        tail[..rest.len()].copy_from_slice(rest);
+        mix(u64::from_le_bytes(tail));
+    }
+    // Final avalanche (murmur3 fmix64).
+    let mut h = state;
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^ (h >> 33)
 }
 
 /// The `.pspec` an entry spec uses, resolved through the `.ldefs` metadata.
@@ -629,82 +852,70 @@ pub fn processor_spec_for_entry_spec(entry_spec: &Path) -> Result<Option<PathBuf
         .map(|name| arch_root.join(name));
     Ok(processor_spec.or_else(|| {
         let sibling = entry_spec.with_extension("pspec");
-        sibling.exists().then_some(sibling)
+        rfs::exists(&sibling).then_some(sibling)
     }))
 }
 
-fn path_modified_after(path: &Path, since: std::time::SystemTime) -> bool {
-    fs::metadata(path)
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .is_some_and(|mtime| mtime > since)
-}
-
-fn frontend_cache_is_stale(
+/// Build `entry_spec`'s frontend from its `.slaspec` alone, for tests: Fission's
+/// SLEIGH compiler (`fission-slacomp`) compiles the spec to its packed element
+/// stream in memory, and that stream is lowered as a `.sla` image would be. No
+/// `.sla` is read or checked against `compiled.sha256`, and the per-user cache
+/// is neither read nor written.
+///
+/// The independent side of the frontend-equality tests: production goes
+/// through [`compile_frontend_for_entry_spec`], whose image is compiled from
+/// the same source and checked against the pinned digest (ADR 0022).
+#[cfg(test)]
+pub(crate) fn compile_frontend_for_entry_spec_from_source(
     entry_spec: &Path,
-    compiled: &CompiledFrontend,
-    cache_time: std::time::SystemTime,
-) -> bool {
-    let sla_path = match discovery::packaged_sla_for_entry_spec(entry_spec) {
-        Ok(Some(path)) => path,
-        _ => {
-            tracing::debug!(
-                "Cache invalid for {}: checked-in .sla overlay is required",
-                entry_spec.display()
-            );
-            return true;
-        }
-    };
-    if path_modified_after(&sla_path, cache_time) {
-        tracing::debug!(
-            "Cache invalid for {}: .sla modified since cache creation ({})",
-            entry_spec.display(),
-            sla_path.display()
-        );
-        return true;
-    }
-
-    if path_modified_after(entry_spec, cache_time) {
-        tracing::debug!(
-            "Cache invalid for {}: entry spec modified since cache creation",
-            entry_spec.display()
-        );
-        return true;
-    }
-
-    let Some(spec_dir) = entry_spec.parent() else {
-        return true;
-    };
-    for include_file in &compiled.include_manifest {
-        let path_part = match include_file.rsplit_once('@') {
-            Some((path, _depth)) => path,
-            None => include_file.as_str(),
-        };
-        let include_path = spec_dir.join(path_part);
-        if !include_path.is_file() {
-            tracing::debug!(
-                "Cache invalid for {}: include file {} missing",
-                entry_spec.display(),
-                include_file
-            );
-            return true;
-        }
-        if path_modified_after(&include_path, cache_time) {
-            tracing::debug!(
-                "Cache invalid for {}: include file {} modified since cache creation",
-                entry_spec.display(),
-                include_file
-            );
-            return true;
-        }
-    }
-
-    false
+) -> Result<CompiledFrontend> {
+    compile_frontend_uncached(entry_spec, |compiled| {
+        let stream = fission_slacomp::compile_slaspec_stream_with_reader(
+            entry_spec,
+            Some(|path| rfs::read(path)),
+        )
+        .map_err(|e| anyhow::anyhow!("compile SLEIGH spec: {e}"))?;
+        let library = sla::load_construct_templates_from_sla_stream(entry_spec, stream)
+            .with_context(|| {
+                format!("decode compiled SLEIGH stream of {}", entry_spec.display())
+            })?;
+        ir::build_frontend_from_sla_native_model(compiled, &library)
+            .with_context(|| format!("lower compiled SLEIGH stream of {}", entry_spec.display()))?;
+        Ok(())
+    })
 }
 
-fn apply_required_sla_overlay(compiled: &mut CompiledFrontend, entry_spec: &Path) -> Result<()> {
-    let sla_path = discovery::require_packaged_sla_for_entry_spec(entry_spec)?;
-    let library = sla::load_construct_templates_from_sla(&sla_path)
+/// Lower `entry_spec`'s metadata, then let `overlay` fill the executable
+/// tables from a compiled SLEIGH model. No cache is involved.
+fn compile_frontend_uncached(
+    entry_spec: &Path,
+    overlay: impl FnOnce(&mut CompiledFrontend) -> Result<()>,
+) -> Result<CompiledFrontend> {
+    let arch = infer_arch_from_entry_spec(entry_spec)?;
+    let expanded = preprocessor::expand_entry_spec(entry_spec)
+        .with_context(|| format!("expand entry spec {}", entry_spec.display()))?;
+    let ast_result = ast::parse_expanded_spec(&expanded);
+    let processor_spec = processor_spec_for_entry_spec(entry_spec)?;
+    let mut compiled = ir::compile_frontend(
+        &arch,
+        &expanded,
+        ast_result,
+        entry_spec,
+        processor_spec.as_deref(),
+    )
+    .with_context(|| format!("compile frontend {}", entry_spec.display()))?;
+    overlay(&mut compiled)?;
+    Ok(compiled)
+}
+
+/// Lower the checked-in `.sla` onto `compiled`, from the bytes the cache key
+/// was computed from, so the key always describes the file that was used.
+fn apply_sla_overlay(
+    compiled: &mut CompiledFrontend,
+    sla_path: &Path,
+    sla_bytes: &[u8],
+) -> Result<()> {
+    let library = sla::load_construct_templates_from_sla_bytes(sla_path, sla_bytes)
         .with_context(|| format!("decode compiled SLEIGH artifact {}", sla_path.display()))?;
     ir::build_frontend_from_sla_native_model(compiled, &library)
         .with_context(|| format!("lower compiled SLEIGH artifact {}", sla_path.display()))?;
@@ -766,10 +977,13 @@ pub fn write_all_generated_artifacts(output_root: &Path) -> Result<FrontendCompi
                     constructor_count: compiled.constructors.len(),
                     pcodeop_count: compiled.pcode_ops.len(),
                     include_count: compiled.include_manifest.len(),
-                    runtime_ready: compiled
-                        .subtables
-                        .values()
-                        .any(|subtable| subtable.constructors.iter().any(|c| c.runtime_ready)),
+                    runtime_ready: compiled.subtables.values().any(|subtable| {
+                        subtable
+                            .constructors
+                            .expect_built()
+                            .iter()
+                            .any(|c| c.runtime_ready)
+                    }),
                     decision_node_count: compiled
                         .subtables
                         .values()
@@ -783,7 +997,7 @@ pub fn write_all_generated_artifacts(output_root: &Path) -> Result<FrontendCompi
                     unsupported_template_count: compiled
                         .subtables
                         .values()
-                        .flat_map(|s| &s.constructors)
+                        .flat_map(|s| s.constructors.expect_built())
                         .filter(|constructor| !constructor.runtime_ready)
                         .count(),
                     compile_status: "ok".to_string(),
@@ -893,6 +1107,236 @@ pub fn write_x86_64_generated_artifacts(output_root: &Path) -> Result<GeneratedA
 mod tests {
     use super::*;
 
+    /// Editing only an entry's `.pspec` in a copied spec tree invalidates
+    /// its cached frontend: the next compile from the warm cache has the new
+    /// default context, the same one an empty cache gives. Without the
+    /// `.pspec` in the key the warm cache returned the old one.
+    ///
+    /// Points the process's spec root at the copy (`FISSION_SLEIGH_SPEC_DIR`):
+    /// nextest runs each test in its own process.
+    #[test]
+    fn editing_only_the_pspec_invalidates_a_cached_frontend() {
+        fn copy_tree(from: &Path, to: &Path) {
+            fs::create_dir_all(to).unwrap();
+            for entry in fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let target = to.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_tree(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+        let scratch =
+            std::env::temp_dir().join(format!("fission-pspec-edit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let original = sleigh_specs_root();
+        let copy = scratch.join("specs");
+        // The source and the top-level manifests (`compiled.sha256` pins the
+        // `.sla` that is compiled from the copy); not the unpack marker, so
+        // the copy is keyed as a tree of its own.
+        copy_tree(
+            &original.join("languages/AARCH64"),
+            &copy.join("languages/AARCH64"),
+        );
+        for file in fs::read_dir(&original).unwrap() {
+            let file = file.unwrap();
+            let hidden = file.file_name().to_string_lossy().starts_with('.');
+            if file.file_type().unwrap().is_file() && !hidden {
+                fs::copy(file.path(), copy.join(file.file_name())).unwrap();
+            }
+        }
+        std::env::set_var("FISSION_SLEIGH_SPEC_DIR", &copy);
+        // The `.sla` compiled from the copy goes to scratch, not the user's cache.
+        std::env::set_var("FISSION_SLEIGH_CACHE_DIR", scratch.join("sla-cache"));
+
+        let spec = spec_root_for_arch("AARCH64").join("AARCH64.slaspec");
+        assert!(spec.starts_with(&copy), "{}", spec.display());
+        let sla = discovery::require_packaged_sla_for_entry_spec(&spec).unwrap();
+        let cache = scratch.join("cache");
+        let compile = |cache: &Path| {
+            compile_frontend_for_entry_spec_in(&spec, &sla, cache)
+                .unwrap()
+                .default_context
+        };
+        let before = compile(&cache);
+
+        let pspec = processor_spec_for_entry_spec(&spec).unwrap().unwrap();
+        assert!(pspec.starts_with(&copy), "{}", pspec.display());
+        let text = fs::read_to_string(&pspec).unwrap();
+        let edited = text.replacen(
+            r#"<set name="ShowPAC" val="0""#,
+            r#"<set name="ShowPAC" val="1""#,
+            1,
+        );
+        assert_ne!(edited, text, "the fixture still sets ShowPAC to 0");
+        fs::write(&pspec, edited).unwrap();
+
+        let warm = compile(&cache);
+        let fresh = compile(&scratch.join("empty-cache"));
+        std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
+        std::env::remove_var("FISSION_SLEIGH_CACHE_DIR");
+        let _ = fs::remove_dir_all(&scratch);
+        assert_ne!(fresh, before, "the edit changes the default context");
+        assert_eq!(
+            warm, fresh,
+            "a warm cache must not keep the old default context"
+        );
+    }
+
+    /// The processor spec is part of a cached frontend's source key: the
+    /// compile reads its default context from it, so an edit to it alone
+    /// must not leave a cache valid.
+    #[test]
+    fn the_frontend_source_key_covers_the_processor_spec() {
+        let dir = std::env::temp_dir().join(format!("fission-pspec-key-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let entry = dir.join("toy.slaspec");
+        let include = dir.join("toy.sinc");
+        let pspec = dir.join("toy.pspec");
+        fs::write(&entry, "@include \"toy.sinc\"\n").unwrap();
+        fs::write(&include, "define endian=little;\n").unwrap();
+        fs::write(&pspec, r#"<set name="ShowPAC" val="0"/>"#).unwrap();
+        let includes = vec!["toy.sinc".to_string()];
+
+        let key = |pspec: Option<&Path>| frontend_source_key_with(&entry, &includes, 7, pspec);
+        let before = key(Some(&pspec)).unwrap();
+        assert_eq!(key(Some(&pspec)), Some(before), "the key is deterministic");
+        assert_ne!(key(None), Some(before), "with and without a pspec differ");
+
+        fs::write(&pspec, r#"<set name="ShowPAC" val="1"/>"#).unwrap();
+        assert_ne!(
+            key(Some(&pspec)),
+            Some(before),
+            "a pspec edit changes the key"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Shards of [`frontend_parity_shard`]: the whole check is about 230
+    /// CPU-seconds over 381 entries, past nextest's 120 s limit for one test on
+    /// a loaded runner, so it runs as this many tests of about 30 CPU-seconds.
+    const FRONTEND_PARITY_SHARDS: usize = 8;
+
+    /// Every compiled entry, in the `shard`-th of [`FRONTEND_PARITY_SHARDS`]
+    /// interleaved slices: the frontend built from its `.sla` image (as
+    /// production resolves it, compiled from source and checked against
+    /// `compiled.sha256`) is discovered under its own arch and entry name, has
+    /// an executable constructor inventory, and equals the one built from
+    /// Fission's in-memory compile of the `.slaspec`. Both sides skip the
+    /// per-user frontend cache.
+    fn frontend_parity_shard(shard: usize) {
+        let entries = compiled_language_entries().expect("compiled entries");
+        assert!(
+            entries.len() > 100,
+            "only {} compiled entries",
+            entries.len()
+        );
+        let discovered: BTreeMap<(String, String), EntrySpec> = discover_all_entry_specs()
+            .expect("discover entry specs")
+            .into_iter()
+            .filter_map(|spec| {
+                let stem = spec.path.file_stem()?.to_str()?.to_owned();
+                Some(((spec.arch.clone(), stem), spec))
+            })
+            .collect();
+        let entries: Vec<_> = entries
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i % FRONTEND_PARITY_SHARDS == shard)
+            .map(|(_, entry)| entry)
+            .collect();
+
+        // One thread: nextest already runs as many tests as the runner has
+        // cores, and a shard that spawned more starved the others.
+        let mut failures = Vec::new();
+        for (arch, id) in &entries {
+            let entry = format!("{arch}/{id}");
+            let outcome = (|| -> Result<Option<String>> {
+                let spec = discovered
+                    .get(&(arch.clone(), id.clone()))
+                    .ok_or_else(|| anyhow!("compiled but not discovered"))?;
+                let slaspec = &spec.path;
+                let sla = sla_image_for_language(arch, id)?;
+                let from_sla = compile_frontend_uncached(slaspec, |compiled| {
+                    apply_sla_overlay(compiled, &sla.path, &sla.image)
+                })?;
+                if from_sla.arch != spec.arch || from_sla.entry_spec != spec.entry_spec {
+                    return Ok(Some(format!(
+                        "compiled as {}/{}, discovered as {}/{}",
+                        from_sla.arch, from_sla.entry_spec, spec.arch, spec.entry_spec
+                    )));
+                }
+                if !from_sla
+                    .subtables
+                    .values()
+                    .any(|subtable| !subtable.constructors.is_empty())
+                {
+                    return Ok(Some("no executable constructor inventory".to_owned()));
+                }
+                let from_source = compile_frontend_for_entry_spec_from_source(slaspec)?;
+                Ok((from_sla != from_source).then(|| {
+                    format!(
+                        "frontends differ ({} vs {} subtables)",
+                        from_sla.subtables.len(),
+                        from_source.subtables.len()
+                    )
+                }))
+            })();
+            let failure = match outcome {
+                Ok(None) => None,
+                Ok(Some(diff)) => Some(format!("{entry}: {diff}")),
+                Err(e) => Some(format!("{entry}: {e:#}")),
+            };
+            if let Some(failure) = failure {
+                failures.push(failure);
+            }
+        }
+        failures.sort();
+        assert!(
+            failures.is_empty(),
+            "{} of {} entries in shard {shard} differ:\n{}",
+            failures.len(),
+            entries.len(),
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn frontend_parity_shard_0() {
+        frontend_parity_shard(0);
+    }
+    #[test]
+    fn frontend_parity_shard_1() {
+        frontend_parity_shard(1);
+    }
+    #[test]
+    fn frontend_parity_shard_2() {
+        frontend_parity_shard(2);
+    }
+    #[test]
+    fn frontend_parity_shard_3() {
+        frontend_parity_shard(3);
+    }
+    #[test]
+    fn frontend_parity_shard_4() {
+        frontend_parity_shard(4);
+    }
+    #[test]
+    fn frontend_parity_shard_5() {
+        frontend_parity_shard(5);
+    }
+    #[test]
+    fn frontend_parity_shard_6() {
+        frontend_parity_shard(6);
+    }
+    #[test]
+    fn frontend_parity_shard_7() {
+        frontend_parity_shard(7);
+    }
+
     #[test]
     fn x86_64_entry_spec_exists_under_arch_tree() {
         let path = x86_64_entry_spec_path();
@@ -916,6 +1360,88 @@ mod tests {
         assert!(is_hidden_or_appledouble_path(Path::new(".hidden")));
         assert!(is_hidden_or_appledouble_path(Path::new("._x86.ldefs")));
         assert!(!is_hidden_or_appledouble_path(Path::new("x86.ldefs")));
+    }
+
+    /// The frontend cache is shared by every checkout and installed version
+    /// of one user, so a cache built from one `.sla` must not be served for a
+    /// different one -- even when the other file is older than the cache,
+    /// which is what a checkout made earlier or an unpacked release archive
+    /// looks like. 6502 and 65C02 share the 6502 entry spec and differ in
+    /// their `.sla`.
+    #[test]
+    fn frontend_cache_is_not_served_for_a_different_sla() {
+        let entries = runtime_entry_specs().expect("runtime catalog");
+        let entry = |id: &str| {
+            entries
+                .iter()
+                .find(|entry| entry.entry_id == id)
+                .unwrap_or_else(|| panic!("no {id} entry"))
+                .path
+                .clone()
+        };
+        let spec_6502 = entry("6502");
+        let sla_6502 = discovery::require_packaged_sla_for_entry_spec(&spec_6502).unwrap();
+        let sla_65c02 = discovery::require_packaged_sla_for_entry_spec(&entry("65c02")).unwrap();
+        assert_ne!(fs::read(&sla_6502).unwrap(), fs::read(&sla_65c02).unwrap());
+
+        let dir = fission_util::tempdir::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let root_a = dir.path().join("a");
+        let root_b = dir.path().join("b");
+        fs::create_dir_all(&root_a).unwrap();
+        fs::create_dir_all(&root_b).unwrap();
+        // Two resource roots for the same entry, with different `.sla`.
+        let a = root_a.join("6502.sla");
+        let b = root_b.join("6502.sla");
+        fs::copy(&sla_6502, &a).unwrap();
+        fs::copy(&sla_65c02, &b).unwrap();
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for path in [&a, &b] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(hour_ago)
+                .unwrap();
+        }
+
+        let uncached_b = compile_frontend_for_entry_spec_in(&spec_6502, &b, &dir.path().join("x"))
+            .expect("compile from b");
+        let from_a = compile_frontend_for_entry_spec_in(&spec_6502, &a, &cache).expect("a");
+        assert!(
+            from_a != uncached_b,
+            "the two .sla must give different frontends"
+        );
+
+        // `b` is older than the cache `a` just wrote; it is still `b` that runs.
+        let from_b = compile_frontend_for_entry_spec_in(&spec_6502, &b, &cache).expect("b");
+        assert!(
+            from_b == uncached_b,
+            "a frontend cached from another .sla was served"
+        );
+        // And each root keeps hitting its own cache afterwards.
+        assert!(compile_frontend_for_entry_spec_in(&spec_6502, &a, &cache).unwrap() == from_a);
+        assert!(compile_frontend_for_entry_spec_in(&spec_6502, &b, &cache).unwrap() == from_b);
+    }
+
+    #[test]
+    fn content_fingerprint_sees_every_byte_and_part_boundary() {
+        let base = content_fingerprint(&[b"abcdefghij", b"k"]);
+        assert_eq!(base, content_fingerprint(&[b"abcdefghij", b"k"]));
+        assert_ne!(base, content_fingerprint(&[b"abcdefghij", b"l"]));
+        assert_ne!(base, content_fingerprint(&[b"abcdefghi", b"jk"]));
+        assert_ne!(base, content_fingerprint(&[b"abcdefghijk"]));
+        assert_ne!(
+            content_fingerprint(&[b"abc"]),
+            content_fingerprint(&[b"abc\0"])
+        );
+        let mut bytes = vec![0u8; 4096];
+        let original = content_fingerprint(&[&bytes]);
+        for index in [0, 7, 8, 4095] {
+            bytes[index] ^= 1;
+            assert_ne!(original, content_fingerprint(&[&bytes]), "byte {index}");
+            bytes[index] ^= 1;
+        }
     }
 
     #[test]
@@ -953,14 +1479,14 @@ mod tests {
     #[test]
     fn discovers_all_checked_in_entry_specs_in_stable_order() {
         let entries = discover_all_entry_specs().expect("discover all entry specs");
-        assert_eq!(entries.len(), 150);
+        assert_eq!(entries.len(), 394);
         assert_eq!(
             entries.first().map(|entry| entry.entry_spec.as_str()),
-            Some("6502.slaspec")
+            Some("2650.slaspec")
         );
         assert_eq!(
             entries.get(1).map(|entry| entry.entry_spec.as_str()),
-            Some("65c02.slaspec")
+            Some("4004.slaspec")
         );
         assert_eq!(
             entries
@@ -992,8 +1518,8 @@ mod tests {
     #[test]
     fn ghidra_language_manifest_covers_all_checked_in_variants() {
         let manifest = build_ghidra_language_manifest().expect("build ghidra language manifest");
-        assert_eq!(manifest.processor_count, 39);
-        assert_eq!(manifest.variant_count, 150);
+        assert_eq!(manifest.processor_count, 177);
+        assert_eq!(manifest.variant_count, 394);
         let x86_64 = manifest
             .entries
             .iter()
@@ -1022,6 +1548,12 @@ mod tests {
             .find(|entry| entry.entry_id == "riscv.lp64d")
             .expect("riscv.lp64d manifest entry");
         assert_eq!(riscv.runtime_status, "executable_candidate");
+        let imported = manifest
+            .entries
+            .iter()
+            .find(|entry| entry.processor == "4004" && entry.entry_id == "4004")
+            .expect("imported 4004 manifest entry");
+        assert_eq!(imported.runtime_status, "registered_compile_only");
     }
 
     #[test]
@@ -1031,7 +1563,8 @@ mod tests {
                 .expect("parse checked-in manifest");
         for entry in manifest.entries {
             assert_eq!(
-                policy::runtime_status_for_entry(&entry.entry_id).expect("runtime status"),
+                policy::runtime_status_for_entry(&entry.processor, &entry.entry_id)
+                    .expect("runtime status"),
                 entry.runtime_status,
                 "{} runtime_status must match policy allowlist",
                 entry.entry_id
@@ -1064,18 +1597,74 @@ mod tests {
     }
 
     #[test]
-    fn compile_frontend_requires_checked_in_sla_overlay() {
+    fn compile_frontend_requires_a_compiled_form() {
         let entry_spec = spec_root_for_arch("Toy").join("toy_le.slaspec");
         let err = compile_frontend_for_entry_spec(&entry_spec)
-            .expect_err("Toy slaspecs have no checked-in .sla overlay");
+            .expect_err("Toy slaspecs have no pinned compiled form");
         assert!(
-            err.to_string().contains("missing checked-in compiled .sla"),
+            err.to_string().contains("missing compiled .sla"),
             "unexpected error: {err:#}"
         );
     }
 
+    /// The runtime artifact's key for a pinned entry comes from the digest
+    /// alone: building `FrontendSources` neither reads nor compiles the
+    /// image, and the key is the domain-tagged fingerprint of the digest.
     #[test]
-    fn packaged_sla_discovery_uses_utils_compiled_root() {
+    fn frontend_sources_key_a_pinned_entry_by_its_digest_without_the_image() {
+        let spec = sleigh_languages_root().join("x86").join("x86-64.slaspec");
+        let digests = fission_sleigh_specs::parse_digest_manifest(
+            &fs::read_to_string(sleigh_specs_root().join("compiled.sha256")).unwrap(),
+        )
+        .unwrap();
+        let digest = &digests["x86/x86-64"];
+        let sources = frontend_sources(&spec).expect("sources");
+        assert!(!sources.image_resolved(), "the image was resolved eagerly");
+        assert!(format!("{sources:?}").contains("unresolved"));
+        assert_eq!(
+            sources.sla_key,
+            content_fingerprint(&[b"pinned-stream", digest.as_bytes()])
+        );
+        // Asking for the image compiles (or reuses) the verified one.
+        let (path, bytes) = sources.sla().expect("image");
+        assert!(path.is_file());
+        let shown = format!("{sources:?}");
+        assert!(
+            shown.contains(&format!("({} bytes)", bytes.len())) && shown.len() < 1024,
+            "Debug must name the image, not print it: {} chars",
+            shown.len()
+        );
+        let stream = sla::inflate_sla_image(bytes).unwrap();
+        assert_eq!(
+            fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream)),
+            *digest
+        );
+    }
+
+    /// An entry is keyed by its pinned digest alone: the key reads no image,
+    /// and another digest is another key.
+    #[test]
+    fn a_pin_is_keyed_by_its_digest() {
+        let digest = "ab".repeat(32);
+        let key = sla_key_for_identity(&discovery::SlaIdentity {
+            digest: digest.clone(),
+        });
+        assert_eq!(
+            key,
+            content_fingerprint(&[b"pinned-stream", digest.as_bytes()])
+        );
+        assert_ne!(
+            key,
+            sla_key_for_identity(&discovery::SlaIdentity {
+                digest: "cd".repeat(32)
+            })
+        );
+    }
+
+    /// Production resolves x86-64's `.sla` by compiling the embedded source,
+    /// and the image it gets is the one `compiled.sha256` pins.
+    #[test]
+    fn x86_64_sla_is_compiled_from_source_and_matches_its_pinned_digest() {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let source = fs::read_to_string(manifest_dir.join("src/compiler/discovery.rs"))
             .expect("read discovery module");
@@ -1084,15 +1673,15 @@ mod tests {
             !source.contains(&processor_specific_path),
             "discovery module must not construct processor-specific Ghidra install paths"
         );
-        assert!(
-            source.contains("sleigh_compiled_root"),
-            "discovery module should route packaged SLA lookup through utils/sleigh-specs/compiled"
-        );
-        let x86_64_sla = sleigh_compiled_root().join("x86").join("x86-64.sla");
-        assert!(
-            x86_64_sla.is_file(),
-            "expected checked-in x86-64.sla at {}",
-            x86_64_sla.display()
+        let sla = sla_for_language("x86", "x86-64").expect("x86-64 .sla");
+        let stream = sla::inflate_sla_image(&fs::read(&sla).unwrap()).unwrap();
+        let digests = fission_sleigh_specs::parse_digest_manifest(
+            &fs::read_to_string(sleigh_specs_root().join("compiled.sha256")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fission_util::hex::to_hex(&fission_util::sha256::sha256(&stream)),
+            digests["x86/x86-64"]
         );
     }
 
@@ -1109,30 +1698,5 @@ mod tests {
         println!("Writing artifacts to: {}", entry_output_root.display());
         codegen::write_generated_artifacts(&entry_output_root, &artifacts)
             .expect("write artifacts");
-    }
-
-    #[test]
-    fn compiles_all_checked_in_entry_specs() {
-        for entry in discover_all_entry_specs().expect("discover entry specs") {
-            if discovery::packaged_sla_for_entry_spec(&entry.path)
-                .expect("resolve packaged sla")
-                .is_none()
-            {
-                continue;
-            }
-            let compiled = compile_frontend_for_entry_spec(&entry.path).unwrap_or_else(|error| {
-                panic!("compile {} failed: {error:#}", entry.path.display())
-            });
-            assert_eq!(compiled.arch, entry.arch);
-            assert_eq!(compiled.entry_spec, entry.entry_spec);
-            assert!(
-                compiled
-                    .subtables
-                    .values()
-                    .any(|subtable| !subtable.constructors.is_empty()),
-                "{} produced no executable constructor inventory",
-                entry.path.display()
-            );
-        }
     }
 }

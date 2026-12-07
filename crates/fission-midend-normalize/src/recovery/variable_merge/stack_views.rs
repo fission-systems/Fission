@@ -43,11 +43,11 @@ pub fn rewrite_stack_view_as_array_element(
 ) {
     for stmt in body {
         match stmt {
-            PreHirStmt::Assign { lhs, rhs } => {
+            PreHirStmt::Assign { lhs, rhs, .. } => {
                 rewrite_overlapping_stack_view_lvalue(lhs, source, base, offset, &element_ty);
                 rewrite_overlapping_stack_view_expr(rhs, source, base, offset, &element_ty);
             }
-            PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+            PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
                 rewrite_overlapping_stack_view_expr(expr, source, base, offset, &element_ty)
             }
             PreHirStmt::VaStart { va_list, .. } => {
@@ -70,6 +70,7 @@ pub fn rewrite_stack_view_as_array_element(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 rewrite_overlapping_stack_view_expr(expr, source, base, offset, &element_ty);
                 for case in cases {
@@ -95,6 +96,7 @@ pub fn rewrite_stack_view_as_array_element(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 rewrite_overlapping_stack_view_expr(cond, source, base, offset, &element_ty);
                 let nested_then = std::rc::Rc::make_mut(then_body);
@@ -114,7 +116,7 @@ pub fn rewrite_stack_view_as_array_element(
                     element_ty.clone(),
                 );
             }
-            PreHirStmt::Return(None)
+            PreHirStmt::Return(None, _)
             | PreHirStmt::Label(_)
             | PreHirStmt::Goto(_)
             | PreHirStmt::Break

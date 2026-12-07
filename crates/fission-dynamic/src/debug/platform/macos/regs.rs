@@ -56,6 +56,23 @@ pub fn trapped_on_breakpoint(exception_words: &[u32]) -> bool {
     }
 }
 
+/// Whether an exception-state buffer says the thread's last trap was a
+/// single step.
+///
+/// * aarch64: the exception class in `esr[31:26]` is `0x32`, "Software Step
+///   exception from a lower Exception level".
+/// * x86-64: trap number 1, `#DB`.
+pub fn trapped_on_single_step(exception_words: &[u32]) -> bool {
+    #[cfg(target_arch = "aarch64")]
+    {
+        exception_words[2] >> 26 == 0x32
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        exception_words[0] & 0xffff == 1
+    }
+}
+
 /// The Mach flavor that carries a thread's single-step switch, and its size.
 ///
 /// On aarch64 that is the debug state, whose last field is `mdscr_el1`; bit 0
@@ -251,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn the_exception_state_names_a_breakpoint_trap() {
+    fn the_exception_state_names_a_breakpoint_or_step_trap() {
         let mut words = [0u32; EXCEPTION_STATE_WORDS];
         assert!(!trapped_on_breakpoint(&words), "an empty state is no trap");
         #[cfg(target_arch = "aarch64")]
@@ -260,6 +277,9 @@ mod tests {
             assert!(trapped_on_breakpoint(&words));
             words[2] = 0xca00_0022; // software step, EC 0x32
             assert!(!trapped_on_breakpoint(&words));
+            assert!(trapped_on_single_step(&words));
+            words[2] = 0xf200_0000; // `BRK #0`
+            assert!(!trapped_on_single_step(&words));
             words[2] = 0x5600_0080; // SVC, EC 0x15
             assert!(!trapped_on_breakpoint(&words));
         }
@@ -269,6 +289,9 @@ mod tests {
             assert!(trapped_on_breakpoint(&words));
             words[0] = 1; // #DB, a single step
             assert!(!trapped_on_breakpoint(&words));
+            assert!(trapped_on_single_step(&words));
+            words[0] = 3;
+            assert!(!trapped_on_single_step(&words));
         }
     }
 

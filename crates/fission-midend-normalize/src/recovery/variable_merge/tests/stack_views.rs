@@ -48,6 +48,7 @@ fn test_stack_slot_coalescing_and_domain_separation() {
         surface_return_type_name: None,
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_10".to_string()),
                 rhs: PreHirExpr::Const(
                     1,
@@ -58,6 +59,7 @@ fn test_stack_slot_coalescing_and_domain_separation() {
                 ),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_0e".to_string()),
                 rhs: PreHirExpr::Const(
                     2,
@@ -68,6 +70,7 @@ fn test_stack_slot_coalescing_and_domain_separation() {
                 ),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("derived_08".to_string()),
                 rhs: PreHirExpr::Const(
                     3,

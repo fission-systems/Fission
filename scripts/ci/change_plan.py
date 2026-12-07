@@ -14,18 +14,28 @@ SHA = re.compile(r"[0-9a-f]{40}")
 SHARED = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 DECOMPILER = (
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
-    "crates/fission-decompiler/", "crates/fission-cspec/", "utils/sleigh-specs/",
+    "crates/fission-decompiler/", "crates/fission-cspec/",
     "scripts/quality/", "benchmark/config/",
 )
 DEBUGGER = (
     "crates/fission-dynamic/", "crates/fission-loader/src/loader/elf/",
     "crates/fission-cli/src/cli/args/debug", "crates/fission-cli/src/cli/oneshot/debug",
-    "crates/fission-cli/tests/debug_", "scripts/macos/",
+    "crates/fission-cli/tests/debug_", "crates/fission-cli/tests/integration/debug_",
+    "scripts/macos/",
 )
 RELEASE = (
     ".github/workflows/cd.yml", ".github/workflows/release-",
     "scripts/release/", "install.sh", ".github/scripts/check_decomp_output.py", ".github/actions/setup-utils/",
     "packaging/",
+)
+# What decides whether fission_cli runs alone (ADR 0022): the compiled-in
+# resources, how they resolve, and the gate itself.
+SINGLE_BINARY = (
+    # fission-sleigh/ covers the embedded spec source, crates/fission-sleigh/specs.
+    "crates/fission-resources/", "crates/fission-sleigh/", "crates/fission-loader/",
+    "crates/fission-core/src/core/resource", "crates/fission-core/src/core/path_config",
+    "crates/fission-core/src/core/ghidra_no_return.rs", "crates/fission-core/src/architecture.rs",
+    "crates/fission-cli/", "utils/", "scripts/release/smoke_single_binary.sh",
 )
 METADATA = {"deny.toml", "licenserc.yaml", ".github/dependabot.yml", ".github/licenserc.yaml"}
 # Files that change which advisories apply. Anything else leaves the advisory
@@ -48,7 +58,7 @@ PREMERGE = (
 # included, a file or a directory), the float helpers, and the block
 # flattening (relative-branch remapping) it runs over.
 NATIVE_DIFF = (
-    "crates/fission-sleigh/", "utils/sleigh-specs/", "crates/fission-emulator/src/pcode",
+    "crates/fission-sleigh/", "crates/fission-emulator/src/pcode",
     "crates/fission-emulator/src/interp.rs", "crates/fission-emulator/src/arch/",
     "crates/fission-emulator/src/float_ops.rs", "crates/fission-emulator/src/softfloat.rs",
     "crates/fission-emulator/src/block.rs",
@@ -90,7 +100,7 @@ REPLAY_CHECKS = (
     "crates/fission-dir/", "crates/fission-emulator/", "scripts/test/replay_fixture.py",
     ".github/workflows/ci.yml",
     "crates/fission-pcode", "crates/fission-midend-", "crates/fission-sleigh/",
-    "crates/fission-decompiler/", "crates/fission-cspec/", "utils/sleigh-specs/",
+    "crates/fission-decompiler/", "crates/fission-cspec/",
 )
 
 
@@ -187,6 +197,7 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
     decomp_corpus = lanes or before_merge and (full or any(path.startswith(DECOMPILER) for path in paths))
     loader_fixtures = lanes or before_merge and (full or any(path.startswith("crates/fission-loader/") for path in paths))
     verify_gate = lanes or before_merge and (full or any(path.startswith(VERIFY) for path in paths))
+    single_binary = lanes or before_merge and (full or any(path.startswith(SINGLE_BINARY) for path in paths))
     return lane, {
         "run_doc_checks": event == "workflow_dispatch" or any(
             path in DOC_ROOT or path.startswith(DOC_CHECKS) for path in paths
@@ -206,6 +217,9 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_tests": rust or workflows,
         "run_debugger_tests": native,
         "run_cli_smoke": workflows,
+        # Any crate in the module's graph can reach for a process, a thread
+        # or a file path the wasm target does not have.
+        "run_wasm": rust or workflows,
         "run_macos_test": rust and not before_merge,
         "run_platform_debugger": native and before_merge,
         "run_solver_diff": lanes or before_merge and (full or any(path.startswith("crates/fission-solver/") for path in paths)),
@@ -213,9 +227,12 @@ def plan(paths: list[str], event: str) -> tuple[str, dict[str, bool]]:
         "run_loader_fixtures": loader_fixtures,
         "run_decomp_corpus": decomp_corpus,
         "run_verify_gate": verify_gate,
-        # The one Linux CLI those three run; on a main push it runs only to
+        "run_single_binary": single_binary,
+        # The one Linux CLI those four run; on a main push it runs only to
         # save the Rust cache pull requests restore (ci.yml release-cli).
-        "run_release_cli": decomp_corpus or loader_fixtures or verify_gate or (event == "push" and rust),
+        "run_release_cli": (
+            decomp_corpus or loader_fixtures or verify_gate or single_binary or (event == "push" and rust)
+        ),
         "run_package_check": before_merge and any(path.startswith(RELEASE) for path in paths),
         "run_sweep_smoke": before_merge and any(path.startswith(SWEEP) for path in paths),
         "run_sccache_fallback": event == "workflow_dispatch" or any(

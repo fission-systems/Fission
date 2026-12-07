@@ -22,7 +22,7 @@ fn compile_frontend_collects_pcode_ops_and_patterns() {
     assert!(compiled
         .subtables
         .values()
-        .flat_map(|subtable| subtable.constructors.iter())
+        .flat_map(|subtable| subtable.constructors.expect_built().iter())
         .any(|item| item.mnemonic.eq_ignore_ascii_case("RET")));
     assert!(!compiled.language_layout.address_spaces.is_empty());
     assert!(!compiled.language_layout.registers.is_empty());
@@ -100,7 +100,7 @@ fn test_parse_aarch64_token_definition() {
     let mut collector = Collector {
         definitions: Vec::new(),
         macros: Vec::new(),
-        constructors: Vec::new(),
+        constructors: Default::default(),
         subtable_executables: BTreeMap::new(),
         pcode_ops: BTreeSet::new(),
         pcode_op_sources: BTreeMap::new(),
@@ -162,7 +162,7 @@ fn sla_native_runtime_ready_constructors_are_canonical() {
     for constructor in compiled
         .subtables
         .values()
-        .flat_map(|subtable| subtable.constructors.iter())
+        .flat_map(|subtable| subtable.constructors.expect_built().iter())
     {
         total += 1;
         assert!(
@@ -228,7 +228,7 @@ fn promoted_non_x86_frontends_have_no_unsupported_sla_templates() {
         for constructor in compiled
             .subtables
             .values()
-            .flat_map(|subtable| subtable.constructors.iter())
+            .flat_map(|subtable| subtable.constructors.expect_built().iter())
         {
             total += 1;
             if !constructor.runtime_ready {
@@ -273,7 +273,7 @@ fn runtime_ready_constructors_do_not_depend_on_compat_token_selectors() {
         for constructor in compiled
             .subtables
             .values()
-            .flat_map(|subtable| subtable.constructors.iter())
+            .flat_map(|subtable| subtable.constructors.expect_built().iter())
             .filter(|constructor| constructor.runtime_ready)
         {
             runtime_ready += 1;
@@ -436,7 +436,7 @@ fn sla_operand_minimum_lengths_are_preserved_on_handle_templates() {
     for constructor in compiled
         .subtables
         .values()
-        .flat_map(|subtable| subtable.constructors.iter())
+        .flat_map(|subtable| subtable.constructors.expect_built().iter())
         .filter(|constructor| constructor.runtime_ready)
     {
         assert_eq!(

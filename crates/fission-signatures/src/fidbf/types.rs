@@ -77,6 +77,29 @@ pub struct FidRelationContext<'a> {
 /// default threshold of ~14.6 normalised points, scaled here to 0–100 integers).
 pub const FID_ACCEPT_THRESHOLD: f32 = 14.6;
 
+/// A function called from this many distinct callers (by full hash) or more
+/// gets no parent score at all: a caller of something called from everywhere
+/// says nothing about which library function it is. Ghidra's
+/// `FidProgramSeeker.MAX_NUM_PARENTS_FOR_SCORE`.
+pub const FID_MAX_PARENTS_FOR_SCORE: usize = 500;
+
+/// Parent (caller) hashes that count toward a score: de-duplicated by full
+/// hash, as Ghidra's `HashFamily` keeps them, and none at all past
+/// [`FID_MAX_PARENTS_FOR_SCORE`].
+pub(crate) fn scored_parents(parents: &[(u64, u16)]) -> Vec<(u64, u16)> {
+    let mut seen = HashSet::new();
+    let distinct: Vec<(u64, u16)> = parents
+        .iter()
+        .copied()
+        .filter(|(hash, _)| seen.insert(*hash))
+        .collect();
+    if distinct.len() >= FID_MAX_PARENTS_FOR_SCORE {
+        Vec::new()
+    } else {
+        distinct
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FidbfDatabase {
     pub source_path: String,
@@ -217,11 +240,8 @@ impl FidbfDatabase {
             .map(|(_, code_units)| u32::from(*code_units))
             .sum();
 
-        let mut parent_hashes = HashSet::new();
-        let parent_score = context
-            .parents
+        let parent_score = scored_parents(context.parents)
             .iter()
-            .filter(|(hash, _)| parent_hashes.insert(*hash))
             .filter(|(hash, _)| {
                 self.relation_index
                     .inferior
@@ -233,18 +253,18 @@ impl FidbfDatabase {
         (child_score, parent_score)
     }
 
-    /// Whether a full-hash lookup contains an eligible forced-relation
-    /// candidate.  This lets callers defer building a whole-binary call graph
-    /// unless the current program actually needs relation context.
-    pub fn has_force_relation_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
-        // The candidate's final score is `standalone + child + parent`, and
-        // a forced-relation function is accepted only with a known child. A
-        // short wrapper whose standalone score is below the threshold is the
-        // very one the context exists for, so the standalone score cannot be
-        // part of this test.
+    /// Whether any record under this full hash could be returned for this
+    /// specific hash: not auto-fail, and not force-specific with another
+    /// specific hash. The relation context -- the program's call graph and
+    /// the hashes of a function's callers and callees -- is worth building
+    /// exactly when this holds, since every eligible candidate's score
+    /// includes its relation scores. A short candidate below the threshold on
+    /// its own is the very one its relations can carry over it, so its
+    /// standalone score cannot be part of this test.
+    pub fn has_eligible_candidate(&self, full_hash: u64, specific_hash: u64) -> bool {
         self.find_by_full_hash(full_hash)
             .into_iter()
-            .any(|func| func.force_relation && self.hash_candidate_is_eligible(func, specific_hash))
+            .any(|func| self.hash_candidate_is_eligible(func, specific_hash))
     }
 
     /// Identify a function by its dual FID hashes and return matching library
@@ -352,6 +372,12 @@ mod flag_tests {
     }
 
     fn db(functions: Vec<FidbfFunction>) -> FidbfDatabase {
+        db_with_relations(functions, vec![])
+    }
+    fn db_with_relations(
+        functions: Vec<FidbfFunction>,
+        relations: Vec<FidbfRelation>,
+    ) -> FidbfDatabase {
         FidbfDatabase::new(
             "test".to_string(),
             vec![FidbfLibrary {
@@ -366,7 +392,7 @@ mod flag_tests {
                 compiler_spec_id: String::new(),
             }],
             functions,
-            vec![],
+            relations,
         )
     }
 
@@ -458,48 +484,95 @@ mod flag_tests {
         assert!(matches[0].score > 20.0);
     }
 
-    /// The gate asks "does this program need relation context?". A forced-
-    /// relation candidate is accepted only with a known child, and its score is
-    /// then `standalone + child + parent`, so a wrapper too small to clear the
-    /// threshold on its own is exactly the one that needs the context. Judging
-    /// it by its standalone score alone made the gate false for it, so the
-    /// context was never built and the wrapper could never be identified.
+    /// The gate asks "is the relation context worth building for this
+    /// hash?". Every eligible candidate's score includes its relation scores,
+    /// and a function too small to clear the threshold on its own is the one
+    /// its relations can carry over it, so a short candidate that is not
+    /// forced-relation needs the context as much as one that is.
     #[test]
-    fn a_short_force_relation_function_needs_the_relation_context() {
-        let mut wrapper = func("wrapper", 0xabc, 0xdef, 3);
-        wrapper.force_relation = true;
+    fn a_short_candidate_needs_the_relation_context() {
+        let short = func("short", 0xabc, 0xdef, 3);
         assert!(
-            (wrapper.code_unit_size as f32 + 10.0) < FID_ACCEPT_THRESHOLD,
+            (short.code_unit_size as f32 + 10.0) < FID_ACCEPT_THRESHOLD,
             "test needs a function below the threshold even with the specific-hash bonus"
         );
-        let db = db(vec![wrapper]);
-        assert!(db.has_force_relation_candidate(0xabc, 0xdef));
-        assert!(db.has_force_relation_candidate(0xabc, 0x999));
+        let key = short.key;
+        let child_hash = 0x1234;
+        let database = db_with_relations(
+            vec![short],
+            vec![FidbfRelation {
+                key: relation_smash(key, child_hash),
+                relation_type: FidbfRelationType::Superior,
+            }],
+        );
+        assert!(database.has_eligible_candidate(0xabc, 0xdef));
+        assert!(database.has_eligible_candidate(0xabc, 0x999));
+
+        // Alone it stays below the threshold; its known callee carries it.
+        assert!(database.identify_by_hashes(0xabc, 0xdef).is_empty());
+        let context = FidRelationContext {
+            children: &[(child_hash, 8)],
+            parents: &[],
+        };
+        let matches = database.identify_by_hashes_with_relations(0xabc, 0xdef, context);
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].score, 3.0 + 10.0 + 8.0);
     }
 
     #[test]
-    fn the_relation_gate_still_excludes_what_can_never_be_returned() {
-        // Not forced: no relation context is ever required.
-        let plain = db(vec![func("plain", 0xabc, 0xdef, 3)]);
-        assert!(!plain.has_force_relation_candidate(0xabc, 0xdef));
-
+    fn the_relation_gate_excludes_what_can_never_be_returned() {
         // Auto-fail is never returned, relation or not.
         let mut failed = func("failed", 0xabc, 0xdef, 100);
-        failed.force_relation = true;
         failed.auto_fail = true;
-        assert!(!db(vec![failed]).has_force_relation_candidate(0xabc, 0xdef));
+        assert!(!db(vec![failed]).has_eligible_candidate(0xabc, 0xdef));
 
         // force_specific with a different specific hash is ineligible.
         let mut strict = func("strict", 0xabc, 0xdef, 100);
-        strict.force_relation = true;
         strict.force_specific = true;
         let strict = db(vec![strict]);
-        assert!(strict.has_force_relation_candidate(0xabc, 0xdef));
-        assert!(!strict.has_force_relation_candidate(0xabc, 0x999));
+        assert!(strict.has_eligible_candidate(0xabc, 0xdef));
+        assert!(!strict.has_eligible_candidate(0xabc, 0x999));
 
         // A different full hash is not a candidate at all.
-        let mut other = func("other", 0x111, 0xdef, 100);
-        other.force_relation = true;
-        assert!(!db(vec![other]).has_force_relation_candidate(0xabc, 0xdef));
+        assert!(!db(vec![func("other", 0x111, 0xdef, 100)]).has_eligible_candidate(0xabc, 0xdef));
+    }
+
+    /// A function called from everywhere gets no parent score: past the
+    /// cap, a caller says nothing about which library function this is.
+    #[test]
+    fn parents_past_the_cap_score_nothing() {
+        let candidate = func("callee", 0xabc, 0xdef, 20);
+        let key = candidate.key;
+        let parents: Vec<(u64, u16)> = (1..=FID_MAX_PARENTS_FOR_SCORE as u64)
+            .map(|hash| (hash, 2))
+            .collect();
+        let relations = parents
+            .iter()
+            .map(|(hash, _)| FidbfRelation {
+                key: relation_smash(key, *hash),
+                relation_type: FidbfRelationType::Inferior,
+            })
+            .collect();
+        let database = db_with_relations(vec![candidate], relations);
+        let score = |parents: &[(u64, u16)]| {
+            database.identify_by_hashes_with_relations(
+                0xabc,
+                0xdef,
+                FidRelationContext {
+                    children: &[],
+                    parents,
+                },
+            )[0]
+            .score
+        };
+        let below = &parents[..FID_MAX_PARENTS_FOR_SCORE - 1];
+        assert_eq!(
+            score(below),
+            (20.0 + 10.0 + 2.0 * below.len() as f32).min(100.0)
+        );
+        assert_eq!(score(&parents), 30.0);
+        // Repeats of one caller are one parent, not many.
+        let repeated = vec![parents[0]; FID_MAX_PARENTS_FOR_SCORE];
+        assert_eq!(score(&repeated), 32.0);
     }
 }

@@ -73,6 +73,7 @@ fn rewrite_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => {
             // Pattern: w = v  where v's last def was a byte-sum.
             if let PreHirExpr::Var(src) = rhs {
@@ -507,6 +508,7 @@ mod tests {
             return_type: u32_ty(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("a".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("p".into())),
@@ -514,6 +516,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("b".into()),
                     rhs: PreHirExpr::Load {
                         ptr: Box::new(PreHirExpr::Var("q".into())),
@@ -521,6 +524,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("s".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -530,6 +534,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("idx".into()),
                     rhs: PreHirExpr::Var("s".into()),
                 },
@@ -567,6 +572,7 @@ mod tests {
             return_type: u32_ty(),
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("sum".into()),
                     rhs: PreHirExpr::Binary {
                         op: PreHirBinaryOp::Add,
@@ -576,6 +582,7 @@ mod tests {
                     },
                 },
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("index".into()),
                     rhs: PreHirExpr::Var("sum".into()),
                 },
@@ -590,6 +597,7 @@ mod tests {
 
     fn assign(dst: &str, rhs: PreHirExpr) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(dst.into()),
             rhs,
         }
@@ -689,6 +697,7 @@ mod tests {
 
     fn while_loop(body: Vec<PreHirStmt>) -> PreHirStmt {
         PreHirStmt::While {
+            origin: Default::default(),
             cond: var("c"),
             body: body.into(),
         }
@@ -738,6 +747,7 @@ mod tests {
             vec![
                 assign("sum", add(u8_ty())),
                 PreHirStmt::For {
+                    origin: Default::default(),
                     init: None,
                     cond: Some(var("c")),
                     update: None,
@@ -770,6 +780,7 @@ mod tests {
             vec![
                 assign("sum", add(u8_ty())),
                 PreHirStmt::Switch {
+                    origin: Default::default(),
                     expr: var("c"),
                     cases: vec![PreHirSwitchCase {
                         values: vec![0],

@@ -9,6 +9,7 @@ fn deindirect_resolves_const_address_to_symbol() {
     callee_summaries.insert(
         "target_func".to_string(),
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x401000),
                 symbol: "target_func".to_string(),
@@ -43,21 +44,24 @@ fn deindirect_resolves_const_address_to_symbol() {
     let mut func = PreHirFunction {
         name: "test_deindirect_const".to_string(),
         int_param_offsets: Vec::new(),
-        body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "__fission_callind_opaque".to_string(),
-            args: vec![
-                PreHirExpr::Const(0x401000, int(64)),
-                PreHirExpr::Var("param_1".to_string()),
-            ],
-            ty: NirType::Unknown,
-        })],
+        body: vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "__fission_callind_opaque".to_string(),
+                args: vec![
+                    PreHirExpr::Const(0x401000, int(64)),
+                    PreHirExpr::Var("param_1".to_string()),
+                ],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         callee_summaries: callee_summaries.into(),
         ..Default::default()
     };
 
     assert!(apply_deindirect_pass(&mut func));
-    let PreHirStmt::Expr(expr) = &func.body[0] else {
+    let PreHirStmt::Expr(expr, _) = &func.body[0] else {
         panic!("expected expression statement");
     };
     let PreHirExpr::Call { target, args, .. } = expr else {
@@ -77,6 +81,7 @@ fn deindirect_resolves_var_initializer_to_symbol() {
     callee_summaries.insert(
         "target_func".to_string(),
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(0x401000),
                 symbol: "target_func".to_string(),
@@ -118,18 +123,21 @@ fn deindirect_resolves_var_initializer_to_symbol() {
             origin: None,
             initializer: Some(PreHirExpr::Const(0x401000, int(64))),
         }],
-        body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "__fission_callind_opaque".to_string(),
-            args: vec![PreHirExpr::Var("fn_ptr".to_string())],
-            ty: NirType::Unknown,
-        })],
+        body: vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "__fission_callind_opaque".to_string(),
+                args: vec![PreHirExpr::Var("fn_ptr".to_string())],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         callee_summaries: callee_summaries.into(),
         ..Default::default()
     };
 
     assert!(apply_deindirect_pass(&mut func));
-    let PreHirStmt::Expr(expr) = &func.body[0] else {
+    let PreHirStmt::Expr(expr, _) = &func.body[0] else {
         panic!("expected expression statement");
     };
     let PreHirExpr::Call { target, args, .. } = expr else {
@@ -156,6 +164,7 @@ fn deindirect_resolves_iat_load_to_symbol() {
     callee_summaries.insert(
         "InitializeCriticalSection".to_string(),
         CallSummary {
+            alias_addresses: Vec::new(),
             target: CallTargetRef {
                 address: Some(IAT_SLOT_ADDR),
                 symbol: "InitializeCriticalSection".to_string(),
@@ -195,12 +204,15 @@ fn deindirect_resolves_iat_load_to_symbol() {
     let mut func = PreHirFunction {
         name: "test_deindirect_iat_load".to_string(),
         int_param_offsets: Vec::new(),
-        body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: "__fission_callind_opaque".to_string(),
-            args: vec![iat_load, PreHirExpr::Var("param_1".to_string())],
-            ty: NirType::Unknown,
-        })],
+        body: vec![PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: "__fission_callind_opaque".to_string(),
+                args: vec![iat_load, PreHirExpr::Var("param_1".to_string())],
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )],
         callee_summaries: callee_summaries.into(),
         ..Default::default()
     };
@@ -209,7 +221,7 @@ fn deindirect_resolves_iat_load_to_symbol() {
         apply_deindirect_pass(&mut func),
         "deindirect pass must rewrite IAT-load indirect call"
     );
-    let PreHirStmt::Expr(expr) = &func.body[0] else {
+    let PreHirStmt::Expr(expr, _) = &func.body[0] else {
         panic!("expected expression statement");
     };
     let PreHirExpr::Call { target, args, .. } = expr else {

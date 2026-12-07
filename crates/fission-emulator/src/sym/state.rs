@@ -1,9 +1,234 @@
+use crate::core::{Emulator, GuestFault};
 use crate::pcode::state::MachineState;
+use anyhow::{Result, bail};
 use fission_solver::SymExpr;
+use std::any::Any;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// Schema version for [`ConcolicPathState`] checkpoints.
+pub const CONCOLIC_PATH_STATE_VERSION: u32 = 1;
+
+pub(crate) type InsnCheckpoint = Vec<(u64, u32, [u8; 8], [Option<u32>; 8])>;
+
+/// Canonical versioned snapshot of all guest-visible mutable state for one
+/// concolic execution path.
+///
+/// Captures both `MachineState` (registers, RAM, mappings, per-byte shadows)
+/// and guest-visible OS/process/execution state held outside `MachineState`,
+/// while leaving global exploration telemetry and analysis budgets (`metrics`,
+/// `solver`, `ttd`, `trace`, `max_inst`, `snapshots`, `observers`) on the host
+/// `Emulator`.
+#[derive(Clone)]
+pub struct ConcolicPathState {
+    pub version: u32,
+    pub step_index: u64,
+    pub pc: u64,
+    pub pc_override: Option<u64>,
+    pub machine_state: MachineState,
+    pub vfs: crate::os::vfs::SimVFS,
+    pub stdin_buffer: Option<Vec<u8>>,
+    pub heap_cursor: u64,
+    /// [`Emulator::scratch_bytes`]'s page and cursor. The page is guest
+    /// memory, restored with `machine_state`; the cursor has to match it.
+    pub(crate) scratch: Option<(u64, u64)>,
+    pub image_info: Option<crate::os::linux::image_info::ImageInfo>,
+    pub pe_image_info: Option<crate::os::windows::image_info::PeImageInfo>,
+    pub fs_base: u64,
+    pub gs_base: u64,
+    pub clear_child_tid: u64,
+    pub current_tid: u64,
+    pub signals: crate::os::linux::signal::SignalState,
+    pub win_last_error: u32,
+    pub cortex_m: crate::arch::cortex_m::CortexMState,
+    pub tick_count: u64,
+    pub tsc_reads: u64,
+    pub exit_code: Option<u32>,
+    pub exit_signal: Option<i32>,
+    pub last_fault: Option<GuestFault>,
+    pub(crate) memory_fault: Option<String>,
+    pub(crate) memory_fault_guest: Option<GuestFault>,
+    pub callother_result: u64,
+    pub halt_requested: bool,
+    pub(crate) task_switch_requested: bool,
+    pub pcode_budget_pc: Option<u64>,
+    pub pcode_ops: u64,
+    pub(crate) insn_checkpoint: InsnCheckpoint,
+    pub(crate) blocked_syscall_events: BTreeMap<u64, u64>,
+    os_state: Option<Arc<dyn Any + Send + Sync>>,
+}
+
+impl std::fmt::Debug for ConcolicPathState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConcolicPathState")
+            .field("version", &self.version)
+            .field("step_index", &self.step_index)
+            .field("pc", &self.pc)
+            .field("heap_cursor", &self.heap_cursor)
+            .field("fs_base", &self.fs_base)
+            .field("gs_base", &self.gs_base)
+            .field("tick_count", &self.tick_count)
+            .field("tsc_reads", &self.tsc_reads)
+            .field("win_last_error", &self.win_last_error)
+            .field("exit_code", &self.exit_code)
+            .field("exit_signal", &self.exit_signal)
+            .field("halt_requested", &self.halt_requested)
+            .field("has_stdin", &self.stdin_buffer.is_some())
+            .field("has_os_state", &self.os_state.is_some())
+            .finish()
+    }
+}
+
+impl ConcolicPathState {
+    /// Capture a complete, isolated checkpoint of all guest-visible state from `emu`.
+    pub fn capture(emu: &Emulator) -> Result<Self> {
+        let os_state = emu.os.capture_concolic_state()?;
+        let mut machine_state = emu.state.clone();
+        machine_state.trace_mem_reads.clear();
+        machine_state.trace_mem_writes.clear();
+        machine_state.trace_shadow_writes.clear();
+        Ok(Self {
+            version: CONCOLIC_PATH_STATE_VERSION,
+            step_index: emu.inst_count,
+            pc: emu.pc,
+            pc_override: emu.pc_override,
+            machine_state,
+            vfs: emu.vfs.clone(),
+            stdin_buffer: emu.stdin_buffer.clone(),
+            heap_cursor: emu.heap_cursor,
+            scratch: emu.scratch,
+            image_info: emu.image_info.clone(),
+            pe_image_info: emu.pe_image_info.clone(),
+            fs_base: emu.fs_base,
+            gs_base: emu.gs_base,
+            clear_child_tid: emu.clear_child_tid,
+            current_tid: emu.current_tid,
+            signals: emu.signals.clone(),
+            win_last_error: emu.win_last_error,
+            cortex_m: emu.cortex_m,
+            tick_count: emu.tick_count,
+            tsc_reads: emu.tsc_reads,
+            exit_code: emu.exit_code,
+            exit_signal: emu.exit_signal,
+            last_fault: emu.last_fault,
+            memory_fault: emu.memory_fault.clone(),
+            memory_fault_guest: emu.memory_fault_guest,
+            callother_result: emu.callother_result,
+            halt_requested: emu.halt_requested,
+            task_switch_requested: emu.task_switch_requested,
+            pcode_budget_pc: emu.pcode_budget_pc,
+            pcode_ops: emu.pcode_ops,
+            insn_checkpoint: emu.insn_checkpoint.clone(),
+            blocked_syscall_events: emu.blocked_syscall_events.clone(),
+            os_state,
+        })
+    }
+
+    /// Restore all captured guest-visible state into `emu` and flush the
+    /// decoded block cache so sibling memory versions cannot execute stale blocks.
+    pub fn restore(&self, emu: &mut Emulator) -> Result<()> {
+        self.restore_with(emu, Translations::Flush)
+    }
+
+    /// [`Self::restore`] for a caller that restores this *same* checkpoint
+    /// over and over (a fuzzer, a sweep of calls from one baseline).
+    ///
+    /// The decoded block cache is kept, except blocks the restored image may
+    /// not back: those on executable pages the run since the last restore
+    /// wrote to, and those on pages first decoded since then that are not
+    /// executable in this checkpoint's page map. Flushing everything instead
+    /// made every run re-decode its whole path. Only sound when every run
+    /// since the cache was last flushed started from this checkpoint: blocks
+    /// decoded from another image's bytes would survive.
+    pub fn restore_keeping_translations(&self, emu: &mut Emulator) -> Result<()> {
+        self.restore_with(emu, Translations::KeepUnchanged)
+    }
+
+    fn restore_with(&self, emu: &mut Emulator, translations: Translations) -> Result<()> {
+        if self.version != CONCOLIC_PATH_STATE_VERSION {
+            bail!(
+                "unsupported ConcolicPathState version {} (expected {})",
+                self.version,
+                CONCOLIC_PATH_STATE_VERSION
+            );
+        }
+        // Validate and restore OS-owned state first so an unsupported or
+        // mismatched OS snapshot fails before mutating the emulator.
+        emu.os.restore_concolic_state(self.os_state.as_deref())?;
+
+        match translations {
+            Translations::Flush => {
+                let hooks = std::mem::take(&mut emu.state.hooks);
+                emu.state = self.machine_state.clone();
+                emu.state.hooks = hooks;
+                emu.vfs = self.vfs.clone();
+            }
+            // The same checkpoint again and again: reuse the buffers.
+            Translations::KeepUnchanged => {
+                emu.state.restore_from(&self.machine_state);
+                emu.vfs.restore_from(&self.vfs);
+            }
+        }
+        emu.state.normalize_host_reg_file();
+
+        match translations {
+            // Invalidate cached decoded TBs and bump the cache epoch because restored RAM
+            // can contain code bytes different from the previous sibling's run.
+            Translations::Flush => emu.block_cache.flush_all(),
+            Translations::KeepUnchanged => {
+                let page_map = &emu.state.page_map;
+                emu.block_cache.drop_blocks_for_restore(|page| {
+                    page_map
+                        .check_access(page, crate::pcode::page_map::AccessKind::Execute)
+                        .is_ok()
+                });
+            }
+        }
+
+        emu.inst_count = self.step_index;
+        emu.pc = self.pc;
+        emu.pc_override = self.pc_override;
+        emu.stdin_buffer = self.stdin_buffer.clone();
+        emu.heap_cursor = self.heap_cursor;
+        emu.scratch = self.scratch;
+        emu.image_info = self.image_info.clone();
+        emu.pe_image_info = self.pe_image_info.clone();
+        emu.fs_base = self.fs_base;
+        emu.gs_base = self.gs_base;
+        emu.clear_child_tid = self.clear_child_tid;
+        emu.current_tid = self.current_tid;
+        emu.signals = self.signals.clone();
+        emu.win_last_error = self.win_last_error;
+        emu.cortex_m = self.cortex_m;
+        emu.tick_count = self.tick_count;
+        emu.tsc_reads = self.tsc_reads;
+        emu.exit_code = self.exit_code;
+        emu.exit_signal = self.exit_signal;
+        emu.last_fault = self.last_fault;
+        emu.memory_fault = self.memory_fault.clone();
+        emu.memory_fault_guest = self.memory_fault_guest;
+        emu.callother_result = self.callother_result;
+        emu.halt_requested = self.halt_requested;
+        emu.task_switch_requested = self.task_switch_requested;
+        emu.pcode_budget_pc = self.pcode_budget_pc;
+        emu.pcode_ops = self.pcode_ops;
+        emu.insn_checkpoint = self.insn_checkpoint.clone();
+        emu.blocked_syscall_events = self.blocked_syscall_events.clone();
+        Ok(())
+    }
+}
+
+/// What a restore does with the decoded block cache.
+#[derive(Clone, Copy)]
+enum Translations {
+    Flush,
+    KeepUnchanged,
+}
 
 /// A concolic execution state.
-/// Instead of deep-copying the entire emulator, we rely on TTD (Time-Travel Debugging).
-/// A `SimState` simply points to a step in the execution history and tracks the path condition.
+///
+/// Tracks the path constraints alongside the versioned [`ConcolicPathState`]
+/// snapshot of both `MachineState` and guest-visible OS/process state.
 #[derive(Clone)]
 pub struct SimState {
     /// The TTD step index this state is currently at.
@@ -18,6 +243,8 @@ pub struct SimState {
     pub vfs: Option<crate::os::vfs::SimVFS>,
     /// Mock standard input buffer snapshot.
     pub stdin_buffer: Option<Vec<u8>>,
+    /// Full versioned guest/OS path-state snapshot when captured from an `Emulator`.
+    pub path_state: Option<ConcolicPathState>,
 }
 
 impl std::fmt::Debug for SimState {
@@ -26,6 +253,7 @@ impl std::fmt::Debug for SimState {
             .field("step_index", &self.step_index)
             .field("pc", &self.pc)
             .field("history", &self.history)
+            .field("has_path_state", &self.path_state.is_some())
             .finish()
     }
 }
@@ -45,7 +273,98 @@ impl SimState {
             machine_state,
             vfs: None,
             stdin_buffer: None,
+            path_state: None,
         }
+    }
+
+    /// Capture a full `SimState` snapshot from `emu`, including all guest-visible
+    /// OS, allocator, clock, TLS, signal, and exit metadata.
+    pub fn capture_from_emulator(emu: &Emulator) -> Result<Self> {
+        let path_state = ConcolicPathState::capture(emu)?;
+        Ok(Self {
+            step_index: path_state.step_index,
+            pc: path_state.pc,
+            history: SimStateHistory::default(),
+            machine_state: path_state.machine_state.clone(),
+            vfs: Some(path_state.vfs.clone()),
+            stdin_buffer: path_state.stdin_buffer.clone(),
+            path_state: Some(path_state),
+        })
+    }
+
+    /// Restore this state into `emu`, flushing the decoded block cache and resetting
+    /// all path-local fields (including `stdin_buffer = None`).
+    pub fn restore_into(&self, emu: &mut Emulator) -> Result<()> {
+        if let Some(ref ps) = self.path_state {
+            ps.restore(emu)?;
+            // Keep explicit top-level overrides in sync if a caller updated
+            // `SimState::{pc, step_index, vfs}` directly. stdin is already
+            // restored by `ConcolicPathState::restore`; the SimState stdin
+            // setters update `path_state` too, so no second restore is needed.
+            emu.pc = self.pc;
+            emu.inst_count = self.step_index;
+            if let Some(ref vfs) = self.vfs {
+                emu.vfs = vfs.clone();
+            }
+            return Ok(());
+        }
+
+        // Legacy/manual `SimState::new(...)` path without a captured
+        // `ConcolicPathState`: still validate OS snapshot capability, preserve
+        // host hooks, flush stale cached blocks, honor `stdin_buffer = None`, and
+        // clear stale fault/termination metadata from any prior sibling run.
+        let _ = emu.os.capture_concolic_state()?;
+        let hooks = std::mem::take(&mut emu.state.hooks);
+        emu.state = self.machine_state.clone();
+        emu.state.hooks = hooks;
+        emu.state.normalize_host_reg_file();
+        emu.block_cache.flush_all();
+
+        emu.pc = self.pc;
+        emu.inst_count = self.step_index;
+        if let Some(ref vfs) = self.vfs {
+            emu.vfs = vfs.clone();
+        }
+        emu.stdin_buffer = self.stdin_buffer.clone();
+        emu.pc_override = None;
+        emu.exit_code = None;
+        emu.exit_signal = None;
+        emu.last_fault = None;
+        emu.memory_fault = None;
+        emu.memory_fault_guest = None;
+        emu.halt_requested = false;
+        emu.task_switch_requested = false;
+        emu.pcode_budget_pc = None;
+        emu.insn_checkpoint.clear();
+        emu.blocked_syscall_events.clear();
+        Ok(())
+    }
+
+    /// Capture a forked sibling state from `emu` at `target_pc` with `constraint`.
+    pub fn fork_from_emulator(
+        &self,
+        emu: &Emulator,
+        constraint: SymExpr,
+        target_pc: u64,
+    ) -> Result<Self> {
+        let mut path_state = ConcolicPathState::capture(emu)?;
+        path_state.pc = target_pc;
+        path_state.halt_requested = false;
+        path_state.exit_code = None;
+        path_state.exit_signal = None;
+
+        let mut history = self.history.clone();
+        history.constraints.push(constraint);
+
+        Ok(Self {
+            step_index: path_state.step_index,
+            pc: target_pc,
+            history,
+            machine_state: path_state.machine_state.clone(),
+            vfs: Some(path_state.vfs.clone()),
+            stdin_buffer: path_state.stdin_buffer.clone(),
+            path_state: Some(path_state),
+        })
     }
 
     /// Keep the constraints that led here. A state that finished (exited, or
@@ -61,8 +380,12 @@ impl SimState {
         vfs: crate::os::vfs::SimVFS,
         stdin_buffer: Option<Vec<u8>>,
     ) -> Self {
-        self.vfs = Some(vfs);
-        self.stdin_buffer = stdin_buffer;
+        self.vfs = Some(vfs.clone());
+        self.stdin_buffer = stdin_buffer.clone();
+        if let Some(ref mut ps) = self.path_state {
+            ps.vfs = vfs;
+            ps.stdin_buffer = stdin_buffer;
+        }
         self
     }
 
@@ -73,11 +396,16 @@ impl SimState {
         next_pc: u64,
         machine_state: MachineState,
     ) -> Self {
-        let mut new_state = self.clone(); // Clones history, vfs, stdin_buffer
+        let mut new_state = self.clone(); // Clones history, vfs, stdin_buffer, path_state
         new_state.history.constraints.push(constraint);
         new_state.step_index = next_step;
         new_state.pc = next_pc;
-        new_state.machine_state = machine_state;
+        new_state.machine_state = machine_state.clone();
+        if let Some(ref mut ps) = new_state.path_state {
+            ps.step_index = next_step;
+            ps.pc = next_pc;
+            ps.machine_state = machine_state;
+        }
         new_state
     }
 
@@ -91,8 +419,12 @@ impl SimState {
         stdin_buffer: Option<Vec<u8>>,
     ) -> Self {
         let mut new_state = self.with_constraint(constraint, next_step, next_pc, machine_state);
-        new_state.vfs = Some(vfs);
-        new_state.stdin_buffer = stdin_buffer;
+        new_state.vfs = Some(vfs.clone());
+        new_state.stdin_buffer = stdin_buffer.clone();
+        if let Some(ref mut ps) = new_state.path_state {
+            ps.vfs = vfs;
+            ps.stdin_buffer = stdin_buffer;
+        }
         new_state
     }
 }

@@ -86,6 +86,45 @@ impl SimProcedure for Strncmp {
     }
 }
 
+/// `int memcmp(const void *a, const void *b, size_t n)`.
+///
+/// C11 7.24.4.1: the sign of the result is the sign of the difference
+/// between the first pair of differing bytes, both read as `unsigned char`;
+/// `n == 0` compares nothing and is 0. NUL bytes are data, not terminators.
+///
+/// Unreadable guest memory is an error rather than a guessed byte: a guessed
+/// byte decides which branch the guest takes, and a verdict built on it is
+/// not evidence of anything. Real libc faults there too.
+pub struct Memcmp;
+impl SimProcedure for Memcmp {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let a = emu.read_arg(0).unwrap_or(0);
+        let b = emu.read_arg(1).unwrap_or(0);
+        let n = emu.read_arg(2).unwrap_or(0);
+        let r = c_memcmp(emu, a, b, n)?;
+        tracing::info!("SimProcedure: memcmp(0x{:X}, 0x{:X}, {}) -> {}", a, b, n, r);
+        emu.write_return_val(r as u64)?;
+        Ok(HleResult::Continue)
+    }
+}
+
+/// `char *strchr(const char *s, int c)`.
+///
+/// C11 7.24.5.2: `c` is converted to `char`, and the terminating NUL is part
+/// of the string, so `strchr(s, 0)` is the address of the terminator. No
+/// match is a null pointer.
+pub struct Strchr;
+impl SimProcedure for Strchr {
+    fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
+        let s = emu.read_arg(0).unwrap_or(0);
+        let c = emu.read_arg(1).unwrap_or(0) as u8;
+        let r = c_strchr(emu, s, c)?;
+        tracing::info!("SimProcedure: strchr(0x{:X}, {}) -> 0x{:X}", s, c, r);
+        emu.write_return_val(r)?;
+        Ok(HleResult::Continue)
+    }
+}
+
 pub struct Memcpy;
 impl SimProcedure for Memcpy {
     fn run(&self, emu: &mut Emulator) -> Result<HleResult> {
@@ -311,9 +350,10 @@ impl SimProcedure for Stat {
             st.st_nlink = 1;
             st.st_blksize = 4096;
         }
+        let bytes = st.to_bytes(layout, emu.state.spaces_layout.big_endian);
         let _ = emu
             .state
-            .write_space(emu.state.ram_space(), statbuf, &st.to_bytes(layout));
+            .write_space(emu.state.ram_space(), statbuf, &bytes);
         tracing::info!("SimProcedure: stat(\"{}\") -> 0", name);
         emu.write_return_val(0)?;
         Ok(HleResult::Continue)
@@ -443,12 +483,12 @@ fn initialize_hle_runtime_guards(emu: &mut Emulator) -> Result<()> {
     let auxv = emu.state.read_space(ram, auxv_address, auxv_len as usize)?;
     let mut random_address = None;
     for pair in auxv.chunks_exact(16) {
-        let key = u64::from_le_bytes(pair[..8].try_into()?);
+        let key = super::guest_load(emu, &pair[..8]);
         if key == at::NULL {
             break;
         }
         if key == at::RANDOM {
-            random_address = Some(u64::from_le_bytes(pair[8..].try_into()?));
+            random_address = Some(super::guest_load(emu, &pair[8..]));
             break;
         }
     }
@@ -459,8 +499,9 @@ fn initialize_hle_runtime_guards(emu: &mut Emulator) -> Result<()> {
     random[0] = 0;
     let thread_pointer = emu.heap_alloc(layout.header_size)?;
     for offset in layout.self_offsets {
+        let bytes = super::guest_bytes(emu, thread_pointer, 8);
         emu.state
-            .write_space(ram, thread_pointer + offset, &thread_pointer.to_le_bytes())?;
+            .write_space(ram, thread_pointer + offset, &bytes)?;
     }
     emu.state.write_space(
         ram,
@@ -557,6 +598,49 @@ fn c_strcmp(emu: &mut Emulator, a: u64, b: u64, limit: Option<usize>) -> i64 {
         }
     }
     0
+}
+
+/// Longest scan `strchr` makes before it gives up on finding a terminator;
+/// the same bound `strlen` uses.
+const STRING_SCAN_LIMIT: u64 = 1 << 20;
+
+fn guest_byte(emu: &mut Emulator, addr: u64, what: &str) -> Result<u8> {
+    emu.state
+        .read_space(emu.state.ram_space(), addr, 1)
+        .map(|bytes| bytes[0])
+        .map_err(|error| {
+            anyhow::anyhow!("{what}: guest memory at 0x{addr:X} is unreadable: {error}")
+        })
+}
+
+/// C memcmp: sign of the first differing byte as `unsigned char`, 0 when
+/// `n == 0` or the ranges are equal. Returned as i64 (sign-extended for the
+/// return register).
+fn c_memcmp(emu: &mut Emulator, a: u64, b: u64, n: u64) -> Result<i64> {
+    for i in 0..n {
+        let ba = guest_byte(emu, a.wrapping_add(i), "memcmp")?;
+        let bb = guest_byte(emu, b.wrapping_add(i), "memcmp")?;
+        if ba != bb {
+            return Ok(ba as i64 - bb as i64);
+        }
+    }
+    Ok(0)
+}
+
+/// C strchr: address of the first `c` in `s`, the terminator included; 0
+/// when `s` ends first.
+fn c_strchr(emu: &mut Emulator, s: u64, c: u8) -> Result<u64> {
+    for i in 0..STRING_SCAN_LIMIT {
+        let at = s.wrapping_add(i);
+        let byte = guest_byte(emu, at, "strchr")?;
+        if byte == c {
+            return Ok(at);
+        }
+        if byte == 0 {
+            return Ok(0);
+        }
+    }
+    anyhow::bail!("strchr: no terminator within {STRING_SCAN_LIMIT} bytes of 0x{s:X}")
 }
 
 /// Minimal printf formatter: `%%`, `%s`, `%c`, `%d`/`%i`, `%u`, `%x`/`%X`, `%p`,
@@ -706,9 +790,7 @@ impl SimProcedure for Getline {
             let ram = emu.state.ram_space();
             let addr = stream.saturating_add(MUSL_FILE_FD_OFFSET);
             match emu.state.read_space(ram, addr, 4) {
-                Ok(bytes) if bytes.len() == 4 => {
-                    i32::from_le_bytes(bytes.try_into().expect("checked len"))
-                }
+                Ok(bytes) if bytes.len() == 4 => super::guest_load(emu, &bytes) as u32 as i32,
                 _ => {
                     tracing::warn!(
                         "getline(stream=0x{stream:X}): could not read FILE.fd at +0x{MUSL_FILE_FD_OFFSET:X}; declining"
@@ -759,11 +841,12 @@ impl SimProcedure for Getline {
         let buf = emu.heap_alloc(line.len() as u64)?;
         emu.state.write_space(ram, buf, &line)?;
         if lineptr != 0 {
-            emu.state.write_space(ram, lineptr, &buf.to_le_bytes())?;
+            let bytes = super::guest_word(emu, buf);
+            emu.state.write_space(ram, lineptr, &bytes)?;
         }
         if nptr != 0 {
-            emu.state
-                .write_space(ram, nptr, &(line.len() as u64).to_le_bytes())?;
+            let bytes = super::guest_word(emu, line.len() as u64);
+            emu.state.write_space(ram, nptr, &bytes)?;
         }
         let read_len = (line.len() - 1) as u64; // excludes the NUL, includes '\n'
         tracing::info!("SimProcedure: getline(...) -> {read_len} bytes into 0x{buf:X}");
