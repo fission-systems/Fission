@@ -7,6 +7,17 @@ usage: scalar.py <fission_cli> <srcdir> <corpusdir> <outdir>  (jobs on stdin: '<
 import os, re, subprocess, sys, random
 CLI, SRC, CORP, OUT = sys.argv[1:5]
 HERE = os.path.dirname(os.path.abspath(__file__))
+# cc token of the build name -> (reference compiler, printed-C compiler, objcopy, nm, runner)
+A64 = ['qemu-aarch64', '-L', '/usr/aarch64-linux-gnu']
+TOOLS = {
+ 'gcc': (['gcc'], ['gcc'], 'objcopy', 'nm', []),
+ 'clang': (['clang'], ['gcc'], 'objcopy', 'nm', []),
+ 'gcc32': (['gcc', '-m32'], ['gcc', '-m32'], 'objcopy', 'nm', []),
+ 'clang32': (['clang', '-m32'], ['gcc', '-m32'], 'objcopy', 'nm', []),
+ 'gccA64': (['aarch64-linux-gnu-gcc'], ['aarch64-linux-gnu-gcc', '-fsigned-char'], 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-nm', A64),
+ 'clangA64': (['clang', '--target=aarch64-linux-gnu'], ['aarch64-linux-gnu-gcc', '-fsigned-char'], 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-nm', A64),
+}
+CFP = {'gccA64': [], 'clangA64': []}
 PRELUDE = os.path.join(SRC, 'compile-and-run', 'prelude.h')
 I32 = [0, 1, -1, 2, -2, 3, 5, -5, 7, -7, 15, 16, 17, 31, 32, 33, 100, -100, 127, 128, -128, -129, 255, 256,
        32767, -32768, 65535, 65536, 2147483647, -2147483648, 0x12345678, -0x12345678, 0x7ffffffe, -2147483647]
@@ -57,16 +68,17 @@ def main():
         build, fn = line.split()
         prog, cc, opt = build.split('_')  # qa1_gcc_O2
         binary = os.path.join(CORP, build)
-        nm = subprocess.run(['nm', binary], capture_output=True, text=True).stdout
+        rcc, pcc, objcopy, nmtool, runner = TOOLS[cc]
+        nm = subprocess.run([nmtool, binary], capture_output=True, text=True).stdout
         addr = hex(int([l.split()[0] for l in nm.splitlines() if len(l.split()) == 3 and l.split()[2] == fn][0], 16))
         tag = f'{build}_{fn}'
         # reference object: same compiler and flags as the binary
         obj = f'ref_{build}.o'
         if not os.path.exists(obj):
-            subprocess.run([cc, '-' + opt, '-fno-inline', '-fcf-protection=none', '-c', '-o', obj, os.path.join(SRC, prog + '.c')], check=True)
+            subprocess.run(rcc + ['-' + opt, '-fno-inline'] + CFP.get(cc, ['-fcf-protection=none']) + ['-c', '-o', obj, os.path.join(SRC, prog + '.c')], check=True)
         robj = f'ref_{tag}.o'
-        subprocess.run(['objcopy', '--redefine-sym', f'{fn}=ref_{fn}', '-G', f'ref_{fn}', obj, robj], check=True)
-        sz = lambda f: {l.split()[3]: int(l.split()[1], 16) for l in subprocess.run(['nm', '-S', f], capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 4}
+        subprocess.run([objcopy, '--redefine-sym', f'{fn}=ref_{fn}', '-G', f'ref_{fn}'] + [x for r in ('ax', 'bx', 'cx', 'dx', 'si', 'di', 'bp') for x in ('-G', f'__x86.get_pc_thunk.{r}')] + [obj, robj], check=True)
+        sz = lambda f: {l.split()[3]: int(l.split()[1], 16) for l in subprocess.run([nmtool, '-S', f], capture_output=True, text=True).stdout.splitlines() if len(l.split()) == 4}
         same = sz(binary).get(fn) == sz(robj).get('ref_' + fn)
         if not same: print(f'{tag:28s} reference size differs from the binary', flush=True); continue
         text = subprocess.run([CLI, 'decomp', binary, '--addr', addr], capture_output=True, text=True).stdout
@@ -83,8 +95,10 @@ def main():
         call = ', '.join(f'in[k].a{i}' for i in range(len(args)))
         fmt = ' '.join('%lld' for _ in args)
         pr = ', '.join(f'(long long)in[k].a{i}' for i in range(len(args)))
+        thunks = ''.join(f'unsigned fission_symbol__x5F__x5F_x86_x2E_get_x5F_pc_x5F_thunk_x2E_{r}(void) {{ return 0; }}\n' for r in ('ax','bx','cx','dx','si','di','bp')) if cc.endswith('32') else ''
         drv = f'''#include <stdio.h>
-#include "prelude.h"\nint g_last; int ext(int x) {{ return x * 3 + g_last; }} void ext_void(int *p) {{ *p += 1; }}
+#include "prelude.h"\nint g_last; int ext(int x) {{ return x * 3 + g_last; }}
+{thunks} void ext_void(int *p) {{ *p += 1; }}
 {ret} ref_{fn}({proto}); {pret} printed_{fn}();
 struct in_t {{ {fields} }}; static struct in_t in[] = {{
 {arr}
@@ -96,12 +110,12 @@ int main(void) {{ int bad = 0; long n = sizeof in / sizeof in[0];
 '''
         open(f'd_{tag}.c', 'w').write(drv)
         import shutil; shutil.copy(PRELUDE, 'prelude.h')
-        c = subprocess.run(['gcc', '-O0', '-w', '-fwrapv', '-fno-strict-aliasing', '-I.', '-o', f'x_{tag}', f'p_{tag}.c', f'd_{tag}.c', robj], capture_output=True, text=True)
+        c = subprocess.run(pcc + ['-O0', '-w', '-fwrapv', '-fno-strict-aliasing', '-I.', '-o', f'x_{tag}', f'p_{tag}.c', f'd_{tag}.c', robj], capture_output=True, text=True)
         if c.returncode:
             err = [l for l in c.stderr.splitlines() if 'error' in l][:1]
             print(f'{tag:28s} {addr:8s} DOES NOT COMPILE: {(err[0] if err else c.stderr)[:120]}', flush=True); continue
         try:
-            r = subprocess.run([f'./x_{tag}'], capture_output=True, text=True, timeout=60)
+            r = subprocess.run(runner + [f'./x_{tag}'], capture_output=True, text=True, timeout=60)
             ls = r.stdout.strip().splitlines()
             print(f'{tag:28s} {addr:8s} rc={r.returncode} {ls[-1] if ls else ""}  {ls[0] if len(ls) > 1 else ""}', flush=True)
         except subprocess.TimeoutExpired:
