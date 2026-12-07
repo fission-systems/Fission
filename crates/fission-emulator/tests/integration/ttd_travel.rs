@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete, TtdSeekRefused};
-use fission_emulator::os::LinuxEnv;
+use fission_emulator::os::{LinuxEnv, WindowsEnv};
 use fission_emulator::sym::ConcolicPathState;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
@@ -1119,14 +1119,15 @@ fn a_rewind_and_replay_reproduces_the_straight_run() {
     let finished = runtime_facts(&mut traveler);
     assert_eq!(finished.stdout, b"msg=hello n=5\n");
     assert_eq!(finished.exit_code, Some(0));
-    // The halted machine and a budget-stopped run at the same count leave the
-    // program counter in different places, so the budget run is not the
-    // reference for the end: the seek is compared with `finished` itself.
-    assert_ne!(
-        straight_run_facts(end).full.runtime,
-        finished.full.runtime,
-        "the budget-stopped end no longer differs from the halted one; the \
-         end-of-run snapshot is no longer what makes the seek exact"
+    // A halt leaves the program counter just past the halting instruction,
+    // so the halted machine and a run stopped by an instruction budget at the
+    // same count are one machine: the program counter used to depend on how
+    // the run was bounded (past the whole block, or past the slice). The
+    // unbounded run is the reference for the end as well.
+    assert_same_facts(
+        &straight_run_facts(end),
+        &finished,
+        "a budget-bounded run to the halt",
     );
 
     for step in [500u64, 2000, 4000] {
@@ -1436,31 +1437,165 @@ fn a_second_snapshot_at_one_step_keeps_the_first_ones_writes() {
     );
 }
 
+/// The machine a seek to the halted step returns is the halted machine the
+/// unbounded run left, whichever way the seek got there: from a fresh
+/// recorder (a forward run bounded by the seek's budget), by restoring the
+/// halt snapshot after a rewind, and from a debugger that single-stepped onto
+/// the halting instruction.
 #[test]
-fn zz_probe_halt_pc() {
+fn every_path_to_the_halted_step_gives_the_one_halted_machine() {
     let mut traveler = build_at(&printf_fixture(), 3_000_000, 50);
     let _ = traveler.run();
     let end = traveler.inst_count;
-    let f = runtime_facts(&mut traveler);
-    let a = straight_run_facts(end);
-    eprintln!("PROBE pc halted={:#x}", traveler.pc);
-    let regs: Vec<_> = f
-        .full
-        .registers
-        .iter()
-        .zip(&a.full.registers)
-        .filter(|(g, w)| g != w)
-        .map(|(g, w)| format!("{} {:02x?} vs {:02x?}", g.0, g.1, w.1))
-        .collect();
-    eprintln!("PROBE regs {regs:?}");
-    let d: Vec<_> = f
-        .full
-        .runtime
-        .split(' ')
-        .zip(a.full.runtime.split(' '))
-        .filter(|(x, y)| x != y)
-        .collect();
-    eprintln!("PROBE runtime {d:?}");
-    eprintln!("PROBE ram eq {}", f.full.ram == a.full.ram);
-    eprintln!("PROBE halt {} vs {}", f.halt_requested, a.halt_requested);
+    assert!(traveler.halt_requested);
+    let finished = runtime_facts(&mut traveler);
+    let halted_pc = traveler.pc;
+
+    // (a) a fresh recorder seeking forward to the end: no recorded future, so
+    // it runs, bounded by a budget that stops it at the halting instruction.
+    let mut fresh = build_at(&printf_fixture(), 3_000_000, 50);
+    fresh.ttd_seek(end).expect("forward seek to the end");
+    assert_eq!(fresh.inst_count, end);
+    assert_eq!(fresh.pc, halted_pc, "the halt's program counter");
+    assert_same_facts(
+        &runtime_facts(&mut fresh),
+        &finished,
+        "fresh recorder seeking to the end",
+    );
+
+    // (c) the machine that ran, rewound and sought forward again, answers as
+    // the fresh recorder does.
+    traveler.ttd_seek(2000).expect("seek back");
+    traveler.ttd_seek(end).expect("seek to the end");
+    assert_same_facts(
+        &runtime_facts(&mut traveler),
+        &finished,
+        "restored halt snapshot",
+    );
+
+    // (b) a debugger stepping one instruction at a time onto the halt: the
+    // instruction budget is lifted so the step is the last instruction.
+    let mut stepper = build_at(&printf_fixture(), end - 1, 50);
+    let _ = stepper.run();
+    assert_eq!(stepper.inst_count, end - 1);
+    assert!(!stepper.halt_requested, "one instruction short of the halt");
+    stepper.max_inst = None;
+    stepper.step_instruction().expect("step onto the halt");
+    assert!(stepper.halt_requested);
+    assert_eq!(stepper.inst_count, end);
+    assert_eq!(stepper.pc, halted_pc, "single-step halt program counter");
+    assert_same_facts(
+        &runtime_facts(&mut stepper),
+        &finished,
+        "single-stepped onto the halt",
+    );
+    // And what the step recorded does not serve a later seek a different
+    // machine.
+    stepper.ttd_seek(2000).expect("seek back");
+    stepper.ttd_seek(end).expect("seek to the end");
+    assert_same_facts(
+        &runtime_facts(&mut stepper),
+        &finished,
+        "seek to the end after a single-stepped halt",
+    );
+}
+
+fn build_pe(max_inst: u64, ttd_interval: u64) -> Emulator {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/win_x64_exit.exe");
+    let binary = LoadedBinary::from_file(&path).expect("load");
+    let mut state = MachineState::new();
+    let info = fission_emulator::os::windows::loader::load_pe(&mut state, &binary).expect("pe");
+    let load_spec = binary.load_spec().expect("spec").clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("frontend")
+        .into_iter()
+        .next()
+        .expect("sleigh");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("arch");
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(WindowsEnv::new()))
+        .expect("emulator")
+        .with_max_inst(Some(max_inst))
+        .with_ttd(ttd_interval);
+    emu.apply_windows_image(info).expect("image");
+    emu
+}
+
+/// An exit the OS layer performs (`ExitProcess`) retires no instruction and
+/// leaves the program counter on the stub, so an interval snapshot taken at
+/// that step is the machine before the exit. The answer to a seek to that
+/// step must not depend on whether an interval boundary fell there.
+#[test]
+fn an_hle_exit_is_restored_whatever_the_interval_alignment() {
+    let mut probe = build_pe(5_000, 1);
+    probe.run().expect("run");
+    let end = probe.inst_count;
+    assert!(probe.halt_requested && probe.exit_code.is_some());
+    let reference = (full_state(&mut probe), probe.exit_code, probe.pc);
+
+    // 1: a snapshot at every step; `end`: one lands exactly on the exit;
+    // `end + 1000`: none does, only the halt's own.
+    for interval in [1, end, end + 1000] {
+        let mut emu = build_pe(5_000, interval);
+        emu.record_ttd_snapshot(); // the machine at step 0, as a debugger does
+        emu.run().expect("run");
+        assert_eq!(emu.inst_count, end, "interval {interval}");
+        let was = (full_state(&mut emu), emu.exit_code, emu.pc);
+        assert_eq!(was, reference, "interval {interval}: the run itself");
+
+        emu.ttd_seek(0).expect("seek back");
+        assert!(!emu.halt_requested, "step 0 is before the exit");
+        emu.ttd_seek(end).expect("seek to the exit");
+        assert_eq!(emu.inst_count, end);
+        assert!(
+            emu.halt_requested && emu.exit_code.is_some(),
+            "interval {interval}: restored the machine before the exit \
+             (halt {}, exit code {:?})",
+            emu.halt_requested,
+            emu.exit_code
+        );
+        let got = (full_state(&mut emu), emu.exit_code, emu.pc);
+        assert_eq!(got, reference, "interval {interval}: restored halt");
+    }
+}
+
+/// A straight run stops where the guest halts. A target past that step has no
+/// machine, and executing on from the halted machine runs code the program
+/// never reached: refused, typed, with nothing moved.
+#[test]
+fn a_seek_past_the_exit_is_refused_and_moves_nothing() {
+    let refused = |emu: &mut Emulator, target: u64| {
+        let error = emu.ttd_seek(target).expect_err("past the exit");
+        match error.downcast_ref::<TtdSeekRefused>() {
+            Some(TtdSeekRefused::BeyondProgramExit {
+                halt_step,
+                target_step,
+            }) => (*halt_step, *target_step),
+            other => panic!("expected BeyondProgramExit, got {other:?}: {error:#}"),
+        }
+    };
+    let mut traveler = build_at(&printf_fixture(), 3_000_000, 50);
+    let _ = traveler.run();
+    let end = traveler.inst_count;
+    assert!(traveler.halt_requested);
+    let finished = runtime_facts(&mut traveler);
+
+    // The halted machine itself, moving forward.
+    assert_eq!(refused(&mut traveler, end + 10), (end, end + 10));
+    assert_eq!(traveler.inst_count, end);
+    assert_same_facts(&runtime_facts(&mut traveler), &finished, "live, refused");
+
+    // From an earlier step, with the halt snapshot as the nearest one.
+    traveler.ttd_seek(2000).expect("seek back");
+    let before = runtime_facts(&mut traveler);
+    assert_eq!(refused(&mut traveler, end + 10), (end, end + 10));
+    assert_eq!(traveler.inst_count, 2000, "a refused seek moves nothing");
+    assert_same_facts(
+        &runtime_facts(&mut traveler),
+        &before,
+        "restored path, refused",
+    );
+    // The step the guest halted at is still reachable.
+    traveler.ttd_seek(end).expect("seek to the exit itself");
+    assert_same_facts(&runtime_facts(&mut traveler), &finished, "the exit itself");
 }

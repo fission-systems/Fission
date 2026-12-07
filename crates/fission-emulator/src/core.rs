@@ -3047,6 +3047,16 @@ impl Emulator {
     /// 2. If still short of `target_step`, **recompute** by running with
     ///    `max_inst` set to the remaining steps.
     ///
+    /// A seek restores or reaches the one machine a straight run from the
+    /// start has at `target_step`, or returns an error ([`TtdSeekRefused`],
+    /// [`TtdSeekIncomplete`]); it never returns `Ok` with another machine. At
+    /// a step where the guest halted or exited, the halted machine is
+    /// restored from the snapshot the halting run recorded, and a halt leaves
+    /// the program counter just past the halting instruction however the run
+    /// was bounded. A target past that step is refused before anything moves
+    /// ([`TtdSeekRefused::BeyondProgramExit`]); a replay that ends in a halt
+    /// with no snapshot of it is refused ([`TtdSeekRefused::HaltedAtTarget`]).
+    ///
     /// If recomputation stops early, the machine is left at the actual state
     /// it reached. The error is [`TtdSeekIncomplete`] and includes that step,
     /// PC, and stop or execution-error reason; the seek is not rolled back.
@@ -3067,6 +3077,15 @@ impl Emulator {
             .iter()
             .any(|s| s.step_index > self.inst_count && s.step_index <= target_step);
         if target_step >= self.inst_count && !has_recorded_future {
+            // A machine that already halted has no later step: running it on
+            // would execute what the program never reached.
+            if self.halt_requested && target_step > self.inst_count {
+                return Err(TtdSeekRefused::BeyondProgramExit {
+                    halt_step: self.inst_count,
+                    target_step,
+                }
+                .into());
+            }
             return self.ttd_run_forward_to(target_step, false);
         }
         // Preflight: everything that can refuse the seek is checked before
@@ -3111,6 +3130,14 @@ impl Emulator {
                 .into());
             }
         };
+        // A snapshot of the halted machine is the last step there is.
+        if runtime.runtime.halt_requested && target_step > snap.step_index {
+            return Err(TtdSeekRefused::BeyondProgramExit {
+                halt_step: snap.step_index,
+                target_step,
+            }
+            .into());
+        }
         // Host standard input is a stream; bytes the guest took from it after
         // the snapshot are gone, and the replay would read what follows them.
         if self.host_stdin_consumed != runtime.runtime.host_stdin_consumed {
@@ -3696,13 +3723,15 @@ impl Emulator {
                 Ok(!self.halt_requested)
             }
             InterpExit::Halt => {
-                // Leave `pc` past the whole block, not at the instruction that
-                // halted. Which is more *useful* is arguable -- the halting
-                // instruction says more -- but it is the answer the emulator
-                // has always given, and callers read it.
-                if let Some(last) = insns.last() {
-                    self.pc = last.pc.wrapping_add(u64::from(last.len));
-                }
+                // Leave `pc` just past the instruction that halted. It used to
+                // be past the last instruction of the slice that ran, which
+                // is the halting instruction only when it ends the slice: a
+                // whole block, an instruction-budget tail and a debugger's
+                // single step then left three different program counters for
+                // one halted machine, and a seek to the halted step answered
+                // with whichever run reached it. The halting instruction is
+                // the same instruction however the run was cut.
+                self.pc = self.current_instruction_fallthrough();
                 Ok(false)
             }
         }
@@ -3929,19 +3958,20 @@ impl Emulator {
                 self.record_ttd_snapshot();
             }
         };
-        // The machine a run halts at is a step too, and the only one whose
-        // program counter depends on how the run was bounded (a halting
-        // instruction leaves it past the block it ran in). Recorded, a seek
-        // back to it restores that machine instead of replaying a budgeted
-        // one.
+        // The machine a run halts at is a step too: a seek to it restores
+        // the halted machine instead of replaying (a replay would run on
+        // past the exit). Recorded whenever the run halts, even where an
+        // interval snapshot already sits at this step: a halt that retires no
+        // instruction (an HLE exit) leaves the step and the program counter
+        // as they were, so the earlier snapshot is the machine *before* the
+        // exit. Recording over it merges (`record_ttd_snapshot` keeps its
+        // memory writes) and replaces the registers and runtime state with
+        // the halted ones, so the answer does not depend on where the
+        // interval fell.
         if self.ttd_snapshot_interval > 0
             && self.ttd.is_recording()
             && matches!(outcome, RunOutcome::Halted | RunOutcome::ProcessExited)
             && self.halt_requested
-            && self
-                .ttd
-                .get_snapshot(self.inst_count)
-                .is_none_or(|s| s.pc() != self.pc)
         {
             self.record_ttd_snapshot();
         }
@@ -4156,17 +4186,25 @@ pub enum TtdSeekRefused {
          language's register map does not have"
     )]
     UnknownRegister { step: u64, register: String },
-    /// The replay reached the target by the guest halting or exiting there.
-    /// Where a halting instruction leaves the program counter depends on how
-    /// the run was bounded, so the replayed machine is not provably the one
-    /// an unbounded run halted at, and no snapshot holds that machine. The
-    /// machine is left at the replayed state.
+    /// The replay reached the target by the guest halting or exiting there,
+    /// and no snapshot holds the halted machine (it was evicted, or the run
+    /// that halted did not record). The halted machine is the one thing a
+    /// seek restores rather than recomputes, so a replay that ends in a halt
+    /// is not taken for it. The machine is left at the replayed state.
     #[error(
-        "step {step} is where the guest halted; replaying to it leaves the program \
-         counter at 0x{pc:X}, which an unbounded run need not, and no snapshot \
-         holds the halted machine"
+        "step {step} is where the guest halted (pc 0x{pc:X}) and no snapshot \
+         holds the halted machine; a replay is not accepted for it"
     )]
     HaltedAtTarget { step: u64, pc: u64 },
+    /// The target is past the step where the guest halted or exited. A
+    /// straight run stops there, so no run has a machine at the target, and
+    /// executing on from the halted machine would run code the program never
+    /// reached. Decided before anything moves.
+    #[error(
+        "step {target_step} is past the step where the guest halted ({halt_step}); \
+         the program does not run that far"
+    )]
+    BeyondProgramExit { halt_step: u64, target_step: u64 },
 }
 
 /// A TTD seek whose execution did not reach the requested instruction count.
