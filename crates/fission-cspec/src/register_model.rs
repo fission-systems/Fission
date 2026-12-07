@@ -569,8 +569,8 @@ impl RegisterNamer {
             CallingConvention::Mips32
             | CallingConvention::Mips64
             | CallingConvention::LoongArch32
-            | CallingConvention::LoongArch64 => name == "sp",
-            CallingConvention::Generic => matches!(name.as_str(), "sp" | "r1" | "x2"),
+            | CallingConvention::LoongArch64
+            | CallingConvention::Generic => name == "sp",
         }
     }
 
@@ -593,22 +593,29 @@ impl RegisterNamer {
             CallingConvention::LoongArch32 | CallingConvention::LoongArch64 => {
                 matches!(name.as_str(), "fp" | "s9" | "r22")
             }
-            CallingConvention::Generic => matches!(name.as_str(), "fp" | "s0" | "bp"),
+            CallingConvention::Generic => name == "fp",
         }
     }
 
     pub fn hw_name(&self, vn: &Varnode) -> Option<String> {
         if vn.space_id == UNIQUE_SPACE_ID {
-            if let Some(name) = unique_x86_register_name(vn.offset, vn.size) {
-                return Some(name.to_string());
-            }
-            if vn.offset >= X86_REG_BASE {
-                let native = vn.offset - X86_REG_BASE;
-                return self.hw_name_at(native, vn.size).or_else(|| {
-                    self.model
-                        .as_ref()
-                        .and_then(|m| m.name_for(native, vn.size).map(str::to_string))
-                });
+            if matches!(
+                self.abi,
+                CallingConvention::WindowsX64
+                    | CallingConvention::SystemVAmd64
+                    | CallingConvention::X86_32
+            ) {
+                if let Some(name) = unique_x86_register_name(vn.offset, vn.size) {
+                    return Some(name.to_string());
+                }
+                if vn.offset >= X86_REG_BASE {
+                    let native = vn.offset - X86_REG_BASE;
+                    return self.hw_name_at(native, vn.size).or_else(|| {
+                        self.model
+                            .as_ref()
+                            .and_then(|m| m.name_for(native, vn.size).map(str::to_string))
+                    });
+                }
             }
             return None;
         }
@@ -1184,10 +1191,10 @@ impl RegisterNamer {
     /// as a second candidate everywhere rather than removed, in case some
     /// other consumer still needs it for real Ghidra-space-numbered input.
     pub fn primary_return_registers(&self) -> Vec<Varnode> {
-        let pointer_size = self.pointer_size;
         if self.abi == CallingConvention::Generic && self.return_offset.is_none() {
             return Vec::new();
         }
+        let pointer_size = self.pointer_size;
         let offset = self
             .return_offset
             .unwrap_or_else(|| default_return_offset(self.abi));
@@ -1243,14 +1250,32 @@ impl RegisterNamer {
         self.model
             .as_ref()
             .and_then(|m| m.family_index(&hw_name))
-            .or_else(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(hw_name.as_str()))
+            .or_else(|| {
+                matches!(
+                    self.abi,
+                    CallingConvention::WindowsX64
+                        | CallingConvention::SystemVAmd64
+                        | CallingConvention::X86_32
+                )
+                .then(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(hw_name.as_str()))
+                .flatten()
+            })
     }
 
     pub fn gpr_family_index_for_name(&self, name: &str) -> Option<usize> {
         self.model
             .as_ref()
             .and_then(|m| m.family_index(name))
-            .or_else(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(name))
+            .or_else(|| {
+                matches!(
+                    self.abi,
+                    CallingConvention::WindowsX64
+                        | CallingConvention::SystemVAmd64
+                        | CallingConvention::X86_32
+                )
+                .then(|| fission_pcode_ir::arch::x86::x86_gpr_family_index(name))
+                .flatten()
+            })
     }
 
     pub fn is_known_gpr(&self, offset: u64, size: u32) -> bool {
@@ -1332,8 +1357,8 @@ fn default_return_offset(abi: CallingConvention) -> u64 {
         CallingConvention::Mips64 => 0x10,
         CallingConvention::WindowsX64
         | CallingConvention::SystemVAmd64
-        | CallingConvention::X86_32
-        | CallingConvention::Generic => 0x00,
+        | CallingConvention::X86_32 => 0x00,
+        CallingConvention::Generic => 0x00,
     }
 }
 
@@ -1884,5 +1909,72 @@ mod preparation_cache_tests {
             namer.register_name_with_param_owned(0x58, 8),
             Some(("param_2".to_string(), Some(1)))
         );
+    }
+
+    #[test]
+    fn promoted_non_x86_languages_resolve_native_registers_without_x86_leaks() {
+        use fission_core::architecture::BinaryLoadSpec;
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+        for (lang_id, is_64bit, expected_reg) in [
+            ("s390x:BE:64:default", true, "r2"),
+            ("21264:LE:64:unix", true, "v0"),
+            ("MicroBlaze:BE:32:default", false, "r3"),
+            ("nios2:LE:32:R1", false, "r2"),
+            ("RX:LE:32:RXv3", false, "r1"),
+            ("Allegrex:LE:32:default", false, "v0"),
+        ] {
+            let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
+            let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .is_64bit(is_64bit)
+                .arch_spec(lang_id)
+                .load_spec(load_spec)
+                .build()
+                .expect("binary");
+            let options = crate::seed_nir_render_options(&binary);
+            assert_eq!(options.calling_convention, CallingConvention::Generic);
+            assert_eq!(options.language_id.as_deref(), Some(lang_id));
+            assert!(
+                options.sla_register_map.is_some(),
+                "{lang_id} missing sla_register_map"
+            );
+
+            let namer = RegisterNamer::from_options(&options);
+            let ret_off = namer
+                .return_offset
+                .unwrap_or_else(|| panic!("{lang_id} missing cspec_return_offset"));
+            let ret_name = namer
+                .hw_name_at(ret_off, options.pointer_size)
+                .unwrap_or_else(|| {
+                    panic!("{lang_id} missing return register name at {ret_off:#x}")
+                });
+            assert_eq!(ret_name, expected_reg, "{lang_id}");
+
+            // Non-x86 architectures must never map x86 unique-space aliases (RAX/RBX/RDX).
+            let x86_unique = Varnode {
+                space_id: UNIQUE_SPACE_ID,
+                offset: X86_REG_BASE,
+                size: options.pointer_size,
+                is_constant: false,
+                constant_val: 0,
+            };
+            assert_eq!(namer.hw_name(&x86_unique), None, "{lang_id}");
+            for reg_name in namer
+                .sla_map
+                .as_ref()
+                .expect("sla_map")
+                .values()
+                .map(|v| v.to_ascii_lowercase())
+            {
+                assert!(
+                    !matches!(
+                        reg_name.as_str(),
+                        "rax" | "rbx" | "rcx" | "rdx" | "eax" | "ebx" | "ecx" | "edx"
+                    ),
+                    "{lang_id} leaked x86 reg {reg_name}"
+                );
+            }
+        }
     }
 }

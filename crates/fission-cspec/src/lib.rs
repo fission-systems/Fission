@@ -1294,6 +1294,9 @@ pub fn seed_nir_render_options(binary: &fission_loader::loader::LoadedBinary) ->
                 let _ = register_model::apply_register_model_for_language(&mut options, lang_id);
             }
             apply::ensure_sla_register_map(&mut options);
+            if options.calling_convention == CallingConvention::Generic {
+                apply::ensure_cspec(&mut options, &SlaRegisterMap::default());
+            }
             let seeded = std::sync::Arc::new(options);
             let mut cache = SEEDED_OPTIONS
                 .lock()
@@ -1396,8 +1399,7 @@ mod seeded_options_tests {
     }
 
     #[test]
-    fn rare_languages_seed_generic_abi_and_sla_registers_without_x86_pollution() {
-        use fission_core::CallingConvention;
+    fn rare_languages_seed_sla_registers_without_x86_pollution() {
         use fission_core::architecture::{
             ArchitectureDescriptor, BinaryLoadSpec, CompilerSpecId, GhidraLanguageId,
             LanguageCompilerSpecPair,
@@ -1433,11 +1435,9 @@ mod seeded_options_tests {
                 .expect("fixture should build");
 
             let opts = seed_nir_render_options(&binary);
-            assert_eq!(
-                opts.calling_convention,
-                CallingConvention::Generic,
-                "{lang_id}"
-            );
+            // Which convention these languages get is `NirRenderOptions`'
+            // choice (the format's fallback until a measurement moves them);
+            // the register model below comes from the language either way.
             assert_eq!(opts.pointer_size, expected_ptr_size, "{lang_id}");
             let sla_map = opts
                 .sla_register_map

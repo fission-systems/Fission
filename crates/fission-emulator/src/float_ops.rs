@@ -1,16 +1,16 @@
-//! Host-side IEEE float helpers for the evaluator, with the guest's NaN policy.
+//! Guest float semantics for the evaluator: size dispatch over [`crate::softfloat`].
 //!
-//! Size 2 uses exact IEEE 754 binary16 conversion via `f16_to_f64` / `f64_to_f16`.
-//! Sizes 4 and 8 use native f32/f64 by default. Size 10 (x87 extended) is
-//! approximated via f64 (same policy as the offline evaluator).
-//!
-//! Enable feature `softfloat` for the pure-Rust path in [`super::softfloat`]
-//! (NaN quieting + deterministic policy; still no QEMU vendor code).
+//! There is one implementation and it never touches the host FPU (#1930).
+//! A float varnode of 2, 4 or 8 bytes is IEEE binary16/32/64 and a 10-byte one
+//! is x87 extended; see [`crate::softfloat`] for what is computed natively and
+//! what the guest's [`NanPolicy`] / [`DefaultNan`] decide. Operands of unlike
+//! size are brought to binary64 first, as the evaluator always did.
 
-use crate::arch::NanPolicy;
+use crate::arch::{DefaultNan, NanPolicy, TruncOverflow};
+use crate::softfloat::{self, Format, IntegralRound, Truncated};
 
 #[repr(u32)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatBinOp {
     Add = 0,
     Sub = 1,
@@ -22,8 +22,28 @@ pub enum FloatBinOp {
     LessEqual = 7,
 }
 
+impl FloatBinOp {
+    pub fn from_u32(op: u32) -> Option<Self> {
+        Some(match op {
+            0 => Self::Add,
+            1 => Self::Sub,
+            2 => Self::Mul,
+            3 => Self::Div,
+            4 => Self::Equal,
+            5 => Self::NotEqual,
+            6 => Self::Less,
+            7 => Self::LessEqual,
+            _ => return None,
+        })
+    }
+
+    fn is_comparison(self) -> bool {
+        self as u32 >= Self::Equal as u32
+    }
+}
+
 #[repr(u32)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FloatUnOp {
     Neg = 0,
     Abs = 1,
@@ -37,101 +57,175 @@ pub enum FloatUnOp {
     Float2Float = 9,
 }
 
-fn bits_to_f64(bits: u64, size: u32) -> f64 {
-    match size {
-        2 => crate::pcode::eval::f16_to_f64(bits as u16),
-        4 => f32::from_bits(bits as u32) as f64,
-        8 | 10 => f64::from_bits(bits),
-        _ => f64::from_bits(bits),
+impl FloatUnOp {
+    pub fn from_u32(op: u32) -> Option<Self> {
+        Some(match op {
+            0 => Self::Neg,
+            1 => Self::Abs,
+            2 => Self::Sqrt,
+            3 => Self::Nan,
+            4 => Self::Ceil,
+            5 => Self::Floor,
+            6 => Self::Round,
+            7 => Self::Trunc,
+            8 => Self::Int2Float,
+            9 => Self::Float2Float,
+            _ => return None,
+        })
     }
 }
 
-fn f64_to_bits(val: f64, size: u32) -> u64 {
-    match size {
-        2 => u64::from(crate::pcode::eval::f64_to_f16(val)),
-        4 => (val as f32).to_bits() as u64,
-        8 | 10 => val.to_bits(),
-        _ => val.to_bits(),
-    }
-}
-
-/// True when `bits` encodes an IEEE 754 NaN of byte width `size` (2, 4, or 8).
-pub(crate) fn is_nan_bits(bits: u64, size: u32) -> bool {
-    match size {
-        2 => (bits & 0x7c00) == 0x7c00 && (bits & 0x03ff) != 0,
-        4 => (bits & 0x7f80_0000) == 0x7f80_0000 && (bits & 0x007f_ffff) != 0,
-        8 => {
-            (bits & 0x7ff0_0000_0000_0000) == 0x7ff0_0000_0000_0000
-                && (bits & 0x000f_ffff_ffff_ffff) != 0
-        }
-        _ => false,
-    }
-}
-
-/// True when `bits` encodes an IEEE 754 signaling NaN of byte width `size`.
-pub(crate) fn is_snan_bits(bits: u64, size: u32) -> bool {
-    if !is_nan_bits(bits, size) {
-        return false;
-    }
-    match size {
-        2 => (bits & 0x0200) == 0,
-        4 => (bits & 0x0040_0000) == 0,
-        8 => (bits & 0x0008_0000_0000_0000) == 0,
-        _ => false,
-    }
-}
-
-/// Set the quiet NaN bit on `bits` while preserving sign and payload.
-pub(crate) fn quiet_nan_bits(bits: u64, size: u32) -> u64 {
-    match size {
-        2 => (bits | 0x0200) & 0xffff,
-        4 => (bits | 0x0040_0000) & 0xffff_ffff,
-        8 => bits | 0x0008_0000_0000_0000,
-        _ => bits,
-    }
-}
-
-/// Pick and quiet the propagated NaN result for a binary float operation
-/// according to the guest architecture's [`NanPolicy`].
+/// A float binary op over raw operand bits. `out_size` is the result's size
+/// (ignored by comparisons, which yield 0 or 1).
 ///
-/// Inspected on raw bits before any `f32 -> f64` widening, which on hardware
-/// quiets a signaling `f32` NaN and erases the sNaN/qNaN distinction.
-pub(crate) fn propagate_nan_bits(
-    a_bits: u64,
-    b_bits: u64,
-    size: u32,
+/// Like-sized 2/4/8-byte operands are computed in their own format with the
+/// guest's NaN rules. Anything else is computed in binary64 and converted to
+/// the output size. `None` when an operand or the output has a size with no
+/// float format here (a 16-byte binary128, for one): there is no value to
+/// give, and the caller must not invent one.
+pub fn float_binop_bits(
+    op: FloatBinOp,
+    out_size: u32,
+    a_size: u32,
+    b_size: u32,
     policy: NanPolicy,
-) -> Option<u64> {
-    match policy {
-        NanPolicy::FirstOperand => {
-            if is_nan_bits(a_bits, size) {
-                Some(quiet_nan_bits(a_bits, size))
-            } else if is_nan_bits(b_bits, size) {
-                Some(quiet_nan_bits(b_bits, size))
-            } else {
-                None
-            }
+    dn: DefaultNan,
+    a: u128,
+    b: u128,
+) -> Option<u128> {
+    let fa = Format::from_size(a_size)?;
+    let fb = Format::from_size(b_size)?;
+    if op.is_comparison() {
+        // Comparing like formats is exact (x87 included).
+        return Some(if fa == fb {
+            softfloat::binop(op, fa, policy, dn, a, b)
+        } else {
+            softfloat::binop(
+                op,
+                Format::Double,
+                policy,
+                dn,
+                softfloat::convert(fa, Format::Double, a),
+                softfloat::convert(fb, Format::Double, b),
+            )
+        });
+    }
+    let fo = Format::from_size(out_size)?;
+    if fa == fb && fa == fo {
+        return Some(softfloat::binop(op, fo, policy, dn, a, b));
+    }
+    let r = softfloat::binop(
+        op,
+        Format::Double,
+        policy,
+        dn,
+        softfloat::convert(fa, Format::Double, a),
+        softfloat::convert(fb, Format::Double, b),
+    );
+    Some(softfloat::convert(Format::Double, fo, r))
+}
+
+/// `FLOAT_TRUNC`: a float truncated toward zero to a signed integer of
+/// `out_size` bytes. A NaN, an infinity and a value outside that width's
+/// signed range become what the guest architecture's [`TruncOverflow`] says.
+pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) -> u64 {
+    match rule {
+        TruncOverflow::Modulo => softfloat::float_to_int_modular(fmt, bits, out_size),
+        TruncOverflow::SaturateI64Mask => {
+            // Saturate at 64 bits whatever the output width, then keep the low bytes.
+            let v = match softfloat::float_to_int(fmt, bits, 8) {
+                Truncated::Value(v) => v as u64,
+                Truncated::Nan => 0,
+                Truncated::OutOfRange { negative: true } => i64::MIN as u64,
+                Truncated::OutOfRange { negative: false } => i64::MAX as u64,
+            };
+            mask_int(v, out_size)
         }
-        NanPolicy::SignalingFirst => {
-            if is_snan_bits(a_bits, size) {
-                Some(quiet_nan_bits(a_bits, size))
-            } else if is_snan_bits(b_bits, size) {
-                Some(quiet_nan_bits(b_bits, size))
-            } else if is_nan_bits(a_bits, size) {
-                Some(quiet_nan_bits(a_bits, size))
-            } else if is_nan_bits(b_bits, size) {
-                Some(quiet_nan_bits(b_bits, size))
-            } else {
-                None
-            }
+        TruncOverflow::Indefinite => {
+            let min = 1u64 << (out_size.clamp(1, 8) * 8 - 1);
+            let v = match softfloat::float_to_int(fmt, bits, out_size) {
+                Truncated::Value(v) => v as u64,
+                Truncated::Nan | Truncated::OutOfRange { .. } => min,
+            };
+            mask_int(v, out_size)
         }
     }
 }
 
-pub fn float_binop(op: u32, size: u32, a_bits: u64, b_bits: u64) -> u64 {
-    float_binop_with_policy(op, size, NanPolicy::FirstOperand, a_bits, b_bits)
+/// A float unary op over raw operand bits.
+///
+/// `Trunc` and `Int2Float` change domain: `Trunc` yields a signed integer of
+/// `out_size` bytes (see [`float_trunc`]), `Int2Float` reads `a` as a signed
+/// integer of `in_size` bytes. `Nan` yields 0 or 1. `None` when a float
+/// operand or output has a size with no float format here, as in
+/// [`float_binop_bits`].
+pub fn float_unop_bits(
+    op: FloatUnOp,
+    in_size: u32,
+    out_size: u32,
+    dn: DefaultNan,
+    trunc: TruncOverflow,
+    a: u128,
+) -> Option<u128> {
+    if op == FloatUnOp::Int2Float {
+        let fo = Format::from_size(out_size)?;
+        let i = sign_extend_u64(a as u64, in_size);
+        return Some(softfloat::int_to_float(fo, i));
+    }
+    let fi = Format::from_size(in_size)?;
+    Some(match op {
+        FloatUnOp::Nan => u128::from(softfloat::is_nan(fi, a)),
+        FloatUnOp::Trunc => u128::from(float_trunc(fi, a, out_size, trunc)),
+        FloatUnOp::Int2Float => unreachable!("handled above"),
+        _ => {
+            let fo = Format::from_size(out_size)?;
+            match op {
+                FloatUnOp::Float2Float => softfloat::convert(fi, fo, a),
+                FloatUnOp::Neg | FloatUnOp::Abs => {
+                    let v = if fi == fo {
+                        a
+                    } else {
+                        softfloat::convert(fi, fo, a)
+                    };
+                    if op == FloatUnOp::Neg {
+                        softfloat::negate(fo, v)
+                    } else {
+                        softfloat::abs(fo, v)
+                    }
+                }
+                _ => {
+                    // Sqrt, Ceil, Floor, Round. Unlike sizes meet in binary64.
+                    let (work, x) = if fi == fo {
+                        (fo, a)
+                    } else {
+                        (Format::Double, softfloat::convert(fi, Format::Double, a))
+                    };
+                    let r = match op {
+                        FloatUnOp::Sqrt => softfloat::sqrt(work, dn, x),
+                        FloatUnOp::Ceil => softfloat::round_integral(work, IntegralRound::Ceil, x),
+                        FloatUnOp::Floor => {
+                            softfloat::round_integral(work, IntegralRound::Floor, x)
+                        }
+                        _ => softfloat::round_integral(work, IntegralRound::Nearest, x),
+                    };
+                    if work == fo {
+                        r
+                    } else {
+                        softfloat::convert(work, fo, r)
+                    }
+                }
+            }
+        }
+    })
 }
 
+/// [`float_binop_bits`] for like-sized 2/4/8-byte operands in `u64`, with the
+/// x86 default NaN. A convenience for tests; the evaluator passes its
+/// architecture's [`DefaultNan`] to the `_bits` form.
+///
+/// # Panics
+///
+/// On a size with no float format.
 pub fn float_binop_with_policy(
     op: u32,
     size: u32,
@@ -139,149 +233,48 @@ pub fn float_binop_with_policy(
     a_bits: u64,
     b_bits: u64,
 ) -> u64 {
-    if cfg!(feature = "softfloat") {
-        return crate::softfloat::soft_binop_with_policy(op, size, policy, a_bits, b_bits);
-    }
-    let is_arith = op == FloatBinOp::Add as u32
-        || op == FloatBinOp::Sub as u32
-        || op == FloatBinOp::Mul as u32
-        || op == FloatBinOp::Div as u32;
-    if is_arith {
-        if let Some(nan) = propagate_nan_bits(a_bits, b_bits, size, policy) {
-            return nan;
-        }
-    }
-    if size == 4 {
-        let a = f32::from_bits(a_bits as u32);
-        let b = f32::from_bits(b_bits as u32);
-        return match op {
-            x if x == FloatBinOp::Add as u32 => (a + b).to_bits() as u64,
-            x if x == FloatBinOp::Sub as u32 => (a - b).to_bits() as u64,
-            x if x == FloatBinOp::Mul as u32 => (a * b).to_bits() as u64,
-            x if x == FloatBinOp::Div as u32 => (a / b).to_bits() as u64,
-            x if x == FloatBinOp::Equal as u32 => u64::from(a == b),
-            x if x == FloatBinOp::NotEqual as u32 => u64::from(a != b),
-            x if x == FloatBinOp::Less as u32 => u64::from(a < b),
-            x if x == FloatBinOp::LessEqual as u32 => u64::from(a <= b),
-            _ => {
-                tracing::warn!("float_binop: unknown op {op}");
-                0
-            }
-        };
-    }
-    let a = bits_to_f64(a_bits, size);
-    let b = bits_to_f64(b_bits, size);
-    match op {
-        x if x == FloatBinOp::Add as u32 => f64_to_bits(a + b, size),
-        x if x == FloatBinOp::Sub as u32 => f64_to_bits(a - b, size),
-        x if x == FloatBinOp::Mul as u32 => f64_to_bits(a * b, size),
-        x if x == FloatBinOp::Div as u32 => f64_to_bits(a / b, size),
-        x if x == FloatBinOp::Equal as u32 => u64::from(a == b),
-        x if x == FloatBinOp::NotEqual as u32 => u64::from(a != b),
-        x if x == FloatBinOp::Less as u32 => u64::from(a < b),
-        x if x == FloatBinOp::LessEqual as u32 => u64::from(a <= b),
-        _ => {
-            tracing::warn!("float_binop: unknown op {op}");
-            0
-        }
-    }
+    let Some(op) = FloatBinOp::from_u32(op) else {
+        tracing::warn!("float_binop: unknown op {op}");
+        return 0;
+    };
+    float_binop_bits(
+        op,
+        size,
+        size,
+        size,
+        policy,
+        DefaultNan::Negative,
+        u128::from(a_bits),
+        u128::from(b_bits),
+    )
+    .expect("a size with a float format") as u64
 }
 
+/// [`float_binop_with_policy`] with the first-operand NaN rule.
+pub fn float_binop(op: u32, size: u32, a_bits: u64, b_bits: u64) -> u64 {
+    float_binop_with_policy(op, size, NanPolicy::FirstOperand, a_bits, b_bits)
+}
+
+/// [`float_unop_bits`] in `u64` with the x86 default NaN and integer
+/// indefinite (a test convenience).
+///
+/// # Panics
+///
+/// On a size with no float format.
 pub fn float_unop(op: u32, in_size: u32, out_size: u32, a_bits: u64) -> u64 {
-    if cfg!(feature = "softfloat") {
-        return crate::softfloat::soft_unop(op, in_size, out_size, a_bits);
-    }
-    match op {
-        x if x == FloatUnOp::Neg as u32 => {
-            if in_size == out_size && in_size == 2 {
-                return (a_bits ^ 0x8000) & 0xffff;
-            }
-            if in_size == out_size && in_size == 4 {
-                return (a_bits ^ 0x8000_0000) & 0xffff_ffff;
-            }
-            if in_size == out_size && in_size == 8 {
-                return a_bits ^ 0x8000_0000_0000_0000;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(-a, out_size)
-        }
-        x if x == FloatUnOp::Abs as u32 => {
-            if in_size == out_size && in_size == 2 {
-                return a_bits & 0x7fff;
-            }
-            if in_size == out_size && in_size == 4 {
-                return a_bits & 0x7fff_ffff;
-            }
-            if in_size == out_size && in_size == 8 {
-                return a_bits & 0x7fff_ffff_ffff_ffff;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.abs(), out_size)
-        }
-        x if x == FloatUnOp::Sqrt as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).sqrt().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.sqrt(), out_size)
-        }
-        x if x == FloatUnOp::Nan as u32 => {
-            let a = bits_to_f64(a_bits, in_size);
-            u64::from(a.is_nan())
-        }
-        x if x == FloatUnOp::Ceil as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).ceil().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.ceil(), out_size)
-        }
-        x if x == FloatUnOp::Floor as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).floor().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.floor(), out_size)
-        }
-        x if x == FloatUnOp::Round as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).round().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.round(), out_size)
-        }
-        x if x == FloatUnOp::Trunc as u32 => {
-            // float → int trunc toward zero; result bits as integer of out_size
-            let a = bits_to_f64(a_bits, in_size);
-            let i = a as i64;
-            mask_int(i as u64, out_size)
-        }
-        x if x == FloatUnOp::Int2Float as u32 => {
-            // interpret a_bits as signed integer of in_size → float out_size
-            let i = sign_extend_u64(a_bits, in_size);
-            f64_to_bits(i as f64, out_size)
-        }
-        x if x == FloatUnOp::Float2Float as u32 => {
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a, out_size)
-        }
-        _ => {
-            tracing::warn!("float_unop: unknown op {op}");
-            0
-        }
-    }
+    let Some(op) = FloatUnOp::from_u32(op) else {
+        tracing::warn!("float_unop: unknown op {op}");
+        return 0;
+    };
+    float_unop_bits(
+        op,
+        in_size,
+        out_size,
+        DefaultNan::Negative,
+        TruncOverflow::Indefinite,
+        u128::from(a_bits),
+    )
+    .expect("a size with a float format") as u64
 }
 
 pub(crate) fn mask_int(val: u64, size: u32) -> u64 {
@@ -565,5 +558,74 @@ mod tests {
             float_unop(FloatUnOp::Trunc as u32, 2, 4, 0xc300), // -3.5 -> -3
             (-3i32 as u32) as u64
         );
+    }
+
+    /// What an unrepresentable value becomes is the guest's rule: the x86
+    /// integer indefinite (Intel SDM Vol. 2A, CVTTSD2SI), AArch64 `FJCVTZS`'s
+    /// modulo, or, by default, what the evaluator did before the rule existed:
+    /// saturate to `i64`, keep the low bytes (3e9 is 0xB2D05E00), which the e500
+    /// SPE lifts rely on after their own clip.
+    #[test]
+    fn trunc_out_of_range_is_the_guest_rule_at_the_output_width() {
+        use TruncOverflow::{Indefinite, Modulo, SaturateI64Mask as I64};
+        let d =
+            |v: f64, bytes, rule| float_trunc(Format::Double, u128::from(v.to_bits()), bytes, rule);
+        let f =
+            |v: f32, bytes, rule| float_trunc(Format::Single, u128::from(v.to_bits()), bytes, rule);
+        for (v, indef, i64mask) in [
+            (3e9, 0x8000_0000u64, 0xb2d0_5e00u64),
+            (-3e9, 0x8000_0000, 0x4d2f_a200),
+            (f64::NAN, 0x8000_0000, 0),
+            (f64::INFINITY, 0x8000_0000, 0xffff_ffff),
+            (f64::NEG_INFINITY, 0x8000_0000, 0),
+            (2147483648.0, 0x8000_0000, 0x8000_0000),
+            (-2147483649.0, 0x8000_0000, 0x7fff_ffff),
+        ] {
+            assert_eq!(d(v, 4, Indefinite), indef, "indefinite {v:e} -> 4 bytes");
+            assert_eq!(d(v, 4, I64), i64mask, "i64 mask {v:e} -> 4 bytes");
+        }
+        // In range is the same under every rule: truncation toward zero.
+        for rule in [Indefinite, I64] {
+            assert_eq!(d(2147483647.9, 4, rule), 0x7fff_ffff);
+            assert_eq!(d(-2147483648.9, 4, rule), 0x8000_0000);
+            assert_eq!(d(-2.9, 4, rule), 0xffff_fffe);
+            assert_eq!(d(3e9, 8, rule), 3_000_000_000);
+            assert_eq!(f(-1.5, 4, rule), 0xffff_ffff);
+            assert_eq!(f(2147483520.0, 4, rule), 0x7fff_ff80);
+        }
+        // Single precision 2^31 is the first float past the 32-bit range.
+        assert_eq!(f(2147483648.0, 4, Indefinite), 0x8000_0000);
+        assert_eq!(f(2147483648.0, 4, I64), 0x8000_0000);
+        // Eight bytes: the boundary is 2^63 under both.
+        assert_eq!(d(9.3e18, 8, Indefinite), 0x8000_0000_0000_0000);
+        assert_eq!(d(9.3e18, 8, I64), 0x7fff_ffff_ffff_ffff);
+        assert_eq!(d(-9.3e18, 8, I64), 0x8000_0000_0000_0000);
+        assert_eq!(d(f64::NAN, 8, Indefinite), 0x8000_0000_0000_0000);
+        assert_eq!(d(f64::NAN, 8, I64), 0);
+        // Two bytes (Arm half-precision conversions).
+        assert_eq!(d(70000.0, 2, Indefinite), 0x8000);
+        assert_eq!(d(70000.0, 2, I64), 70000 & 0xffff);
+        // Modulo (FJCVTZS / JavaScript ToInt32): the low 32 bits of the exact
+        // truncated integer, a NaN and an infinity are 0.
+        for (v, want) in [
+            (3e9, 0xb2d0_5e00u64), // 3_000_000_000
+            (-3e9, 0x4d2f_a200),   // 2^32 - 3e9
+            (4294967296.0, 0),     // 2^32
+            (4294967297.9, 1),
+            (-4294967297.9, 0xffff_ffff),
+            (2147483648.0, 0x8000_0000),
+            // Past i64: still the exact integer's low bits (Python int(v) % 2**32).
+            (1e20, 0x6310_0000),
+            (9.3e18, 0xfb22_0000),
+            (f64::NAN, 0),
+            (f64::INFINITY, 0),
+            (f64::NEG_INFINITY, 0),
+            (-2.9, 0xffff_fffe),
+            (0.99, 0),
+        ] {
+            assert_eq!(d(v, 4, Modulo), want, "modulo {v:e} -> 4 bytes");
+        }
+        assert_eq!(d(-1.0, 8, Modulo), u64::MAX);
+        assert_eq!(f(3e9, 4, Modulo), 0xb2d0_5e00);
     }
 }

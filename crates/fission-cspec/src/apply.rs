@@ -19,6 +19,17 @@ pub fn sleigh_languages_root() -> std::path::PathBuf {
 
 /// Default `(language_id, compiler_spec_id)` for preview/tests when no binary load spec exists.
 pub fn default_cspec_pair(options: &NirRenderOptions) -> Option<(String, String)> {
+    // A Generic-ABI language (an imported processor with no table here) is
+    // described only by its own `.cspec`. The others keep the pair their
+    // calling convention names, as before the import.
+    if options.calling_convention == CallingConvention::Generic {
+        let lang = options.language_id.as_deref()?;
+        let cspec = options
+            .compiler_spec_id
+            .clone()
+            .unwrap_or_else(|| "default".to_string());
+        return Some((lang.to_string(), cspec));
+    }
     let fmt = options.format.to_ascii_uppercase();
     let pair = match options.calling_convention {
         CallingConvention::WindowsX64 => ("x86:LE:64:default", "windows"),
@@ -53,7 +64,7 @@ pub fn default_cspec_pair(options: &NirRenderOptions) -> Option<(String, String)
                 ("MIPS:LE:64:default", "default")
             }
         }
-        CallingConvention::Generic => return None,
+        CallingConvention::Generic => unreachable!("handled above"),
     };
     Some((pair.0.to_string(), pair.1.to_string()))
 }

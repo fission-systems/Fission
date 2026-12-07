@@ -165,7 +165,6 @@ impl AbiState {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
-                    | CallingConvention::Generic
             )
         {
             return None;
@@ -199,7 +198,6 @@ impl AbiState {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
-                    | CallingConvention::Generic
             )
         {
             return None;

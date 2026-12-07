@@ -392,11 +392,13 @@ impl<'a> PreviewBuilder<'a> {
         // The same lookup an ordinary `call` uses: an ELF PLT stub is named by
         // `call_targets` / `iat_target_refs`, not always by `call_target_refs`, so
         // asking only the latter left `jmp puts@plt` as an opaque indirect branch.
-        let resolved_target =
-            sanitize_c_identifier(&super::super::dynamic_guards::resolve_call_target_address(
-                target_addr,
-                self.type_context,
-            )?);
+        let resolved_target = match super::super::dynamic_guards::resolve_call_target_address(
+            target_addr,
+            self.type_context,
+        ) {
+            Some(symbol) => sanitize_c_identifier(&symbol),
+            None => self.unnamed_function_entry_call_target_name(target_addr)?,
+        };
         // The tail call's arguments are set up before the epilogue, in this
         // block or in the single predecessor that falls into it, and
         // `recover_tail_call_args` checks for exactly that. It used to run
@@ -411,6 +413,43 @@ impl<'a> PreviewBuilder<'a> {
             args,
             ty: NirType::Unknown,
         })
+    }
+
+    /// The callee name of a jump to `target_addr` when that address is the
+    /// exact entry of a function the loader knows but no symbol names: the
+    /// name a direct `CALL` to the same address prints under.
+    ///
+    /// Function entries without a name stay out of `call_target_refs`, so a
+    /// stripped binary's `jmp helper` found no identity above and fell back to
+    /// the address lowered as a value. That value is the function's global
+    /// name (`sub_<address>`), which no tail-call recovery reads, so the
+    /// transfer left as an indirect jump through a data global: the target
+    /// printed as a cast function pointer with its arguments dropped, and the
+    /// function gained a bogus `sub_<address>` variable declaration. A direct
+    /// jump to a proven function entry outside this function is a tail call
+    /// to it, on every ISA. Ambiguous identities stay unresolved.
+    fn unnamed_function_entry_call_target_name(&mut self, target_addr: u64) -> Option<String> {
+        if self
+            .type_context
+            .is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&target_addr))
+        {
+            return None;
+        }
+        self.binary?.function_at_exact(target_addr)?;
+        self.telemetry
+            .call_targets
+            .call_target_unresolved_sub_fallback_count += 1;
+        // `global_names` is where a direct call's address operand gets its
+        // name, so both sites print one name; it falls back to
+        // `sub_<address>` the same way.
+        Some(
+            self.options
+                .global_names
+                .get(&target_addr)
+                .filter(|name| sanitize_c_identifier(name) == **name)
+                .cloned()
+                .unwrap_or_else(|| format!("sub_{target_addr:x}")),
+        )
     }
 
     fn recover_tail_call_args(
@@ -688,7 +727,6 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
-                    | CallingConvention::Generic
             )
     }
 

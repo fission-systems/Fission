@@ -19,6 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
 
+/// Whether a SLEIGH language belongs to a processor imported from Unlace and
+/// promoted out of compile-only. Derived from the spec tree's
+/// `MANIFEST.sha256.json`, `ghidra_language_manifest.json` and
+/// `compile-only-processors.txt`; see [`fission_sleigh_specs`].
+pub use fission_sleigh_specs::is_promoted_imported_language;
+
 const PE_LOADER_NAME: &str = "Portable Executable (PE)";
 const COFF_LOADER_NAME: &str = "Common Object File Format (COFF)";
 const MS_COFF_LOADER_NAME: &str = "MS Common Object File Format (COFF)";
@@ -301,24 +307,12 @@ impl OpinionDatabase {
     fn load() -> Result<Self, String> {
         let ghidra = GhidraData::resolve();
         let mut opinion_files = ghidra.files_with_extension("opinion");
-        let languages_root = sleigh_specs_root().join("languages");
-        // The SLEIGH spec tree carries opinions for processors the Ghidra data
-        // snapshot predates (Hexagon); add those whose file name the Ghidra
-        // data does not already provide.
-        let seen_names: HashSet<String> = opinion_files
-            .iter()
-            .filter_map(|file| opinion_file_name(&file.describe()))
-            .collect();
-        for path in collect_files_with_extension(&languages_root, "opinion") {
-            let already_present = path
-                .to_str()
-                .and_then(opinion_file_name)
-                .is_some_and(|name| seen_names.contains(&name));
-            if !already_present {
-                opinion_files.push(ResourceFile::File(path));
-            }
-        }
+        let specs_root = sleigh_specs_root();
+        let languages_root = specs_root.join("languages");
         let ldefs_paths = collect_files_with_extension(&languages_root, "ldefs");
+        let extra_opinions =
+            collect_extra_executable_opinion_files(&specs_root, &languages_root, &opinion_files);
+        opinion_files.extend(extra_opinions.into_iter().map(ResourceFile::File));
         Self::load_from(
             &ghidra.describe(),
             opinion_files,
@@ -567,6 +561,7 @@ impl OpinionDatabase {
                         .endian
                         .map(|endian| endian == language.endian)
                         .unwrap_or(true)
+                    && is_selectable_language(&language.id)
             })
             .cloned()
             .collect()
@@ -1179,15 +1174,79 @@ pub fn preferred_compiler_spec_id(language_id: &str) -> Option<String> {
     lang.compiler_ids.first().cloned()
 }
 
-/// The lowercased last path segment of an opinion file's location (a path or
-/// an `embedded:` description), the key that decides whether the SLEIGH spec
-/// tree's copy duplicates one from the Ghidra data.
-fn opinion_file_name(location: &str) -> Option<String> {
-    location
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|name| !name.is_empty())
-        .map(str::to_ascii_lowercase)
+fn collect_extra_executable_opinion_files(
+    specs_root: &Path,
+    languages_root: &Path,
+    base_opinions: &[ResourceFile],
+) -> Vec<PathBuf> {
+    let covered: HashSet<String> = base_opinions
+        .iter()
+        .filter_map(processor_dir_from_opinion_file)
+        .collect();
+    let Some(allowed) = executable_candidate_processors(specs_root) else {
+        return Vec::new();
+    };
+    collect_files_with_extension(languages_root, "opinion")
+        .into_iter()
+        .filter(|path| {
+            let Some(proc_name) = path
+                .strip_prefix(languages_root)
+                .ok()
+                .and_then(|rel| rel.components().next())
+                .and_then(|c| c.as_os_str().to_str())
+            else {
+                return false;
+            };
+            // Only imported, promoted processors: their `.opinion` lives only
+            // in the spec tree. `Hexagon.opinion` is in the spec tree too but
+            // missing from the Ghidra data, and selecting Hexagon for its ELF
+            // files changes their output, which nothing here has measured.
+            allowed.contains(proc_name)
+                && !covered.contains(proc_name)
+                && fission_sleigh_specs::is_promoted_imported_processor(proc_name)
+        })
+        .collect()
+}
+
+/// Whether an opinion may select `language_id`. A language of an imported
+/// processor is selected only when its entry is executable
+/// ([`fission_sleigh_specs::is_promoted_imported_language`]): an opinion file
+/// is per processor, and the entries beside a tested one (MicroBlaze's 64-bit
+/// ones, say) have not run. Checked per query, not stored in the opinion
+/// cache, so a cache written by another build cannot carry another policy.
+fn is_selectable_language(language_id: &str) -> bool {
+    !fission_sleigh_specs::is_imported_language(language_id)
+        || fission_sleigh_specs::is_promoted_imported_language(language_id)
+}
+
+fn processor_dir_from_opinion_file(file: &ResourceFile) -> Option<String> {
+    let desc = file.describe().replace('\\', "/");
+    let rest = desc
+        .split_once("Processors/")
+        .map(|(_, rest)| rest)
+        .or_else(|| desc.split_once("languages/").map(|(_, rest)| rest))?;
+    let proc_name = rest.split('/').next()?.trim();
+    if proc_name.is_empty() {
+        None
+    } else {
+        Some(proc_name.to_string())
+    }
+}
+
+fn executable_candidate_processors(specs_root: &Path) -> Option<HashSet<String>> {
+    let path = specs_root.join("ghidra_language_manifest.json");
+    let content = fs::read_to_string(&path).ok()?;
+    let manifest: LanguageManifest = serde_json::from_str(&content).ok()?;
+    let pinned = fission_sleigh_specs::pinned_digests();
+    Some(
+        manifest
+            .entries
+            .into_iter()
+            .filter(|e| e.runtime_status == "executable_candidate")
+            .filter(|e| pinned.contains_key(&format!("{}/{}", e.processor, e.entry_id)))
+            .map(|e| e.processor)
+            .collect(),
+    )
 }
 
 fn collect_files_with_extension(root: &Path, extension: &str) -> Vec<PathBuf> {
@@ -1582,8 +1641,8 @@ mod tests {
             "../../fission-sleigh/specs/ghidra_language_manifest.json"
         ))
         .expect("parse Ghidra language manifest");
-        assert_eq!(manifest["processor_count"], 39);
-        assert_eq!(manifest["variant_count"], 150);
+        assert_eq!(manifest["processor_count"], 177);
+        assert_eq!(manifest["variant_count"], 394);
 
         let entries = manifest["entries"].as_array().expect("entries array");
         for language_id in [
@@ -1607,7 +1666,7 @@ mod tests {
     }
 
     #[test]
-    fn elf_selection_supports_sub_32_bit_and_hexagon_targets() {
+    fn elf_selection_supports_sub_32_bit_targets() {
         let (msp_desc, msp_spec) =
             select_elf_load_spec(105, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("MSP430 ELF");
         assert_eq!(msp_desc.bitness, 16);
@@ -1617,11 +1676,6 @@ mod tests {
             select_elf_load_spec(83, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("AVR ELF");
         assert_eq!(avr_desc.bitness, 16);
         assert!(avr_spec.pair.language_id.as_str().starts_with("avr8:"));
-
-        let (hex_desc, hex_spec) =
-            select_elf_load_spec(164, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("Hexagon ELF");
-        assert_eq!(hex_desc.bitness, 32);
-        assert!(hex_spec.pair.language_id.as_str().starts_with("Hexagon:"));
     }
 
     #[test]
@@ -1638,5 +1692,194 @@ mod tests {
             preferred_compiler_spec_id("6502:LE:16:default").as_deref(),
             Some("default")
         );
+    }
+
+    /// The promoted imported set is data: `MANIFEST.sha256.json` says which
+    /// processors came from Unlace, `compile-only-processors.txt` which of
+    /// them stay out, and build.rs reads each language's processor from
+    /// `ghidra_language_manifest.json` line by line. That reading must agree
+    /// with a JSON parse of the same file. The result is the eight entries
+    /// `executable-imported-entries.txt` lists, one per processor, each run by
+    /// a committed oracle.
+    #[test]
+    fn promoted_imported_languages_come_from_the_spec_manifests() {
+        let files = fission_sleigh_specs::files().expect("embedded spec archive");
+        let (_, text) = files
+            .iter()
+            .find(|(path, _)| path == "ghidra_language_manifest.json")
+            .expect("manifest in the archive");
+        let manifest: LanguageManifest = serde_json::from_slice(text).expect("manifest parses");
+        let mut parsed: Vec<(String, String, String)> = manifest
+            .entries
+            .iter()
+            .filter(|e| fission_sleigh_specs::IMPORTED_PROCESSORS.contains(&e.processor.as_str()))
+            .flat_map(|e| {
+                e.language_ids
+                    .iter()
+                    .map(|id| (id.clone(), e.processor.clone(), e.entry_id.clone()))
+            })
+            .collect();
+        let mut generated: Vec<(String, String, String)> =
+            fission_sleigh_specs::imported_languages()
+                .iter()
+                .map(|&(id, p, e)| (id.to_string(), p.to_string(), e.to_string()))
+                .collect();
+        parsed.sort();
+        generated.sort();
+        assert_eq!(generated, parsed);
+        assert_eq!(fission_sleigh_specs::IMPORTED_PROCESSORS.len(), 138);
+
+        let promoted: Vec<&str> = fission_sleigh_specs::IMPORTED_PROCESSORS
+            .iter()
+            .copied()
+            .filter(|p| fission_sleigh_specs::is_promoted_imported_processor(p))
+            .collect();
+        assert_eq!(
+            promoted,
+            [
+                "Allegrex",
+                "Alpha",
+                "EmotionEngine",
+                "MicroBlaze",
+                "NiosII",
+                "RX",
+                "SH",
+                "s390x"
+            ]
+        );
+        let mut languages: Vec<&str> = fission_sleigh_specs::imported_languages()
+            .iter()
+            .filter(|&&(id, _, _)| is_promoted_imported_language(id))
+            .map(|&(id, _, _)| id)
+            .collect();
+        languages.sort_unstable();
+        assert_eq!(
+            languages,
+            [
+                "21264:LE:64:unix",
+                "Allegrex:LE:32:default",
+                "MicroBlaze:BE:32:default",
+                "RX:LE:32:RXv3",
+                "nios2:LE:32:R1",
+                "r5900:LE:32:default",
+                "s390x:BE:64:default",
+                "sh3:LE:32:default",
+            ]
+        );
+        assert!(!is_promoted_imported_language("21264:LE:64:nt"));
+        assert!(!is_promoted_imported_language("MicroBlaze:BE:64:default"));
+        assert!(!is_promoted_imported_language("MMIX:BE:64:default"));
+        assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
+    }
+
+    #[test]
+    fn selects_promoted_imported_elf_architectures_and_keeps_compile_only_excluded() {
+        let _guard = init_test_resources();
+
+        const EM_S390: u16 = 22;
+        const EM_SH: u16 = 42;
+        const EM_VAX: u16 = 75;
+        const EM_MMIX: u16 = 80;
+        const EM_ALTERA_NIOS2: u16 = 113;
+        const EM_RX: u16 = 173;
+        const EM_MICROBLAZE: u16 = 189;
+        const EM_ALPHA: u16 = 36902;
+
+        let (_, s390x) =
+            select_elf_load_spec(EM_S390, ELFCLASS64, ELFDATA2MSB, 0, 0).expect("s390x ELF");
+        assert_eq!(s390x.pair.language_id.as_str(), "s390x:BE:64:default");
+
+        let (_, alpha) =
+            select_elf_load_spec(EM_ALPHA, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("Alpha ELF");
+        assert_eq!(alpha.pair.language_id.as_str(), "21264:LE:64:unix");
+
+        let (_, mb_be) = select_elf_load_spec(EM_MICROBLAZE, ELFCLASS32, ELFDATA2MSB, 0, 0)
+            .expect("MicroBlaze BE32 ELF");
+        assert_eq!(mb_be.pair.language_id.as_str(), "MicroBlaze:BE:32:default");
+
+        // The entries beside a tested one stay unselected: the opinion file
+        // is per processor, the evidence per entry.
+        for (class, data) in [
+            (ELFCLASS32, ELFDATA2LSB),
+            (ELFCLASS64, ELFDATA2MSB),
+            (ELFCLASS64, ELFDATA2LSB),
+        ] {
+            assert!(
+                matches!(
+                    select_elf_load_spec(EM_MICROBLAZE, class, data, 0, 0),
+                    Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+                ),
+                "untested MicroBlaze entry selected for class {class}, data {data}"
+            );
+        }
+
+        let (_, nios2_le) = select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2LSB, 0, 0)
+            .expect("NiosII LE ELF");
+        assert_eq!(nios2_le.pair.language_id.as_str(), "nios2:LE:32:R1");
+
+        assert!(matches!(
+            select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2MSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
+
+        let (_, rx) = select_elf_load_spec(EM_RX, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("RX ELF");
+        assert_eq!(rx.pair.language_id.as_str(), "RX:LE:32:RXv3");
+
+        // Imported but compile-only (no oracle yet): its opinion is not read.
+        assert!(matches!(
+            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
+
+        let (_, sh4_default) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("SuperH4 default");
+        assert_eq!(
+            sh4_default.pair.language_id.as_str(),
+            "SuperH4:LE:32:default"
+        );
+
+        let (_, sh3) =
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 3, 0).expect("SH3 e_flags=3");
+        assert_eq!(sh3.pair.language_id.as_str(), "sh3:LE:32:default");
+        assert!(
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2MSB, 3, 0).map_or(true, |(_, spec)| {
+                !spec.pair.language_id.as_str().starts_with("sh3:")
+            }),
+            "untested sh3:BE entry selected"
+        );
+
+        // SH4ALDSP is compile-only: its opinion (e_flags=6) is not read.
+        assert!(
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0).map_or(true, |(_, spec)| {
+                !spec.pair.language_id.as_str().starts_with("SH4ALDSP")
+            }),
+            "SH4ALDSP selected while compile-only"
+        );
+
+        let (_, mips_generic) =
+            select_elf_load_spec(EM_MIPS, ELFCLASS32, ELFDATA2LSB, 0x2000_0000, 0)
+                .expect("MIPS generic");
+        assert_eq!(mips_generic.pair.language_id.as_str(), "MIPS:LE:32:default");
+
+        let (_, r5900) = select_elf_load_spec(EM_MIPS, ELFCLASS32, ELFDATA2LSB, 0x2092_4001, 0)
+            .expect("EmotionEngine R5900");
+        assert_eq!(r5900.pair.language_id.as_str(), "r5900:LE:32:default");
+
+        assert!(matches!(
+            select_elf_load_spec(EM_VAX, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
+        // Hexagon's opinion is only in the spec tree, like the imported
+        // ones, but Hexagon is not part of the import: its ELF stays
+        // unselected, as before.
+        const EM_QDSP6: u16 = 164;
+        assert!(matches!(
+            select_elf_load_spec(EM_QDSP6, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
+        let known = known_language_ids().expect("known_language_ids");
+        assert!(!known.contains("VAX:LE:32:default"));
+        assert!(!known.contains("TC32:LE:32:default"));
+        assert!(known.contains("s390x:BE:64:default"));
     }
 }

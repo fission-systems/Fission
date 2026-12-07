@@ -4,6 +4,8 @@
 //! This crate deliberately contains no loader, decompiler, or filesystem
 //! dependencies, so the shapes can be shared without pulling in analysis code.
 
+#![forbid(unsafe_code)]
+
 use serde::{Deserialize, Serialize};
 
 /// A function entry returned by `list`.

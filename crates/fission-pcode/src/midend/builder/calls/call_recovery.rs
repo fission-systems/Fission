@@ -2890,7 +2890,6 @@ impl<'a> PreviewBuilder<'a> {
                     | CallingConvention::PowerPc32
                     | CallingConvention::LoongArch32
                     | CallingConvention::Mips32
-                    | CallingConvention::Generic
             )
         {
             return Ok(None);

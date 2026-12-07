@@ -236,6 +236,13 @@ pub struct NirRenderOptions {
     /// Auto-detected from binary format in `from_loaded_binary`; can be overridden.
     #[serde(default)]
     pub calling_convention: CallingConvention,
+    /// Selected SLEIGH language ID (`processor:endian:size:variant`), when known from the loader
+    /// or `--language`.
+    #[serde(default)]
+    pub language_id: Option<String>,
+    /// Selected Ghidra compiler spec ID (e.g. `"default"`, `"gcc"`, `"windows"`), when known.
+    #[serde(default)]
+    pub compiler_spec_id: Option<String>,
     /// User-defined p-code operations (<userop_head> index -> name)
     #[serde(default)]
     pub userops: HashMap<u32, String>,
@@ -777,11 +784,16 @@ impl NirRenderOptions {
         }
 
         // Detect calling convention from the selected SLEIGH language first, then format.
+        let load_spec = binary.load_spec();
+        let language_id = load_spec
+            .map(|spec| spec.pair.language_id.as_str().to_string())
+            .or_else(|| binary.sleigh_language_id().map(str::to_string));
+        let compiler_spec_id =
+            load_spec.map(|spec| spec.pair.compiler_spec_id.as_str().to_string());
+
         let fmt_upper = binary.format.to_ascii_uppercase();
-        let lang_upper = binary
-            .sleigh_language_id()
-            .unwrap_or(&binary.arch_spec)
-            .to_ascii_uppercase();
+        let sleigh_language = binary.sleigh_language_id().unwrap_or(&binary.arch_spec);
+        let lang_upper = sleigh_language.to_ascii_uppercase();
         let calling_convention = if lang_upper.starts_with("AARCH64:") {
             CallingConvention::AArch64
         } else if lang_upper.starts_with("ARM:") {
@@ -814,7 +826,13 @@ impl NirRenderOptions {
             } else {
                 CallingConvention::X86_32
             }
-        } else if lang_upper.contains(':') {
+        } else if fission_core::architecture::is_promoted_imported_language(sleigh_language) {
+            // The imported processors promoted out of compile-only have no
+            // ABI table of their own here and rely on their `.cspec`. Every
+            // other language without a table above (RISC-V, SPARC, Hexagon,
+            // ...) keeps the format's x86-64 fallback it had before them;
+            // moving those needs a before/after `decomp`/`verify` measurement
+            // of its own.
             CallingConvention::Generic
         } else if fmt_upper.starts_with("ELF") || fmt_upper.starts_with("MACHO") {
             CallingConvention::SystemVAmd64
@@ -850,6 +868,8 @@ impl NirRenderOptions {
             declared_signatures,
             function_type_aliases: HashMap::new(),
             calling_convention,
+            language_id,
+            compiler_spec_id,
             userops: HashMap::new(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
@@ -1566,5 +1586,76 @@ mod resource_limits_tests {
         let json = serde_json::to_string(&options).unwrap();
         let back: NirRenderOptions = serde_json::from_str(&json).unwrap();
         assert_eq!(back.resource_limits.structuring_total_work, 11);
+    }
+
+    #[test]
+    fn from_loaded_binary_uses_generic_cc_only_for_promoted_imported_processors() {
+        use fission_core::architecture::{ArchitectureDescriptor, BinaryLoadSpec};
+        use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+        let options_for = |lang_id: &str, is_64bit: bool, is_be: bool| {
+            let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
+            let mut parts = lang_id.split(':');
+            let proc_name = parts.next().unwrap_or("");
+            let endian_str = if is_be { "big" } else { "little" };
+            let bits = if is_64bit { 64 } else { 32 };
+            let variant = parts.nth(2).unwrap_or("default");
+            let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))
+                .format("ELF")
+                .is_64bit(is_64bit)
+                .arch_spec(lang_id)
+                .architecture(ArchitectureDescriptor {
+                    processor: proc_name.into(),
+                    endian: endian_str.into(),
+                    bitness: bits,
+                    variant: variant.into(),
+                    abi: None,
+                    raw_machine: lang_id.into(),
+                })
+                .load_spec(load_spec)
+                .build()
+                .expect("fixture should build");
+            NirRenderOptions::from_loaded_binary(&binary)
+        };
+
+        for (lang_id, is_64bit, is_be) in [
+            ("s390x:BE:64:default", true, true),
+            ("21264:LE:64:unix", true, false),
+            ("MicroBlaze:BE:32:default", false, true),
+            ("nios2:LE:32:R1", false, false),
+            ("RX:LE:32:RXv3", false, false),
+            ("Allegrex:LE:32:default", false, false),
+            ("sh3:LE:32:default", false, false),
+            ("r5900:LE:32:default", false, false),
+        ] {
+            let options = options_for(lang_id, is_64bit, is_be);
+            assert_eq!(options.language_id.as_deref(), Some(lang_id));
+            assert_eq!(options.compiler_spec_id.as_deref(), Some("default"));
+            assert_eq!(options.calling_convention, CallingConvention::Generic);
+            assert_eq!(options.is_64bit, is_64bit);
+            assert_eq!(options.is_big_endian, is_be);
+        }
+
+        // Languages that were supported before the import keep the
+        // format's fallback: Generic changed their output unmeasured.
+        for (lang_id, is_64bit, is_be) in [
+            ("RISCV:LE:64:RV64GC", true, false),
+            ("sparc:BE:64:default", true, true),
+            ("Hexagon:LE:32:default", false, false),
+            // Imported but still compile-only: no oracle has checked them.
+            ("MMIX:BE:64:default", true, true),
+            ("PDP-11:LE:16:default", false, false),
+            // Siblings of a promoted entry that no oracle has run.
+            ("sh3:BE:32:default", false, true),
+            ("21264:LE:64:nt", true, false),
+            ("MicroBlaze:BE:64:default", true, true),
+        ] {
+            let options = options_for(lang_id, is_64bit, is_be);
+            assert_eq!(
+                options.calling_convention,
+                CallingConvention::SystemVAmd64,
+                "{lang_id}"
+            );
+        }
     }
 }

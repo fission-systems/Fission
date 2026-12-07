@@ -76,12 +76,52 @@ fn assert_ground_truth_equivalent(fixture: &str, names: &[&str]) {
     }
 }
 
+/// A function that returns with the high register of the ABI's wide-return
+/// pair changed (as scratch) leaves ground truth undecided: that value and the
+/// high half of a 64-bit return are indistinguishable from one function. What
+/// it must not find is a divergence, and the only reason it stops is that one.
+fn assert_undecided_only_by_scratch_high_half(fixture: &str, name: &str, high: &str) {
+    let address = address_of(fixture, name);
+    let verdict: Value = serde_json::from_slice(&cli(&[
+        "verify",
+        fixture,
+        "--addr",
+        &address,
+        "--name",
+        name,
+        "--tier",
+        "ground-truth",
+        "--json",
+    ]))
+    .expect("verify json");
+    let ground_truth = &verdict["tiers"]["ground_truth"];
+    assert_eq!(
+        ground_truth["category"], "inconclusive",
+        "{name}: {ground_truth}"
+    );
+    assert_eq!(
+        ground_truth["denominators"]["diverged_runs"], 0,
+        "{name}: {ground_truth}"
+    );
+    let reason = format!("`{high}`, the high half of the return location");
+    assert!(
+        ground_truth["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains(&reason)),
+        "{name} should stop only on the unresolved return width: {ground_truth}"
+    );
+}
+
 #[test]
 fn i686_cmov_keeps_the_default_write_and_agrees_with_the_machine_code() {
-    assert_ground_truth_equivalent(I686_CMOV, &["sel_eq", "sel_ge", "branch_fn", "clamp"]);
+    assert_ground_truth_equivalent(I686_CMOV, &["sel_eq", "branch_fn", "clamp"]);
+    // `lea edx, [ecx+3]; ...; cmovl eax, edx` returns with `edx` changed.
+    assert_undecided_only_by_scratch_high_half(I686_CMOV, "sel_ge", "edx");
 }
 
 #[test]
 fn loongarch32_entry_register_rewrite_decompiles_and_agrees_with_the_machine_code() {
-    assert_ground_truth_equivalent(LOONGARCH32_SELECT, &["sel_eq", "sel_ge"]);
+    assert_ground_truth_equivalent(LOONGARCH32_SELECT, &["sel_ge"]);
+    // `addi.w a1, a0, 1; move a0, a1` returns with `a1` changed.
+    assert_undecided_only_by_scratch_high_half(LOONGARCH32_SELECT, "sel_eq", "a1");
 }

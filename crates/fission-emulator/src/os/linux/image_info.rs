@@ -55,6 +55,8 @@ pub struct ImageInfo {
     pub auxv_len: u64,
     pub execfn: String,
     pub is_64bit: bool,
+    #[serde(default)]
+    pub big_endian: bool,
     /// Dynamic linker scaffolding result (static / hle_got / interpreter).
     pub dynlink: DynlinkInfo,
 }
@@ -261,6 +263,7 @@ pub fn load_elf_image(
         auxv_len: 0,
         execfn: execfn.clone(),
         is_64bit,
+        big_endian: !binary.is_little_endian(),
         dynlink,
     };
 
@@ -288,6 +291,7 @@ fn create_elf_tables(
     random16: &[u8; 16],
 ) -> Result<u64> {
     let is64 = info.is_64bit;
+    let big_endian = info.big_endian;
     let ptr_size = if is64 { 8u64 } else { 4u64 };
     let mut sp = if is64 {
         0x0000_7FFF_FFFF_F000u64
@@ -334,11 +338,9 @@ fn create_elf_tables(
 
     let put_ptr = |state: &mut MachineState, sp: &mut u64, val: u64| -> Result<()> {
         *sp = sp.saturating_sub(ptr_size);
-        if is64 {
-            state.write_space(state.ram_space(), *sp, &val.to_le_bytes())?;
-        } else {
-            state.write_space(state.ram_space(), *sp, &(val as u32).to_le_bytes())?;
-        }
+        let size = ptr_size as usize;
+        let encoded = crate::pcode::state::encode_u64(val, size, big_endian);
+        state.write_space(state.ram_space(), *sp, &encoded[..size])?;
         Ok(())
     };
 

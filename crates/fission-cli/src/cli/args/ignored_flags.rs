@@ -16,8 +16,8 @@ pub(crate) struct IgnoredFlag {
 }
 
 const GLOBAL_ACCEPTED: &str = "global flag accepted by clap but ignored by this command";
-const RAW_BASE: &str = "only one-shot analysis commands map raw images with `--base`";
-const RAW_ENTRY: &str = "only one-shot analysis commands seed a raw entry point with `--entry`";
+const RAW_BASE: &str = "only the one-shot analysis commands, `verify`, `call` and `sandbox` map raw images with `--base`";
+const RAW_ENTRY: &str = "only the one-shot analysis commands, `verify`, `call` and `sandbox` seed a raw entry point with `--entry`";
 const DEBUG_DB: &str = "accepted by clap but ignored by non-session `debug` subcommands";
 
 const fn global(flag: &'static str, reason: &'static str) -> IgnoredFlag {
@@ -30,18 +30,10 @@ const fn global(flag: &'static str, reason: &'static str) -> IgnoredFlag {
 
 const LIBRARY_PATH: IgnoredFlag = global(
     "--library-path",
-    "only one-shot analysis commands name PE ordinal imports from library directories",
+    "only the one-shot analysis commands, `verify`, `call` and `sandbox` name PE ordinal imports from library directories",
 );
 const BASE: IgnoredFlag = global("--base", RAW_BASE);
 const ENTRY: IgnoredFlag = global("--entry", RAW_ENTRY);
-
-const CALL_IGNORED: &[IgnoredFlag] = &[
-    global("--arch", GLOBAL_ACCEPTED),
-    global("--member", GLOBAL_ACCEPTED),
-    global("--db", GLOBAL_ACCEPTED),
-    global("--no-db", GLOBAL_ACCEPTED),
-    LIBRARY_PATH,
-];
 
 /// Commands that load the binary their own way but may honor the database.
 const NON_ONESHOT_WITH_DB: &[IgnoredFlag] = &[
@@ -53,6 +45,14 @@ const NON_ONESHOT_WITH_DB: &[IgnoredFlag] = &[
     LIBRARY_PATH,
     BASE,
     ENTRY,
+];
+
+/// `call` and `sandbox` load the program through `oneshot::load` (so they honor
+/// every flag that decides which program that is) but apply no analysis
+/// database: what they run is the image, not the decisions made about it.
+const LOADS_WITHOUT_DB: &[IgnoredFlag] = &[
+    global("--db", GLOBAL_ACCEPTED),
+    global("--no-db", GLOBAL_ACCEPTED),
 ];
 
 /// `db` is the one command that reads `--db`.
@@ -81,8 +81,10 @@ const RAW_LOAD_ONLY: &[IgnoredFlag] = &[LIBRARY_PATH, BASE, ENTRY];
 /// here honors all the global flags.
 pub(crate) fn ignored_flags_for(command: &str) -> &'static [IgnoredFlag] {
     match command {
-        "script" | "sandbox" | "verify" | "quotient" | "evidence" | "fid" => NON_ONESHOT_WITH_DB,
-        "call" => CALL_IGNORED,
+        "script" | "quotient" | "evidence" | "fid" => NON_ONESHOT_WITH_DB,
+        "sandbox" | "call" => LOADS_WITHOUT_DB,
+        // Loads through `oneshot::load` and applies the database as `decomp` does.
+        "verify" => &[],
         "db" => DB,
         "debug" => DEBUG,
         "debug session" | "resources" | "schema" | "skill" | "languages" | "api" => RAW_LOAD_ONLY,

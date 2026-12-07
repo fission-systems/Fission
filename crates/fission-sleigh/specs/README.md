@@ -15,6 +15,38 @@ There are no compiled `.sla` files here. They were Ghidra 12.2 Java-compiler sna
 compiler, `crates/fission-slacomp`, reproduced all 137 of them byte for byte (#1199); their
 element-stream digests are pinned in `compiled.sha256`.
 
+## Additional processors from Unlace
+
+This snapshot adds 244 entry specs across 138 processor directories from
+[`coleleavitt/unlace`](https://github.com/coleleavitt/unlace), commit
+`d508b6c0c2fc5419b73e4b12c302378ce6160b34` (2026-12-04). Their source files and all
+includes/processor metadata are under `languages/`; per-processor licenses and the filtered
+upstream attributions are embedded under `crates/fission-resources/data/licenses/sleigh/unlace/`.
+
+Before import, Fission's compiler built 254 of the 297 candidate entries; Unlace's separate
+SLEIGH compiler built the same 254, and all 254 uncompressed element streams matched byte for
+byte. The 43 entries Fission could not compile are omitted. H8's ten matching entries are also
+omitted because that package is licensed under WTFPL. This compiler agreement pins reproducible
+compiler output; it does not establish that an instruction's p-code matches hardware. An
+imported entry is therefore `registered_compile_only` unless a committed execution oracle runs
+its language.
+
+Two policy files decide it, and manifest generation writes `runtime_status` from them
+(`fission_sleigh_specs::is_executable_entry`):
+
+- `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
+- `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
+  `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
+  Promotion is per entry: the other entries of a listed processor stay compile-only. Eight
+  entries are listed (s390x, Alpha 21264 Unix, MicroBlaze BE32, Nios II LE, SH-3 LE, RXv3,
+  Allegrex, R5900); `ghidra_language_manifest.json` has 158 `executable_candidate` and 236
+  `registered_compile_only` entries.
+
+To promote an entry, commit an oracle that runs its language, list the entry, regenerate the
+manifest, and give the emulator an `ArchInfo` for it (a test checks every listed entry has both).
+Compile-only limits runtime selection and execution, not distribution: every file under
+`languages/`, compile-only processors included, is packed into the binary.
+
 How the runtime gets a language:
 
 1. The spec root is `FISSION_SLEIGH_SPEC_DIR`, else a `sleigh-specs/` under an explicit
@@ -46,8 +78,10 @@ compiled `<entry>.sla` after its `sla\x04` header, inflated. Compression is not 
 digests were recorded from the `.sla` files Ghidra's Java compiler built, not from Fission's
 compiler. `cargo nextest run -p fission-slacomp` compiles every `languages/<entry>.slaspec` and
 fails on any entry whose stream digest differs, printing the produced digest next to the
-pinned one. The manifest lists exactly the non-`Toy/` sources. It is the oracle: the runtime
-refuses to lift from a compile that does not match it.
+pinned one. The manifest lists exactly the non-`Toy/` sources. Existing production entries retain
+their Ghidra-built reference digests; imported compile-only entries use digests agreed by the two
+compilers above. The runtime refuses to lift from a compile that does not match its digest, and
+compile-only entries cannot be selected for execution.
 
 A line changes only with the source edit that causes it, in the same commit, and only this way:
 
@@ -70,6 +104,8 @@ and logged here.
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
 | 2026-12-06 | `Loongarch/loongarch{32,64}_f{32,64}`, `PowerPC/ppc_64_{le,be}` | Fix LoongArch rotate/64-bit imm shift/`bstrins`; add Power ISA `isel` to `ppc_64_{le,be}` | #1921 |
+| 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
+| 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
 
 ## Local deviations from upstream Ghidra 12.2
 
@@ -378,6 +414,38 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
   `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
   9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
+- `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
+  `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
+  (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61
+  `FPToFixed(.., FPRounding_ZERO)` themselves, as the AArch64 `# Fission: FPToFixed` blocks do:
+  signed saturates to `0x80000000`/`0x7FFFFFFF` and a NaN is 0; unsigned is 0 for a NaN or a
+  negative and `0xFFFFFFFF` at or above 2^32. Upstream wrote them as a raw `trunc`:
+  `vcvt.u32.f32` as `zext(Sm f> 0) * trunc(Sm)` at four bytes, which leaves the signed range for
+  every value in [2^31, 2^32) (3e9 depended on what an out-of-range `FLOAT_TRUNC` returned), and
+  the f64 forms truncated to eight bytes and kept the low four (modular, not saturating).
+  The unsigned f32 form subtracts 2^31 before the signed `trunc` and restores the bit. Not
+  changed: the scalar `vcvt<r>.u32.{f16,f32,f64}` and `vcvt<r>.s32.f64` in `ARMneon.sinc` are user
+  ops (`VectorFloatToUnsigned`/`VectorFloatToSigned`; the emulator has no handler, so they count as
+  unhandled userops and leave 0), and the rounding mode `r` is still ignored by the signed forms.
+  The `ARMv8.sinc` constructors exist only in the ARM8/ARM8m languages; ARM6/ARM7 move because of
+  the `ARMneon.sinc` `s32.f16`/`s32.f32` edit. Evidence:
+  `float_varnodes::arm32_vcvt_to_integer_saturates_per_the_manual` (emulator, ARM:LE:32:v8; first
+  failure with the upstream spec: `vcvt.s32.f32 3e9`, got 3000000000, want 2147483647; the unsigned
+  `vcvt.u32.f32 3e9` is right there only through the evaluator's low-bits mask). Re-apply with
+  `scripts/sleigh/apply_arm_vcvt_to_int_guards.py`.
+- `PowerPC/ppc_instructions.sinc` (and the 18 `PowerPC/ppc_*` digests in `compiled.sha256`):
+  `fctid`, `fctidz`, `fctiw`, `fctiwz` and their `.` forms select the result themselves
+  (`# Fission: FPToFixed`): saturate to the signed range of the result and a NaN gives the most
+  negative value (`0x80000000` / `0x8000000000000000`; Power ISA Book I, floating-point convert
+  to integer; the section number 4.6.7 was cited from memory and is not confirmed against the
+  PDF). Upstream wrote `trunc(fB)`, and an arch-wide `FLOAT_TRUNC` rule cannot serve both these
+  and the e500 SPE conversions (`efdctsiz` clips with an unsigned compare, so a NaN must be 0
+  there). Known deviation kept: `fctid` and `fctiw` truncate (round toward zero) like the `z` forms
+  and ignore FPSCR[RN], where hardware rounds per RN (to nearest by default: -2.9 gives -3); only
+  the NaN and out-of-range results are guarded, and the test asserts rounding-sensitive rows for
+  the `z` forms only. Not changed: `fctidu[z]`/`fctiwu[z]` (`FPRC.sinc`), whose out-of-range arithmetic is
+  wrong (fission-systems/Fission#2009). Evidence: `float_varnodes::ppc_fcti_*` (emulator; the
+  first fails with the upstream spec). Re-apply with `scripts/sleigh/apply_ppc_fcti_guards.py`.
 - `Toy/` is from the Ghidra source tree (it has no `data/languages` in the release) and
   has no compiled `.sla`.
 

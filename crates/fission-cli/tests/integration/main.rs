@@ -43,6 +43,7 @@ mod plugin_api_contract_cli;
 mod quotient_cli;
 mod rare_architectures_cli;
 mod rare_isa_call_cli;
+mod raw_image_dynamic_cli;
 mod raw_image_languages_cli;
 mod repeat_prefix_loop_cli;
 mod resource_manifest_cli;
