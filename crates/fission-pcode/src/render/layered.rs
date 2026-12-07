@@ -947,13 +947,16 @@ fn render_hir_function_with_profile(
     render_hir_function_with_provenance(hir, options, None, profile, &HashMap::new()).0
 }
 
-pub(crate) fn render_hir_function_with_provenance(
-    hir: &HirFunction,
-    options: &MlilPreviewOptions,
-    type_context: Option<&NirTypeContext>,
-    profile: PrintProfile,
-    definitions: &HashMap<String, u64>,
-) -> (String, Vec<super::RecoveredLineMapping>) {
+/// What printing `hir` starts from: the tree with its mapped-address globals
+/// declared at file scope, and the aggregate layouts it references.
+struct PreparedPrint {
+    printable: HirFunction,
+    decls: BTreeMap<String, NirType>,
+    address_spelling: super::globals::AddressSpelling,
+    aggregate_typedefs: AggregateLayouts,
+}
+
+fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> PreparedPrint {
     let mut printable = hir.clone();
     if has_unknown_arity_declaration(hir) {
         // An unknown-arity thunk is a declaration in C11. Its forwarding
@@ -961,7 +964,7 @@ pub(crate) fn render_hir_function_with_provenance(
         printable.body.clear();
         printable.locals.clear();
     }
-    let (mut decls, address_spelling) = printed_global_decls(&printable, options);
+    let (decls, address_spelling) = printed_global_decls(&printable, options);
     // Address-spelled globals could have acquired a rescue Temp binding in an
     // older/alternate lowering path. Once the mapped address and a referenced
     // global declaration prove the storage class, do not print a shadowing
@@ -970,12 +973,45 @@ pub(crate) fn render_hir_function_with_provenance(
         .locals
         .retain(|binding| !decls.contains_key(&binding.name));
     let aggregate_typedefs = collect_referenced_aggregate_typedefs(&printable, decls.values());
+    PreparedPrint {
+        printable,
+        decls,
+        address_spelling,
+        aggregate_typedefs,
+    }
+}
+
+/// Run `f` with aggregate names spelled as printing `hir` spells them, so
+/// the type names a consumer reads beside the code (recovered variables,
+/// printed globals) are the ones the code uses.
+pub(crate) fn with_printed_aggregate_names<R>(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    f: impl FnOnce() -> R,
+) -> R {
+    let prepared = prepare_print(hir, options);
+    let _names = AggregateVariantScope::enter(prepared.aggregate_typedefs.variants);
+    f()
+}
+
+pub(crate) fn render_hir_function_with_provenance(
+    hir: &HirFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&NirTypeContext>,
+    profile: PrintProfile,
+    definitions: &HashMap<String, u64>,
+) -> (String, Vec<super::RecoveredLineMapping>) {
+    let PreparedPrint {
+        mut printable,
+        mut decls,
+        address_spelling,
+        aggregate_typedefs,
+    } = prepare_print(hir, options);
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
     // Layouts of one size that disagree about a member print under distinct
-    // names for as long as this function is being printed.
-    let _variant_names = aggregate_typedefs
-        .has_conflicting_layouts()
-        .then(|| AggregateVariantScope::enter(aggregate_typedefs.variants.clone()));
+    // names for as long as this function is being printed. Always entered,
+    // so a table from an enclosing print can never apply to this one.
+    let _variant_names = AggregateVariantScope::enter(aggregate_typedefs.variants.clone());
     // A call to a name this unit does not define needs a declaration for the
     // result to compile as a project rather than as one loose function.
     let undefined_types = collect_undefined_surface_types(&printable, options);
@@ -1627,6 +1663,8 @@ struct ShapeContribution {
     fields: Members,
     /// Members recovered by field accesses through an element of this shape.
     accessed: Members,
+    /// Names the body reads members of this shape by, as (offset, name).
+    read: AccessedNames,
 }
 
 /// Every aggregate reference of a function, grouped by exact field set and
@@ -1636,6 +1674,9 @@ struct ShapeContribution {
 struct AggregateShapes {
     shapes: BTreeMap<(u32, AggregateShapeKey), ShapeContribution>,
     copied: BTreeSet<u32>,
+    /// The recovered type of each parameter and local, to tell which shape a
+    /// member read through a variable belongs to.
+    var_types: HashMap<String, NirType>,
 }
 
 impl AggregateShapes {
@@ -1653,11 +1694,13 @@ impl AggregateShapes {
         entry
     }
 
-    /// Cluster the shapes of each size into layouts. Shapes are visited in key
-    /// order and join the first layout they agree with, so the result is a
-    /// function of the shape set alone.
+    /// Cluster the shapes of each size into layouts. Shapes are visited
+    /// fullest first (most members, then by key) and join the first layout
+    /// they agree with, so the result is a function of the shape set alone and
+    /// the plain `struct sN` is the layout that says the most.
     fn resolve(self) -> AggregateLayouts {
-        let mut by_size: BTreeMap<u32, Vec<(AggregateShapeKey, Members)>> = BTreeMap::new();
+        let mut by_size: BTreeMap<u32, Vec<(AggregateShapeKey, Members, AccessedNames)>> =
+            BTreeMap::new();
         for size in &self.copied {
             by_size.entry(*size).or_default();
         }
@@ -1666,22 +1709,34 @@ impl AggregateShapes {
             for (offset, member) in shape.accessed {
                 merge_member(size, &mut effective, offset, member);
             }
-            by_size.entry(size).or_default().push((key, effective));
+            by_size
+                .entry(size)
+                .or_default()
+                .push((key, effective, shape.read));
         }
         let mut out = AggregateLayouts::default();
-        for (size, shapes) in by_size {
+        for (size, mut shapes) in by_size {
+            shapes.sort_by(|(a_key, a, _), (b_key, b, _)| {
+                b.len().cmp(&a.len()).then_with(|| a_key.cmp(b_key))
+            });
             let mut groups: Vec<AggregateLayout> = Vec::new();
-            for (key, effective) in shapes {
+            let mut group_reads: Vec<AccessedNames> = Vec::new();
+            for (key, effective, read) in shapes {
                 if effective.is_empty() {
                     continue;
                 }
                 let index = groups
                     .iter()
-                    .position(|group| members_agree(size, &group.fields, &effective))
+                    .zip(&group_reads)
+                    .position(|(group, group_read)| {
+                        members_agree(size, &group.fields, group_read, &effective, &read)
+                    })
                     .unwrap_or_else(|| {
                         groups.push(AggregateLayout::default());
+                        group_reads.push(AccessedNames::new());
                         groups.len() - 1
                     });
+                group_reads[index].extend(read);
                 for (offset, member) in effective {
                     merge_member(size, &mut groups[index].fields, offset, member);
                 }
@@ -1722,44 +1777,95 @@ fn is_placeholder_member_name(name: &str, offset: u32) -> bool {
     name == format!("field_{offset:x}")
 }
 
-/// Whether two members at one offset are the same member: the same name and
-/// the same extent. A placeholder name or an unrecovered type is the same
-/// member as a recovered one, and so is a type of the same size (signedness
-/// and pointer-ness are how a reference reads the bytes, not what is there).
+/// Names the function's body reads members by, as (offset, name).
+type AccessedNames = BTreeSet<(u32, String)>;
+
+/// Whether two names at one offset are the same member. A placeholder name
+/// (`field_<off>`) means nothing was recovered, so it is the same member as a
+/// real name, unless the body reads the member by that placeholder: then the
+/// placeholder has to stay declared and the layouts are two.
+fn names_agree(
+    offset: u32,
+    (a, a_read): (&str, &AccessedNames),
+    (b, b_read): (&str, &AccessedNames),
+) -> bool {
+    if a == b {
+        return true;
+    }
+    let placeholder_unread = |name: &str, read: &AccessedNames| {
+        is_placeholder_member_name(name, offset) && !read.contains(&(offset, name.to_string()))
+    };
+    placeholder_unread(a, a_read) || placeholder_unread(b, b_read)
+}
+
+/// Whether two types at one offset are the same member type. The declared type
+/// decides what a read means in C (`a->x >> 1`, `a->x + 1.0f`, `a->inner.y`),
+/// so only these agree: equal types; a type with nothing recovered
+/// (`Unknown`); a size-only aggregate and anything of that exact byte size;
+/// pointers whose pointees agree. A member that would contain its own struct
+/// is never emitted and is not a type to disagree with.
+fn member_types_agree(size: u32, ty: &NirType, other: &NirType) -> bool {
+    if ty == other
+        || field_would_be_self_referential(size, ty)
+        || field_would_be_self_referential(size, other)
+        || *ty == NirType::Unknown
+        || *other == NirType::Unknown
+    {
+        return true;
+    }
+    match (ty, other) {
+        (NirType::Ptr(a), NirType::Ptr(b)) => member_types_agree(size, a, b),
+        (NirType::Aggregate { size: s, fields }, o)
+        | (o, NirType::Aggregate { size: s, fields })
+            if fields.is_empty() =>
+        {
+            type_byte_size(o) == Some(*s)
+        }
+        _ => false,
+    }
+}
+
+/// Whether two members at one offset are the same member.
 fn member_agrees(
     size: u32,
     offset: u32,
     (name, ty): &(String, NirType),
+    a_read: &AccessedNames,
     (other_name, other_ty): &(String, NirType),
+    b_read: &AccessedNames,
 ) -> bool {
-    field_would_be_self_referential(size, ty)
-        || field_would_be_self_referential(size, other_ty)
-        || ((name == other_name
-            || is_placeholder_member_name(name, offset)
-            || is_placeholder_member_name(other_name, offset))
-            && (ty == other_ty
-                || is_unrecovered_member_type(ty)
-                || is_unrecovered_member_type(other_ty)
-                || type_byte_size(ty).is_some_and(|a| type_byte_size(other_ty) == Some(a))))
+    names_agree(offset, (name, a_read), (other_name, b_read))
+        && member_types_agree(size, ty, other_ty)
 }
 
-/// A member type that says nothing about its contents: no type at all, or a
-/// size alone. Any recovered type is consistent with it.
-fn is_unrecovered_member_type(ty: &NirType) -> bool {
-    match ty {
-        NirType::Unknown => true,
-        NirType::Aggregate { fields, .. } => fields.is_empty(),
+/// Whether `ty` says strictly less than `other` about the same member.
+fn says_less(size: u32, ty: &NirType, other: &NirType) -> bool {
+    if ty == other || field_would_be_self_referential(size, other) {
+        return false;
+    }
+    match (ty, other) {
+        _ if field_would_be_self_referential(size, ty) => true,
+        (NirType::Unknown, _) => true,
+        (NirType::Aggregate { fields, .. }, _) if fields.is_empty() => {
+            !matches!(other, NirType::Aggregate { fields, .. } if fields.is_empty())
+        }
+        (NirType::Ptr(a), NirType::Ptr(b)) => says_less(size, a, b),
         _ => false,
     }
 }
 
 /// Whether two sets of members can be one definition: wherever both have a
-/// member at an offset, it is the same member. A member that would contain
-/// its own struct is never emitted, so it cannot disagree.
-fn members_agree(size: u32, a: &Members, b: &Members) -> bool {
+/// member at an offset, it is the same member.
+fn members_agree(
+    size: u32,
+    a: &Members,
+    a_read: &AccessedNames,
+    b: &Members,
+    b_read: &AccessedNames,
+) -> bool {
     b.iter().all(|(offset, member)| {
         a.get(offset)
-            .is_none_or(|held| member_agrees(size, *offset, held, member))
+            .is_none_or(|held| member_agrees(size, *offset, held, a_read, member, b_read))
     })
 }
 
@@ -1774,10 +1880,7 @@ fn merge_member(size: u32, members: &mut Members, offset: u32, member: (String, 
     {
         held.0 = member.0;
     }
-    if (is_unrecovered_member_type(&held.1) || field_would_be_self_referential(size, &held.1))
-        && !is_unrecovered_member_type(&member.1)
-        && !field_would_be_self_referential(size, &member.1)
-    {
+    if says_less(size, &held.1, &member.1) {
         held.1 = member.1;
     }
 }
@@ -1991,6 +2094,8 @@ fn collect_referenced_aggregate_typedefs<'a>(
     let mut aggs = AggregateShapes::default();
     collect_aggregate_typedefs_from_type(&hir.return_type, &mut aggs);
     for binding in hir.params.iter().chain(hir.locals.iter()) {
+        aggs.var_types
+            .insert(binding.name.clone(), binding.ty.clone());
         collect_aggregate_typedefs_from_type(&binding.ty, &mut aggs);
     }
     for ty in global_decl_types {
@@ -2191,14 +2296,30 @@ fn collect_field_access_into_aggregate(
     field_ty: &NirType,
     aggs: &mut AggregateShapes,
 ) {
-    // Only an element of a known aggregate says which layout the member
-    // belongs to; a bare variable's own type is collected from its binding.
-    if let HirExpr::Index {
-        elem_ty: NirType::Aggregate { size, fields },
-        ..
-    } = base
-    {
-        aggs.add_type(*size, fields)
+    // The layout a read belongs to is the type of the object it is read from:
+    // an element, or what a cast or a variable points to.
+    let object = match base {
+        HirExpr::Index { elem_ty, .. } => Some(elem_ty),
+        HirExpr::Cast { ty, .. } => Some(ty),
+        HirExpr::Var(name) => aggs.var_types.get(name),
+        _ => None,
+    };
+    let aggregate = match object {
+        Some(NirType::Ptr(inner)) => match inner.as_ref() {
+            NirType::Aggregate { size, fields } => Some((*size, fields.clone())),
+            _ => None,
+        },
+        Some(NirType::Aggregate { size, fields }) => Some((*size, fields.clone())),
+        _ => None,
+    };
+    let Some((size, fields)) = aggregate else {
+        return;
+    };
+    let shape = aggs.add_type(size, &fields);
+    shape.read.insert((offset, field_name.to_string()));
+    if matches!(base, HirExpr::Index { .. }) {
+        // An element read adds the member to the layout.
+        shape
             .accessed
             .entry(offset)
             .or_insert_with(|| (field_name.to_string(), field_ty.clone()));
@@ -3018,13 +3139,18 @@ pub struct PrintedGlobal {
     /// of that name. `None` when several symbols share the name -- the C has
     /// one declaration for them, so the text does not say which is meant.
     pub address: Option<u64>,
+    /// `type_name` as the printed code spelled it, where that depends on the
+    /// function it was printed with (a same-sized layout's variant name).
+    printed_type: Option<String>,
 }
 
 impl PrintedGlobal {
     /// The C type its declaration spells, e.g. `uint` or `char *`, for a
     /// consumer that reads the global as data rather than from the text.
     pub fn type_name(&self) -> String {
-        print_type(&self.ty)
+        self.printed_type
+            .clone()
+            .unwrap_or_else(|| print_type(&self.ty))
     }
 }
 
@@ -3063,7 +3189,12 @@ pub(crate) fn printed_globals(
                     .or_else(|| name.strip_prefix("DAT_"))
                     .and_then(|hex| u64::from_str_radix(hex, 16).ok()),
             };
-            PrintedGlobal { name, ty, address }
+            PrintedGlobal {
+                name,
+                printed_type: Some(print_type(&ty)),
+                ty,
+                address,
+            }
         })
         .collect()
 }
@@ -3092,6 +3223,7 @@ pub(crate) fn printed_string_literals<'s>(
                 signed: false,
             },
             address: *address,
+            printed_type: None,
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -4027,6 +4159,7 @@ mod global_decl_tests {
                 signed: false,
             })),
             address: Some(0x4010),
+            printed_type: None,
         };
         assert_eq!(global.type_name(), print_type(&global.ty));
         assert!(
@@ -4851,6 +4984,247 @@ mod global_decl_tests {
             assert!(!rendered.contains("_variant_"), "{rendered}");
             assert!(rendered.contains("uchar field_0;"), "{rendered}");
         }
+    }
+
+    fn agg(size: u32, fields: Vec<crate::midend::StructField>) -> NirType {
+        NirType::Aggregate { size, fields }
+    }
+
+    fn field(offset: u32, name: &str, ty: NirType) -> crate::midend::StructField {
+        crate::midend::StructField {
+            offset,
+            name: name.to_string(),
+            ty,
+        }
+    }
+
+    fn int_ty(bits: u32) -> NirType {
+        NirType::Int { bits, signed: true }
+    }
+
+    /// `a` and `b` as parameters; the body reads `read_field` of `a`.
+    fn render_reading(a: NirType, b: NirType, read_field: Option<(&str, u32)>) -> String {
+        let hir = HirFunction {
+            name: "two".to_string(),
+            params: vec![
+                aggregate_test_binding(
+                    "a",
+                    NirType::Ptr(Box::new(a)),
+                    NirBindingOrigin::ParamIndex(0),
+                ),
+                aggregate_test_binding(
+                    "b",
+                    NirType::Ptr(Box::new(b)),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            return_type: NirType::Unknown,
+            body: vec![match read_field {
+                Some((name, offset)) => HirStmt::Expr(
+                    HirExpr::FieldAccess {
+                        base: Box::new(HirExpr::Var("a".to_string())),
+                        field_name: name.to_string(),
+                        offset,
+                        ty: uint_ty(32),
+                    },
+                    Default::default(),
+                ),
+                None => HirStmt::Return(None, Default::default()),
+            }],
+            ..HirFunction::default()
+        };
+        render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"))
+    }
+
+    /// The text of the definition of `tag` (`struct s16`, ...).
+    fn definition_of(rendered: &str, tag: &str) -> String {
+        let start = rendered
+            .find(&format!("{tag} {{"))
+            .unwrap_or_else(|| panic!("no definition of {tag}: {rendered}"));
+        rendered[start..].split("\n};").next().unwrap().to_string()
+    }
+
+    /// The type of the parameter `name` in the printed signature.
+    fn param_type(rendered: &str, name: &str) -> String {
+        let signature = rendered.lines().find(|l| l.contains(" two(")).unwrap();
+        let before = signature.split(&format!(" * {name}")).next().unwrap();
+        before.rsplit(['(', ',']).next().unwrap().trim().to_string()
+    }
+
+    /// The members a reference reads are the members its typedef declares:
+    /// a different name at one offset is two layouts, in either order.
+    #[test]
+    fn self_referential_member_does_not_hide_a_differently_named_member() {
+        // Base: `abc` is a 16-byte member of the 16-byte struct (never
+        // emitted: it would contain itself); the other layout has `bar`.
+        let selfish = agg(16, vec![field(0, "abc", fieldless_aggregate(16))]);
+        let bar = agg(16, vec![field(0, "bar", uint_ty(8))]);
+        for (a, b) in [
+            (selfish.clone(), bar.clone()),
+            (bar.clone(), selfish.clone()),
+        ] {
+            let rendered = render_reading(a.clone(), b.clone(), None);
+            let bar_param = if a == bar { "a" } else { "b" };
+            let ty = param_type(&rendered, bar_param);
+            assert!(
+                definition_of(&rendered, &ty).contains("uchar bar;"),
+                "the parameter reading `bar` has a type declaring it: {rendered}"
+            );
+        }
+    }
+
+    /// The same name with a member that cannot be emitted still agrees; this
+    /// only holds because of the self-referential rule (the sizes differ).
+    #[test]
+    fn self_referential_member_with_the_same_name_agrees() {
+        let selfish = agg(16, vec![field(0, "head", fieldless_aggregate(16))]);
+        let head = agg(16, vec![field(0, "head", uint_ty(8))]);
+        for (a, b) in [(selfish.clone(), head.clone()), (head, selfish)] {
+            let rendered = render_reading(a, b, None);
+            assert!(!rendered.contains("_variant_"), "{rendered}");
+            assert!(rendered.contains("uchar head;"), "{rendered}");
+        }
+    }
+
+    /// What a read means in C depends on the declared type, so layouts that
+    /// differ in signedness or in float vs integer are different layouts.
+    #[test]
+    fn same_sized_members_of_different_meaning_are_different_layouts() {
+        let signed = agg(8, vec![field(0, "x", int_ty(32))]);
+        let unsigned = agg(8, vec![field(0, "x", uint_ty(32))]);
+        let float = agg(8, vec![field(0, "x", NirType::Float { bits: 32 })]);
+        for (a, b, signed_member, other_member) in [
+            (
+                signed.clone(),
+                unsigned.clone(),
+                "    int x;",
+                "    uint x;",
+            ),
+            (
+                unsigned.clone(),
+                signed.clone(),
+                "    int x;",
+                "    uint x;",
+            ),
+            (
+                float.clone(),
+                unsigned.clone(),
+                "    float x;",
+                "    uint x;",
+            ),
+            (unsigned, float, "    float x;", "    uint x;"),
+        ] {
+            let rendered = render_reading(a, b, None);
+            assert!(rendered.contains("_variant_2"), "{rendered}");
+            assert_eq!(rendered.matches(signed_member).count(), 1, "{rendered}");
+            assert_eq!(rendered.matches(other_member).count(), 1, "{rendered}");
+        }
+    }
+
+    /// A nested aggregate is part of the member's meaning: two outer layouts
+    /// whose inner members differ are two layouts, each naming its own inner
+    /// type, and the output compiles.
+    #[test]
+    fn nested_aggregates_that_differ_split_the_outer_layout() {
+        let inner_x = agg(8, vec![field(0, "x", uint_ty(32))]);
+        let inner_y = agg(8, vec![field(0, "y", uint_ty(32))]);
+        let outer_x = agg(16, vec![field(0, "inner", inner_x)]);
+        let outer_y = agg(16, vec![field(0, "inner", inner_y)]);
+        for (a, b) in [
+            (outer_x.clone(), outer_y.clone()),
+            (outer_y.clone(), outer_x.clone()),
+        ] {
+            let rendered = render_reading(a, b, None);
+            let first = definition_of(&rendered, "struct s16");
+            let second = definition_of(&rendered, "struct s16_variant_2");
+            assert!(first.contains("struct s8 inner;"), "{rendered}");
+            assert!(second.contains("struct s8_variant_2 inner;"), "{rendered}");
+            // Each outer layout reaches its own inner members.
+            let (x_outer, y_outer) = if first.contains("struct s8 inner;") {
+                ("struct s16", "struct s16_variant_2")
+            } else {
+                ("struct s16_variant_2", "struct s16")
+            };
+            let types_end = rendered
+                .find("unsigned long long two(")
+                .unwrap_or(rendered.len());
+            let probe = format!(
+                "{C_PRELUDE}{}\nuint read_both({x_outer} *a, {y_outer} *b) {{ return a->inner.x + b->inner.y; }}\n",
+                &rendered[..types_end]
+            );
+            if let Some(result) = c11_diagnostics("nested_layouts", &probe) {
+                assert!(result.is_ok(), "{}\n{probe}", result.unwrap_err());
+            }
+        }
+    }
+
+    /// A size-only member agrees with a member of exactly its size and with
+    /// nothing else: a 16-byte `field_0` is not the 4-byte `uint field_0`.
+    #[test]
+    fn size_only_member_agrees_only_with_its_own_extent() {
+        let size_only = |bytes: u32| agg(32, vec![field(0, "field_0", fieldless_aggregate(bytes))]);
+        let word = agg(32, vec![field(0, "field_0", uint_ty(32))]);
+        // 4 bytes of unknown type is a `uint`.
+        let rendered = render_reading(size_only(4), word.clone(), None);
+        assert!(!rendered.contains("_variant_"), "{rendered}");
+        assert!(rendered.contains("uint field_0;"), "{rendered}");
+        // 16 bytes is not.
+        for (a, b) in [(size_only(16), word.clone()), (word.clone(), size_only(16))] {
+            let rendered = render_reading(a, b, None);
+            assert!(rendered.contains("_variant_2"), "{rendered}");
+        }
+    }
+
+    /// A placeholder name is the same member as a real one only while nothing
+    /// reads it by the placeholder.
+    #[test]
+    fn placeholder_name_that_is_read_stays_declared() {
+        let placeholder = agg(8, vec![field(0, "field_0", uint_ty(32))]);
+        let named = agg(8, vec![field(0, "len", uint_ty(32))]);
+        for (a, b) in [
+            (placeholder.clone(), named.clone()),
+            (named.clone(), placeholder.clone()),
+        ] {
+            let unread = render_reading(a.clone(), b.clone(), None);
+            assert!(!unread.contains("_variant_"), "{unread}");
+            assert!(unread.contains("uint len;"), "{unread}");
+        }
+        // Read by its placeholder name through the placeholder layout, the
+        // member has to stay declared: two layouts.
+        let read = render_reading(placeholder.clone(), named.clone(), Some(("field_0", 0)));
+        assert!(read.contains("_variant_2"), "{read}");
+        assert!(read.contains("uint field_0;"), "{read}");
+        assert!(read.contains("uint len;"), "{read}");
+        // Read by the real name through the placeholder layout, that name is
+        // the member's: one layout declaring it.
+        let renamed = render_reading(placeholder, named, Some(("len", 0)));
+        assert!(!renamed.contains("_variant_"), "{renamed}");
+        assert!(renamed.contains("uint len;"), "{renamed}");
+        assert!(!renamed.contains("field_0"), "{renamed}");
+    }
+
+    /// The variables and globals reported beside the code spell the types the
+    /// way the code does.
+    #[test]
+    fn reported_types_use_the_printed_variant_names() {
+        let hir = conflicting_layout_function(false);
+        let options = preview_options_with_global("unused");
+        let code = render_hir_function_with_global_decls(&hir, &options);
+        let variables = with_printed_aggregate_names(&hir, &options, || {
+            crate::render::recovered_variables(&hir)
+        });
+        for variable in &variables {
+            assert!(
+                code.contains(&format!("{} {}", variable.type_name, variable.name)),
+                "{} {} is not declared in\n{code}",
+                variable.type_name,
+                variable.name
+            );
+        }
+        assert!(
+            variables.iter().any(|v| v.type_name.contains("_variant_2")),
+            "{variables:?}"
+        );
     }
 
     /// A whole-object copy carries only its size. When that size is a struct
