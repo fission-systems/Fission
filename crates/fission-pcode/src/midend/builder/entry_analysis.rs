@@ -267,6 +267,33 @@ pub(super) fn infer_entry_stack_layout(
             }
         }
 
+        // `add esp, k` releases what the code below the stack pointer held: a
+        // caller's cleanup of the arguments it pushed, or a `pop`. The sites
+        // after it name the slots the instruction says, `k` bytes higher than
+        // the stack pointer before it.
+        if matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd)
+            && let Some(output) = op.output.as_ref()
+            && op.inputs.len() == 2
+        {
+            // Same predicate as the `sub esp, k` tracking above: the tracker
+            // models the stack pointer it recognises by name, and an `add` it
+            // does not recognise must not move the delta either (it would
+            // leave the table half-modelled).
+            let is_sp = |vn: &Varnode| {
+                is_register_varnode(vn)
+                    && matches!(
+                        register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
+                        Some("esp") | Some("rsp")
+                    )
+            };
+            if is_sp(output)
+                && is_sp(&op.inputs[0])
+                && let Some(k) = const_offset(&op.inputs[1])
+            {
+                rsp_delta += k;
+            }
+        }
+
         // `call next` (the get-pc idiom) targets the very address it pushed,
         // so nothing `ret`s to pop that word: it stays on the stack.
         let pushed_here = pushed_return_address.take();
@@ -385,6 +412,69 @@ pub(super) fn infer_entry_stack_layout(
         frame_pointer_bias,
         rsp_prologue_delta_table,
     )
+}
+
+/// The last op index of the entry block up to which `infer_entry_stack_layout`
+/// names the true stack-pointer offset at each site (`usize::MAX`: the whole
+/// block).
+///
+/// The table follows the writes it recognises (`sub sp, k`, `add sp, k`, a
+/// push or pop as one of those). It stops being exact after:
+/// - a write it does not model (`and esp, -16`, a `ldm`/`pop` that loads the
+///   stack pointer, `sub esp, eax` with no constant, any stack-pointer
+///   arithmetic on an ISA whose stack pointer the tracker does not name);
+/// - a call: the callee may pop its own arguments (stdcall `ret n`) or
+///   adjust the pointer by an amount the call does not show
+///   (`__alloca_probe`), and the table counts none of it.
+///
+/// An address built from a later site (`mov r, sp`) would point at the wrong
+/// slot.
+pub(super) fn entry_stack_pointer_exact_through(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> usize {
+    let Some(entry) = pcode.blocks.first() else {
+        return 0;
+    };
+    let register_namer = RegisterNamer::from_options(options);
+    let tracked_name = |vn: &Varnode| {
+        is_register_varnode(vn)
+            && matches!(
+                register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
+                Some("esp") | Some("rsp")
+            )
+    };
+    let is_stack_pointer = |vn: &Varnode| {
+        is_register_varnode(vn)
+            && match options.cspec_stack_pointer_offset {
+                Some(offset) => vn.offset == offset && vn.size == options.pointer_size,
+                None => tracked_name(vn),
+            }
+    };
+    for (idx, op) in entry.ops.iter().enumerate() {
+        if matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther
+        ) {
+            return idx;
+        }
+        let Some(output) = op.output.as_ref().filter(|output| is_stack_pointer(output)) else {
+            continue;
+        };
+        // The forms the tracker above models: `sp = sp - const` (a push, a
+        // `sub`) and `sp = sp + const` (a pop, an `add`).
+        let modelled = matches!(
+            op.opcode,
+            PcodeOpcode::IntSub | PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd
+        ) && tracked_name(output)
+            && op.inputs.len() == 2
+            && tracked_name(&op.inputs[0])
+            && const_offset(&op.inputs[1]).is_some();
+        if !modelled {
+            return idx;
+        }
+    }
+    usize::MAX
 }
 
 /// Propagate the run-time stack pointer's byte coordinate from the entry of a

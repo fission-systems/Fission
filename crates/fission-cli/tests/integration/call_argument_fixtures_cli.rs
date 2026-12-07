@@ -110,3 +110,24 @@ fn aarch64_float_helper_does_not_return_an_integer_call_result() {
     let code = decompile("fission-emulator", "aarch64_control_flow.elf", "0x102fe5c");
     assert!(!code.contains("return x0;"), "{code}");
 }
+
+#[test]
+fn gcc_staged_stack_arguments_keep_every_slot() {
+    // x86_mingw_control_flow `__report_error` 0x4017d0, lifted from the PE
+    // itself: GCC stages the arguments with `mov [esp+4], fmt; mov [esp], eax;
+    // call _fprintf`, and the lifter writes `[esp+4]` as `IntAdd(4, esp)`, the
+    // constant first. `fprintf(stream, "...")` and `vfprintf(stream, fmt, ap)`
+    // lose their second and third slots when that order is not read.
+    let code = decompile("fission-emulator", "x86_mingw_control_flow.exe", "0x4017d0");
+    let fprintf = call_arguments(&code, "fprintf");
+    assert!(!fprintf.is_empty(), "{code}");
+    for args in &fprintf {
+        assert_eq!(args.len(), 2, "fprintf({}):\n{code}", args.join(", "));
+        assert!(args[1].contains("Mingw-w64 runtime failure"), "{code}");
+    }
+    let vfprintf = call_arguments(&code, "vfprintf");
+    assert!(!vfprintf.is_empty(), "{code}");
+    for args in &vfprintf {
+        assert_eq!(args.len(), 3, "vfprintf({}):\n{code}", args.join(", "));
+    }
+}

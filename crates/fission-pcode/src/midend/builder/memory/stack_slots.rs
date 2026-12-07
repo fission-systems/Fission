@@ -1973,13 +1973,13 @@ impl<'a> PreviewBuilder<'a> {
         // as `&local` would leave a materialised assignment nothing reads.
         if !self.output_is_used_as_a_value(op)
             || (self.lowering_memory_pointer && self.stack_frame_backing.is_none())
-            || !matches!(
+            || !(matches!(
                 op.opcode,
                 PcodeOpcode::IntAdd
                     | PcodeOpcode::IntSub
                     | PcodeOpcode::PtrAdd
                     | PcodeOpcode::PtrSub
-            )
+            ) || self.is_copy_of_stack_pointer(op))
         {
             return None;
         }
@@ -1991,6 +1991,12 @@ impl<'a> PreviewBuilder<'a> {
             self.current_lowering_site,
             &mut HashSet::default(),
         )?;
+        self.local_address_at_offset(offset)
+    }
+
+    /// The address of the local covering stack offset `offset`: the local
+    /// itself at its start, a byte offset into it elsewhere.
+    fn local_address_at_offset(&self, offset: i64) -> Option<PreHirExpr> {
         let (start, slot) = self.stack_slot_covering(offset)?;
         let base = PreHirExpr::AddressOfLocal(slot.name.clone());
         Some(if offset == start {
@@ -2001,6 +2007,118 @@ impl<'a> PreviewBuilder<'a> {
                 offset: offset - start,
             }
         })
+    }
+
+    /// `mov r, esp; add r, k; add r, k2; ...` (or `sub`): the stack-pointer
+    /// copy lowers to the address of a local (`is_copy_of_stack_pointer`), and
+    /// the byte constants added to it, however many instructions they take,
+    /// are one byte offset from that address. Left to the generic add, the
+    /// typed address counts elements: `&local_8 + 4` is 16 bytes up from a
+    /// `uint`, where `add r, 4` meant 4.
+    pub(in crate::midend::builder) fn stack_pointer_copy_plus_constant(
+        &mut self,
+        op: &PcodeOp,
+    ) -> Option<PreHirExpr> {
+        const MAX_CHAIN: usize = 16;
+        if !matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::IntSub)
+            || self.stack_frame_backing.is_some()
+        {
+            return None;
+        }
+        let (mut register, mut delta) = Self::register_plus_constant(op)?;
+        if !self.output_is_used_as_a_value(op) {
+            return None;
+        }
+        let mut site = self.current_lowering_site?;
+        // Follow `r = r' + k` back to the copy of the stack pointer, summing
+        // the constants; any other definition on the way ends the chain.
+        for _ in 0..MAX_CHAIN {
+            if !is_register_varnode(register) {
+                return None;
+            }
+            let (def_site, def_op) = self.lookup_def_site_at(register, Some(site))?;
+            if self.copy_of_stack_pointer_at(def_op, def_site) {
+                let (_, copy_offset) = self.resolve_stack_address_of_op(
+                    def_op,
+                    Some(def_site),
+                    &mut HashSet::default(),
+                )?;
+                let offset = copy_offset.checked_add(delta)?;
+                if let Some(address) = self.local_address_at_offset(offset) {
+                    return Some(address);
+                }
+                // No local covers the new offset: stay a byte offset from the
+                // one the copy named.
+                let (start, slot) = self.stack_slot_covering(copy_offset)?;
+                return Some(PreHirExpr::PtrOffset {
+                    base: Box::new(PreHirExpr::AddressOfLocal(slot.name.clone())),
+                    offset: (copy_offset - start).checked_add(delta)?,
+                });
+            }
+            if !matches!(def_op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::IntSub) {
+                return None;
+            }
+            let (next, step) = Self::register_plus_constant(def_op)?;
+            delta = delta.checked_add(step)?;
+            register = next;
+            site = def_site;
+        }
+        None
+    }
+
+    /// `op` as `register + constant`: the register operand and the signed
+    /// constant it is offset by (the constant is negated for a subtraction).
+    fn register_plus_constant(op: &PcodeOp) -> Option<(&Varnode, i64)> {
+        if op.inputs.len() != 2 {
+            return None;
+        }
+        match (const_offset(&op.inputs[0]), const_offset(&op.inputs[1])) {
+            (_, Some(delta)) if !op.inputs[0].is_constant => Some((
+                &op.inputs[0],
+                if op.opcode == PcodeOpcode::IntSub {
+                    delta.checked_neg()?
+                } else {
+                    delta
+                },
+            )),
+            (Some(delta), _) if op.opcode == PcodeOpcode::IntAdd && !op.inputs[1].is_constant => {
+                Some((&op.inputs[1], delta))
+            }
+            _ => None,
+        }
+    }
+
+    /// `mov reg, esp`: a copy of the stack pointer itself, the address of the
+    /// slot at offset zero (`mov eax, esp; push eax` hands a callee the slot a
+    /// preceding `push` reserved). Only the stack pointer counts, and not into
+    /// a callee-saved register: `mov ebp, esp` (or `mov x29, sp`) *sets* the
+    /// frame register the function addresses its frame through, which is no
+    /// address value to print. The compiler spec names both the stack pointer
+    /// and the registers a callee preserves.
+    ///
+    /// The copy names a slot only where the stack pointer's offset is known:
+    /// the entry block, up to the first write to the pointer the per-site
+    /// table does not model or call whose effect on it is unknown. Anywhere else the offset is a guess (an ISA the tracker
+    /// does not follow reads `0` after `add sp, sp, #8`), and the slot an
+    /// address names would be off by the bytes the pointer moved.
+    fn is_copy_of_stack_pointer(&self, op: &PcodeOp) -> bool {
+        self.current_lowering_site
+            .is_some_and(|site| self.copy_of_stack_pointer_at(op, site))
+    }
+
+    fn copy_of_stack_pointer_at(&self, op: &PcodeOp, site: LoweringSite) -> bool {
+        site.block_idx == 0
+            && site.op_idx <= self.rsp_entry_exact_through
+            && self.rsp_prologue_delta_table.contains_key(&site)
+            && op.opcode == PcodeOpcode::Copy
+            && op
+                .inputs
+                .first()
+                .is_some_and(|input| self.is_cspec_stack_pointer(input))
+            && op
+                .output
+                .as_ref()
+                .is_some_and(|output| !self.is_callee_saved_register_varnode(output))
     }
 
     /// Whether anything reads `op`'s output for its value.

@@ -243,6 +243,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// registers. See `entry_analysis::infer_entry_stack_layout` and its
     /// use in `resolve_stack_address_inner`.
     pub(crate) rsp_prologue_delta_table: HashMap<LoweringSite, i64>,
+    /// The last op index of the entry block up to which the table above
+    /// names the true stack-pointer offset. See
+    /// `entry_analysis::entry_stack_pointer_exact_through`.
+    pub(crate) rsp_entry_exact_through: usize,
     /// Exact per-op RSP byte offsets from the bottom of a fixed local frame,
     /// available only when CFG propagation proves every reachable stack
     /// adjustment and join.
