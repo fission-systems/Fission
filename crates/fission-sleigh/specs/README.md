@@ -37,10 +37,14 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
 - `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
   `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
-  Promotion is per entry: the other entries of a listed processor stay compile-only. Eight
+  Promotion is per entry: the other entries of a listed processor stay compile-only. Thirteen
   entries are listed (s390x, Alpha 21264 Unix, MicroBlaze BE32, Nios II LE, SH-3 LE, RXv3,
-  Allegrex, R5900); `ghidra_language_manifest.json` has 158 `executable_candidate` and 236
-  `registered_compile_only` entries.
+  Allegrex, R5900, Lanai, VAX, Wasm, sBPF v2, xCORE XS3); `ghidra_language_manifest.json` has
+  163 `executable_candidate` and 231 `registered_compile_only` entries.
+- xCORE variants: `xCORE/xcore.opinion` keys on `e_machine` alone (203, or the pre-registration
+  0xB49E) and selects XS3 for every xCORE ELF. XS1 and XS2 stay compile-only, so XS1 or XS2
+  firmware is decoded and run as XS3. XS3 extends the XS2 ISA (`xcore.ldefs`); an instruction an
+  older core encodes differently is not detected.
 
 To promote an entry, commit an oracle that runs its language, list the entry, regenerate the
 manifest, and give the emulator an `ArchInfo` for it (a test checks every listed entry has both).

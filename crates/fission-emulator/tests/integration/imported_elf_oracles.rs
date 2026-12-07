@@ -174,6 +174,51 @@ fn build_emulator_with_spec(
     (emu, entry)
 }
 
+/// A core Wasm module through `WasmLoader`, its sections mapped and the PC at
+/// its entry (the loader's own format, so not `load_elf`).
+fn build_wasm_emulator(wasm_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> Emulator {
+    let binary = LoadedBinary::from_bytes(wasm_bytes, "arith.wasm".into()).expect("load wasm");
+    let load_spec = binary
+        .load_spec()
+        .expect("Wasm must auto-select load spec")
+        .clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+
+    let state = MachineState::new();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("wasm candidate frontend")
+        .into_iter()
+        .next()
+        .expect("wasm sleigh frontend");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("Wasm ArchInfo");
+    let sections = binary.inner().sections.clone();
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("Wasm Emulator::new")
+        .with_max_inst(Some(max_inst));
+    let ram = emu.state.ram_space();
+    for sec in &sections {
+        let len = (sec.virtual_size.max(sec.file_size).max(1) + 0xfff) & !0xfff;
+        let p = if sec.is_executable {
+            prot::RWX
+        } else {
+            prot::RW
+        };
+        emu.state
+            .page_map
+            .map_region(sec.virtual_address & !0xfff, len, p, true);
+        let start = sec.file_offset as usize;
+        let end = start.saturating_add(sec.file_size as usize);
+        if let Some(slice) = emu.binary.data.as_slice().get(start..end) {
+            emu.state
+                .write_space(ram, sec.virtual_address, slice)
+                .expect("write wasm section");
+        }
+    }
+    emu.pc = emu.binary.entry_point;
+    emu
+}
+
 fn build_emulator(elf_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> (Emulator, u64) {
     let binary = LoadedBinary::from_bytes(elf_bytes, "oracle.elf".into()).expect("load ELF bytes");
     build_emulator_with_spec(binary, expected_lang_id, max_inst)
@@ -516,45 +561,7 @@ fn vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles() {
         0x20, 0x00, 0x20, 0x01, 0x73, // local.get 0, local.get 1, i32.xor
         0x6b, 0x0b, // i32.sub, end
     ];
-    let binary = LoadedBinary::from_bytes(wasm_bytes, "arith.wasm".into()).expect("load wasm");
-    let load_spec = binary
-        .load_spec()
-        .expect("Wasm must auto-select load spec")
-        .clone();
-    assert_eq!(load_spec.pair.language_id.as_str(), "Wasm:LE:32:default");
-
-    let state = MachineState::new();
-    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
-        .expect("wasm candidate frontend")
-        .into_iter()
-        .next()
-        .expect("wasm sleigh frontend");
-    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
-        .expect("Wasm ArchInfo");
-    let sections = binary.inner().sections.clone();
-    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
-        .expect("Wasm Emulator::new")
-        .with_max_inst(Some(64));
-    let ram = emu.state.ram_space();
-    for sec in &sections {
-        let len = (sec.virtual_size.max(sec.file_size).max(1) + 0xfff) & !0xfff;
-        let p = if sec.is_executable {
-            prot::RWX
-        } else {
-            prot::RW
-        };
-        emu.state
-            .page_map
-            .map_region(sec.virtual_address & !0xfff, len, p, true);
-        let start = sec.file_offset as usize;
-        let end = start.saturating_add(sec.file_size as usize);
-        if let Some(slice) = emu.binary.data.as_slice().get(start..end) {
-            emu.state
-                .write_space(ram, sec.virtual_address, slice)
-                .expect("write wasm section");
-        }
-    }
-    emu.pc = emu.binary.entry_point;
+    let mut emu = build_wasm_emulator(wasm_bytes, "Wasm:LE:32:default", 64);
     // f(25, 11) = (25 + 11) - (25 ^ 11) = 36 - 18 = 18
     // Wasm argument/result slots (`a0=0x100000`, `a1=0x100010`, `ri0=0x1000`) are 16-byte slots whose i32 value sits in the low 4 bytes.
     let reg_sp = emu.state.register_space();
@@ -587,13 +594,43 @@ fn every_promoted_imported_language_is_emulated_and_run_by_an_oracle() {
         if let Err(e) = ArchInfo::from_language_id(id, None) {
             panic!("{id} is executable but has no ArchInfo: {e}");
         }
-        // Every oracle builds its emulator as `build_emulator*(<image>, "<id>", <budget>)`,
-        // or (a format with its own loader, Wasm) asserts the language the
-        // loader selected before running it.
+        // An oracle builds its emulator as `build_*emulator*(<image>, "<id>",
+        // <budget>)`, which asserts the language the loader selected, and
+        // the same test then runs it (`run_until_pc`). The id alone in an
+        // assertion, or an emulator built and never run, does not count.
         assert!(
-            ORACLES.contains(&format!(", \"{id}\", "))
-                || ORACLES.contains(&format!("language_id.as_str(), \"{id}\");")),
-            "{id} is executable but no oracle in imported_elf_oracles.rs runs it"
+            oracle_tests(ORACLES)
+                .iter()
+                .any(|body| builds_and_runs(body, id)),
+            "{id} is executable but no oracle in imported_elf_oracles.rs builds and runs it"
         );
     }
+}
+
+/// The bodies of this file's `#[test]` functions.
+fn oracle_tests(source: &str) -> Vec<&str> {
+    source.split("#[test]\n").skip(1).collect()
+}
+
+/// Whether a test body builds an emulator for `id` and runs it afterwards.
+fn builds_and_runs(body: &str, id: &str) -> bool {
+    let arg = format!(", \"{id}\", ");
+    body.match_indices(&arg).any(|(at, _)| {
+        let line_start = body[..at].rfind('\n').map_or(0, |n| n + 1);
+        let call = &body[line_start..at];
+        call.contains("build_")
+            && call.contains("emulator")
+            && body[at..].contains(".run_until_pc(")
+    })
+}
+
+#[test]
+fn the_oracle_coverage_check_needs_a_build_and_a_run() {
+    let id = "X:LE:32:default";
+    let ran = "    let (mut emu, _) = build_emulator(elf, \"X:LE:32:default\", 64);\n    emu.run_until_pc(STOP_ADDR).unwrap();\n";
+    assert!(builds_and_runs(ran, id));
+    let never_run = "    let (emu, _) = build_emulator(elf, \"X:LE:32:default\", 64);\n";
+    assert!(!builds_and_runs(never_run, id));
+    let bare_assertion = "    assert_eq!(language_id.as_str(), \"X:LE:32:default\", 64);\n    emu.run_until_pc(0).unwrap();\n";
+    assert!(!builds_and_runs(bare_assertion, id));
 }

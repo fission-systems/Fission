@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "db3a1be2c6e247ea89e406066b5f61f319f7907664de85588ef7aa7694e282e6",
-      "size": 34767,
+      "sha256": "fb0c0b07a1188412fd9ec92bafdb0fc7bf9c045da53038a0274488a8a9ac605b",
+      "size": 35143,
       "source_path": "local migration note"
     },
     {
