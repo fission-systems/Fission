@@ -123,12 +123,22 @@ pub fn create_file(
         return emu.write_return_val(console_output);
     }
 
+    if let Some(error) = emu.ttd_replay_host_file_open_error(name)? {
+        return fail(emu, error as u32, INVALID_HANDLE_VALUE);
+    }
+
     let exists = emu.vfs.path_known(name) || emu.ttd_has_recorded_host_file(name);
     let (truncate, last_error) = match disposition {
-        CREATE_NEW if exists => return fail(emu, ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE),
+        CREATE_NEW if exists => {
+            if !emu.vfs.has_seeded_content(name) && std::path::Path::new(name).is_file() {
+                emu.ttd_record_host_file_open_error(name, ERROR_FILE_EXISTS as i32)?;
+            }
+            return fail(emu, ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE);
+        }
         CREATE_NEW => (true, 0),
         CREATE_ALWAYS => (true, if exists { ERROR_ALREADY_EXISTS } else { 0 }),
         OPEN_EXISTING | TRUNCATE_EXISTING if !exists => {
+            emu.ttd_record_host_file_open_error(name, ERROR_FILE_NOT_FOUND as i32)?;
             return fail(emu, ERROR_FILE_NOT_FOUND, INVALID_HANDLE_VALUE);
         }
         OPEN_EXISTING => (false, 0),

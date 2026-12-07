@@ -630,10 +630,16 @@ pub fn fopen(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
     let path = read_c_string(emu, path_pointer, 512);
     let mode = read_c_string(emu, mode_pointer, 16);
 
+    if let Some(errno) = emu.ttd_replay_host_file_open_error(&path)? {
+        set_errno(emu, globals, errno as u32)?;
+        return emu.write_return_val(0);
+    }
+
     let writing = mode.contains(['w', 'a', '+']);
     let known = emu.vfs.path_known(&path) || emu.ttd_has_recorded_host_file(&path);
     if !known && !writing {
         tracing::debug!("fopen({path}, {mode}) -> no such file");
+        emu.ttd_record_host_file_open_error(&path, 2)?;
         set_errno(emu, globals, 2)?; // ENOENT
         return emu.write_return_val(0);
     }

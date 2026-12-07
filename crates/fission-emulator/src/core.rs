@@ -2752,9 +2752,9 @@ impl Emulator {
             .is_some_and(|event| event.step_index == self.inst_count && event.source == source)
     }
 
-    /// Consume a recorded failed Linux host-file open at the current guest
+    /// Consume a recorded failed host-file open at the current guest
     /// instruction. Failed lookups are inputs too: the same path may exist
-    /// during replay even though `openat` returned `ENOENT` while recording.
+    /// during replay even though an open API failed while recording.
     pub(crate) fn ttd_replay_host_file_open_error(&mut self, name: &str) -> Result<Option<i32>> {
         if !(self.replaying_external_inputs || self.strict_external_input_replay) {
             return Ok(None);

@@ -1602,6 +1602,75 @@ fn create_file_on_a_missing_path_fails_with_file_not_found() {
     assert_eq!(emu.win_last_error, 2);
 }
 
+#[test]
+fn ttd_replays_failed_windows_host_file_opens_after_paths_appear() {
+    let create_path = std::env::temp_dir().join(format!(
+        "fission-ttd-win32-missing-{}.bin",
+        std::process::id()
+    ));
+    let fopen_path = std::env::temp_dir().join(format!(
+        "fission-ttd-crt-missing-{}.bin",
+        std::process::id()
+    ));
+    let create_new_path =
+        std::env::temp_dir().join(format!("fission-ttd-create-new-{}.bin", std::process::id()));
+    let _ = std::fs::remove_file(&create_path);
+    let _ = std::fs::remove_file(&fopen_path);
+    std::fs::write(&create_new_path, b"present during record").expect("create existing file");
+
+    let mut emu = windows_emulator();
+    let create_name = plant(&mut emu, SCRATCH, &create_path.to_string_lossy());
+    let fopen_name = plant(&mut emu, SCRATCH + 0x100, &fopen_path.to_string_lossy());
+    let mode = plant(&mut emu, SCRATCH + 0x200, "rb");
+    let create_new_name = plant(
+        &mut emu,
+        SCRATCH + 0x300,
+        &create_new_path.to_string_lossy(),
+    );
+    emu.ttd.start_recording();
+    let checkpoint = emu.ttd_checkpoint().expect("checkpoint before opens");
+
+    assert_eq!(
+        create_file(&mut emu, create_name, GENERIC_READ, OPEN_EXISTING),
+        u64::MAX
+    );
+    assert_eq!(emu.win_last_error, 2);
+    assert_eq!(call(&mut emu, "fopen", &[fopen_name, mode]), 0);
+    assert_eq!(
+        create_file(&mut emu, create_new_name, GENERIC_READ, CREATE_NEW),
+        u64::MAX
+    );
+    assert_eq!(emu.win_last_error, 80);
+    assert_eq!(emu.ttd.external_inputs().len(), 3);
+
+    std::fs::write(&create_path, b"appeared").expect("create Win32 host file");
+    std::fs::write(&fopen_path, b"appeared").expect("create CRT host file");
+    std::fs::remove_file(&create_new_path).expect("remove existing file before replay");
+    emu.ttd_restore_checkpoint(&checkpoint)
+        .expect("restore pre-open checkpoint");
+
+    assert_eq!(
+        create_file(&mut emu, create_name, GENERIC_READ, OPEN_EXISTING),
+        u64::MAX,
+        "CreateFile replay changed after the host path appeared"
+    );
+    assert_eq!(emu.win_last_error, 2);
+    assert_eq!(
+        call(&mut emu, "fopen", &[fopen_name, mode]),
+        0,
+        "fopen replay changed after the host path appeared"
+    );
+    assert_eq!(
+        create_file(&mut emu, create_new_name, GENERIC_READ, CREATE_NEW),
+        u64::MAX,
+        "CREATE_NEW replay changed after the host path disappeared"
+    );
+    assert_eq!(emu.win_last_error, 80);
+
+    std::fs::remove_file(create_path).expect("remove Win32 host file");
+    std::fs::remove_file(fopen_path).expect("remove CRT host file");
+}
+
 /// A file created for writing takes the bytes written to it and gives them
 /// back; one opened for reading only refuses writes; `CREATE_NEW` refuses a
 /// path that exists; `CREATE_ALWAYS` empties one.
