@@ -248,7 +248,9 @@ macOS, Linux x86_64, Windows x86_64용 `fission_cli`가 들어 있어 따로 설
 등록되어 있습니다.
 
 MCP 서버는 `fission_cli mcp`입니다. 도구는 `info`, `list_functions`,
-`decompile`, `xrefs`, `verify` 다섯 개이며, 각각 이름에 해당하는 명령을
+`decompile`, `xrefs`, `verify`를 비롯해 `disassemble`, `strings`, `search`, `call`,
+`sandbox`, `fuzz`, `patch` 등 27개이며(`call`, `sandbox`, `fuzz`는 게스트 코드를
+에뮬레이터 안에서만 실행합니다), 각각 이름에 해당하는 명령을
 `--contract v1`으로 실행해 그 envelope을 돌려주므로 에이전트는 명령줄과 같은
 답을 받습니다. 서버만 추가하려면:
 
