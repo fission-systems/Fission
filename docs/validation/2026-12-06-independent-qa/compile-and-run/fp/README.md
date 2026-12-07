@@ -22,11 +22,15 @@ FILL_CONST=1 [SIGNED_PARAMS=1] python3 fpscalar.py <fission_cli> <srcdir> <corpd
 
 `<srcdir>` must hold `fpi.c` and `compile-and-run/prelude.h`.
 
-Results on `main` 048ca568, 120 jobs:
+Results on `main` 95368c61, 120 jobs:
 
 | setting | right | wrong | do not compile | crash |
 |---|---|---|---|---|
-| `FILL_CONST=1` | 16 | 79 | 22 | 3 |
-| `FILL_CONST=1 SIGNED_PARAMS=1` | 53 | 42 | 22 | 3 |
+| `FILL_CONST=1` | 21 | 91 | 5 | 3 |
+| `FILL_CONST=1 SIGNED_PARAMS=1` | 64 | 48 | 5 | 3 |
+
+Of the 48 wrong with `SIGNED_PARAMS=1`, 8 are `f_u2f`, which takes `unsigned`, so the edit itself makes it wrong.
+
+Correction: an earlier version of this table (048ca568: 16/79/22/3 and 53/42/22/3) came from a harness that cleared bit 0 of every function address, which only Thumb needs. 17 gcc -O0/-O1 functions that start at an odd address were decompiled at the wrong address and counted as "do not compile". Both harnesses now clear bit 0 only for `arm`/`thumb` builds.
 
 See #2093, and #2091 for verify on the same functions.

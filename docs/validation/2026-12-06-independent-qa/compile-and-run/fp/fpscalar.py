@@ -84,7 +84,7 @@ def main():
         binary = os.path.join(CORP, build)
         rcc, pcc, objcopy, nmtool, runner = TOOLS[cc]
         nm = subprocess.run([nmtool, binary], capture_output=True, text=True).stdout
-        addr = hex(int([l.split()[0] for l in nm.splitlines() if len(l.split()) == 3 and l.split()[2] == fn][0], 16) & ~1)  # Thumb symbols carry bit 0
+        addr = hex(int([l.split()[0] for l in nm.splitlines() if len(l.split()) == 3 and l.split()[2] == fn][0], 16) & (~1 if cc in ('arm', 'thumb') else ~0))  # only Thumb symbols carry bit 0; an x86 function can start at an odd address
         tag = f'{build}_{fn}'
         # reference object: same compiler and flags as the binary
         obj = f'ref_{build}.o'
