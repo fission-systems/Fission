@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "fb0c0b07a1188412fd9ec92bafdb0fc7bf9c045da53038a0274488a8a9ac605b",
-      "size": 35143,
+      "sha256": "aa71f391cbda2f8099dee1895c58908437e8b850db649857975075f23a901e0d",
+      "size": 36037,
       "source_path": "local migration note"
     },
     {
@@ -838,8 +838,8 @@
     {
       "path": "crates/fission-sleigh/specs/languages/AMDGPU/amdgpu.opinion",
       "source_path": "local: ELF opinion for promoted Unlace processor",
-      "sha256": "cd72dd4b1b0fe758ca56b8fb6f1ab5495ba8a8229ee7ddd11590325728c4c2dd",
-      "size": 4831
+      "sha256": "1d88d5ad9649525c190330f26848a8f00893a932497f5e399d44e77e639a6a88",
+      "size": 4782
     },
     {
       "path": "crates/fission-sleigh/specs/languages/ARC/arc.ldefs",

@@ -37,14 +37,25 @@ Two policy files decide it, and manifest generation writes `runtime_status` from
 - `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
 - `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
   `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
-  Promotion is per entry: the other entries of a listed processor stay compile-only. Thirteen
+  Promotion is per entry: the other entries of a listed processor stay compile-only. Twenty-two
   entries are listed (s390x, Alpha 21264 Unix, MicroBlaze BE32, Nios II LE, SH-3 LE, RXv3,
-  Allegrex, R5900, Lanai, VAX, Wasm, sBPF v2, xCORE XS3); `ghidra_language_manifest.json` has
-  163 `executable_candidate` and 231 `registered_compile_only` entries.
+  Allegrex, R5900, Lanai, VAX, Wasm, sBPF v2, xCORE XS3, EBC 64, AMDGPU GFX10, CSKY v2 LE,
+  CSKY v1 BE, Blackfin, RL78, PRU v4, M32R, Cell SPU); `ghidra_language_manifest.json` has
+  172 `executable_candidate` and 222 `registered_compile_only` entries.
 - xCORE variants: `xCORE/xcore.opinion` keys on `e_machine` alone (203, or the pre-registration
   0xB49E) and selects XS3 for every xCORE ELF. XS1 and XS2 stay compile-only, so XS1 or XS2
   firmware is decoded and run as XS3. XS3 extends the XS2 ISA (`xcore.ldefs`); an instruction an
   older core encodes differently is not detected.
+- AMDGPU variants: `AMDGPU/amdgpu.opinion` maps each listed `EF_AMDGPU_MACH` (low byte of
+  `e_flags`) to its family and has no fallback, so MACH 0 or an unlisted value selects nothing.
+  Only GFX10 runs; GFX9, GFX90A, GFX942, GFX11 and GFX12 ELFs select their own compile-only
+  entries and are refused.
+- CSKY variants: `CSKY/csky.opinion` reads the ABI nibble (bits 31..28) and the CPU bits. ABIv1
+  (`0x1`) selects v1, which runs only big-endian; ck860 and ck810v are compile-only and refused.
+  Any other `e_flags`, including an ABI nibble of 0, falls back to v2, so such an ELF runs as
+  ABIv2 (little-endian only).
+- PRU variants: TI and GNU PRU ELFs carry no core revision, so `PRU/pru.opinion` selects v4 for
+  every PRU ELF; V3 firmware runs as v4 (V3 plus the two TSEN words, reserved on V3).
 
 To promote an entry, commit an oracle that runs its language, list the entry, regenerate the
 manifest, and give the emulator an `ArchInfo` for it (a test checks every listed entry has both).

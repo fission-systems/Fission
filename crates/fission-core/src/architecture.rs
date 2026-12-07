@@ -1921,12 +1921,17 @@ mod tests {
             "EBC32 selected while compile-only"
         );
 
-        let (_, amdgpu_default) =
-            select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("AMDGPU default");
-        assert_eq!(
-            amdgpu_default.pair.language_id.as_str(),
-            "AMDGPU:LE:64:GFX10"
-        );
+        let (_, amdgpu_gfx10) = select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x33, 0)
+            .expect("AMDGPU GFX10");
+        assert_eq!(amdgpu_gfx10.pair.language_id.as_str(), "AMDGPU:LE:64:GFX10");
+        // MACH 0 and unlisted MACH values select nothing rather than GFX10,
+        // and a compile-only family (GFX9 0x2c, GFX11 0x41) is refused.
+        for flags in [0, 0x01, 0xff, 0x2c, 0x41] {
+            assert!(
+                select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, flags, 0).is_err(),
+                "AMDGPU e_flags {flags:#x} selected a language"
+            );
+        }
         assert!(not_selected(
             select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x12c, 0),
             "AMDGPU:LE:64:GFX9"

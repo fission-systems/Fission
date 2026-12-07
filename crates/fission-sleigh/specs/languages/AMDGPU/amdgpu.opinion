@@ -1,6 +1,7 @@
 <opinions>
     <!-- EM_AMDGPU = 224. EF_AMDGPU_MACH is the low 8 bits of e_flags.
-         Default (when e_flags=0 or unlisted) falls back to GFX10. -->
+         There is no fallback: an ELF whose MACH is 0 or not listed below
+         selects no language, rather than running as GFX10. -->
     <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
         <!-- GFX9 family (gfx900..gfx90c: 0x2c..0x32, excluding gfx90a=0x3f) -->
         <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX9"
@@ -21,7 +22,7 @@
             secondary="0b.... .... .... .... .... .... 0100 1111"/>
         <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX942"
             secondary="0b.... .... .... .... .... .... 0101 1111"/>
-        <!-- GFX10 family (0x33..0x39, 0x3d..0x3e, 0x42, 0x45) + generic fallback -->
+        <!-- GFX10 family (0x33..0x39, 0x3d..0x3e, 0x42, 0x45) -->
         <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
             secondary="0b.... .... .... .... .... .... 0011 0011"/>
         <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
@@ -36,7 +37,6 @@
             secondary="0b.... .... .... .... .... .... 0100 0010"/>
         <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"
             secondary="0b.... .... .... .... .... .... 0100 0101"/>
-        <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX10"/>
         <!-- GFX11 family (0x41, 0x43, 0x44, 0x46, 0x47, 0x4a, 0x55, 0x58) -->
         <constraint primary="224" processor="AMDGPU" endian="little" size="64" variant="GFX11"
             secondary="0b.... .... .... .... .... .... 0100 0001"/>

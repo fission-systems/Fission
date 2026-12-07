@@ -587,6 +587,55 @@ fn vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles() {
     assert_eq!(u32::from_le_bytes(ri0_bytes.try_into().unwrap()), 18);
 }
 
+/// A PE image's emulator: the loader must select `expected_lang_id`. The
+/// caller maps the pages it runs from.
+fn build_pe_emulator(pe_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> Emulator {
+    let binary = LoadedBinary::from_bytes(pe_bytes, "oracle.efi".into()).expect("load PE");
+    let load_spec = binary.load_spec().expect("PE load_spec").clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("PE frontends")
+        .into_iter()
+        .next()
+        .expect("PE frontend");
+    let arch = ArchInfo::from_language_id(expected_lang_id, Some(&binary)).expect("PE ArchInfo");
+    Emulator::new(
+        MachineState::new(),
+        binary,
+        sleigh,
+        arch,
+        Box::new(LinuxEnv::new()),
+    )
+    .expect("PE emulator")
+    .with_max_inst(Some(max_inst))
+}
+
+/// An RL78 ELF's emulator. RL78's SP (0xFFFF8) and bank-0 registers
+/// (0xFFEF8..0xFFEFF) live in RAM, so the top 64 KiB of its 20-bit space is
+/// mapped before the image is applied.
+fn build_rl78_emulator(elf_bytes: Vec<u8>, expected_lang_id: &str, max_inst: u64) -> Emulator {
+    let binary = LoadedBinary::from_bytes(elf_bytes, "rl78.elf".into()).expect("load RL78 ELF");
+    let load_spec = binary.load_spec().expect("RL78 load_spec").clone();
+    assert_eq!(load_spec.pair.language_id.as_str(), expected_lang_id);
+    let mut state = MachineState::new();
+    let info =
+        fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("load_elf RL78");
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("RL78 frontends")
+        .into_iter()
+        .next()
+        .expect("RL78 frontend");
+    let arch = ArchInfo::from_language_id(expected_lang_id, Some(&binary)).expect("RL78 ArchInfo");
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("RL78 emulator")
+        .with_max_inst(Some(max_inst));
+    emu.state
+        .page_map
+        .map_region(0x000f_0000, 0x1_0000, prot::RW, true);
+    emu.apply_linux_image(info).expect("apply_linux_image RL78");
+    emu
+}
+
 fn make_pe64_ebc(code: &[u8]) -> (Vec<u8>, u64) {
     let mut out = vec![0u8; 0x400];
     // DOS header
@@ -631,25 +680,7 @@ fn wave3_pe_ebc_and_elf_architectures_match_oracles() {
         0x20, 0xc7, 0x04, 0x00,
     ];
     let (pe_bytes, entry) = make_pe64_ebc(&ebc_code);
-    let binary = LoadedBinary::from_bytes(pe_bytes, "efi.efi".into()).expect("PE EBC");
-    let load_spec = binary.load_spec().expect("EBC load_spec").clone();
-    assert_eq!(load_spec.pair.language_id.as_str(), "EBC:LE:64:default");
-    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
-        .expect("EBC frontends")
-        .into_iter()
-        .next()
-        .expect("EBC frontend");
-    let arch =
-        ArchInfo::from_language_id("EBC:LE:64:default", Some(&binary)).expect("EBC ArchInfo");
-    let mut emu = Emulator::new(
-        MachineState::new(),
-        binary,
-        sleigh,
-        arch,
-        Box::new(LinuxEnv::new()),
-    )
-    .expect("EBC emu")
-    .with_max_inst(Some(64));
+    let mut emu = build_pe_emulator(pe_bytes, "EBC:LE:64:default", 64);
     let ram = emu.state.ram_space();
     emu.state
         .page_map
@@ -681,14 +712,14 @@ fn wave3_pe_ebc_and_elf_architectures_match_oracles() {
         152
     );
 
-    // 2. AMDGPU ELF64 (EM_AMDGPU=224 -> AMDGPU:LE:64:GFX10)
+    // 2. AMDGPU ELF64 (EM_AMDGPU=224, EF_AMDGPU_MACH 0x33 -> AMDGPU:LE:64:GFX10)
     let amdgpu_code: [u8; 48] = [
         0x8a, 0x03, 0x80, 0xbe, 0xa0, 0x03, 0x81, 0xbe, 0x00, 0x01, 0x02, 0x80, 0x02, 0x85, 0x82,
         0x80, 0x02, 0x83, 0x02, 0x89, 0x02, 0x82, 0x03, 0x8f, 0x80, 0x03, 0x84, 0xbe, 0x85, 0x03,
         0x85, 0xbe, 0x04, 0x05, 0x04, 0x80, 0x05, 0x81, 0x85, 0x80, 0x05, 0x80, 0x02, 0xbf, 0xfc,
         0xff, 0x85, 0xbf,
     ];
-    let (elf, entry) = make_elf64(224, false, 0, &amdgpu_code);
+    let (elf, entry) = make_elf64(224, false, 0x33, &amdgpu_code);
     let (mut emu, _) = build_emulator(elf, "AMDGPU:LE:64:GFX10", 64);
     let outcome = emu
         .run_until_pc(entry + amdgpu_code.len() as u64)
@@ -761,27 +792,8 @@ fn wave3_pe_ebc_and_elf_architectures_match_oracles() {
         0x30, 0x00, 0x00, 0x53, 0x00, 0x52, 0x05, 0x03, 0x92, 0xDF, 0xFB,
     ];
     let (elf, entry) = make_elf32_at(197, false, 0, 0x1000, &rl78_loop);
-    let binary = LoadedBinary::from_bytes(elf, "rl78.elf".into()).expect("load RL78 ELF");
-    let load_spec = binary.load_spec().expect("RL78 load_spec").clone();
-    assert_eq!(load_spec.pair.language_id.as_str(), "RL78:LE:16:default");
-    let mut state = MachineState::new();
-    let info =
-        fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("load_elf RL78");
-    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
-        .expect("RL78 frontends")
-        .into_iter()
-        .next()
-        .expect("RL78 frontend");
-    let arch =
-        ArchInfo::from_language_id("RL78:LE:16:default", Some(&binary)).expect("RL78 ArchInfo");
-    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
-        .expect("RL78 emu")
-        .with_max_inst(Some(64));
+    let mut emu = build_rl78_emulator(elf, "RL78:LE:16:default", 64);
     let ram = emu.state.ram_space();
-    emu.state
-        .page_map
-        .map_region(0x000f_0000, 0x1_0000, prot::RW, true);
-    emu.apply_linux_image(info).expect("apply_linux_image RL78");
     let outcome = emu
         .run_until_pc(entry + rl78_loop.len() as u64)
         .expect("RL78 run");
