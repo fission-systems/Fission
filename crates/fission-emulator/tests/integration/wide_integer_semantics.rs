@@ -811,3 +811,107 @@ fn x86_64_palignr_matches_native_across_counts() {
         "palignr xmm0, [rdi], 5"
     );
 }
+
+/// The byte-at-a-time path for varnodes wider than 16 bytes, on a big-endian
+/// guest: the most significant byte is first in memory there, and a constant
+/// operand is materialised most significant byte first too. Reading both as
+/// little-endian put Piece's halves the wrong way round, took SubPiece's bytes
+/// from the wrong end, and read the shift count `8:4` as `0x0800_0000`.
+/// (s390x `vsldb` builds a 32-byte temporary and shifts it by a constant.)
+#[test]
+fn wide_ops_on_a_big_endian_guest_follow_its_byte_order() {
+    let mut state = MachineState::new();
+    state.spaces_layout.big_endian = true;
+    let lo16 = slot(0x00, 16);
+    let hi16 = slot(0x10, 16);
+    let w32 = slot(0x20, 32);
+    let w32_out = slot(0x40, 32);
+    let s16_out = slot(0x60, 16);
+
+    // Memory order, most significant byte first.
+    let lo: Vec<u8> = (0x80u8..0x90).collect();
+    let hi: Vec<u8> = (0x10u8..0x20).collect();
+    put_bytes(&mut state, &lo16, &lo);
+    put_bytes(&mut state, &hi16, &hi);
+
+    // ZEXT 16 -> 32: sixteen zero bytes, then the value.
+    put_bytes(&mut state, &w32, &[0xFF; 32]);
+    run_wide_op(
+        &mut state,
+        PcodeOpcode::IntZExt,
+        std::slice::from_ref(&lo16),
+        &w32,
+    );
+    let mut zext = vec![0u8; 16];
+    zext.extend_from_slice(&lo);
+    assert_eq!(get_bytes(&mut state, &w32), zext, "ZEXT");
+
+    // PIECE(hi, lo): the high half comes first in memory.
+    run_wide_op(
+        &mut state,
+        PcodeOpcode::Piece,
+        &[hi16.clone(), lo16.clone()],
+        &w32,
+    );
+    let mut joined = hi.clone();
+    joined.extend_from_slice(&lo);
+    assert_eq!(get_bytes(&mut state, &w32), joined, "PIECE");
+
+    // SUBPIECE(w32, n) is the value shifted right by n bytes, truncated to
+    // sixteen: memory bytes [16 - n, 32 - n).
+    for (off, expected) in [
+        (0u64, lo.clone()),
+        (5, joined[11..27].to_vec()),
+        (16, hi.clone()),
+        (32, vec![0u8; 16]),
+    ] {
+        run_wide_op(
+            &mut state,
+            PcodeOpcode::SubPiece,
+            &[w32.clone(), constant(off, 4)],
+            &s16_out,
+        );
+        assert_eq!(get_bytes(&mut state, &s16_out), expected, "SUBPIECE {off}");
+    }
+
+    // INT_LEFT by the constant 8 (bits): every byte moves one place towards
+    // the front and a zero comes in at the end.
+    run_wide_op(
+        &mut state,
+        PcodeOpcode::IntLeft,
+        &[w32.clone(), constant(8, 4)],
+        &w32_out,
+    );
+    let mut shifted = joined[1..].to_vec();
+    shifted.push(0);
+    assert_eq!(get_bytes(&mut state, &w32_out), shifted, "INT_LEFT");
+}
+
+/// An op the wide paths leave to the `u64` arms writes only the low eight
+/// bytes of its output. On a big-endian guest those are the *last* eight:
+/// `read_varnode_u64` already reads them from there, and the write put them
+/// first, so the value came back multiplied by 2^192.
+#[test]
+fn a_u64_result_lands_in_the_low_bytes_of_a_wide_big_endian_output() {
+    let mut state = MachineState::new();
+    state.spaces_layout.big_endian = true;
+    let input = slot(0x00, 32);
+    let out = slot(0x20, 32);
+    let mut value = vec![0u8; 24];
+    value.extend_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
+    put_bytes(&mut state, &input, &value);
+    put_bytes(&mut state, &out, &[0u8; 32]);
+
+    let op = PcodeOp {
+        seq_num: 0,
+        opcode: PcodeOpcode::Indirect,
+        address: 0x1000,
+        output: Some(out.clone()),
+        inputs: vec![input, constant(0, 4)],
+        asm_mnemonic: None,
+    };
+    let mut solver = Solver::new();
+    let mut evaluator = Evaluator::new(&mut state, &mut solver);
+    evaluator.step(&op).expect("step");
+    assert_eq!(get_bytes(&mut state, &out), value);
+}

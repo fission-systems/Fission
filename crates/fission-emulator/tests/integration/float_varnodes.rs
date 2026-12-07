@@ -74,6 +74,35 @@ fn a_single_precision_constant_is_read_as_an_f32() {
     assert_eq!(f32::from_le_bytes(got[..4].try_into().unwrap()), 3.0);
 }
 
+/// On a big-endian guest a float in memory is most significant byte first,
+/// both when it is read and when the result is written back.
+#[test]
+fn a_big_endian_guest_reads_and_writes_floats_in_its_byte_order() {
+    let mut state = MachineState::new();
+    state.spaces_layout.big_endian = true;
+    for size in [4u32, 8] {
+        let (x, y, out) = (slot(0x100, size), slot(0x120, size), slot(0x140, size));
+        let bytes = |v: f64| -> Vec<u8> {
+            if size == 4 {
+                (v as f32).to_be_bytes().to_vec()
+            } else {
+                v.to_be_bytes().to_vec()
+            }
+        };
+        state
+            .write_space(x.space_id, x.offset, &bytes(1.5))
+            .unwrap();
+        state
+            .write_space(y.space_id, y.offset, &bytes(2.25))
+            .unwrap();
+        run(&mut state, PcodeOpcode::FloatAdd, &[x, y], &out);
+        let got = state
+            .read_space(out.space_id, out.offset, size as usize)
+            .unwrap();
+        assert_eq!(got, bytes(3.75), "{size}-byte float");
+    }
+}
+
 #[test]
 fn an_x87_value_survives_being_stored_and_loaded() {
     let mut state = MachineState::new();
@@ -1028,6 +1057,308 @@ fn float2float_keeps_a_nan_payload_and_quiets_it() {
         u32::from_le_bytes(got[..4].try_into().unwrap()),
         0xffe0_0001
     );
+}
+
+/// An architecture whose default NaN nobody has checked against its manual
+/// fails closed: `inf - inf`, `0 * inf`, `0 / 0` and `sqrt(-1)` stop the run
+/// with an error instead of writing a NaN whose sign (or payload) is a guess.
+/// Ordinary arithmetic and a NaN propagated from an operand still run.
+#[test]
+fn an_unverified_default_nan_refuses_invalid_operations() {
+    use fission_emulator::arch::DefaultNan;
+    let mut state = MachineState::new();
+    let (a, b, out) = (slot(0x100, 4), slot(0x120, 4), slot(0x140, 4));
+    let step = |state: &mut MachineState, opcode, x: f32, y: Option<f32>| {
+        state
+            .write_space(a.space_id, a.offset, &x.to_bits().to_le_bytes())
+            .unwrap();
+        let mut inputs = vec![a.clone()];
+        if let Some(y) = y {
+            state
+                .write_space(b.space_id, b.offset, &y.to_bits().to_le_bytes())
+                .unwrap();
+            inputs.push(b.clone());
+        }
+        let mut solver = Solver::new();
+        let mut ev = Evaluator::new(state, &mut solver).with_default_nan(DefaultNan::Unverified);
+        ev.step(&PcodeOp {
+            seq_num: 0,
+            opcode,
+            address: 0x1000,
+            output: Some(out.clone()),
+            inputs,
+            asm_mnemonic: None,
+        })
+        .map(|_| {
+            let got = state.read_space(out.space_id, out.offset, 4).unwrap();
+            f32::from_bits(u32::from_le_bytes(got.try_into().unwrap()))
+        })
+    };
+    let inf = f32::INFINITY;
+    for (name, opcode, x, y) in [
+        ("inf - inf", PcodeOpcode::FloatSub, inf, Some(inf)),
+        ("0 * inf", PcodeOpcode::FloatMult, 0.0, Some(inf)),
+        ("0 / 0", PcodeOpcode::FloatDiv, 0.0, Some(0.0)),
+        ("sqrt(-1)", PcodeOpcode::FloatSqrt, -1.0, None),
+    ] {
+        let error = step(&mut state, opcode, x, y).expect_err(name);
+        assert!(error.to_string().contains("default NaN"), "{name}: {error}");
+    }
+    assert_eq!(
+        step(&mut state, PcodeOpcode::FloatAdd, 1.0, Some(2.0)).unwrap(),
+        3.0
+    );
+    assert!(
+        step(&mut state, PcodeOpcode::FloatAdd, f32::NAN, Some(1.0))
+            .unwrap()
+            .is_nan(),
+        "a NaN operand propagates"
+    );
+    // The imported families whose manuals were not checked use it.
+    for arch in [ArchInfo::s390x(), ArchInfo::alpha_unix(), ArchInfo::rx32()] {
+        assert_eq!(arch.default_nan, DefaultNan::Unverified, "{}", arch.name);
+    }
+}
+
+/// Runs one float p-code op on four-byte slots with the evaluator configured
+/// by `configure`, returning the result as an `f32`.
+fn run_f32_op(
+    state: &mut MachineState,
+    configure: impl Fn(Evaluator<'_>) -> Evaluator<'_>,
+    opcode: PcodeOpcode,
+    x: f32,
+    y: Option<f32>,
+) -> anyhow::Result<f32> {
+    let (a, b, out) = (slot(0x100, 4), slot(0x120, 4), slot(0x140, 4));
+    state
+        .write_space(a.space_id, a.offset, &x.to_bits().to_le_bytes())
+        .unwrap();
+    let mut inputs = vec![a.clone()];
+    if let Some(y) = y {
+        state
+            .write_space(b.space_id, b.offset, &y.to_bits().to_le_bytes())
+            .unwrap();
+        inputs.push(b);
+    }
+    let mut solver = Solver::new();
+    let mut ev = configure(Evaluator::new(state, &mut solver));
+    ev.step(&PcodeOp {
+        seq_num: 0,
+        opcode,
+        address: 0x1000,
+        output: Some(out.clone()),
+        inputs,
+        asm_mnemonic: None,
+    })?;
+    let got = state.read_space(out.space_id, out.offset, 4).unwrap();
+    Ok(f32::from_bits(u32::from_le_bytes(got.try_into().unwrap())))
+}
+
+/// An architecture whose NaN propagation nobody has checked fails closed: an
+/// op that would propagate or quiet a NaN operand is an error, since which
+/// operand wins and what "quiet" means (the quiet bit is inverted on a
+/// legacy-NaN encoding) are both unchecked. A NaN test, a negation and
+/// arithmetic on ordinary values still run. The imported architectures use it.
+#[test]
+fn an_unverified_nan_policy_refuses_nan_propagation() {
+    let mut state = MachineState::new();
+    fn unverified(ev: Evaluator<'_>) -> Evaluator<'_> {
+        ev.with_nan_policy(NanPolicy::Unverified)
+    }
+    let snan = f32::from_bits(0x7fa0_0000);
+    for (name, opcode, x, y) in [
+        ("qNaN + 1", PcodeOpcode::FloatAdd, f32::NAN, Some(1.0)),
+        ("1 * sNaN", PcodeOpcode::FloatMult, 1.0, Some(snan)),
+        ("sqrt(NaN)", PcodeOpcode::FloatSqrt, f32::NAN, None),
+        (
+            "float2float(sNaN)",
+            PcodeOpcode::FloatFloat2Float,
+            snan,
+            None,
+        ),
+        ("round(NaN)", PcodeOpcode::FloatRound, f32::NAN, None),
+    ] {
+        let error = run_f32_op(&mut state, unverified, opcode, x, y).expect_err(name);
+        assert!(
+            error.to_string().contains("NaN propagation"),
+            "{name}: {error}"
+        );
+    }
+    assert_eq!(
+        run_f32_op(
+            &mut state,
+            unverified,
+            PcodeOpcode::FloatAdd,
+            1.0,
+            Some(2.0)
+        )
+        .unwrap(),
+        3.0
+    );
+    assert_eq!(
+        run_f32_op(
+            &mut state,
+            unverified,
+            PcodeOpcode::FloatNan,
+            f32::NAN,
+            None
+        )
+        .unwrap()
+        .to_bits(),
+        1,
+        "FLOAT_NAN only tests its operand"
+    );
+    assert!(
+        run_f32_op(&mut state, unverified, PcodeOpcode::FloatNeg, snan, None)
+            .unwrap()
+            .is_nan(),
+        "a negation flips the sign and quiets nothing"
+    );
+    // The default rule still propagates.
+    assert!(
+        run_f32_op(
+            &mut state,
+            |ev| ev,
+            PcodeOpcode::FloatAdd,
+            f32::NAN,
+            Some(1.0)
+        )
+        .unwrap()
+        .is_nan()
+    );
+    for arch in [
+        ArchInfo::s390x(),
+        ArchInfo::alpha_unix(),
+        ArchInfo::microblaze32(true),
+        ArchInfo::nios2(false),
+        ArchInfo::superh32("sh3:LE:32:default"),
+        ArchInfo::rx32(),
+        ArchInfo::allegrex(),
+        ArchInfo::r5900(),
+    ] {
+        assert_eq!(arch.nan_policy, NanPolicy::Unverified, "{}", arch.name);
+    }
+}
+
+/// The EmotionEngine R5900's float unit is not IEEE 754 and is not
+/// modelled: every float op is an error there, ordinary values included,
+/// rather than an IEEE result the hardware may not produce. Allegrex, which
+/// shares the MIPS core, computes as before.
+#[test]
+fn r5900_refuses_float_arithmetic_it_does_not_model() {
+    use fission_emulator::arch::FloatArithmetic;
+    let r5900 = ArchInfo::from_language_id("r5900:LE:32:default", None).unwrap();
+    assert_eq!(r5900.float_arithmetic, FloatArithmetic::NotModelled);
+    assert_eq!(r5900.name, "r5900:LE:32:default");
+    let allegrex = ArchInfo::from_language_id("Allegrex:LE:32:default", None).unwrap();
+    assert_eq!(allegrex.float_arithmetic, FloatArithmetic::Ieee754);
+
+    let mut state = MachineState::new();
+    fn not_modelled(ev: Evaluator<'_>) -> Evaluator<'_> {
+        ev.with_float_arithmetic(FloatArithmetic::NotModelled)
+    }
+    for (name, opcode, y) in [
+        ("1 + 2", PcodeOpcode::FloatAdd, Some(2.0)),
+        ("1 < 2", PcodeOpcode::FloatLess, Some(2.0)),
+        ("-1", PcodeOpcode::FloatNeg, None),
+        ("trunc(1)", PcodeOpcode::FloatTrunc, None),
+    ] {
+        let error = run_f32_op(&mut state, not_modelled, opcode, 1.0, y).expect_err(name);
+        assert!(
+            error.to_string().contains("not IEEE 754"),
+            "{name}: {error}"
+        );
+    }
+    fn ieee(ev: Evaluator<'_>) -> Evaluator<'_> {
+        ev.with_float_arithmetic(FloatArithmetic::Ieee754)
+    }
+    assert_eq!(
+        run_f32_op(&mut state, ieee, PcodeOpcode::FloatAdd, 1.0, Some(2.0)).unwrap(),
+        3.0
+    );
+}
+
+/// A float op on a size with no float format here is an error, never a
+/// value. s390x lifts its binary128 instructions (`axbr`, `mxbr`, `sqxbr`,
+/// `lxdbr`, ...) to 16-byte float p-code; `1.0 + 2.0` there used to log a
+/// warning and write zero. The rule is the same for every architecture.
+#[test]
+fn a_float_op_on_a_size_without_a_format_is_an_error() {
+    let s390x = ArchInfo::s390x();
+    // binary128 1.0 and 2.0: sign 0, exponent 0x3fff / 0x4000, fraction 0.
+    let one: u128 = 0x3fff << 112;
+    let two: u128 = 0x4000 << 112;
+    let (a, b, out) = (slot(0x100, 16), slot(0x120, 16), slot(0x140, 16));
+    let mut state = MachineState::new();
+    state
+        .write_space(a.space_id, a.offset, &one.to_le_bytes())
+        .unwrap();
+    state
+        .write_space(b.space_id, b.offset, &two.to_le_bytes())
+        .unwrap();
+    state
+        .write_space(out.space_id, out.offset, &[0x5a; 16])
+        .unwrap();
+    let narrow = slot(0x160, 8);
+    state
+        .write_space(
+            narrow.space_id,
+            narrow.offset,
+            &1.0f64.to_bits().to_le_bytes(),
+        )
+        .unwrap();
+    for (name, opcode, inputs) in [
+        (
+            "binary128 add",
+            PcodeOpcode::FloatAdd,
+            vec![a.clone(), b.clone()],
+        ),
+        ("binary128 sqrt", PcodeOpcode::FloatSqrt, vec![a.clone()]),
+        (
+            "binary64 to binary128",
+            PcodeOpcode::FloatFloat2Float,
+            vec![narrow.clone()],
+        ),
+    ] {
+        let mut solver = Solver::new();
+        let error = Evaluator::new(&mut state, &mut solver)
+            .with_nan_policy(s390x.nan_policy)
+            .with_default_nan(s390x.default_nan)
+            .with_trunc_overflow(s390x.trunc_overflow)
+            .with_float_arithmetic(s390x.float_arithmetic)
+            .step(&PcodeOp {
+                seq_num: 0,
+                opcode,
+                address: 0x1000,
+                output: Some(out.clone()),
+                inputs,
+                asm_mnemonic: None,
+            })
+            .err()
+            .unwrap_or_else(|| panic!("{name}: computed a value"));
+        assert!(
+            error.to_string().contains("no float format"),
+            "{name}: {error}"
+        );
+        assert_eq!(
+            state.read_space(out.space_id, out.offset, 16).unwrap(),
+            [0x5a; 16],
+            "{name}: the output was written"
+        );
+    }
+    // The default evaluator (x86's rules) refuses it too.
+    let mut solver = Solver::new();
+    Evaluator::new(&mut state, &mut solver)
+        .step(&PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::FloatMult,
+            address: 0x1000,
+            output: Some(out.clone()),
+            inputs: vec![a, b],
+            asm_mnemonic: None,
+        })
+        .err()
+        .expect("binary128 multiply on the default evaluator computed a value");
 }
 
 /// `FLOAT_TRUNC` through the evaluator with each architecture's own rule

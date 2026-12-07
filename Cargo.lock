@@ -681,6 +681,7 @@ dependencies = [
  "fission-loader",
  "fission-pcode-ir",
  "fission-sleigh",
+ "fission-sleigh-specs",
  "fission-solver",
  "fission-ttd",
  "libc",

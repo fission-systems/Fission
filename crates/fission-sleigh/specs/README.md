@@ -15,6 +15,38 @@ There are no compiled `.sla` files here. They were Ghidra 12.2 Java-compiler sna
 compiler, `crates/fission-slacomp`, reproduced all 137 of them byte for byte (#1199); their
 element-stream digests are pinned in `compiled.sha256`.
 
+## Additional processors from Unlace
+
+This snapshot adds 244 entry specs across 138 processor directories from
+[`coleleavitt/unlace`](https://github.com/coleleavitt/unlace), commit
+`d508b6c0c2fc5419b73e4b12c302378ce6160b34` (2026-12-04). Their source files and all
+includes/processor metadata are under `languages/`; per-processor licenses and the filtered
+upstream attributions are embedded under `crates/fission-resources/data/licenses/sleigh/unlace/`.
+
+Before import, Fission's compiler built 254 of the 297 candidate entries; Unlace's separate
+SLEIGH compiler built the same 254, and all 254 uncompressed element streams matched byte for
+byte. The 43 entries Fission could not compile are omitted. H8's ten matching entries are also
+omitted because that package is licensed under WTFPL. This compiler agreement pins reproducible
+compiler output; it does not establish that an instruction's p-code matches hardware. An
+imported entry is therefore `registered_compile_only` unless a committed execution oracle runs
+its language.
+
+Two policy files decide it, and manifest generation writes `runtime_status` from them
+(`fission_sleigh_specs::is_executable_entry`):
+
+- `compile-only-processors.txt`: imported processors none of whose entries has an oracle.
+- `executable-imported-entries.txt`: the entries, as `<processor>/<entry_id>`, that an oracle in
+  `crates/fission-emulator/tests/integration/imported_elf_oracles.rs` runs, each with its test.
+  Promotion is per entry: the other entries of a listed processor stay compile-only. Eight
+  entries are listed (s390x, Alpha 21264 Unix, MicroBlaze BE32, Nios II LE, SH-3 LE, RXv3,
+  Allegrex, R5900); `ghidra_language_manifest.json` has 158 `executable_candidate` and 236
+  `registered_compile_only` entries.
+
+To promote an entry, commit an oracle that runs its language, list the entry, regenerate the
+manifest, and give the emulator an `ArchInfo` for it (a test checks every listed entry has both).
+Compile-only limits runtime selection and execution, not distribution: every file under
+`languages/`, compile-only processors included, is packed into the binary.
+
 How the runtime gets a language:
 
 1. The spec root is `FISSION_SLEIGH_SPEC_DIR`, else a `sleigh-specs/` under an explicit
@@ -46,8 +78,10 @@ compiled `<entry>.sla` after its `sla\x04` header, inflated. Compression is not 
 digests were recorded from the `.sla` files Ghidra's Java compiler built, not from Fission's
 compiler. `cargo nextest run -p fission-slacomp` compiles every `languages/<entry>.slaspec` and
 fails on any entry whose stream digest differs, printing the produced digest next to the
-pinned one. The manifest lists exactly the non-`Toy/` sources. It is the oracle: the runtime
-refuses to lift from a compile that does not match it.
+pinned one. The manifest lists exactly the non-`Toy/` sources. Existing production entries retain
+their Ghidra-built reference digests; imported compile-only entries use digests agreed by the two
+compilers above. The runtime refuses to lift from a compile that does not match its digest, and
+compile-only entries cannot be selected for execution.
 
 A line changes only with the source edit that causes it, in the same commit, and only this way:
 

@@ -291,35 +291,38 @@ impl UniqueFile {
         }
     }
 
-    /// `size` (1..=8) bytes at `addr`, little-endian, zero-extended. The
-    /// interpreter's compact path; `addr + size` is within the table.
     #[inline(always)]
-    pub(crate) fn load(&self, addr: u64, size: usize) -> u64 {
+    pub(crate) fn load_endian(&self, addr: u64, size: usize, big_endian: bool) -> u64 {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
         if offset + size <= UNIQUE_PAGE {
             return match self.pages.get(page).and_then(Option::as_ref) {
+                Some(bytes) if big_endian => be_load(&bytes[offset..offset + size]),
                 Some(bytes) => le_load(&bytes[offset..offset + size]),
                 None => 0,
             };
         }
         let mut buf = [0u8; 8];
         self.read(addr, &mut buf[..size]);
-        u64::from_le_bytes(buf)
+        decode_u64(&buf[..size], big_endian)
     }
 
-    /// Store the low `size` (1..=8) bytes of `value` at `addr`.
     #[inline(always)]
-    pub(crate) fn store(&mut self, addr: u64, size: usize, value: u64) {
+    pub(crate) fn store_endian(&mut self, addr: u64, size: usize, value: u64, big_endian: bool) {
         let at = addr as usize;
         let (page, offset) = (at / UNIQUE_PAGE, at % UNIQUE_PAGE);
         if offset + size <= UNIQUE_PAGE
             && let Some(Some(bytes)) = self.pages.get_mut(page)
         {
-            le_store(&mut bytes[offset..offset + size], value);
+            if big_endian {
+                be_store(&mut bytes[offset..offset + size], value);
+            } else {
+                le_store(&mut bytes[offset..offset + size], value);
+            }
             return;
         }
-        self.write(addr, &value.to_le_bytes()[..size]);
+        let bytes = encode_u64(value, size, big_endian);
+        self.write(addr, &bytes[..size]);
     }
 
     /// The pages written so far, as `(address, bytes)`, emptying the table.
@@ -353,7 +356,7 @@ pub(crate) fn le_load(bytes: &[u8]) -> u64 {
     }
 }
 
-/// Store the low `bytes.len()` (1..=8) bytes of `value`.
+/// Store the low `bytes.len()` (1..=8) bytes of `value` in little-endian order.
 #[inline(always)]
 pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
     match bytes.len() {
@@ -363,6 +366,60 @@ pub(crate) fn le_store(bytes: &mut [u8], value: u64) {
         1 => bytes[0] = value as u8,
         n => bytes.copy_from_slice(&value.to_le_bytes()[..n]),
     }
+}
+
+/// A big-endian value of 1 to 8 bytes.
+#[inline(always)]
+pub(crate) fn be_load(bytes: &[u8]) -> u64 {
+    match bytes.len() {
+        8 => u64::from_be_bytes(bytes.try_into().expect("8 bytes")),
+        4 => u64::from(u32::from_be_bytes(bytes.try_into().expect("4 bytes"))),
+        2 => u64::from(u16::from_be_bytes(bytes.try_into().expect("2 bytes"))),
+        1 => u64::from(bytes[0]),
+        _ => {
+            let mut val = 0u64;
+            for &b in bytes.iter().take(8) {
+                val = (val << 8) | u64::from(b);
+            }
+            val
+        }
+    }
+}
+
+/// Store the low `bytes.len()` (1..=8) bytes of `value` in big-endian order.
+#[inline(always)]
+pub(crate) fn be_store(bytes: &mut [u8], value: u64) {
+    match bytes.len() {
+        8 => bytes.copy_from_slice(&value.to_be_bytes()),
+        4 => bytes.copy_from_slice(&(value as u32).to_be_bytes()),
+        2 => bytes.copy_from_slice(&(value as u16).to_be_bytes()),
+        1 => bytes[0] = value as u8,
+        n => {
+            let be = value.to_be_bytes();
+            bytes.copy_from_slice(&be[8 - n..]);
+        }
+    }
+}
+
+#[inline(always)]
+pub(crate) fn decode_u64(bytes: &[u8], big_endian: bool) -> u64 {
+    if big_endian {
+        be_load(bytes)
+    } else {
+        le_load(bytes)
+    }
+}
+
+#[inline(always)]
+pub(crate) fn encode_u64(value: u64, size: usize, big_endian: bool) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    let n = size.min(8);
+    if big_endian {
+        be_store(&mut out[..n], value);
+    } else {
+        le_store(&mut out[..n], value);
+    }
+    out
 }
 
 /// Holds the complete state of the emulated machine.

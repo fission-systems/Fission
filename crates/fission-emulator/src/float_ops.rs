@@ -80,7 +80,9 @@ impl FloatUnOp {
 ///
 /// Like-sized 2/4/8-byte operands are computed in their own format with the
 /// guest's NaN rules. Anything else is computed in binary64 and converted to
-/// the output size. A size that is not a float size gives 0.
+/// the output size. `None` when an operand or the output has a size with no
+/// float format here (a 16-byte binary128, for one): there is no value to
+/// give, and the caller must not invent one.
 pub fn float_binop_bits(
     op: FloatBinOp,
     out_size: u32,
@@ -90,14 +92,12 @@ pub fn float_binop_bits(
     dn: DefaultNan,
     a: u128,
     b: u128,
-) -> u128 {
-    let (Some(fa), Some(fb)) = (Format::from_size(a_size), Format::from_size(b_size)) else {
-        tracing::warn!("float_binop: unsupported operand sizes {a_size}/{b_size}");
-        return 0;
-    };
+) -> Option<u128> {
+    let fa = Format::from_size(a_size)?;
+    let fb = Format::from_size(b_size)?;
     if op.is_comparison() {
         // Comparing like formats is exact (x87 included).
-        return if fa == fb {
+        return Some(if fa == fb {
             softfloat::binop(op, fa, policy, dn, a, b)
         } else {
             softfloat::binop(
@@ -108,14 +108,11 @@ pub fn float_binop_bits(
                 softfloat::convert(fa, Format::Double, a),
                 softfloat::convert(fb, Format::Double, b),
             )
-        };
+        });
     }
-    let Some(fo) = Format::from_size(out_size) else {
-        tracing::warn!("float_binop: unsupported output size {out_size}");
-        return 0;
-    };
+    let fo = Format::from_size(out_size)?;
     if fa == fb && fa == fo {
-        return softfloat::binop(op, fo, policy, dn, a, b);
+        return Some(softfloat::binop(op, fo, policy, dn, a, b));
     }
     let r = softfloat::binop(
         op,
@@ -125,7 +122,7 @@ pub fn float_binop_bits(
         softfloat::convert(fa, Format::Double, a),
         softfloat::convert(fb, Format::Double, b),
     );
-    softfloat::convert(Format::Double, fo, r)
+    Some(softfloat::convert(Format::Double, fo, r))
 }
 
 /// `FLOAT_TRUNC`: a float truncated toward zero to a signed integer of
@@ -159,7 +156,9 @@ pub fn float_trunc(fmt: Format, bits: u128, out_size: u32, rule: TruncOverflow) 
 ///
 /// `Trunc` and `Int2Float` change domain: `Trunc` yields a signed integer of
 /// `out_size` bytes (see [`float_trunc`]), `Int2Float` reads `a` as a signed
-/// integer of `in_size` bytes. `Nan` yields 0 or 1.
+/// integer of `in_size` bytes. `Nan` yields 0 or 1. `None` when a float
+/// operand or output has a size with no float format here, as in
+/// [`float_binop_bits`].
 pub fn float_unop_bits(
     op: FloatUnOp,
     in_size: u32,
@@ -167,28 +166,19 @@ pub fn float_unop_bits(
     dn: DefaultNan,
     trunc: TruncOverflow,
     a: u128,
-) -> u128 {
+) -> Option<u128> {
     if op == FloatUnOp::Int2Float {
-        let Some(fo) = Format::from_size(out_size) else {
-            tracing::warn!("float_unop: unsupported output size {out_size}");
-            return 0;
-        };
+        let fo = Format::from_size(out_size)?;
         let i = sign_extend_u64(a as u64, in_size);
-        return softfloat::int_to_float(fo, i);
+        return Some(softfloat::int_to_float(fo, i));
     }
-    let Some(fi) = Format::from_size(in_size) else {
-        tracing::warn!("float_unop: unsupported operand size {in_size}");
-        return 0;
-    };
-    match op {
+    let fi = Format::from_size(in_size)?;
+    Some(match op {
         FloatUnOp::Nan => u128::from(softfloat::is_nan(fi, a)),
         FloatUnOp::Trunc => u128::from(float_trunc(fi, a, out_size, trunc)),
         FloatUnOp::Int2Float => unreachable!("handled above"),
         _ => {
-            let Some(fo) = Format::from_size(out_size) else {
-                tracing::warn!("float_unop: unsupported output size {out_size}");
-                return 0;
-            };
+            let fo = Format::from_size(out_size)?;
             match op {
                 FloatUnOp::Float2Float => softfloat::convert(fi, fo, a),
                 FloatUnOp::Neg | FloatUnOp::Abs => {
@@ -226,12 +216,16 @@ pub fn float_unop_bits(
                 }
             }
         }
-    }
+    })
 }
 
 /// [`float_binop_bits`] for like-sized 2/4/8-byte operands in `u64`, with the
 /// x86 default NaN. A convenience for tests; the evaluator passes its
 /// architecture's [`DefaultNan`] to the `_bits` form.
+///
+/// # Panics
+///
+/// On a size with no float format.
 pub fn float_binop_with_policy(
     op: u32,
     size: u32,
@@ -252,7 +246,8 @@ pub fn float_binop_with_policy(
         DefaultNan::Negative,
         u128::from(a_bits),
         u128::from(b_bits),
-    ) as u64
+    )
+    .expect("a size with a float format") as u64
 }
 
 /// [`float_binop_with_policy`] with the first-operand NaN rule.
@@ -262,6 +257,10 @@ pub fn float_binop(op: u32, size: u32, a_bits: u64, b_bits: u64) -> u64 {
 
 /// [`float_unop_bits`] in `u64` with the x86 default NaN and integer
 /// indefinite (a test convenience).
+///
+/// # Panics
+///
+/// On a size with no float format.
 pub fn float_unop(op: u32, in_size: u32, out_size: u32, a_bits: u64) -> u64 {
     let Some(op) = FloatUnOp::from_u32(op) else {
         tracing::warn!("float_unop: unknown op {op}");
@@ -274,7 +273,8 @@ pub fn float_unop(op: u32, in_size: u32, out_size: u32, a_bits: u64) -> u64 {
         DefaultNan::Negative,
         TruncOverflow::Indefinite,
         u128::from(a_bits),
-    ) as u64
+    )
+    .expect("a size with a float format") as u64
 }
 
 pub(crate) fn mask_int(val: u64, size: u32) -> u64 {

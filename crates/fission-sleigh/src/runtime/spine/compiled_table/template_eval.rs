@@ -185,9 +185,10 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked(
     {
         emitter.precompute_delay_slot_length(decoded.length)?;
     }
-    let details = RuntimeTemplateEvaluator::new(&mut emitter)
+    let mut details = RuntimeTemplateEvaluator::new(&mut emitter)
         .emit(&compiled.entry_id, decoded)
         .map_err(|err| template_emit_error(compiled, err))?;
+    details.delay_slot_bytes = emitter.delay_slot_bytes;
     Ok((emitter.finish()?, details))
 }
 
@@ -334,6 +335,10 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// Pre-computed delay slot instruction length in bytes (first slot only).
     /// Used for `InstNext2 = inst_next + delay_slot_length`.
     delay_slot_length: Option<u32>,
+    /// Bytes of delay-slot instructions emitted inline into this instruction's
+    /// p-code (`DelaySlotIndirect`), reported as
+    /// [`RuntimeExecutionDetails::delay_slot_bytes`].
+    delay_slot_bytes: u32,
     flow: FlowEmitOptions,
     /// Ghidra `PcodeEmit.build(construct, secnum)` — named-section pcode uses secnum ≥ 0.
     pcode_build_secnum: i32,
@@ -377,6 +382,7 @@ impl<'c> CompiledTableEmitter<'c> {
             label_positions: std::collections::BTreeMap::new(),
             pending_label_refs: Vec::new(),
             delay_slot_length: None,
+            delay_slot_bytes: 0,
             flow,
             pcode_build_secnum: -1,
             in_delay_slot: false,
@@ -1039,6 +1045,11 @@ impl<'c> CompiledTableEmitter<'c> {
                         byte_count = byte_count
                             .checked_add(slot_len)
                             .ok_or_else(|| anyhow!("delay slot byte count overflow"))?;
+                    }
+                    // Only the instruction's own delay slot moves its
+                    // fall-through, not one inside a CROSSBUILD target.
+                    if self.crossbuild_depth == 0 {
+                        self.delay_slot_bytes = self.delay_slot_bytes.max(byte_count);
                     }
                     Ok(())
                 })();

@@ -1806,7 +1806,10 @@ impl EmulatorHarness {
 
         self.emu.pc = address;
         if let Some(lr) = self.emu.arch.cc.return_addr_reg() {
-            self.emu.write_register_u64(lr, SENTINEL_RET)?;
+            // The callee returns to the link plus the ABI's offset
+            // (MicroBlaze `rtsd r15, 8`).
+            let link = SENTINEL_RET.wrapping_sub(self.emu.arch.cc.return_addr_offset());
+            self.emu.write_register_u64(lr, link)?;
             let base_offset = self.emu.arch.cc.stack_arg_offset(0);
             let new_sp = link_reg_call_frame_sp(sp, ptr_size, base_offset, stack_args);
             if new_sp != sp {
@@ -1859,7 +1862,7 @@ impl EmulatorHarness {
 mod tests {
     use super::{
         CallOutcome, EmulatorHarness, EscapedFramePointer, FrameExclusionJustification,
-        FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, call_frame_sp,
+        FrameExclusionSpec, MAX_AUDIT_SAMPLES, ObservedCall, SENTINEL_RET, call_frame_sp,
         collect_escaped_frame_pointers, encode_word, justify_frame_exclusion,
         link_reg_call_frame_sp, read_pointer, read_written_spans,
     };
@@ -2209,5 +2212,49 @@ mod tests {
             "expected exit to stop immediately without stray execution, executed {} instructions",
             harness.emu.inst_count
         );
+    }
+
+    #[test]
+    fn elf32_promoted_architectures_build_emulator_harness() {
+        let mut elf32 = vec![0u8; 84 + 20];
+        elf32[0..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        elf32[16..18].copy_from_slice(&2u16.to_be_bytes()); // ET_EXEC
+        elf32[18..20].copy_from_slice(&189u16.to_be_bytes()); // EM_MICROBLAZE
+        elf32[20..24].copy_from_slice(&1u32.to_be_bytes());
+        elf32[24..28].copy_from_slice(&0x0040_0054u32.to_be_bytes());
+        elf32[28..32].copy_from_slice(&52u32.to_be_bytes());
+        elf32[40..42].copy_from_slice(&52u16.to_be_bytes());
+        elf32[42..44].copy_from_slice(&32u16.to_be_bytes());
+        elf32[44..46].copy_from_slice(&1u16.to_be_bytes());
+        // PT_LOAD
+        elf32[52..56].copy_from_slice(&1u32.to_be_bytes());
+        elf32[60..64].copy_from_slice(&0x0040_0000u32.to_be_bytes());
+        elf32[64..68].copy_from_slice(&0x0040_0000u32.to_be_bytes());
+        elf32[68..72].copy_from_slice(&(84u32 + 20).to_be_bytes());
+        elf32[72..76].copy_from_slice(&(84u32 + 20).to_be_bytes());
+        elf32[76..80].copy_from_slice(&7u32.to_be_bytes());
+        elf32[80..84].copy_from_slice(&0x1000u32.to_be_bytes());
+        elf32[84..].copy_from_slice(&[
+            0x30, 0x60, 0x12, 0x34, 0x30, 0x80, 0xff, 0xf9, 0x00, 0xa3, 0x20, 0x00, 0xb6, 0x0f,
+            0x00, 0x08, 0x80, 0x00, 0x00, 0x00,
+        ]);
+
+        let binary =
+            fission_loader::loader::LoadedBinary::from_bytes(elf32, "microblaze_be.elf".into())
+                .expect("load ELF32");
+        assert!(matches!(binary.format.as_str(), "ELF" | "ELF32"));
+        let mut harness =
+            EmulatorHarness::from_binary(binary, Some(128)).expect("from_binary ELF32");
+        // The call the verifier makes: the callee's `rtsd r15, 8` must reach
+        // the sentinel return address.
+        harness
+            .setup_call(0x0040_0054, &[])
+            .expect("set up the call");
+        let outcome = harness.emu.run_until_pc(SENTINEL_RET).expect("run ELF32");
+        assert!(
+            matches!(outcome, fission_emulator::core::RunOutcome::Returned),
+            "{outcome:?}"
+        );
+        assert_eq!(harness.emu.read_register_u64("r5").unwrap(), 0x122d);
     }
 }
