@@ -275,17 +275,16 @@ pub(super) fn infer_entry_stack_layout(
             && let Some(output) = op.output.as_ref()
             && op.inputs.len() == 2
         {
-            // The compiler spec names the stack pointer; the register names
-            // stand in where no spec is loaded.
+            // Same predicate as the `sub esp, k` tracking above: the tracker
+            // models the stack pointer it recognises by name, and an `add` it
+            // does not recognise must not move the delta either (it would
+            // leave the table half-modelled).
             let is_sp = |vn: &Varnode| {
                 is_register_varnode(vn)
-                    && match options.cspec_stack_pointer_offset {
-                        Some(offset) => vn.offset == offset && vn.size == options.pointer_size,
-                        None => matches!(
-                            register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
-                            Some("esp") | Some("rsp")
-                        ),
-                    }
+                    && matches!(
+                        register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
+                        Some("esp") | Some("rsp")
+                    )
             };
             if is_sp(output)
                 && is_sp(&op.inputs[0])
@@ -413,6 +412,55 @@ pub(super) fn infer_entry_stack_layout(
         frame_pointer_bias,
         rsp_prologue_delta_table,
     )
+}
+
+/// Whether `infer_entry_stack_layout` modelled every write to the stack pointer
+/// in the entry block, so that its per-site table names the true stack-pointer
+/// offset at each op of that block.
+///
+/// The table follows the writes it recognises (`sub sp, k`, `add sp, k`, a
+/// push or pop as one of those). A write it does not (`and esp, -16`, a `ldm`
+/// or `pop` that loads the stack pointer, `sub esp, eax` with no known
+/// constant, or any stack-pointer arithmetic on an ISA whose stack pointer the
+/// tracker does not name) leaves every later site of the block reading a
+/// stale offset, and an address built from it (`mov r, sp`) would point at the
+/// wrong slot.
+pub(super) fn entry_stack_pointer_writes_are_tracked(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+) -> bool {
+    let Some(entry) = pcode.blocks.first() else {
+        return false;
+    };
+    let register_namer = RegisterNamer::from_options(options);
+    let tracked_name = |vn: &Varnode| {
+        is_register_varnode(vn)
+            && matches!(
+                register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
+                Some("esp") | Some("rsp")
+            )
+    };
+    let is_stack_pointer = |vn: &Varnode| {
+        is_register_varnode(vn)
+            && match options.cspec_stack_pointer_offset {
+                Some(offset) => vn.offset == offset && vn.size == options.pointer_size,
+                None => tracked_name(vn),
+            }
+    };
+    entry.ops.iter().all(|op| {
+        let Some(output) = op.output.as_ref().filter(|output| is_stack_pointer(output)) else {
+            return true;
+        };
+        // The forms the tracker above models: `sp = sp - const` (a push, a
+        // `sub`) and `sp = sp + const` (a pop, an `add`).
+        matches!(
+            op.opcode,
+            PcodeOpcode::IntSub | PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd
+        ) && tracked_name(output)
+            && op.inputs.len() == 2
+            && tracked_name(&op.inputs[0])
+            && const_offset(&op.inputs[1]).is_some()
+    })
 }
 
 /// Propagate the run-time stack pointer's byte coordinate from the entry of a

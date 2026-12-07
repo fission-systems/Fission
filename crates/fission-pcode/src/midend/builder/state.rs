@@ -243,6 +243,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// registers. See `entry_analysis::infer_entry_stack_layout` and its
     /// use in `resolve_stack_address_inner`.
     pub(crate) rsp_prologue_delta_table: HashMap<LoweringSite, i64>,
+    /// Whether every stack-pointer write in the entry block is one the table
+    /// above models, so its offsets there are the true ones. See
+    /// `entry_analysis::entry_stack_pointer_writes_are_tracked`.
+    pub(crate) rsp_entry_tracking_exact: bool,
     /// Exact per-op RSP byte offsets from the bottom of a fixed local frame,
     /// available only when CFG propagation proves every reachable stack
     /// adjustment and join.

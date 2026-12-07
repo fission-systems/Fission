@@ -500,3 +500,231 @@ fn a_scratch_register_holding_a_stack_address_does_not_hide_the_arguments() {
         "two arguments: {rendered}"
     );
 }
+
+/// Renders one block of 32-bit ARM p-code (`r0` is `0x20`, `r1` `0x24`, `sp`
+/// `0x54` in its SLEIGH register space).
+fn render_arm_single_block(blocks: Vec<Vec<PcodeOp>>) -> String {
+    let mut func = PcodeFunction {
+        blocks: vec![block(0, blocks)],
+    };
+    for (seq, op) in func
+        .blocks
+        .iter_mut()
+        .flat_map(|b| b.ops.iter_mut())
+        .enumerate()
+    {
+        op.seq_num = seq as u32;
+    }
+    let options = preview_options_for(CallingConvention::Arm32);
+    render_mlil_preview(&func, "caller", 0x10000, &options).expect("preview render should succeed")
+}
+
+/// `ldm`/`pop` style: the stack pointer is copied into a scratch register
+/// after `add sp, sp, #8` and the address of the word `4` bytes above it is
+/// returned. The per-site stack-pointer table does not follow ARM's `sp`, so
+/// it reads the pointer as unmoved; the copy must stay a plain register, not
+/// become the address of a slot that table names (`&local_10 + 4` is 16
+/// bytes off the word the code reads).
+#[test]
+fn a_copy_of_sp_after_an_untracked_sp_adjustment_is_not_a_local_address() {
+    let sp = || reg(0x54, 4);
+    let r0 = || reg(0x20, 4);
+    let r1 = || reg(0x24, 4);
+    let rendered = render_arm_single_block(vec![
+        ops_at(
+            0x10000,
+            vec![(PcodeOpcode::IntSub, Some(sp()), vec![sp(), cst(16, 4)])],
+        ),
+        ops_at(
+            0x10004,
+            vec![(PcodeOpcode::Store, None, vec![cst(3, 4), sp(), r0()])],
+        ),
+        ops_at(
+            0x10008,
+            vec![(PcodeOpcode::IntAdd, Some(sp()), vec![sp(), cst(8, 4)])],
+        ),
+        // `add sp, sp, r2`: a stack adjustment no frame model can follow, so
+        // the function's slots are named locals, not one frame aggregate.
+        ops_at(
+            0x1000a,
+            vec![(PcodeOpcode::IntAdd, Some(sp()), vec![sp(), reg(0x28, 4)])],
+        ),
+        ops_at(0x1000c, vec![(PcodeOpcode::Copy, Some(r1()), vec![sp()])]),
+        ops_at(
+            0x10010,
+            vec![(PcodeOpcode::IntAdd, Some(r0()), vec![r1(), cst(4, 4)])],
+        ),
+        ops_at(0x10014, vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])]),
+    ]);
+    assert!(
+        !rendered.contains("&local"),
+        "an untracked stack pointer names no slot: {rendered}"
+    );
+}
+
+/// `mov ebp, esp` sets the frame register; it is no address value, so it is
+/// not lowered as `&local` even where a slot sits at the stack pointer.
+#[test]
+fn a_copy_of_the_stack_pointer_into_the_frame_register_is_not_a_local_address() {
+    let rendered = render_single_block(vec![
+        push(0x401000, reg(0x4, 4), 0x41600),
+        load_esp(0x401001, eax(), 8),
+        store_esp(0x401005, 0, eax()),
+        ops_at(
+            0x401008,
+            vec![(PcodeOpcode::Copy, Some(ebp()), vec![esp()])],
+        ),
+        ops_at(
+            0x40100a,
+            vec![(PcodeOpcode::Copy, Some(eax()), vec![ebp()])],
+        ),
+        double_and_return(0x40100d),
+    ]);
+    assert!(
+        !rendered.contains("&local"),
+        "the frame register is no address: {rendered}"
+    );
+}
+
+/// `sub esp, 8; mov [esp+4], edx; mov eax, ecx; mov [esp], eax; push fmt;
+/// call f; add esp, 12`: a staged store with another instruction between it
+/// and the pushed slots still names its slot. `f(fmt, a, b)`.
+#[test]
+fn staged_stores_split_by_other_ops_above_a_push_are_all_arguments() {
+    let mut blocks = vec![
+        load_esp(0x400ff0, reg(0x4, 4), 4),
+        load_esp(0x400ff4, reg(0x8, 4), 8),
+    ];
+    blocks.extend(vec![
+        ops_at(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(8, 4)])],
+        ),
+        store_esp(0x401003, 4, reg(0x8, 4)),
+        ops_at(
+            0x401007,
+            vec![(PcodeOpcode::Copy, Some(eax()), vec![reg(0x4, 4)])],
+        ),
+        store_esp(0x401009, 0, eax()),
+        push(0x40100c, cst(0x402000, 4), 0x88900),
+        call(0x401011, 5, 0x401100),
+        release_stack(0x401016, 12),
+        double_and_return(0x401019),
+    ]);
+    let rendered = render_single_block(blocks);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("(4202496, param_1, param_2)"),
+        "all three slots: {rendered}"
+    );
+}
+
+/// `sub esp, 8; mov [esp], ecx; mov [esp+4], edx; push fmt; call f; add esp,
+/// 12`: staged stores written in ascending order, then a push.
+#[test]
+fn ascending_staged_stores_below_a_push_are_all_arguments() {
+    let mut blocks = vec![
+        load_esp(0x400ff0, reg(0x4, 4), 4),
+        load_esp(0x400ff4, reg(0x8, 4), 8),
+    ];
+    blocks.extend(vec![
+        ops_at(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(8, 4)])],
+        ),
+        store_esp(0x401003, 0, reg(0x4, 4)),
+        store_esp(0x401006, 4, reg(0x8, 4)),
+        push(0x40100c, cst(0x402000, 4), 0x88900),
+        call(0x401011, 5, 0x401100),
+        release_stack(0x401016, 12),
+        double_and_return(0x401019),
+    ]);
+    let rendered = render_single_block(blocks);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("(4202496, param_1, param_2)"),
+        "all three slots: {rendered}"
+    );
+}
+
+/// `sub esp, 12; mov [esp], a; mov [esp+8], b; call f`: slot 1 is never
+/// written, so the argument list stops at slot 0 and the store to slot 2 is
+/// not one recovery emits. A store recovery does not emit stays printed.
+#[test]
+fn a_staged_store_past_an_unwritten_slot_is_not_hidden() {
+    let mut blocks = vec![
+        load_esp(0x400ff0, reg(0x4, 4), 4),
+        load_esp(0x400ff4, reg(0x8, 4), 8),
+    ];
+    blocks.extend(vec![
+        ops_at(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(12, 4)])],
+        ),
+        store_esp(0x401003, 0, reg(0x4, 4)),
+        store_esp(0x401006, 8, reg(0x8, 4)),
+        call(0x40100b, 5, 0x401100),
+        load_esp(0x401010, eax(), 8),
+        release_stack(0x401014, 12),
+        double_and_return(0x401017),
+    ]);
+    let rendered = render_single_block(blocks);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    // The slot is read after the call, so its store is observable: it is an
+    // argument or it stays printed, never dropped.
+    assert!(
+        call.contains("param_2")
+            || rendered.contains("= param_2;")
+            || rendered.contains("return param_2 << 1"),
+        "the store to slot 2 is an argument or its value still reaches the reload: {rendered}"
+    );
+}
+
+/// `sub esp, 8; mov [esp], ecx; mov [esp+4], edx; mov eax, esp; add eax, 4;
+/// push eax; call f; add esp, 4; mov eax, [esp+4]`: the argument is the
+/// address of the word `4` bytes above the stack pointer, a byte offset.
+#[test]
+fn a_constant_added_to_a_stack_pointer_copy_is_a_byte_offset() {
+    let rendered = render_single_block(vec![
+        load_esp(0x400ff0, reg(0x4, 4), 4),
+        load_esp(0x400ff4, reg(0x8, 4), 8),
+        ops_at(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(8, 4)])],
+        ),
+        store_esp(0x401003, 0, reg(0x4, 4)),
+        store_esp(0x401006, 4, reg(0x8, 4)),
+        ops_at(
+            0x401009,
+            vec![(PcodeOpcode::Copy, Some(eax()), vec![esp()])],
+        ),
+        ops_at(
+            0x40100b,
+            vec![(PcodeOpcode::IntAdd, Some(eax()), vec![eax(), cst(4, 4)])],
+        ),
+        push(0x40100e, eax(), 0x41800),
+        call(0x40100f, 5, 0x401100),
+        release_stack(0x401014, 4),
+        load_esp(0x401017, eax(), 4),
+        release_stack(0x40101b, 8),
+        double_and_return(0x40101e),
+    ]);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("(&local_4)") || call.contains("(uint8_t *)"),
+        "a byte offset, not an element count: {rendered}"
+    );
+    assert!(!call.contains("&local_8 + 4"), "{rendered}");
+}
