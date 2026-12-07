@@ -1504,7 +1504,7 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// All three fall back to whatever the existing ad hoc scan already
     /// produces (or doesn't) for that storage, unchanged.
-    fn resolve_ssa_value_to_expr(
+    pub(in crate::midend::builder) fn resolve_ssa_value_to_expr(
         &mut self,
         value_id: SsaValueId,
         merge_block_idx: usize,

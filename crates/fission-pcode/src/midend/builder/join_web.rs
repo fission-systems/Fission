@@ -16,10 +16,38 @@
 //! A web is the connected component of a phi over phi operands in both
 //! directions: the phis feeding it, the last writes under them, and every phi
 //! that consumes any of those. Every decline reason runs on that whole
-//! component. The rebuild is kept only if the validation holds: V1-V6 in
-//! `validate_join_web_repair` and `prepare_join_web_emission`, and V7 in
-//! `build_hir`; otherwise the function keeps its first lowering, byte for
-//! byte.
+//! component. The rebuild is kept only if the validation holds; otherwise the
+//! function keeps its first lowering, byte for byte:
+//!
+//! - V1 every name of the web is initialized on the paths that read it;
+//! - V2 the leaves are emitted under the web's name;
+//! - V3 the readers that took the fallback read the web's name;
+//! - V4 nothing outside the webs is named differently from the first lowering;
+//! - V5 a read of a web value that is lowered at one site and placed at
+//!   another has no write of the web on a path between the two;
+//! - V6 no read of a web value comes out under a name the old readers used;
+//! - V7 the rebuilt function reads no builder temporary that no statement
+//!   assigns, beyond what the first lowering did (in `build_hir`);
+//! - V8 a web write's register operands read the name their defining write
+//!   was emitted under.
+//!
+//! V5 and V6 are recorded in one place, `note_join_web_read_result`, called
+//! by `lower_varnode`, the one function every register read goes through, so
+//! no caller of the lowering can bypass them. V5 compares the site the read
+//! is lowered at (`current_lowering_site`) with the outermost site being
+//! lowered (`placement_site`, set by `with_lowering_site` at depth 0), where
+//! the expression ends up. Both are `LoweringSite`s kept by
+//! `with_lowering_site`, the only place either is set; the one lowering that
+//! does not move the site to the operation's own (the call-argument scan)
+//! names that operation in `operation_site`, and a read with no site at all
+//! declines.
+//!
+//! Known limits of V8: it sees a register operand of a web write only when
+//! that operand lowers to a bare temporary at the write's own site; it skips
+//! non-register operands, operands reached through a unique temporary (their
+//! inner reads are lowered at the unique's own site, so V5 sees them, not
+//! V8), results that are not a bare name, and phis with no binding. V5
+//! covers the operand read through another site; the rest is not checked.
 use super::ssa_emission::ssa_piece_type;
 use super::*;
 use fission_midend_core::ir::SsaStorageKey;
@@ -143,6 +171,15 @@ pub(in crate::midend::builder) enum JoinWebRepairFailure {
     Budget,
 }
 
+/// A read of a web value (V5): where it was lowered and where the lowered
+/// expression is placed. `None` is a site that cannot be known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct JoinWebPlacement {
+    pub(super) read: Option<LoweringSite>,
+    pub(super) placed: Option<LoweringSite>,
+    pub(super) web: usize,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct JoinWebState {
     /// Write-only during lowering. Only reads whose SSA value is a phi of
@@ -159,9 +196,17 @@ pub(super) struct JoinWebState {
     pub(super) seed: Option<std::rc::Rc<JoinWebSeed>>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
-    /// Rebuild only: `(definition site, use site)` of every definition that
-    /// reads a web name and was re-evaluated at a later use.
-    pub(super) reevaluations: Vec<(LoweringSite, LoweringSite)>,
+    /// The build is a pre-pass whose result is read for call arity and
+    /// parameter types only (`build_raw_hir`): names are not part of its
+    /// output, so a repair would cost a second lowering for nothing.
+    pub(super) repair_disabled: bool,
+    /// Rebuild only (V5): every read of a web value that was lowered at a
+    /// site other than the one its expression is placed at.
+    pub(super) placements: Vec<JoinWebPlacement>,
+    /// The operation being lowered while `current_lowering_site` is not its
+    /// own (the call-argument scan lowers a preceding definition without
+    /// moving the site). Reads are attributed to this site when set.
+    pub(super) operation_site: Option<LoweringSite>,
     /// Rebuild only: every lowered read of a web value that did not come out
     /// as the web's name (V6). Recorded at the one entry point every read
     /// goes through, so it does not depend on which fallback produced it.
@@ -663,19 +708,21 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         result: &Result<PreHirExpr, MlilPreviewError>,
     ) {
-        let (Ok(expr), Some(site)) = (result, self.current_lowering_site) else {
+        let Ok(expr) = result else {
             return;
         };
         if vn.is_constant || !is_register_space_id(vn.space_id) {
             return;
         }
+        let read_site = self.join_web.operation_site.or(self.current_lowering_site);
         let storage = SsaStorageKey {
             space_id: vn.space_id,
             offset: vn.offset,
             size: vn.size,
         };
-        let block = self.pcode_block_idx(site.block_idx);
-        let at_leaf = self.join_web.leaf_sites.contains(&(block, site.op_idx));
+        let block = read_site.map_or(0, |site| self.pcode_block_idx(site.block_idx));
+        let at_leaf =
+            read_site.is_some_and(|site| self.join_web.leaf_sites.contains(&(block, site.op_idx)));
         // A value of a web belongs to the web's storage, so a read that
         // overlaps no web's storage is neither a leak nor a leaf operand
         // unless it is read by a web's own write.
@@ -688,8 +735,11 @@ impl<'a> PreviewBuilder<'a> {
         {
             return;
         }
-        let key = (block, site.op_idx, vn.space_id, vn.offset, vn.size);
-        let value = self.scalar_ssa_value_at_use(vn, site);
+        let key = read_site.map_or(
+            (usize::MAX, usize::MAX, vn.space_id, vn.offset, vn.size),
+            |site| (block, site.op_idx, vn.space_id, vn.offset, vn.size),
+        );
+        let value = read_site.and_then(|site| self.scalar_ssa_value_at_use(vn, site));
         if let (Some(value), PreHirExpr::Var(name)) = (value, expr)
             && at_leaf
         {
@@ -699,13 +749,47 @@ impl<'a> PreviewBuilder<'a> {
                 name: name.clone(),
             });
         }
-        let web = self.join_web.applied.iter().find(|web| match value {
+        let web_index = self.join_web.applied.iter().position(|web| match value {
             Some(value) => web.values.contains(&value),
             None => storages_overlap(web.storage, storage),
         });
-        let Some(web) = web else {
+        let Some(web_index) = web_index else {
             return;
         };
+        let web = &self.join_web.applied[web_index];
+        // V5, at the one place a web register is read: the expression is
+        // placed at the outermost site being lowered (`placement_site`), so
+        // a read lowered at another site (a definition re-evaluated for a
+        // later use, a predecessor's value recovered at a merge, an operand
+        // of a definition) is only sound when no write of the web lies on a
+        // path between the two. No caller can skip this: every lowering of a
+        // register goes through `lower_varnode`. A site that is not known is
+        // recorded as unknown and declines.
+        let uses_web = match expr {
+            PreHirExpr::Var(name) => name == &web.name,
+            other => {
+                let mut vars = HashSet::default();
+                Self::collect_var_names_in_expr(other, &mut vars);
+                vars.contains(&web.name)
+            }
+        };
+        let placed = self.placement_site;
+        let moved = match (read_site, placed) {
+            (None, _) => uses_web.then_some((None, placed)),
+            (Some(read), Some(placed)) => (read != placed).then_some((Some(read), Some(placed))),
+            (Some(_), None) => None,
+        };
+        if let Some((read, placed)) = moved {
+            let record = JoinWebPlacement {
+                read,
+                placed,
+                web: web_index,
+            };
+            if self.join_web.placements.last() != Some(&record) {
+                self.join_web.placements.push(record);
+            }
+        }
+        let web = &self.join_web.applied[web_index];
         let mentions_reader_name = |expr: &PreHirExpr| {
             let mut vars = HashSet::default();
             Self::collect_var_names_in_expr(expr, &mut vars);
@@ -717,29 +801,6 @@ impl<'a> PreviewBuilder<'a> {
         };
         if leaked {
             self.join_web.leaks.push((key, format!("{expr:?}")));
-        }
-    }
-
-    /// Rebuild only: a definition re-evaluated at `use_site` (`lower_def_op_at`
-    /// reports every one) whose expression reads a web name.
-    pub(super) fn note_def_reevaluation(
-        &mut self,
-        def_site: LoweringSite,
-        use_site: LoweringSite,
-        expr: &PreHirExpr,
-    ) {
-        if self.join_web.applied.is_empty() {
-            return;
-        }
-        let mut vars = HashSet::default();
-        Self::collect_var_names_in_expr(expr, &mut vars);
-        if self
-            .join_web
-            .applied
-            .iter()
-            .any(|web| vars.contains(&web.name))
-        {
-            self.join_web.reevaluations.push((def_site, use_site));
         }
     }
 
@@ -944,7 +1005,7 @@ impl<'a> PreviewBuilder<'a> {
         after_def && before_usage
     }
 
-    /// Rebuild only: V2-V5 against the first lowering's `seed`.
+    /// Rebuild only: V1-V5 and V8 against the first lowering's `seed`.
     pub(super) fn validate_join_web_repair(
         &self,
         seed: &JoinWebSeed,
@@ -1070,17 +1131,20 @@ impl<'a> PreviewBuilder<'a> {
         if !join_web_names_correspond(pairs) {
             return Err(join_web_failure_note(OffSite, "validate#9"));
         }
-        // V5: a definition reading a web name is not re-evaluated across a
-        // later write of the web.
-        for (def, usage) in &self.join_web.reevaluations {
-            for web in applied {
-                if web
-                    .leaves
-                    .iter()
-                    .any(|leaf| self.join_web_leaf_between(*def, *usage, *leaf))
-                {
-                    return Err(join_web_failure_note(Reevaluation, "validate#10"));
-                }
+        // V5: a read of a web value placed at another site has no write of
+        // the web on a path between the two sites (either direction).
+        for placement in &self.join_web.placements {
+            let (Some(read), Some(placed)) = (placement.read, placement.placed) else {
+                return Err(join_web_failure_note(Reevaluation, "validate#10"));
+            };
+            let Some(web) = applied.get(placement.web) else {
+                return Err(join_web_failure_note(Reevaluation, "validate#10"));
+            };
+            if web.leaves.iter().any(|leaf| {
+                self.join_web_leaf_between(read, placed, *leaf)
+                    || self.join_web_leaf_between(placed, read, *leaf)
+            }) {
+                return Err(join_web_failure_note(Reevaluation, "validate#10"));
             }
         }
         Ok(())
@@ -1387,6 +1451,10 @@ impl<'a> PreviewBuilder<'a> {
     /// Whether the function has a phi of a register the SSA emission plan does
     /// not own: the precondition of every join web. Cheap, and false for most
     /// functions, so only a function that can have a web keeps a checkpoint.
+    pub(in crate::midend) fn disable_join_web_repair(&mut self) {
+        self.join_web.repair_disabled = true;
+    }
+
     pub(super) fn join_web_may_apply(&self) -> bool {
         self.scalar_ssa.phis.values().flatten().any(|phi| {
             is_register_space_id(phi.storage.space_id)
@@ -1408,9 +1476,13 @@ impl<'a> PreviewBuilder<'a> {
         name: &str,
         address: u64,
     ) -> Result<PreHirFunction, MlilPreviewError> {
+        if self.join_web.repair_disabled {
+            return self.build_hir_pass(name, address);
+        }
         let parent = take_register_origins();
         let meter = fission_core::work_budget::current_work_meter();
         let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let wave_before = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
         let mut checkpoint = None;
         let first = self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint);
         let first_origins = take_register_origins();
@@ -1419,6 +1491,11 @@ impl<'a> PreviewBuilder<'a> {
         // lowering's back, or normalization types its output from the
         // rebuild's names.
         let first_metatype_names = fission_midend_normalize::snapshot_operand_metatype_names();
+        // The structuring wave counters are a per-thread channel too: the
+        // rebuild starts from what the first lowering started from, and a
+        // discarded rebuild gives the first lowering's back, so one function
+        // is counted once.
+        let first_wave = fission_midend_core::wave_stats::snapshot_normalize_wave_stats();
         let restore = |parent: &HashMap<String, (u64, u32)>, extra: HashMap<String, (u64, u32)>| {
             for (name, origin) in parent.iter() {
                 record_register_origin(name, origin.0, origin.1);
@@ -1465,6 +1542,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         let seed = std::rc::Rc::new(seed);
         let mut rebuild = || {
+            fission_midend_core::wave_stats::set_normalize_wave_stats(wave_before.clone());
             let (mut fresh, resumed) = match checkpoint.take() {
                 Some(checkpoint) => {
                     take_register_origins();
@@ -1535,13 +1613,14 @@ impl<'a> PreviewBuilder<'a> {
             Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild),
             None => rebuild(),
         };
-        // A rebuild that ran past its scratch budget failed for that reason,
-        // whichever check noticed.
-        let verdict = match (&scratch, verdict) {
-            (Some(scratch), Err(_)) if scratch.exhausted().is_some() => {
-                Err(JoinWebRepairFailure::Budget)
-            }
-            (_, verdict) => verdict,
+        // A rebuild that ran past its scratch budget is discarded for that
+        // reason, whatever the checks said: the work after the last
+        // checkpoint (the validation's own lowering included) is charged to
+        // the same meter, so a pass verdict from an exhausted rebuild is not
+        // trusted.
+        let verdict = match &scratch {
+            Some(scratch) if scratch.exhausted().is_some() => Err(JoinWebRepairFailure::Budget),
+            _ => verdict,
         };
         match (verdict, second) {
             (Ok(()), Ok(hir)) => {
@@ -1575,6 +1654,7 @@ impl<'a> PreviewBuilder<'a> {
             (verdict, _) => {
                 restore(&parent, first_origins);
                 fission_midend_normalize::set_operand_metatype_names(first_metatype_names);
+                fission_midend_core::wave_stats::set_normalize_wave_stats(first_wave);
                 let join = &mut self.telemetry.materialization;
                 let reason = verdict.err().unwrap_or(JoinWebRepairFailure::Validation);
                 match reason {

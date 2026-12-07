@@ -1361,10 +1361,15 @@ impl<'a> PreviewBuilder<'a> {
     ) -> T {
         fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
+        let prev_placement = self.placement_site;
+        if self.lowering_site_depth == 0 {
+            self.placement_site = Some(site);
+        }
         self.lowering_site_depth += 1;
         self.current_lowering_site = Some(site);
         let result = f(self);
         self.current_lowering_site = prev;
+        self.placement_site = prev_placement;
         self.lowering_site_depth = self.lowering_site_depth.saturating_sub(1);
         result
     }

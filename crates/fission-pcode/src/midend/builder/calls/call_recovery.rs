@@ -2988,7 +2988,17 @@ impl<'a> PreviewBuilder<'a> {
                 {
                     None
                 } else {
-                    self.try_lower_materialized_output_rhs(scan_block.start_address, prev)?
+                    // `prev`'s operands are read without the lowering site
+                    // moving to `prev`; the join-web repair attributes the
+                    // reads to `prev` (V5).
+                    let outer = self.join_web.operation_site.replace(LoweringSite {
+                        block_idx: scan_block.index as usize,
+                        op_idx: prev_idx,
+                    });
+                    let lowered =
+                        self.try_lower_materialized_output_rhs(scan_block.start_address, prev);
+                    self.join_web.operation_site = outer;
+                    lowered?
                 };
                 // A tail call prefers the register a copy reads (`mov ecx,
                 // edx; jmp rax` passes `edx`, not the slot's own entry

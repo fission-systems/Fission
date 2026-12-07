@@ -698,35 +698,29 @@ fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
         Ok(()),
         "the rebuild is valid until a re-evaluation is recorded"
     );
-    // A definition at the first join (block 3), re-evaluated at the second
-    // join (block 6): the later arm's write (block 4) lies between them.
-    fresh.join_web.reevaluations.push((
-        LoweringSite {
-            block_idx: 3,
-            op_idx: 0,
-        },
-        LoweringSite {
-            block_idx: 6,
-            op_idx: 1,
-        },
-    ));
+    // A read at the first join (block 3), placed at the second join
+    // (block 6): the later arm's write (block 4) lies between them.
+    let site = |block_idx, op_idx| Some(LoweringSite { block_idx, op_idx });
+    let placement = |read, placed| crate::midend::builder::join_web::JoinWebPlacement {
+        read,
+        placed,
+        web: 0,
+    };
+    fresh
+        .join_web
+        .placements
+        .push(placement(site(3, 0), site(6, 1)));
     assert_eq!(
         fresh.validate_join_web_repair(&seed),
         Err(crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation)
     );
-    // Control: a definition and its use inside the second join have no write
+    // Control: a read and its placement inside the second join have no write
     // of the web between them.
-    fresh.join_web.reevaluations.clear();
-    fresh.join_web.reevaluations.push((
-        LoweringSite {
-            block_idx: 6,
-            op_idx: 0,
-        },
-        LoweringSite {
-            block_idx: 6,
-            op_idx: 1,
-        },
-    ));
+    fresh.join_web.placements.clear();
+    fresh
+        .join_web
+        .placements
+        .push(placement(site(6, 0), site(6, 1)));
     assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
 }
 
@@ -1062,79 +1056,68 @@ fn a_web_write_whose_operand_reads_another_variable_discards_the_rebuild() {
 }
 
 #[test]
-fn a_definition_lowered_at_a_later_use_is_recorded_and_declines_the_rebuild() {
-    // V5 through the real lowering entry, no injected pair: the definition at
-    // the first join (`uniq = lr + 4`, block 3 op 0) is lowered again for a
-    // use at the second join (block 6 op 1), with a later write of the web in
-    // block 4 between them.
+fn a_predecessor_definition_recovered_at_a_merge_past_a_later_write_declines_the_rebuild() {
+    // V5 through a production caller, not the helper: `resolve_ssa_value_to_expr`
+    // lowers the definition at the first join (`uniq = lr + 4`, block 3 op 0)
+    // for a use at the second join (block 6 op 1) and its operand `lr` is read
+    // at block 3 while the expression is placed at block 6, with a later write
+    // of the web in block 4 between them.
     let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
-    assert!(fresh.join_web.reevaluations.is_empty());
-    let def = LoweringSite {
-        block_idx: 3,
-        op_idx: 0,
-    };
+    assert!(fresh.join_web.placements.is_empty());
+    let def_value = fresh
+        .scalar_ssa
+        .operation_outputs
+        .get(&SsaOpSite { block: 3, op: 0 })
+        .and_then(|pieces| pieces.first())
+        .map(|piece| piece.value)
+        .expect("the definition has an SSA value");
     let usage = LoweringSite {
         block_idx: 6,
         op_idx: 1,
     };
-    let op = fresh.pcode.blocks[3].ops[0].clone();
-    fresh.current_lowering_site = Some(usage);
-    let expr = fresh
-        .lower_def_op_at(def, &op, &mut HashSet::default())
-        .expect("the definition lowers");
-    assert_eq!(
-        fresh.join_web.reevaluations,
-        vec![(def, usage)],
-        "re-evaluation at another site is recorded by the one entry, for {expr:?}"
+    let expr = fresh.with_lowering_site(usage, |this| this.resolve_ssa_value_to_expr(def_value, 6));
+    assert!(
+        expr.is_some(),
+        "the production caller lowers the definition"
+    );
+    assert!(
+        !fresh.join_web.placements.is_empty(),
+        "the read of the web register was recorded at the chokepoint"
     );
     assert_eq!(
         fresh.validate_join_web_repair(&seed),
         Err(JoinWebRepairFailure::Reevaluation)
     );
-    // Control: lowered at its own site, nothing is recorded.
-    fresh.join_web.reevaluations.clear();
-    fresh.current_lowering_site = Some(def);
-    fresh
-        .lower_def_op_at(def, &op, &mut HashSet::default())
-        .expect("the definition lowers");
-    assert!(fresh.join_web.reevaluations.is_empty());
+    // Control: the same definition resolved for a use at its own block has
+    // no write of the web between the two sites.
+    let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
+    let own = LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    };
+    fresh.with_lowering_site(own, |this| this.resolve_ssa_value_to_expr(def_value, 4));
+    assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
 }
 
 #[test]
-fn only_the_recording_entry_lowers_a_definition_at_another_site() {
-    // The audit that makes V5 complete: every call of `lower_def_op` in the
-    // crate is either the recording entry itself or lowers a definition at
-    // the site that owns it. A new caller fails here.
-    fn scan(dir: &std::path::Path, found: &mut Vec<String>) {
-        for entry in std::fs::read_dir(dir).expect("source dir") {
-            let path = entry.expect("entry").path();
-            if path.is_dir() {
-                scan(&path, found);
-            } else if path.extension().is_some_and(|ext| ext == "rs")
-                && !path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().contains("test"))
-            {
-                let text = std::fs::read_to_string(&path).expect("source");
-                if text.contains(".lower_def_op(") {
-                    found.push(path.file_name().unwrap().to_string_lossy().into_owned());
-                }
-            }
-        }
-    }
-    let mut found = Vec::new();
-    scan(
-        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/midend"),
-        &mut found,
-    );
-    found.sort();
+fn a_web_read_without_a_known_site_declines_the_rebuild() {
+    // A read of a web register with no lowering site (or lowered while the
+    // site does not follow the operation) cannot be placed: conservative.
+    let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
+    fresh
+        .join_web
+        .placements
+        .push(crate::midend::builder::join_web::JoinWebPlacement {
+            read: None,
+            placed: Some(LoweringSite {
+                block_idx: 6,
+                op_idx: 1,
+            }),
+            web: 0,
+        });
     assert_eq!(
-        found,
-        vec![
-            "op_lowering.rs".to_string(),
-            "replacement_plan.rs".to_string()
-        ],
-        "a definition lowered away from its own site must go through lower_def_op_at"
+        fresh.validate_join_web_repair(&seed),
+        Err(JoinWebRepairFailure::Reevaluation)
     );
 }
 
@@ -1264,16 +1247,85 @@ fn a_rebuild_does_not_spend_the_budget_the_first_lowering_left() {
 
 #[test]
 fn a_rebuild_that_outruns_its_scratch_budget_leaves_the_function_built() {
-    // Headroom exactly the first lowering's use: the rebuild starts, and the
-    // scratch meter cuts it off wherever it runs out; whatever happens, the
-    // function's own meter is the first lowering's.
+    // Headroom exactly the first lowering's use lets the rebuild start. Work
+    // charged during the rebuild past that headroom (here by the tamper seam,
+    // as the validation's own lowering would) exhausts the scratch meter, and
+    // the rebuild is discarded whatever the checks say.
     let pcode = two_nested_movw_movt_arms();
-    let (_, meter, _) = build_under_budget(&pcode, None);
+    let (repaired, meter, _) = build_under_budget(&pcode, None);
+    let repaired = repaired.expect("repaired");
     let first_lowering = meter.usage().nir_build;
-    for headroom in [first_lowering / 8, first_lowering / 2, first_lowering] {
-        let (result, meter, _) = build_under_budget(&pcode, Some(first_lowering + headroom));
-        result.expect("the function stays built");
-        assert_eq!(meter.exhausted(), None);
-        assert_eq!(meter.usage().nir_build, first_lowering);
-    }
+    // The first lowering alone, for the byte comparison.
+    let (skipped, _, _) = build_under_budget(&pcode, Some(first_lowering + 1));
+    let skipped = skipped.expect("built");
+    assert_ne!(skipped, repaired);
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|_| {
+            fission_core::work_budget::charge(
+                fission_core::work_budget::WorkStage::NirBuild,
+                1 << 40,
+            );
+        }));
+    });
+    let (result, meter, stats) = build_under_budget(&pcode, Some(first_lowering * 4));
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| *slot.borrow_mut() = None);
+    let result = result.expect("the function stays built");
+    assert_eq!(
+        stats.join_web_declined_budget_count, 1,
+        "reached the exhaustion branch"
+    );
+    assert_eq!(stats.join_web_repaired_count, 0);
+    assert_eq!(result, skipped, "the first lowering is kept");
+    assert_eq!(meter.exhausted(), None);
+    assert_eq!(meter.usage().nir_build, first_lowering);
+}
+
+#[test]
+fn a_discarded_rebuild_gives_back_the_structuring_wave_counters() {
+    // The wave counters are a per-thread channel the structuring adds to
+    // while it lowers: a rebuild that is discarded must not leave its counts
+    // behind, or one function is counted twice.
+    use fission_midend_core::wave_stats::{
+        add_entry_param_promotions, reset_normalize_wave_stats, take_normalize_wave_stats,
+    };
+    let pcode = two_nested_movw_movt_arms();
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|hir| {
+            add_entry_param_promotions(100);
+            hir.body.push(PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    target: "sink".to_string(),
+                    args: vec![PreHirExpr::Var("uVar9999".to_string())],
+                    ty: NirType::Unknown,
+                    origin: Default::default(),
+                },
+                Default::default(),
+            ));
+        }));
+    });
+    reset_normalize_wave_stats();
+    add_entry_param_promotions(7);
+    let tampered = runs(&pcode);
+    let counted = take_normalize_wave_stats().entry_param_promotion_spill_rename_count;
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(tampered.stats.join_web_declined_validation_count, 1);
+    assert_eq!(counted, 7, "the discarded rebuild's counts are not kept");
+}
+
+#[test]
+fn the_raw_prepass_build_is_not_repaired() {
+    // `build_raw_hir` feeds call arities and parameter types only; a repair
+    // there would be a second lowering for names nobody reads.
+    let pcode = two_nested_movw_movt_arms();
+    let options = options();
+    let raw = crate::midend::build_raw_hir(&pcode, "join_web", 0x1000, &options, None, None)
+        .expect("raw build");
+    let mut plain = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
+    let first = plain.build_hir_pass("join_web", 0x1000).expect("first");
+    assert_eq!(raw, first, "the raw build is the first lowering");
+    assert_ne!(
+        raw,
+        runs(&pcode).last,
+        "the repaired build differs, so the comparison can fail"
+    );
 }
