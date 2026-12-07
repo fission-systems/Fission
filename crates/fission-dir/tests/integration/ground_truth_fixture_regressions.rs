@@ -108,3 +108,60 @@ fn unrolled_loop_remainder_carries_its_counter_and_both_values() {
         );
     }
 }
+
+/// `nested_loop` (`nested_loop_clang18.c`): clang 18.1.3 `-O2` unrolls the inner
+/// loop by 8 and counts its remainder loop down from `m & 7`. The inner counter
+/// `ecx` is zeroed by `xor ecx, ecx` at the top of every outer iteration, so the
+/// zeroing reaches the join through a phi the outer loop carries. That phi was
+/// counted as read by the folded `xor`, which made the entry value of `ecx` an
+/// observable input and sent the register to the legacy lowering: the remainder
+/// loop printed a counter nothing assigned (`ebp ^ ebx; ebp++`) (#1986).
+#[test]
+fn unrolled_inner_loop_remainder_starts_from_the_zeroed_counter() {
+    for (fixture, address) in [
+        ("nested_loop_clang18_x64_o2.elf", 0x2011d0),
+        ("nested_loop_clang18_x86_o2.elf", 0x401160),
+    ] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        // Before the fix the run stopped at the third counterexample (9-10
+        // checked); a clean function runs well past that.
+        assert!(
+            checked > 20,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
+}
+
+/// `memchr` (in `x64_dyn_split_debug_test.elf`): `xor eax, eax` makes `eax` a
+/// plan storage once folded zero idioms stop counting as reads, and the only
+/// reader of the `eax` join before the `ret` is the return itself. Nothing
+/// binds that join, so the return read the pointer the scan started from, not
+/// the one it found. A return register whose join only the return reads stays
+/// off the plan.
+#[test]
+fn return_only_join_of_a_planned_register_is_not_left_unbound() {
+    for (fixture, address) in [(
+        "../../fission-loader/testdata/x64_dyn_split_debug_test.elf",
+        0x403480,
+    )] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        assert!(
+            checked > 20,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
+}

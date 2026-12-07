@@ -58,3 +58,8 @@ crates/fission-dir/testdata/global_access_fixture.elf x86_64 tier=ground-truth
 # paths into the join); built from unrolled_remainder_clang18.c.
 crates/fission-dir/testdata/unrolled_remainder_clang18_x64_o2.elf x86_64 tier=ground-truth
 crates/fission-dir/testdata/unrolled_remainder_clang18_x86_o2.elf x86 tier=ground-truth
+# #1986: the same unrolled inner loop with the counter zeroed at the top of each
+# outer iteration (the zeroing reaches the join through a phi); built from
+# nested_loop_clang18.c (the x86-64 build adds -fno-vectorize).
+crates/fission-dir/testdata/nested_loop_clang18_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-dir/testdata/nested_loop_clang18_x86_o2.elf x86 tier=ground-truth
