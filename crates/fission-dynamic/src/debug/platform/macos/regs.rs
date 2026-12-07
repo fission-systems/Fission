@@ -204,17 +204,6 @@ pub fn apply_registers(words: &mut [u32], state: &RegisterState) {
     }
 }
 
-/// Whether two thread-state buffers hold the same general-purpose registers,
-/// leaving out the program counter and the flags.
-pub fn same_general_registers(a: &[u32], b: &[u32]) -> bool {
-    // x0..x28, fp, lr, sp on arm64; rax..r15 on x86-64.
-    #[cfg(target_arch = "aarch64")]
-    const WORDS: usize = 64;
-    #[cfg(target_arch = "x86_64")]
-    const WORDS: usize = 32;
-    a.len() >= WORDS && b.len() >= WORDS && a[..WORDS] == b[..WORDS]
-}
-
 /// The program counter in a thread-state buffer.
 pub fn program_counter(words: &[u32]) -> u64 {
     #[cfg(target_arch = "aarch64")]

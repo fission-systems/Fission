@@ -848,9 +848,75 @@ pub fn decode_wait_status(status: i32) -> WaitOutcome {
     }
 }
 
+/// Size of `struct kinfo_proc` and the offset of `p_sigcatch` in its
+/// `extern_proc` (`<sys/sysctl.h>`, `<sys/proc.h>`; 64-bit, arm64 and x86-64).
+const KINFO_PROC_SIZE: usize = 648;
+const P_SIGCATCH_OFFSET: usize = 236;
+
+/// Whether the process has a handler installed for `signal`. `None` when the
+/// kernel would not say.
+///
+/// A signal that has no handler is not delivered to code: ignored, or the
+/// default action, which either ends or stops the process (an event of its
+/// own) or is dropped. Only a handled one runs the program's handler and
+/// comes back to the interrupted instruction.
+pub fn signal_is_caught(pid: u32, signal: i32) -> Option<bool> {
+    if !(1..=32).contains(&signal) {
+        return None;
+    }
+    let mut mib = [
+        libc::CTL_KERN,
+        libc::KERN_PROC,
+        libc::KERN_PROC_PID,
+        pid as i32,
+    ];
+    let mut info = [0u8; KINFO_PROC_SIZE];
+    let mut size = info.len();
+    // SAFETY: `info` is `size` bytes and outlives the call; `mib` has the
+    // four entries the call is told.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            info.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status != 0 || size < P_SIGCATCH_OFFSET + 4 {
+        return None;
+    }
+    let mask = u32::from_ne_bytes(
+        info[P_SIGCATCH_OFFSET..P_SIGCATCH_OFFSET + 4]
+            .try_into()
+            .ok()?,
+    );
+    Some(mask & (1u32 << (signal - 1)) != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    extern "C" fn no_handler_body(_signal: i32) {}
+
+    #[test]
+    fn the_catch_mask_follows_the_signal_disposition() {
+        let pid = std::process::id();
+        // SAFETY: installing and restoring dispositions of this test process.
+        unsafe {
+            libc::signal(libc::SIGUSR2, libc::SIG_IGN);
+            assert_eq!(signal_is_caught(pid, libc::SIGUSR2), Some(false));
+            libc::signal(libc::SIGUSR2, no_handler_body as *const () as usize);
+            assert_eq!(signal_is_caught(pid, libc::SIGUSR2), Some(true));
+            // The neighbouring signal's bit is its own.
+            assert_eq!(signal_is_caught(pid, libc::SIGUSR1), Some(false));
+            libc::signal(libc::SIGUSR2, libc::SIG_DFL);
+            assert_eq!(signal_is_caught(pid, libc::SIGUSR2), Some(false));
+        }
+        assert_eq!(signal_is_caught(pid, 0), None);
+    }
 
     #[test]
     fn wait_status_words_decode_like_the_wait_macros() {

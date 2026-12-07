@@ -636,13 +636,17 @@ impl MacOSDebugger {
             // and with the original instruction put back a run on would pass
             // the breakpoint unseen.
             //
-            // The thread coming back to the breakpoint instruction is either
-            // a new arrival (the handler ran, perhaps changed the registers,
-            // and returned or jumped back) or the signal never having been
-            // delivered (ignored, blocked): the instruction ran, nothing
-            // else did. Only the first is a hit, and the registers tell
-            // them apart: unchanged ones are the stop's own.
-            let before = self.state_words(thread_id)?;
+            // The breakpoint instruction executing means one of two things.
+            // The signal was delivered to a handler, which came back (or
+            // jumped back) to the instruction: it is reached again, a hit.
+            // Or it was never delivered, being ignored or having no handler
+            // (its default action drops it): the instruction ran, nothing
+            // else did, and it is not a hit. Whether the process has a
+            // handler for the signal tells them apart; the registers cannot,
+            // since returning from a handler restores them all. A handler
+            // for a signal the thread blocks is not told apart from a
+            // delivered one.
+            let delivered = mach::signal_is_caught(pid, signal).unwrap_or(true);
             let mut sending = signal;
             let mut empty = 0;
             let mut not_delivered = false;
@@ -665,16 +669,16 @@ impl MacOSDebugger {
                     .is_ok_and(|words| regs::program_counter(&words) == pc);
                 if trapped && self.trapped_on_breakpoint(thread_id) == Some(true) {
                     self.finish_step();
-                    let mut after = self.state_words(thread_id)?;
-                    if !regs::same_general_registers(&before, &after) {
-                        // A new arrival at the breakpoint: a hit.
+                    if delivered {
+                        // The instruction reached again: a hit.
                         if let Some(event) = self.event_for_stop(outcome)? {
                             self.pending_events.push_back(event);
                         }
                         return Ok(());
                     }
-                    // The breakpoint instruction ran on the unchanged
-                    // registers: put the counter back where it stood.
+                    // The breakpoint instruction ran undisturbed: put the
+                    // counter back where it stood.
+                    let mut after = self.state_words(thread_id)?;
                     if regs::program_counter(&after) != pc {
                         regs::set_program_counter(&mut after, pc);
                         mach::set_thread_state(
