@@ -633,7 +633,7 @@ impl Emulator {
                 self.metrics.note_unimplemented(opcode);
             }
             if let Some((addr, size)) = smc_write {
-                for page in self.state.page_map.exec_pages_in_range(addr, size as usize) {
+                for page in self.state.exec_pages_written(addr, size as usize) {
                     let page = page & !0xFFF;
                     self.block_cache.note_exec_write(page);
                 }
