@@ -183,7 +183,8 @@ impl MaterializationTelemetry {
         stats.join_web_declined_partial_width_count = self.join_web_declined_partial_width_count;
         stats.join_web_declined_guarded_write_count = self.join_web_declined_guarded_write_count;
         stats.join_web_declined_loop_head_count = self.join_web_declined_loop_head_count;
-        stats.join_web_declined_excluded_register_count = self.join_web_declined_excluded_register_count;
+        stats.join_web_declined_excluded_register_count =
+            self.join_web_declined_excluded_register_count;
         stats.join_web_declined_edge_copy_count = self.join_web_declined_edge_copy_count;
         stats.replacement_plan_candidate_count = self.replacement_plan_candidate_count;
         stats.replacement_plan_completed_count = self.replacement_plan_completed_count;

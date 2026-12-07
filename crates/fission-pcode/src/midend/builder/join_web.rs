@@ -135,7 +135,7 @@ impl<'a> PreviewBuilder<'a> {
         (phis, leaves, has_entry_leaf)
     }
 
-    fn join_web_leaf_site(&self, leaf: SsaValueId) -> Option<SsaOpSite> {
+    pub(super) fn join_web_leaf_site(&self, leaf: SsaValueId) -> Option<SsaOpSite> {
         match self.scalar_ssa.value(leaf)?.definition {
             SsaValueDefinition::Operation(site) => Some(site),
             _ => None,
@@ -143,7 +143,7 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     /// The name a leaf was emitted under, if it was emitted at all.
-    fn join_web_leaf_emitted_name(&self, leaf: SsaValueId) -> Option<&String> {
+    pub(super) fn join_web_leaf_emitted_name(&self, leaf: SsaValueId) -> Option<&String> {
         let site = self.join_web_leaf_site(leaf)?;
         let op = self
             .pcode
@@ -348,10 +348,7 @@ impl<'a> PreviewBuilder<'a> {
         for class in classes {
             let inconsistent = class.leaves.iter().any(|&leaf| {
                 let emitted = self.join_web_leaf_emitted_name(leaf);
-                class
-                    .readers
-                    .iter()
-                    .any(|(_, name)| emitted != Some(name))
+                class.readers.iter().any(|(_, name)| emitted != Some(name))
             });
             if !inconsistent {
                 continue;
