@@ -21,7 +21,12 @@ fn ground_truth_at(fixture: &str, address: u64) -> (VerifyOutcome, usize, usize)
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
-    let binary = LoadedBinary::from_file(&path).unwrap_or_else(|e| panic!("load {fixture}: {e}"));
+    ground_truth_at_path(&path, address)
+}
+
+fn ground_truth_at_path(path: &std::path::Path, address: u64) -> (VerifyOutcome, usize, usize) {
+    let fixture = path.display();
+    let binary = LoadedBinary::from_file(path).unwrap_or_else(|e| panic!("load {fixture}: {e}"));
     let facts = FactStore::from_binary(&binary);
     let func = binary
         .functions
@@ -31,7 +36,7 @@ fn ground_truth_at(fixture: &str, address: u64) -> (VerifyOutcome, usize, usize)
         .clone();
     let pair = decompile_one(&binary, &facts, &func)
         .unwrap_or_else(|e| panic!("{fixture} {address:#x}: decompile: {e}"));
-    let mut harness = EmulatorHarness::build(&path, Some(STEP_BUDGET))
+    let mut harness = EmulatorHarness::build(path, Some(STEP_BUDGET))
         .unwrap_or_else(|e| panic!("{fixture}: emulator: {e}"));
     let report = check_ground_truth_report(
         &mut harness,
@@ -105,6 +110,30 @@ fn unrolled_loop_remainder_carries_its_counter_and_both_values() {
         assert!(
             checked > 8,
             "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
+}
+
+/// AArch64 `adrp` + offset global stores (#1979). `grant` and `log_byte` end in
+/// `str w9, [x8, #off]` of an `add`/zero-extended value. Subvariable flow
+/// narrowed that value and renamed the global's write into the narrow local,
+/// so the HIR stored nothing and the machine's byte was missing from the tree.
+#[test]
+fn adrp_offset_global_store_matches_the_machine() {
+    for (fixture, address) in [
+        ("a64_and3.elf", 0x101a904),
+        ("a64_segv_grant.elf", 0x101a934),
+        ("a64_rfc_auth.elf", 0x101a8f4),
+    ] {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fission-causal")
+            .join("testdata")
+            .join(fixture);
+        let (outcome, checked, planned) = ground_truth_at_path(&path, address);
+        assert!(
+            matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
         );
     }
 }
