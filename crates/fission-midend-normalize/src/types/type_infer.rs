@@ -1508,6 +1508,35 @@ mod tests {
         assert_eq!(func.return_type, u32_ty);
     }
 
+    /// A register used as scratch for a 64-bit value and then overwritten by the
+    /// 32-bit result before the return: the wide write cannot reach the return.
+    #[test]
+    fn return_join_register_ignores_a_wide_write_that_is_overwritten() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let mut func = join_return_func(u64_ty.clone());
+        let narrow = |divisor: i64| PreHirExpr::Binary {
+            op: PreHirBinaryOp::Div,
+            lhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(divisor, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        func.body = vec![
+            make_assign("rax", narrow(64)),
+            make_assign("rax", PreHirExpr::Var("param_1".to_owned())),
+            make_assign("rax", narrow(128)),
+            PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_owned())), Default::default()),
+        ];
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, u32_ty);
+    }
+
     #[test]
     fn narrows_mixed_zero_extended_return_candidates_to_signed_width() {
         let i32_ty = NirType::Int {

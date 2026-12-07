@@ -99,14 +99,30 @@ fn widen_to_reaching_assignments(
     names.sort();
     let mut widest = chosen.clone();
     let mut widest_bits = *bits;
+    let mut memo = HashMap::default();
     for name in names {
-        let mut rhss = Vec::new();
-        collect_var_assign_rhs(body, &name, &mut rhss);
-        for rhs in rhss {
-            if let Some(ty @ NirType::Int { bits, .. }) =
-                reaching_int_type(rhs, defs, known_binding_types)
-                && bits > widest_bits
+        let slot_bits = match known_binding_types.get(&name) {
+            Some(NirType::Int { bits: slot, .. }) => *slot,
+            _ => u32::MAX,
+        };
+        for rhs in returned_var_writes(body, &name).into_iter().flatten() {
+            let Some(mut ty @ NirType::Int { mut bits, .. }) = reaching_int_type(
+                rhs,
+                body,
+                defs,
+                known_binding_types,
+                &mut HashSet::default(),
+                &mut memo,
+            ) else {
+                continue;
+            };
+            if bits > slot_bits
+                && let Some(slot @ NirType::Int { .. }) = known_binding_types.get(&name)
             {
+                bits = slot_bits;
+                ty = slot.clone();
+            }
+            if bits > widest_bits {
                 widest_bits = bits;
                 widest = ty;
             }
@@ -116,48 +132,171 @@ fn widen_to_reaching_assignments(
 }
 
 /// Widest integer type among the values `expr` can evaluate to, looking through
-/// a `Select`'s arms and resolving a bare variable through its definition.
+/// a `Select`'s arms and a variable's own writes. A declared 64-bit register
+/// that only ever holds zero-extended 32-bit results is not a 64-bit value, so
+/// an unsigned widening cast and a variable assigned only such values count at
+/// the width of what they carry; a parameter or a variable with no write in the
+/// body counts at its declared width.
 fn reaching_int_type(
     expr: &PreHirExpr,
+    body: &[PreHirStmt],
     defs: &HashMap<String, DefEntry>,
     known_binding_types: &HashMap<String, NirType>,
+    visiting: &mut HashSet<String>,
+    memo: &mut HashMap<String, Option<NirType>>,
 ) -> Option<NirType> {
+    fn wider(a: Option<NirType>, b: Option<NirType>) -> Option<NirType> {
+        match (a, b) {
+            (Some(NirType::Int { bits: x, .. }), Some(t @ NirType::Int { bits: y, .. }))
+                if y > x =>
+            {
+                Some(t)
+            }
+            (a @ Some(_), _) => a,
+            (None, b) => b,
+        }
+    }
     match expr {
         PreHirExpr::Select {
             then_expr,
             else_expr,
             ..
-        } => {
-            let a = reaching_int_type(then_expr, defs, known_binding_types);
-            let b = reaching_int_type(else_expr, defs, known_binding_types);
-            match (a, b) {
-                (Some(NirType::Int { bits: x, .. }), Some(t @ NirType::Int { bits: y, .. }))
-                    if y > x =>
-                {
-                    Some(t)
-                }
-                (a, None) => a,
-                (None, b) => b,
-                (a, _) => a,
-            }
-        }
+        } => wider(
+            reaching_int_type(then_expr, body, defs, known_binding_types, visiting, memo),
+            reaching_int_type(else_expr, body, defs, known_binding_types, visiting, memo),
+        ),
+        // An unsigned widening cast is the zero-extension convention used by the
+        // rest of return recovery (`zero_extended_return_candidate_type`): the
+        // value carries the inner width. A signed widening cast keeps the sign
+        // bits and so the outer width.
+        PreHirExpr::Cast {
+            ty:
+                ty @ NirType::Int {
+                    bits: outer,
+                    signed: false,
+                },
+            expr: inner,
+        } => match reaching_int_type(inner, body, defs, known_binding_types, visiting, memo) {
+            Some(inner_ty @ NirType::Int { bits, .. }) if bits < *outer => Some(inner_ty),
+            _ => Some(ty.clone()),
+        },
         PreHirExpr::Var(name) => {
-            // A declared binding holds its declared width whatever was
-            // assigned into it; only an undeclared name is chased.
-            let ty = known_binding_types.get(name).cloned().unwrap_or_else(|| {
-                let mut visited = HashSet::default();
-                infer_type_for_binding(name, defs, known_binding_types, &mut visited)
-            });
-            match ty {
-                ty @ NirType::Int { .. } => Some(ty),
-                _ => None,
+            let declared = || match known_binding_types.get(name) {
+                Some(ty @ NirType::Int { .. }) => Some(ty.clone()),
+                Some(_) => None,
+                None => {
+                    let mut visited = HashSet::default();
+                    match infer_type_for_binding(name, defs, known_binding_types, &mut visited) {
+                        ty @ NirType::Int { .. } => Some(ty),
+                        _ => None,
+                    }
+                }
+            };
+            if let Some(done) = memo.get(name) {
+                return done.clone();
             }
+            if !visiting.insert(name.clone()) {
+                return None;
+            }
+            let mut writes = Vec::new();
+            collect_var_assign_rhs(body, name, &mut writes);
+            let result = if writes.is_empty() {
+                declared()
+            } else {
+                writes
+                    .into_iter()
+                    .map(|rhs| {
+                        reaching_int_type(rhs, body, defs, known_binding_types, visiting, memo)
+                    })
+                    .fold(None, wider)
+                    .map(|written| match (&written, declared()) {
+                        // A slot cannot hold more than its declared width.
+                        (NirType::Int { bits: w, .. }, Some(d @ NirType::Int { bits: db, .. }))
+                            if db < *w =>
+                        {
+                            d
+                        }
+                        _ => written,
+                    })
+            };
+            visiting.remove(name);
+            memo.insert(name.clone(), result.clone());
+            result
+        }
+        // Arithmetic on a register typed at register width is typed at register
+        // width whether the instruction was 32 or 64 bits, so its own type says
+        // nothing; it is as wide as its operands. Multiplication and left shift
+        // grow their operand, so they keep their own width.
+        PreHirExpr::Binary {
+            op,
+            lhs,
+            rhs,
+            ty: ty @ NirType::Int { .. },
+        } => match op {
+            PreHirBinaryOp::Mul | PreHirBinaryOp::Shl => Some(ty.clone()),
+            PreHirBinaryOp::Shr | PreHirBinaryOp::Sar => {
+                reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo)
+            }
+            _ => wider(
+                reaching_int_type(lhs, body, defs, known_binding_types, visiting, memo),
+                reaching_int_type(rhs, body, defs, known_binding_types, visiting, memo),
+            ),
+        },
+        PreHirExpr::Unary {
+            expr: inner,
+            ty: NirType::Int { .. },
+            ..
+        } => reaching_int_type(inner, body, defs, known_binding_types, visiting, memo),
+        // A call's result type is the call site's placeholder (the default word
+        // for a callee not yet typed), not evidence of what the callee returns.
+        PreHirExpr::Call { .. } => None,
+        // A constant is typed at register width by the lifter whatever it holds;
+        // one that fits in 32 bits carries no more.
+        PreHirExpr::Const(value, NirType::Int { bits, .. })
+            if *bits > 32 && (*value as u64) <= u64::from(u32::MAX) =>
+        {
+            Some(NirType::Int {
+                bits: 32,
+                signed: false,
+            })
         }
         other => match expr_type(other) {
             ty @ NirType::Int { .. } => Some(ty),
             _ => None,
         },
     }
+}
+
+/// Whether any write to `name` in `body` can carry more than `bits` bits.
+fn wider_write_reaches(
+    name: &str,
+    bits: u32,
+    body: &[PreHirStmt],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> bool {
+    // A slot declared narrower than `bits` is cut to its own width on every write.
+    let slot_bits = match known_binding_types.get(name) {
+        Some(NirType::Int { bits: slot, .. }) => *slot,
+        _ => u32::MAX,
+    };
+    let mut memo = HashMap::default();
+    returned_var_writes(body, name)
+        .into_iter()
+        .flatten()
+        .any(|rhs| {
+            matches!(
+                reaching_int_type(
+                    rhs,
+                    body,
+                    defs,
+                    known_binding_types,
+                    &mut HashSet::default(),
+                    &mut memo,
+                ),
+                Some(NirType::Int { bits: w, .. }) if w.min(slot_bits) > bits
+            )
+        })
 }
 
 /// Preserve a pointer return when the builder's scalar return seed only sees
@@ -662,12 +801,7 @@ fn aggregate_return_temp_candidates_guarded(
         let NirType::Int { bits, .. } = first_def else {
             return Some(first_def);
         };
-        let wider_write_reaches = rhss.iter().any(|rhs| {
-            matches!(
-                reaching_int_type(rhs, defs, known_binding_types),
-                Some(NirType::Int { bits: w, .. }) if w > bits
-            )
-        });
+        let wider_write_reaches = wider_write_reaches(name, bits, stmts, defs, known_binding_types);
         return (!wider_write_reaches).then_some(first_def);
     }
     let mut best = None;
@@ -742,6 +876,121 @@ fn rhs_has_i32_sign_bit_evidence(expr: &PreHirExpr) -> bool {
         }
         _ => false,
     }
+}
+
+/// The assignments to `name` that can reach a `return name`: every write that
+/// is not overwritten on every path before the return. A register reused as
+/// scratch (a call result, then a 32-bit result written over it) must not make
+/// the return as wide as the write that the return can no longer see.
+/// Unstructured control flow (labels, gotos, break, continue) makes the walk
+/// give up (`None`): which writes reach a return is then not known, and the
+/// caller leaves the return type as it was rather than widening it by writes
+/// that may not reach it.
+fn returned_var_writes<'a>(body: &'a [PreHirStmt], name: &str) -> Option<Vec<&'a PreHirExpr>> {
+    type Flow<'a> = Option<Vec<&'a PreHirExpr>>;
+    fn merge<'a>(a: Flow<'a>, b: Flow<'a>) -> Flow<'a> {
+        match (a, b) {
+            (None, o) | (o, None) => o,
+            (Some(mut x), Some(y)) => {
+                for e in y {
+                    if !x.iter().any(|seen| std::ptr::eq(*seen, e)) {
+                        x.push(e);
+                    }
+                }
+                Some(x)
+            }
+        }
+    }
+    fn loop_writes<'a>(
+        body: &'a [PreHirStmt],
+        update: Option<&'a PreHirStmt>,
+        name: &str,
+    ) -> Flow<'a> {
+        let mut all = Vec::new();
+        collect_var_assign_rhs(body, name, &mut all);
+        if let Some(u) = update {
+            collect_var_assign_rhs_stmt(u, name, &mut all);
+        }
+        Some(all)
+    }
+    fn walk<'a>(
+        stmts: &'a [PreHirStmt],
+        name: &str,
+        mut flow: Flow<'a>,
+        found: &mut Vec<&'a PreHirExpr>,
+    ) -> Option<Flow<'a>> {
+        for stmt in stmts {
+            flow = walk_stmt(stmt, name, flow, found)?;
+        }
+        Some(flow)
+    }
+    fn walk_stmt<'a>(
+        stmt: &'a PreHirStmt,
+        name: &str,
+        flow: Flow<'a>,
+        found: &mut Vec<&'a PreHirExpr>,
+    ) -> Option<Flow<'a>> {
+        Some(match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n),
+                rhs,
+                ..
+            } if n == name => flow.map(|_| vec![rhs]),
+            PreHirStmt::Return(Some(PreHirExpr::Var(n)), _) if n == name => {
+                for e in flow.into_iter().flatten() {
+                    if !found.iter().any(|seen| std::ptr::eq(*seen, e)) {
+                        found.push(e);
+                    }
+                }
+                None
+            }
+            PreHirStmt::Return(..) => None,
+            PreHirStmt::Block(body) => walk(body, name, flow, found)?,
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let t = walk(then_body, name, flow.clone(), found)?;
+                let e = walk(else_body, name, flow, found)?;
+                merge(t, e)
+            }
+            PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
+                // Every write in the body can reach the loop head on a later
+                // iteration; one walk over that superset keeps the cost linear
+                // in loop depth.
+                let head = merge(flow, loop_writes(body, None, name));
+                let out = walk(body, name, head.clone(), found)?;
+                merge(head, out)
+            }
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                let flow = match init {
+                    Some(i) => walk_stmt(i, name, flow, found)?,
+                    None => flow,
+                };
+                let head = merge(flow, loop_writes(body, update.as_deref(), name));
+                let out = walk(body, name, head.clone(), found)?;
+                merge(head, out)
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                let mut out = flow.clone();
+                for case in cases {
+                    out = merge(out, walk(&case.body, name, flow.clone(), found)?);
+                }
+                merge(out, walk(default, name, flow, found)?)
+            }
+            PreHirStmt::Label(_)
+            | PreHirStmt::Goto(_)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue => return None,
+            _ => flow,
+        })
+    }
+    let mut found = Vec::new();
+    walk(body, name, Some(Vec::new()), &mut found)?;
+    Some(found)
 }
 
 fn collect_var_assign_rhs<'a>(stmts: &'a [PreHirStmt], name: &str, out: &mut Vec<&'a PreHirExpr>) {
@@ -886,14 +1135,20 @@ fn collect_zero_extended_return_candidates_stmt(
                 | PreHirExpr::AddressOfLocal(name) => {
                     aggregate_return_temp_candidates(name, root_body, defs, known_binding_types)
                         .or_else(|| {
-                            // A variable written in the body was judged over all
-                            // of its writes above; the first-definition fallback
-                            // is only for one that is never assigned.
-                            let mut writes = Vec::new();
-                            collect_var_assign_rhs(root_body, name, &mut writes);
-                            writes.is_empty().then(|| {
-                                zero_extended_return_candidate_type(expr, defs, known_binding_types)
-                            })?
+                            // The first definition names what one write
+                            // produces; a later write that carries more bits
+                            // also reaches this return.
+                            let first_def = zero_extended_return_candidate_type(
+                                expr,
+                                defs,
+                                known_binding_types,
+                            )?;
+                            let wide = matches!(
+                                first_def,
+                                NirType::Int { bits, .. }
+                                    if wider_write_reaches(name, bits, root_body, defs, known_binding_types)
+                            );
+                            (!wide).then_some(first_def)
                         })
                 }
                 _ => zero_extended_return_candidate_type(expr, defs, known_binding_types),
