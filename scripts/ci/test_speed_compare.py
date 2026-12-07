@@ -92,6 +92,7 @@ class SpeedCompareTests(unittest.TestCase):
             kwargs["stdout"].write(b"[]")
             Path(next(a for a in command if a.startswith("--cachegrind-out-file=")).split("=", 1)[1]).write_text(
                 "summary: 1234\n")
+            return subprocess.CompletedProcess(command, 0)
 
         with patch.object(speed_compare.subprocess, "run", side_effect=run):
             self.assertEqual(speed_compare.instructions(Path("cli"), Path("bin"), Path("res")), 1234)
@@ -116,12 +117,25 @@ class SpeedCompareTests(unittest.TestCase):
             kwargs["stdout"].write(b"[]")
             out = next(a for a in command if a.startswith("--cachegrind-out-file=")).split("=", 1)[1]
             Path(out).write_text("summary: 42\n")
+            return subprocess.CompletedProcess(command, 0)
 
         with patch.object(speed_compare.subprocess, "run", side_effect=fake_run):
             self.assertEqual(speed_compare.instructions(Path("cli"), Path("bin"), Path("res")), 42)
         self.assertEqual(seen["env"]["FISSION_RUST_DECOMP_WORKERS"], "1")
         command = seen["command"]
         self.assertEqual(command[command.index("--timeout-ms") + 1], "0")
+
+
+    def test_a_failed_run_reports_the_cli_error(self):
+        # A baseline CLI that cannot load its resources exits 1 at start-up;
+        # the error has to say why, not only that it did.
+        def fake_run(command, **kwargs):
+            kwargs["stderr"].write(b"noise\nError: SLEIGH specs not found under res\n")
+            return subprocess.CompletedProcess(command, 1)
+
+        with patch.object(speed_compare.subprocess, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(RuntimeError, "exited with 1(.|\n)*SLEIGH specs not found"):
+                speed_compare.instructions(Path("cli"), Path("bin"), Path("res"))
 
 
 if __name__ == "__main__":

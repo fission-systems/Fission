@@ -17,6 +17,7 @@
 //! AST) and can therefore see both `PreHir*` and `Hir*` types -- the reverse
 //! dependency direction would be a cycle.
 
+#![forbid(unsafe_code)]
 #![allow(clippy::all)]
 #![allow(dead_code)]
 #![allow(unused_imports)]

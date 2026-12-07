@@ -12,6 +12,7 @@
 mod cfg_ghidra_parity_fixtures;
 mod intrinsic_contracts;
 mod intrinsic_registry_integration;
+mod unlace_provenance;
 mod x86_kuna_parity;
 
 #[test]
