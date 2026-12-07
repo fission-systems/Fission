@@ -321,14 +321,19 @@ fn the_emulator_and_read_only_tools_answer_over_the_wire() {
     // The fuzz result carries the crash and the corpus summary with no
     // output directory.
     let (fuzzed, is_error) = envelope(&replies, 5);
-    assert!(!is_error, "{fuzzed}");
-    assert_eq!(fuzzed["command"], "fuzz");
-    let crash = &fuzzed["data"]["crashes"][0];
-    assert_eq!(crash["kind"], "memory_fault", "{fuzzed:#}");
-    assert_eq!(crash["pc"], "0x401041");
-    assert_eq!(crash["reproduced"], true);
-    assert!(fuzzed["data"]["corpus"]["entries"].as_u64().unwrap() > 0);
-    assert!(fuzzed["data"]["coverage"]["edges"].as_u64().unwrap() > 0);
+    if cfg!(feature = "fuzz") {
+        assert!(!is_error, "{fuzzed}");
+        assert_eq!(fuzzed["command"], "fuzz");
+        let crash = &fuzzed["data"]["crashes"][0];
+        assert_eq!(crash["kind"], "memory_fault", "{fuzzed:#}");
+        assert_eq!(crash["pc"], "0x401041");
+        assert_eq!(crash["reproduced"], true);
+        assert!(fuzzed["data"]["corpus"]["entries"].as_u64().unwrap() > 0);
+        assert!(fuzzed["data"]["coverage"]["edges"].as_u64().unwrap() > 0);
+    } else {
+        // A build without the feature says so instead of fuzzing.
+        assert!(is_error, "{fuzzed}");
+    }
 
     for (id, needle) in [
         (6, "unknown argument"),
