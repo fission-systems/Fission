@@ -8158,3 +8158,336 @@ fn movt_definition_a_reader_already_named_is_assigned_under_that_name() {
         "`r10` is assigned, but not the movt value: {rhs_of_r10:?}"
     );
 }
+
+/// Issue #2092: a `CBranch`-guarded same-block `cmov` overriding `RAX` before
+/// `Return` must not be treated as an unconditional kill of the preceding
+/// `CALL`'s return register; on the `cmov`-not-taken path the call result still
+/// reaches `Return`.
+#[test]
+fn call_result_preserved_across_same_block_cmov_override() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+    use fission_midend_prehir::{PreHirExpr, PreHirLValue, PreHirStmt};
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let rsi_lo = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 4);
+    let zf = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x206, 1);
+
+    let block = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op(
+                1,
+                PcodeOpcode::IntEqual,
+                Some(zf.clone()),
+                vec![rsi_lo, Varnode::constant(0, 4)],
+            ),
+            // Relative skip over op 3 (seq 2 -> seq 4).
+            op(
+                2,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(2, 4), zf],
+            ),
+            op(3, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(4, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![block.clone()]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        builder.call_result_is_observed(&block, 0),
+        "guarded cmov override must not kill observation of the preceding call result"
+    );
+
+    let func = builder
+        .build_hir("call_cmov", 0x1000)
+        .expect("build PreHirFunction for call+cmov");
+
+    let mut call_lhs: Option<String> = None;
+    let mut cmov_lhs: Option<String> = None;
+    let mut bare_call = false;
+    fn inspect_stmts(
+        stmts: &[PreHirStmt],
+        call_lhs: &mut Option<String>,
+        cmov_lhs: &mut Option<String>,
+        bare_call: &mut bool,
+    ) {
+        for stmt in stmts {
+            match stmt {
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var(name),
+                    rhs: PreHirExpr::Call { .. },
+                    ..
+                } => *call_lhs = Some(name.clone()),
+                PreHirStmt::Expr(PreHirExpr::Call { .. }, _) => *bare_call = true,
+                PreHirStmt::If { then_body, .. } => {
+                    for inner in then_body.iter() {
+                        if let PreHirStmt::Assign {
+                            lhs: PreHirLValue::Var(name),
+                            ..
+                        } = inner
+                        {
+                            *cmov_lhs = Some(name.clone());
+                        }
+                    }
+                }
+                PreHirStmt::Block(inner) => inspect_stmts(inner, call_lhs, cmov_lhs, bare_call),
+                _ => {}
+            }
+        }
+    }
+    inspect_stmts(&func.body, &mut call_lhs, &mut cmov_lhs, &mut bare_call);
+    assert!(
+        !bare_call && call_lhs.is_some(),
+        "call result must be assigned to a carrier instead of discarded: {func:?}"
+    );
+    assert_eq!(
+        call_lhs, cmov_lhs,
+        "cmov override must write the same carrier variable as the call result: {func:?}"
+    );
+}
+
+/// Negative control for #2092: an *unconditional* overwrite of `RAX` before
+/// `Return` still kills observation of the preceding call's return register.
+#[test]
+fn call_result_unconditional_overwrite_still_kills_return_reg() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let block = block_at(
+        0x1000,
+        0,
+        vec![
+            op(0, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op(1, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op(2, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    );
+    let pcode = pcode_function(vec![block.clone()]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    assert!(
+        !builder.call_result_is_observed(&block, 0),
+        "unconditional overwrite of RAX must still suppress call-result observation"
+    );
+    let func = builder
+        .build_hir("call_killed", 0x1000)
+        .expect("build PreHirFunction for killed call");
+    assert!(
+        func.body.iter().any(|s| matches!(
+            s,
+            fission_midend_prehir::PreHirStmt::Expr(
+                fission_midend_prehir::PreHirExpr::Call { .. },
+                _
+            )
+        )),
+        "unconditional overwrite of RAX should still emit the call as a bare expression: {func:?}"
+    );
+}
+
+/// Issue #2092: when a widening op (`RDX = IntZExt(EDX)`) shares a narrower
+/// 32-bit materialized binding (`u32`) under same-block register joining,
+/// reading the wider `RDX` varnode via `name_emitted_for_definition` must
+/// re-state the widening `Cast` rather than returning a bare 32-bit `Var`.
+/// Reading an already-64-bit carrier (`rax: u64`) stays a bare `Var`.
+#[test]
+fn widening_zext_read_of_narrow_materialized_binding_preserves_cast() {
+    use fission_midend_core::ir::{NirBindingOrigin, NirType};
+    use fission_midend_prehir::{PreHirBinding, PreHirExpr};
+
+    let edx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+
+    let block = block(vec![
+        op(0, PcodeOpcode::Copy, Some(edx.clone()), vec![constant(1)]),
+        op(
+            1,
+            PcodeOpcode::IntZExt,
+            Some(rdx.clone()),
+            vec![edx.clone()],
+        ),
+        op(2, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(2)]),
+        op(
+            3,
+            PcodeOpcode::IntZExt,
+            Some(rax.clone()),
+            vec![eax.clone()],
+        ),
+    ]);
+    let pcode = pcode_function(vec![block.clone()]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rdx, &block.ops[1]),
+        "uVar6".to_string(),
+    );
+    builder.temps.insert(
+        "uVar6".to_string(),
+        PreHirBinding {
+            name: "uVar6".to_string(),
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        },
+    );
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&rax, &block.ops[3]),
+        "rax".to_string(),
+    );
+    builder.temps.insert(
+        "rax".to_string(),
+        PreHirBinding {
+            name: "rax".to_string(),
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            surface_type_name: None,
+            origin: Some(NirBindingOrigin::TempPreserved),
+            initializer: None,
+        },
+    );
+
+    assert_eq!(
+        builder.name_emitted_for_definition(
+            &rdx,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 1,
+            },
+            &block.ops[1],
+        ),
+        Some(PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: false,
+            },
+            expr: Box::new(PreHirExpr::Var("uVar6".to_string())),
+        }),
+        "8-byte RDX = IntZExt(EDX) bound to 32-bit uVar6 must emit an explicit 64-bit unsigned cast"
+    );
+    assert_eq!(
+        builder.name_emitted_for_definition(
+            &rax,
+            LoweringSite {
+                block_idx: 0,
+                op_idx: 3,
+            },
+            &block.ops[3],
+        ),
+        Some(PreHirExpr::Var("rax".to_string())),
+        "8-byte RAX = IntZExt(EAX) bound to 64-bit carrier rax should stay a bare Var"
+    );
+}
+
+/// Issue #2092 end-to-end: when a function calls a helper (`CALL`), computes
+/// a 32-bit hash in `EDX` retyped to `int` via signed flag inspection
+/// (`IntSLess(EDX, 0)`) alongside x86-64's implicit `RDX = IntZExt(EDX)`, and
+/// conditionally overrides `RAX` in a same-block `cmov` (`CBranch` + `RAX = Copy(RDX)`),
+/// rendered C must both keep the call result assignment (`= sub_2000(...)`)
+/// and cast the 32-bit `int` carrier as `(uint)` before zero-extending to
+/// 64-bit `unsigned long long` (`(unsigned long long)(uint)`).
+#[test]
+fn call_cmov_zext_preserves_call_result_and_unsigned_widening() {
+    use crate::midend::cspec::test_maps::apply_preview_cspec;
+
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 8);
+    let ecx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x8, 4);
+    let edx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+    let rdx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 8);
+    let esi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x30, 4);
+    let sf = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x207, 1);
+
+    let op_addr = |seq: u32, addr: u64, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: addr,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op_addr(0, 0x1000, PcodeOpcode::Call, None, vec![constant(0x2000)]),
+            op_addr(
+                1,
+                0x1005,
+                PcodeOpcode::IntMult,
+                Some(ecx.clone()),
+                vec![esi.clone(), Varnode::constant(0x9e37_79b1, 4)],
+            ),
+            op_addr(
+                2,
+                0x1008,
+                PcodeOpcode::IntRight,
+                Some(edx.clone()),
+                vec![esi, Varnode::constant(7, 4)],
+            ),
+            op_addr(
+                3,
+                0x100b,
+                PcodeOpcode::IntXor,
+                Some(edx.clone()),
+                vec![edx.clone(), ecx],
+            ),
+            op_addr(
+                4,
+                0x100b,
+                PcodeOpcode::IntZExt,
+                Some(rdx.clone()),
+                vec![edx.clone()],
+            ),
+            op_addr(
+                5,
+                0x100b,
+                PcodeOpcode::IntSLess,
+                Some(sf.clone()),
+                vec![edx, Varnode::constant(0, 4)],
+            ),
+            // Relative skip over op 6 (seq 6 -> seq 8).
+            op_addr(
+                6,
+                0x100e,
+                PcodeOpcode::CBranch,
+                None,
+                vec![Varnode::constant(2, 4), sf],
+            ),
+            op_addr(7, 0x100e, PcodeOpcode::Copy, Some(rax.clone()), vec![rdx]),
+            op_addr(8, 0x1012, PcodeOpcode::Return, None, vec![constant(0), rax]),
+        ],
+    )]);
+    let mut options = crate::midend::builder::materialize::test_support::test_options();
+    apply_preview_cspec(&mut options);
+
+    let code = render_mlil_preview(&pcode, "call_cmov_zext", 0x1000, &options).expect("preview");
+    assert!(
+        code.lines().any(|line| {
+            let trimmed = line.trim();
+            trimmed.contains("= sub_2000(") || trimmed.contains("=sub_2000(")
+        }),
+        "call result must be assigned to a carrier instead of discarded:\n{code}"
+    );
+    assert!(
+        code.contains("(unsigned long long)(uint)"),
+        "64-bit cmov override of a signed-retyped 32-bit IntZExt source must zero-extend via (unsigned long long)(uint):\n{code}"
+    );
+}
