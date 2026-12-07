@@ -175,7 +175,7 @@ mod tests {
             .iter()
             .filter(|source| source.starts_with("embedded:licenses/sleigh/unlace/"))
             .count();
-        assert_eq!(unlace_count, 78);
+        assert_eq!(unlace_count, 80);
         let existing: Vec<_> = sources
             .iter()
             .filter(|source| !source.starts_with("embedded:licenses/sleigh/unlace/"))

@@ -299,6 +299,7 @@ mod tests {
             sla_alignment: 1,
             sla_context_flow_mask: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
+            fast_spaces: Default::default(),
         }
     }
 

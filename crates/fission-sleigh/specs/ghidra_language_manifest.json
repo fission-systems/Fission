@@ -99,7 +99,7 @@
         "658xx_memaccess_other.sinc",
         "658xx_memaccess_pc.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -719,7 +719,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -752,7 +752,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -785,7 +785,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -818,7 +818,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -851,7 +851,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -884,7 +884,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -917,7 +917,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -950,7 +950,7 @@
         "amdgpu.ldefs",
         "amdgpu.opinion"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -973,7 +973,7 @@
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -996,7 +996,7 @@
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1019,7 +1019,7 @@
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1042,7 +1042,7 @@
         "arcv2_be.cspec",
         "arcv2_le.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1790,7 +1790,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1819,7 +1819,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1848,7 +1848,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1877,7 +1877,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1906,7 +1906,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1935,7 +1935,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -1964,7 +1964,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2022,7 +2022,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2051,7 +2051,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2080,7 +2080,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2109,7 +2109,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2138,7 +2138,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2167,7 +2167,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2196,7 +2196,7 @@
         "alphaunix.cspec",
         "alphavms.cspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2789,7 +2789,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2817,7 +2817,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2845,7 +2845,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -2929,7 +2929,7 @@
         "csky_v1.sinc",
         "csky_vdsp.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -3673,7 +3673,7 @@
         "EBC32.cspec",
         "EBC32.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -3711,7 +3711,7 @@
         "evm.ldefs",
         "evm.pspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -4646,7 +4646,7 @@
         "mc6801.sinc",
         "mc68hc11.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -4670,7 +4670,7 @@
         "mc6801.sinc",
         "mc68hc11.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -4694,7 +4694,7 @@
         "mc6801.sinc",
         "mc68hc11.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -4718,7 +4718,7 @@
         "mc6801.sinc",
         "mc68hc11.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5313,7 +5313,7 @@
         "mmix.opinion",
         "mmix.pspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5528,7 +5528,7 @@
         "microblaze64.sinc",
         "microblaze_fsl.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5555,7 +5555,7 @@
         "microblaze64.sinc",
         "microblaze_fsl.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5582,7 +5582,7 @@
         "microblaze64.sinc",
         "microblaze_fsl.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5785,7 +5785,7 @@
         "nios2.pspec",
         "nios2.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5891,7 +5891,7 @@
         "pms152_attach.sinc",
         "pms152_regs.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5935,7 +5935,7 @@
         "pms152_attach.sinc",
         "pms152_regs.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -5979,7 +5979,7 @@
         "pms152_attach.sinc",
         "pms152_regs.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -6023,7 +6023,7 @@
         "pms152_attach.sinc",
         "pms152_regs.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -6067,7 +6067,7 @@
         "pms152_attach.sinc",
         "pms152_regs.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -6086,7 +6086,7 @@
         "pdp11.ldefs",
         "pdp11.pspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -6752,7 +6752,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -6773,7 +6773,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -6794,7 +6794,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -6815,7 +6815,7 @@
         "pru.pspec",
         "pru.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8267,7 +8267,7 @@
         "rl78.sinc",
         "rl78_base.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8311,7 +8311,7 @@
         "rx_gen.sinc",
         "rx_tokens.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8336,7 +8336,7 @@
         "rx_gen.sinc",
         "rx_tokens.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8383,7 +8383,7 @@
         "rabbit4000.sinc",
         "rabbit6000.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8405,7 +8405,7 @@
         "rabbit4000.sinc",
         "rabbit6000.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8427,7 +8427,7 @@
         "rabbit4000.sinc",
         "rabbit6000.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8449,7 +8449,7 @@
         "rabbit4000.sinc",
         "rabbit6000.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8673,7 +8673,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8697,7 +8697,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8745,7 +8745,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8769,7 +8769,7 @@
         "sh_fpu.cspec",
         "sh_fpu.dwarf"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8793,7 +8793,7 @@
         "sh4aldsp_pops.sinc",
         "sh4aldsp_xy.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8817,7 +8817,7 @@
         "sh4aldsp_pops.sinc",
         "sh4aldsp_xy.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -8898,7 +8898,7 @@
         "sm83.sinc",
         "sm83_instructions.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -9067,7 +9067,7 @@
         "STM8.pspec",
         "STM8.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -9087,7 +9087,7 @@
         "STM8.pspec",
         "STM8.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -9477,7 +9477,7 @@
         "tlcs90.ldefs",
         "tlcs90.pspec"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -10952,7 +10952,7 @@
         "ez80_z80.pspec",
         "ez80_z80.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -11085,7 +11085,7 @@
         "sbpf.pspec",
         "sbpf.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -11452,7 +11452,7 @@
         "xcore.pspec",
         "xcore_common.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {
@@ -11474,7 +11474,7 @@
         "xcore.pspec",
         "xcore_common.sinc"
       ],
-      "runtime_status": "executable_candidate",
+      "runtime_status": "registered_compile_only",
       "language_aliases": []
     },
     {

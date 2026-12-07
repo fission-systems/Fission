@@ -648,11 +648,16 @@ impl RuntimeSleighFrontend {
             let remaining = &bytes[offset..];
 
             // Apply flowing commits along the linear stream and any pending target commit.
+            let pending = if pending_overrides.is_empty() {
+                None
+            } else {
+                pending_overrides.get(&current).copied()
+            };
             let ctx_override = effective_decode_step_override(
                 flow_masks,
                 initial_context_override,
                 &mut flowing_override,
-                pending_overrides.get(&current).copied(),
+                pending,
             );
 
             let lifted = match reuse.and_then(|reuse| reuse.get(current, ctx_override, remaining)) {
@@ -1398,7 +1403,11 @@ impl RuntimeSleighFrontend {
         while offset < bytes.len() && decoded.len() < limit {
             let remaining = &bytes[offset..];
 
-            let pending = pending_overrides.get(&current).copied();
+            let pending = if pending_overrides.is_empty() {
+                None
+            } else {
+                pending_overrides.get(&current).copied()
+            };
             let had_flowing = flowing_override.is_some();
             let ctx_override = effective_decode_step_override(
                 flow_masks,

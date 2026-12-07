@@ -408,6 +408,12 @@ pub struct RuntimeExecutionDetails {
     /// `Arc`, matching `CompiledFrontend::userops` -- see its doc comment.
     #[serde(default)]
     pub userops: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// Bytes of the delay-slot instructions whose p-code this instruction's
+    /// p-code includes (SLEIGH `delayslot`: MIPS, SH, MicroBlaze, SPARC...).
+    /// The instruction falls through to `address + length + delay_slot_bytes`,
+    /// as Ghidra's fall-through offset does; 0 without a delay slot.
+    #[serde(default)]
+    pub delay_slot_bytes: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -888,8 +894,8 @@ mod tests {
             .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
             .count();
         let compile_only = registry.frontends().len() - executable_candidates;
-        assert_eq!(executable_candidates, 245);
-        assert_eq!(compile_only, 149);
+        assert_eq!(executable_candidates, 172);
+        assert_eq!(compile_only, 222);
 
         for language_id in [
             "s390x:BE:64:default",
@@ -897,26 +903,18 @@ mod tests {
             "MicroBlaze:BE:32:default",
             "nios2:LE:32:R1",
             "RX:LE:32:RXv3",
-            "MMIX:BE:64:default",
-            "STM8:BE:16:default",
-            "PDP-11:LE:16:default",
-            "SM83:LE:16:default",
-            "65816:LE:16:default",
-            "EVM:BE:32:Cancun",
-            "lanai:BE:32:default",
-            "pdk13:LE:16:default",
-            "Rabbit2000:LE:16:default",
+            "sh3:LE:32:default",
+            "Allegrex:LE:32:default",
+            "r5900:LE:32:default",
             "VAX:LE:32:default",
+            "lanai:BE:32:default",
             "Wasm:LE:32:default",
-            "sBPF:LE:64:v1",
+            "sBPF:LE:64:v2",
             "xCORE:LE:32:XS3",
             "EBC:LE:64:default",
-            "EBC:LE:32:default",
             "AMDGPU:LE:64:GFX10",
-            "ARC:LE:32:ARCv2",
-            "ARC:BE:32:ARCompact",
             "CSKY:LE:32:v2",
-            "CSKY:LE:32:v1",
+            "CSKY:BE:32:v1",
             "Blackfin:LE:32:default",
             "RL78:LE:16:default",
             "PRU:LE:32:v4",
@@ -932,7 +930,42 @@ mod tests {
             );
         }
 
-        for compile_only_id in ["TC32:LE:32:default", "CIL:LE:64:default"] {
+        for compile_only_id in [
+            "TC32:LE:32:default",
+            "CIL:LE:64:default",
+            // Imported processors whose engine fixes landed with Wave 2, but
+            // that no committed oracle runs yet.
+            "65816:LE:16:default",
+            "EVM:BE:32:Cancun",
+            "Rabbit2000:LE:16:default",
+            "pdk13:LE:16:default",
+            // Promoted without a committed oracle, then returned.
+            "MMIX:BE:64:default",
+            "STM8:BE:16:default",
+            "PDP-11:LE:16:default",
+            "SM83:LE:16:default",
+            // Siblings of a promoted entry that no oracle has run.
+            "21264:LE:64:nt",
+            "21064:LE:64:unix",
+            "MicroBlaze:BE:64:default",
+            "MicroBlaze:LE:32:default",
+            "nios2:BE:32:R1",
+            "RX:LE:32:RXv1",
+            "sh3:BE:32:default",
+            "sh2e:BE:32:default",
+            "sBPF:LE:64:v1",
+            "xCORE:LE:32:XS1",
+            "EBC:LE:32:default",
+            "AMDGPU:LE:64:GFX9",
+            "CSKY:LE:32:v1",
+            "PRU:LE:32:v0",
+            "RL78:LE:16:S2",
+            // No provenance in the Unlace snapshot (PROVENANCE.md): stays
+            // compile-only whatever the oracle shows.
+            "ARC:LE:32:ARCv2",
+            "ARC:BE:32:ARCompact",
+            "xCORE:LE:32:XS2",
+        ] {
             let entry = registry
                 .frontends()
                 .iter()
@@ -1986,6 +2019,29 @@ mod tests {
             ops.iter().any(|op| op.opcode == PcodeOpcode::IntAdd),
             "expected MIPS addu to emit INT_ADD; ops={ops:?}"
         );
+    }
+
+    /// A delay-slot branch reports its slot's bytes, so a caller steps past
+    /// the slot on fall-through; a plain instruction reports none.
+    #[test]
+    fn mips32_be_branch_reports_its_delay_slot_bytes() {
+        let frontend = RuntimeSleighFrontend::new_for_language("MIPS:BE:32:default")
+            .expect("MIPS32 BE runtime");
+        // beq zero, zero, +8 ; addiu v0, zero, 1 (the slot)
+        let branch = [0x10, 0x00, 0x00, 0x02, 0x24, 0x02, 0x00, 0x01];
+        let (_, length, details) = frontend
+            .decode_and_lift_with_context_override(&branch, 0x400000, None)
+            .expect("MIPS32 BE beq lifts");
+        assert_eq!(length, 4, "the branch alone");
+        assert_eq!(details.delay_slot_bytes, 4, "the slot's addiu");
+
+        // addu v0, a0, a1
+        let plain = [0x00, 0x85, 0x10, 0x21, 0x00, 0x00, 0x00, 0x00];
+        let (_, length, details) = frontend
+            .decode_and_lift_with_context_override(&plain, 0x400000, None)
+            .expect("MIPS32 BE addu lifts");
+        assert_eq!(length, 4);
+        assert_eq!(details.delay_slot_bytes, 0);
     }
 
     #[test]

@@ -19,6 +19,12 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use thiserror::Error;
 
+/// Whether a SLEIGH language belongs to a processor imported from Unlace and
+/// promoted out of compile-only. Derived from the spec tree's
+/// `MANIFEST.sha256.json`, `ghidra_language_manifest.json` and
+/// `compile-only-processors.txt`; see [`fission_sleigh_specs`].
+pub use fission_sleigh_specs::is_promoted_imported_language;
+
 const PE_LOADER_NAME: &str = "Portable Executable (PE)";
 const PE_EBC_LOADER_NAME: &str = "Portable Executable (PE) for EFI Byte Code";
 const COFF_LOADER_NAME: &str = "Common Object File Format (COFF)";
@@ -549,6 +555,7 @@ impl OpinionDatabase {
                         .endian
                         .map(|endian| endian == language.endian)
                         .unwrap_or(true)
+                    && is_selectable_language(&language.id)
             })
             .cloned()
             .collect()
@@ -1195,9 +1202,26 @@ fn collect_extra_executable_opinion_files(
             else {
                 return false;
             };
-            allowed.contains(proc_name) && !covered.contains(proc_name)
+            // Only imported, promoted processors: their `.opinion` lives only
+            // in the spec tree. `Hexagon.opinion` is in the spec tree too but
+            // missing from the Ghidra data, and selecting Hexagon for its ELF
+            // files changes their output, which nothing here has measured.
+            allowed.contains(proc_name)
+                && !covered.contains(proc_name)
+                && fission_sleigh_specs::is_promoted_imported_processor(proc_name)
         })
         .collect()
+}
+
+/// Whether an opinion may select `language_id`. A language of an imported
+/// processor is selected only when its entry is executable
+/// ([`fission_sleigh_specs::is_promoted_imported_language`]): an opinion file
+/// is per processor, and the entries beside a tested one (MicroBlaze's 64-bit
+/// ones, say) have not run. Checked per query, not stored in the opinion
+/// cache, so a cache written by another build cannot carry another policy.
+fn is_selectable_language(language_id: &str) -> bool {
+    !fission_sleigh_specs::is_imported_language(language_id)
+        || fission_sleigh_specs::is_promoted_imported_language(language_id)
 }
 
 fn processor_dir_from_opinion_file(file: &ResourceFile) -> Option<String> {
@@ -1646,6 +1670,113 @@ mod tests {
         }
     }
 
+    /// The promoted imported set is data: `MANIFEST.sha256.json` says which
+    /// processors came from Unlace, `compile-only-processors.txt` which of
+    /// them stay out, and build.rs reads each language's processor from
+    /// `ghidra_language_manifest.json` line by line. That reading must agree
+    /// with a JSON parse of the same file. The result is the eight entries
+    /// `executable-imported-entries.txt` lists, one per processor, each run by
+    /// a committed oracle.
+    #[test]
+    fn promoted_imported_languages_come_from_the_spec_manifests() {
+        let files = fission_sleigh_specs::files().expect("embedded spec archive");
+        let (_, text) = files
+            .iter()
+            .find(|(path, _)| path == "ghidra_language_manifest.json")
+            .expect("manifest in the archive");
+        let manifest: LanguageManifest = serde_json::from_slice(text).expect("manifest parses");
+        let mut parsed: Vec<(String, String, String)> = manifest
+            .entries
+            .iter()
+            .filter(|e| fission_sleigh_specs::IMPORTED_PROCESSORS.contains(&e.processor.as_str()))
+            .flat_map(|e| {
+                e.language_ids
+                    .iter()
+                    .map(|id| (id.clone(), e.processor.clone(), e.entry_id.clone()))
+            })
+            .collect();
+        let mut generated: Vec<(String, String, String)> =
+            fission_sleigh_specs::imported_languages()
+                .iter()
+                .map(|&(id, p, e)| (id.to_string(), p.to_string(), e.to_string()))
+                .collect();
+        parsed.sort();
+        generated.sort();
+        assert_eq!(generated, parsed);
+        assert_eq!(fission_sleigh_specs::IMPORTED_PROCESSORS.len(), 138);
+
+        let promoted: Vec<&str> = fission_sleigh_specs::IMPORTED_PROCESSORS
+            .iter()
+            .copied()
+            .filter(|p| fission_sleigh_specs::is_promoted_imported_processor(p))
+            .collect();
+        assert_eq!(
+            promoted,
+            [
+                "AMDGPU",
+                "Allegrex",
+                "Alpha",
+                "Blackfin",
+                "CSKY",
+                "CellSPU",
+                "EBC",
+                "EmotionEngine",
+                "Lanai",
+                "M32R",
+                "MicroBlaze",
+                "NiosII",
+                "PRU",
+                "RL78",
+                "RX",
+                "SH",
+                "VAX",
+                "Wasm",
+                "s390x",
+                "sBPF",
+                "xCORE"
+            ]
+        );
+        let mut languages: Vec<&str> = fission_sleigh_specs::imported_languages()
+            .iter()
+            .filter(|&&(id, _, _)| is_promoted_imported_language(id))
+            .map(|&(id, _, _)| id)
+            .collect();
+        languages.sort_unstable();
+        assert_eq!(
+            languages,
+            [
+                "21264:LE:64:unix",
+                "AMDGPU:LE:64:GFX10",
+                "Allegrex:LE:32:default",
+                "Blackfin:LE:32:default",
+                "CSKY:BE:32:v1",
+                "CSKY:LE:32:v2",
+                "EBC:LE:64:default",
+                "M32R:BE:32:default",
+                "MicroBlaze:BE:32:default",
+                "PRU:LE:32:v4",
+                "RL78:LE:16:default",
+                "RX:LE:32:RXv3",
+                "SPU:BE:32:default",
+                "VAX:LE:32:default",
+                "Wasm:LE:32:default",
+                "lanai:BE:32:default",
+                "nios2:LE:32:R1",
+                "r5900:LE:32:default",
+                "s390x:BE:64:default",
+                "sBPF:LE:64:v2",
+                "sh3:LE:32:default",
+                "xCORE:LE:32:XS3",
+            ]
+        );
+        assert!(!is_promoted_imported_language("21264:LE:64:nt"));
+        assert!(!is_promoted_imported_language("MicroBlaze:BE:64:default"));
+        assert!(!is_promoted_imported_language("MMIX:BE:64:default"));
+        assert!(!is_promoted_imported_language("sBPF:LE:64:v1"));
+        assert!(!is_promoted_imported_language("xCORE:LE:32:XS1"));
+        assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
+    }
+
     #[test]
     fn selects_promoted_imported_elf_architectures_and_keeps_compile_only_excluded() {
         let _guard = init_test_resources();
@@ -1684,24 +1815,39 @@ mod tests {
             .expect("MicroBlaze BE32 ELF");
         assert_eq!(mb_be.pair.language_id.as_str(), "MicroBlaze:BE:32:default");
 
-        let (_, mb_le) = select_elf_load_spec(EM_MICROBLAZE, ELFCLASS32, ELFDATA2LSB, 0, 0)
-            .expect("MicroBlaze LE32 ELF");
-        assert_eq!(mb_le.pair.language_id.as_str(), "MicroBlaze:LE:32:default");
+        // The entries beside a tested one stay unselected: the opinion file
+        // is per processor, the evidence per entry.
+        for (class, data) in [
+            (ELFCLASS32, ELFDATA2LSB),
+            (ELFCLASS64, ELFDATA2MSB),
+            (ELFCLASS64, ELFDATA2LSB),
+        ] {
+            assert!(
+                matches!(
+                    select_elf_load_spec(EM_MICROBLAZE, class, data, 0, 0),
+                    Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+                ),
+                "untested MicroBlaze entry selected for class {class}, data {data}"
+            );
+        }
 
         let (_, nios2_le) = select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2LSB, 0, 0)
             .expect("NiosII LE ELF");
         assert_eq!(nios2_le.pair.language_id.as_str(), "nios2:LE:32:R1");
 
-        let (_, nios2_be) = select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2MSB, 0, 0)
-            .expect("NiosII BE ELF");
-        assert_eq!(nios2_be.pair.language_id.as_str(), "nios2:BE:32:R1");
+        assert!(matches!(
+            select_elf_load_spec(EM_ALTERA_NIOS2, ELFCLASS32, ELFDATA2MSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
 
         let (_, rx) = select_elf_load_spec(EM_RX, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("RX ELF");
         assert_eq!(rx.pair.language_id.as_str(), "RX:LE:32:RXv3");
 
-        let (_, mmix) =
-            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0).expect("MMIX ELF");
-        assert_eq!(mmix.pair.language_id.as_str(), "MMIX:BE:64:default");
+        // Imported but compile-only (no oracle yet): its opinion is not read.
+        assert!(matches!(
+            select_elf_load_spec(EM_MMIX, ELFCLASS64, ELFDATA2MSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
 
         let (_, sh4_default) =
             select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("SuperH4 default");
@@ -1713,10 +1859,20 @@ mod tests {
         let (_, sh3) =
             select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 3, 0).expect("SH3 e_flags=3");
         assert_eq!(sh3.pair.language_id.as_str(), "sh3:LE:32:default");
+        assert!(
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2MSB, 3, 0).map_or(true, |(_, spec)| {
+                !spec.pair.language_id.as_str().starts_with("sh3:")
+            }),
+            "untested sh3:BE entry selected"
+        );
 
-        let (_, sh4aldsp) =
-            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0).expect("SH4ALDSP e_flags=6");
-        assert_eq!(sh4aldsp.pair.language_id.as_str(), "SH4ALDSP:LE:32:default");
+        // SH4ALDSP is compile-only: its opinion (e_flags=6) is not read.
+        assert!(
+            select_elf_load_spec(EM_SH, ELFCLASS32, ELFDATA2LSB, 6, 0).map_or(true, |(_, spec)| {
+                !spec.pair.language_id.as_str().starts_with("SH4ALDSP")
+            }),
+            "SH4ALDSP selected while compile-only"
+        );
 
         let (_, mips_generic) =
             select_elf_load_spec(EM_MIPS, ELFCLASS32, ELFDATA2LSB, 0x2000_0000, 0)
@@ -1739,49 +1895,67 @@ mod tests {
             select_elf_load_spec(EM_LANAI, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("Lanai ELF");
         assert_eq!(lanai.pair.language_id.as_str(), "lanai:BE:32:default");
 
-        let (_, sbpf_v1) =
-            select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("sBPF v1 ELF");
-        assert_eq!(sbpf_v1.pair.language_id.as_str(), "sBPF:LE:64:v1");
+        // sBPF v1 (e_flags=0) is compile-only: no oracle runs it.
+        assert!(
+            select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 0, 0)
+                .map_or(true, |(_, spec)| {
+                    spec.pair.language_id.as_str() != "sBPF:LE:64:v1"
+                }),
+            "sBPF v1 selected while compile-only"
+        );
 
         let (_, sbpf_v2) =
             select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 2, 0).expect("sBPF v2 ELF");
         assert_eq!(sbpf_v2.pair.language_id.as_str(), "sBPF:LE:64:v2");
 
-        // Wave 3 ELF + PE/EBC selections:
+        // Wave 3 ELF + PE/EBC selections. Only the entries an oracle runs are
+        // selected; their siblings stay compile-only, and so does ARC (no
+        // provenance in the snapshot).
+        let not_selected = |selected: ArchitectureSelectionResult, id: &str| {
+            selected.map_or(true, |(_, spec)| spec.pair.language_id.as_str() != id)
+        };
         let (_, ebc64) = select_pe_load_spec(0x0EBC, true, 0).expect("EBC64 PE");
         assert_eq!(ebc64.pair.language_id.as_str(), "EBC:LE:64:default");
-        let (_, ebc32) = select_pe_load_spec(0x0EBC, false, 0).expect("EBC32 PE");
-        assert_eq!(ebc32.pair.language_id.as_str(), "EBC:LE:32:default");
+        assert!(
+            not_selected(select_pe_load_spec(0x0EBC, false, 0), "EBC:LE:32:default"),
+            "EBC32 selected while compile-only"
+        );
 
-        let (_, amdgpu_gfx9) = select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x12c, 0)
-            .expect("AMDGPU GFX9");
-        assert_eq!(amdgpu_gfx9.pair.language_id.as_str(), "AMDGPU:LE:64:GFX9");
-        let (_, amdgpu_gfx11) = select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x41, 0)
-            .expect("AMDGPU GFX11");
-        assert_eq!(amdgpu_gfx11.pair.language_id.as_str(), "AMDGPU:LE:64:GFX11");
         let (_, amdgpu_default) =
             select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0, 0).expect("AMDGPU default");
         assert_eq!(
             amdgpu_default.pair.language_id.as_str(),
             "AMDGPU:LE:64:GFX10"
         );
+        assert!(not_selected(
+            select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x12c, 0),
+            "AMDGPU:LE:64:GFX9"
+        ));
+        assert!(not_selected(
+            select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x41, 0),
+            "AMDGPU:LE:64:GFX11"
+        ));
 
-        let (_, arc_compact) = select_elf_load_spec(EM_ARC_COMPACT, ELFCLASS32, ELFDATA2MSB, 0, 0)
-            .expect("ARCompact BE ELF");
-        assert_eq!(arc_compact.pair.language_id.as_str(), "ARC:BE:32:ARCompact");
-        let (_, arcv2) = select_elf_load_spec(EM_ARC_COMPACT2, ELFCLASS32, ELFDATA2LSB, 0, 0)
-            .expect("ARCv2 LE ELF");
-        assert_eq!(arcv2.pair.language_id.as_str(), "ARC:LE:32:ARCv2");
+        assert!(not_selected(
+            select_elf_load_spec(EM_ARC_COMPACT, ELFCLASS32, ELFDATA2MSB, 0, 0),
+            "ARC:BE:32:ARCompact"
+        ));
+        assert!(not_selected(
+            select_elf_load_spec(EM_ARC_COMPACT2, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            "ARC:LE:32:ARCv2"
+        ));
 
         let (_, csky_v2) = select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x2000_0000, 0)
             .expect("CSKY v2 ELF");
         assert_eq!(csky_v2.pair.language_id.as_str(), "CSKY:LE:32:v2");
-        let (_, csky_v1) = select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x1000_0000, 0)
-            .expect("CSKY v1 ELF");
-        assert_eq!(csky_v1.pair.language_id.as_str(), "CSKY:LE:32:v1");
-        let (_, csky_860) = select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x2000_000b, 0)
-            .expect("CSKY ck860 ELF");
-        assert_eq!(csky_860.pair.language_id.as_str(), "CSKY:LE:32:ck860");
+        assert!(not_selected(
+            select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x1000_0000, 0),
+            "CSKY:LE:32:v1"
+        ));
+        assert!(not_selected(
+            select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x2000_000b, 0),
+            "CSKY:LE:32:ck860"
+        ));
 
         let (_, bfin) =
             select_elf_load_spec(EM_BLACKFIN, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("Blackfin ELF");
@@ -1807,15 +1981,26 @@ mod tests {
             select_elf_load_spec(EM_LM32, ELFCLASS32, ELFDATA2MSB, 0, 0),
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
         ));
+        // Hexagon's opinion is only in the spec tree, like the imported
+        // ones, but Hexagon is not part of the import: its ELF stays
+        // unselected, as before.
+        const EM_QDSP6: u16 = 164;
+        assert!(matches!(
+            select_elf_load_spec(EM_QDSP6, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+        ));
         let known = known_language_ids().expect("known_language_ids");
         assert!(known.contains("VAX:LE:32:default"));
         assert!(known.contains("lanai:BE:32:default"));
         assert!(known.contains("xCORE:LE:32:XS3"));
-        assert!(known.contains("sBPF:LE:64:v1"));
+        assert!(known.contains("sBPF:LE:64:v2"));
+        assert!(!known.contains("sBPF:LE:64:v1"));
+        assert!(!known.contains("xCORE:LE:32:XS1"));
         assert!(known.contains("Wasm:LE:32:default"));
         assert!(known.contains("EBC:LE:64:default"));
         assert!(known.contains("AMDGPU:LE:64:GFX10"));
-        assert!(known.contains("ARC:LE:32:ARCv2"));
+        assert!(!known.contains("ARC:LE:32:ARCv2"));
+        assert!(!known.contains("EBC:LE:32:default"));
         assert!(known.contains("CSKY:LE:32:v2"));
         assert!(known.contains("Blackfin:LE:32:default"));
         assert!(known.contains("RL78:LE:16:default"));

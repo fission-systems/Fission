@@ -19,12 +19,6 @@
 
 # ── x86-64 ────────────────────────────────────────────────────────────────────
 x86_64 flags VCOMISD avx512.sinc:304 #1804 EVEX form writes the first operand, sets no flags
-x86_64 float-to-int CVTPD2PI ia.sinc:7107 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int CVTPD2PI ia.sinc:7114 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int CVTTPD2PI ia.sinc:7455 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int CVTTPD2PI ia.sinc:7463 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int CVTTPS2PI ia.sinc:7556 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int CVTTPS2PI ia.sinc:7564 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 float-to-int FIST ia.sinc:5843 #1805 x87 store without the integer indefinite
 x86_64 float-to-int FIST ia.sinc:5850 #1805 x87 store without the integer indefinite
 x86_64 float-to-int FISTP ia.sinc:5857 #1805 x87 store without the integer indefinite
@@ -34,14 +28,6 @@ x86_64 float-to-int FISTTP ia.sinc:5881 #1805 x87 store without the integer inde
 x86_64 float-to-int FISTTP ia.sinc:5888 #1805 x87 store without the integer indefinite
 x86_64 float-to-int FISTTP ia.sinc:5895 #1805 x87 store without the integer indefinite
 x86_64 float-to-int FPREM ia.sinc:6060 #1805 TRUNC's integer bits multiplied as a float
-x86_64 float-to-int VCVTSD2SI avx.sinc:664 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTSS2SI avx.sinc:737 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTPD2DQ avx.sinc:752 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTPD2DQ avx.sinc:763 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTPS2DQ avx.sinc:774 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTPS2DQ avx.sinc:785 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTSD2SI avx.sinc:800 #1396 VEX/MMX conversion without the integer indefinite
-x86_64 float-to-int VCVTTSS2SI avx.sinc:815 #1396 VEX/MMX conversion without the integer indefinite
 x86_64 zero-extend CMPSD ia.sinc:3092 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend GETSEC smx.sinc:14 #1802 32-bit result keeps bits 63:32
 x86_64 zero-extend HRESET ia.sinc:3622 #1802 32-bit result keeps bits 63:32
@@ -52,7 +38,7 @@ x86_64 zero-extend LODSD ia.sinc:3945 #1803 0x67 form: ESI/EDI/ECX not zero-exte
 x86_64 zero-extend LOOP ia.sinc:3951 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend LOOPNZ ia.sinc:3963 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend LOOPZ ia.sinc:3957 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend MONTMUL ia.sinc:10501 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend MONTMUL ia.sinc:10613 #1802 VIA PadLock 32-bit results keep bits 63:32
 x86_64 zero-extend MOVSW ia.sinc:4220 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend OUTSW ia.sinc:4328 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend POP ia.sinc:4377 #1803 stack pointer updated as ESP
@@ -75,14 +61,11 @@ x86_64 zero-extend SCASB ia.sinc:4778 #1803 0x67 form: ESI/EDI/ECX not zero-exte
 x86_64 zero-extend SMSW ia.sinc:4933 #1802 32-bit result keeps bits 63:32
 x86_64 zero-extend STOSB ia.sinc:4949 #1803 0x67 form: ESI/EDI/ECX not zero-extended
 x86_64 zero-extend STOSD ia.sinc:4951 #1803 0x67 form: ESI/EDI/ECX not zero-extended
-x86_64 zero-extend VCVTSS2SI avx.sinc:737 #1396 VEX r32 destination not zero-extended
-x86_64 zero-extend VCVTTSD2SI avx.sinc:800 #1396 VEX r32 destination not zero-extended
-x86_64 zero-extend VCVTTSS2SI avx.sinc:815 #1396 VEX r32 destination not zero-extended
 x86_64 zero-extend VEXTRACTPS avx512.sinc:798 #1875 EVEX r32 destination not zero-extended
-x86_64 zero-extend XSHA1 ia.sinc:10507 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSHA256 ia.sinc:10512 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSTORE ia.sinc:10472 #1802 VIA PadLock 32-bit results keep bits 63:32
-x86_64 zero-extend XSTORE ia.sinc:10476 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSHA1 ia.sinc:10619 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSHA256 ia.sinc:10624 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSTORE ia.sinc:10584 #1802 VIA PadLock 32-bit results keep bits 63:32
+x86_64 zero-extend XSTORE ia.sinc:10588 #1802 VIA PadLock 32-bit results keep bits 63:32
 
 # ── AArch64 ───────────────────────────────────────────────────────────────────
 aarch64 flags FJCVTZS AARCH64neon.sinc:10979 #1798 NZCV not written ('0':Z:'00')

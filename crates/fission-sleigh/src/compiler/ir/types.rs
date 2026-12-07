@@ -127,6 +127,9 @@ pub struct CompiledFrontend {
     /// function.
     #[serde(default)]
     pub userops: std::sync::Arc<BTreeMap<u32, String>>,
+    /// Direct lookup cache for low SLA space indices (< 32).
+    #[serde(skip)]
+    pub fast_spaces: DerivedOnce<Vec<Option<CompiledSpaceRef>>>,
 }
 
 fn default_sla_uniqmask() -> u64 {
@@ -138,6 +141,28 @@ fn default_sla_alignment() -> u64 {
 }
 
 impl CompiledFrontend {
+    pub fn sla_space(&self, index: u64) -> Option<&CompiledSpaceRef> {
+        if index < 32 {
+            let fast = self.fast_spaces.get_or_init(|| {
+                let len = self
+                    .sla_spaces
+                    .keys()
+                    .copied()
+                    .filter(|&k| k < 32)
+                    .max()
+                    .map_or(0, |k| k as usize + 1);
+                let mut table = vec![None; len];
+                for (&k, v) in &self.sla_spaces {
+                    if (k as usize) < table.len() {
+                        table[k as usize] = Some(v.clone());
+                    }
+                }
+                table
+            });
+            return fast.get(index as usize).and_then(Option::as_ref);
+        }
+        self.sla_spaces.get(&index)
+    }
     /// Ghidra `ConstTpl.J_CURSPACE` / `ParserWalker.getCurSpace()`: the default
     /// non-const address space for pcode emission (typically `ram`).
     ///
@@ -419,6 +444,42 @@ pub struct CompiledExecutableConstructor {
     #[serde(skip)]
     #[rkyv(with = rkyv::with::Skip)]
     pub export_handle_spec: DerivedOnce<std::sync::Arc<CompiledOperandSpec>>,
+    /// Cached check for `DescendSubtable { replace_current: true, .. }` in `decode_steps`.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub replace_current_wrapper: DerivedOnce<bool>,
+    /// Cached sum of operand handle `minimum_length` values for root `InstNext` estimation.
+    #[serde(skip)]
+    #[rkyv(with = rkyv::with::Skip)]
+    pub unbound_min_length: DerivedOnce<usize>,
+}
+
+impl CompiledExecutableConstructor {
+    #[inline]
+    pub fn is_replace_current_wrapper(&self) -> bool {
+        *self.replace_current_wrapper.get_or_init(|| {
+            self.constructor_template.decode_steps.iter().any(|step| {
+                matches!(
+                    step,
+                    CompiledOperandDecodeStep::DescendSubtable {
+                        replace_current: true,
+                        ..
+                    }
+                )
+            })
+        })
+    }
+
+    #[inline]
+    pub fn cached_unbound_min_length(&self) -> usize {
+        *self.unbound_min_length.get_or_init(|| {
+            self.constructor_template
+                .handles
+                .iter()
+                .map(|handle| handle.minimum_length as usize)
+                .sum()
+        })
+    }
 }
 
 #[derive(
@@ -1188,6 +1249,7 @@ mod tests {
             sla_alignment: default_sla_alignment(),
             sla_context_flow_mask: Vec::new(),
             userops: std::sync::Arc::new(BTreeMap::new()),
+            fast_spaces: Default::default(),
         }
     }
 

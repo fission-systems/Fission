@@ -253,12 +253,9 @@ fn retained_payload(state: &RuntimeConstructState) -> Option<usize> {
             )?;
             // The trace's table name and leaf indexes are shared with the
             // frontend's tables, so they are not payload this entry owns.
-            self.add(
-                state
-                    .match_trace
-                    .probes
-                    .retained_payload(ENTRY_LIMIT - self.bytes)?,
-            )?;
+            if let Some(trace) = &state.match_trace {
+                self.add(trace.probes.retained_payload(ENTRY_LIMIT - self.bytes)?)?;
+            }
             for handle in &state.handles {
                 self.handle(handle)?;
             }
