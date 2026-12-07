@@ -2882,6 +2882,20 @@ impl Emulator {
         self.pc >= self.magic_range.0 && self.pc < self.magic_range.1
     }
 
+    /// Whether a seek's run has spent its budget and stands on an HLE stub it
+    /// still has to dispatch. Such a run settles the call before it stops for
+    /// anything else: a breakpoint on the stub, a watchpoint the instruction
+    /// that reached the stub tripped, or a symbolic-gate stop would otherwise
+    /// end it at the target with the machine unsettled, and a second seek to
+    /// the same step would settle it and answer with another machine. The
+    /// watch hit and the gate request stay recorded
+    /// ([`Self::last_watch_hit`], the gate flag) for the debugger to read.
+    fn seek_is_settling(&self) -> bool {
+        self.ttd_seek_run
+            && self.pc_is_hle_stub()
+            && self.max_inst.is_some_and(|l| self.inst_count >= l)
+    }
+
     /// How a halted machine reports its stop, the way `run_inner` does:
     /// `ProcessExited` if the guest exited (an exit code or a fatal signal),
     /// `Halted` otherwise.
@@ -3187,12 +3201,20 @@ impl Emulator {
     /// `next_signal` order: synchronous signals first, then the lowest number
     /// ([`Self::deliver_pending_signals`]).
     ///
-    /// No run, and so no seek, stops with a signal deliverable: a debugger
-    /// step onto an HLE stub delivers what the stub left deliverable before
-    /// it stops, and a seek whose target is the current step delivers, then
-    /// answers. An interrupt or deadline that ends the seek at the target
-    /// with a stub undispatched or a signal undelivered is
-    /// [`TtdSeekIncomplete`], not Ok.
+    /// No run except an [`RunOutcome::Interrupted`] one stops with a signal
+    /// deliverable: a debugger step onto an HLE stub delivers what the stub
+    /// left deliverable before it stops, and a seek whose target is the
+    /// current step delivers, then answers. An interrupt or deadline that
+    /// ends the seek at the target with a stub undispatched or a signal
+    /// undelivered is [`TtdSeekIncomplete`], not Ok.
+    ///
+    /// A breakpoint, a watchpoint hit or a symbolic-gate stop never ends a
+    /// seek with a stub at the target undispatched: the seek settles the
+    /// call first (one dispatch bound for the whole chain) and answers with
+    /// the settled machine, so a repeated seek to the step answers the same.
+    /// The watch hit stays readable through [`Self::last_watch_hit`], but a
+    /// seek that settled a stub answers [`RunOutcome::Stepped`] rather than
+    /// the hit, since the hit's program counter is the stub it dispatched.
     ///
     /// Once its budget is spent a seek dispatches the HLE stub it stands on;
     /// a chain of more than [`SEEK_SETTLE_DISPATCH_LIMIT`] stubs with no
@@ -3977,11 +3999,11 @@ impl Emulator {
             // rather than after the first executed instruction, so an
             // iteration that only rewrites the PC (an HLE `JumpTo`) still
             // arms it.
-            if started && self.is_breakpoint(self.pc) {
+            if started && !self.seek_is_settling() && self.is_breakpoint(self.pc) {
                 break RunOutcome::HitBreakpoint(self.pc);
             }
             started = true;
-            if self.sym_stop_requested {
+            if self.sym_stop_requested && !self.seek_is_settling() {
                 tracing::debug!(
                     "Symbolic gate stop at PC=0x{:X} ({} events)",
                     self.pc,
@@ -4141,7 +4163,9 @@ impl Emulator {
             if self.halt_requested {
                 break RunOutcome::Halted;
             }
-            if let Some(hit) = self.watch_hit {
+            if let Some(hit) = self.watch_hit
+                && !self.seek_is_settling()
+            {
                 break RunOutcome::HitWatchpoint(hit);
             }
             if self.single_step {

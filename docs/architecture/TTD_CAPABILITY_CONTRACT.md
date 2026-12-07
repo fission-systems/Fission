@@ -120,8 +120,8 @@ view of the current timeline.
   entry), as Linux does; none is left for a later boundary. (Linux also takes
   the thread's private pending set before the process's shared one; the
   emulator keeps one pending set per task, so it has the one order.) No run
-  stops with a signal deliverable: that includes a debugger's single step
-  onto an HLE stub, which delivers what the stub left deliverable before it
+  except an `Interrupted` one (next bullet) stops with a signal deliverable:
+  that includes a debugger's single step onto an HLE stub, which delivers what the stub left deliverable before it
   stops, and a seek whose target step is the current step (it delivers, then
   answers).
   Memory faults (`SIGSEGV`) are delivered at the faulting instruction itself
@@ -139,6 +139,12 @@ view of the current timeline.
   checks for an interrupt before it dispatches or delivers, so one that
   fires at the target can leave either; the seek then returns
   `TtdSeekIncomplete` (outcome `Interrupted`), not Ok.
+- A breakpoint, a watchpoint hit or a symbolic-gate stop does not end a seek
+  with a stub undispatched at the target: the run settles the call first
+  (one dispatch bound for the whole chain), so the seek answers with the
+  settled machine and a second seek to the step answers the same. A watch
+  hit stays readable (`last_watch_hit`); the seek answers `Stepped`, since
+  the hit's program counter is the stub that was dispatched.
 - Refused after the replay: the seek's budget is spent and the guest keeps
   handing control from one HLE stub to the next with no instruction between
   (`TtdSeekRefused::HleSettleUnbounded`, after

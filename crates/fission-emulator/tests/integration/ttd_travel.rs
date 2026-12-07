@@ -2176,3 +2176,112 @@ fn a_deadline_that_expires_at_the_target_is_ok_only_for_a_settled_machine() {
     );
     assert_eq!((emu.inst_count, emu.pc), (300, home));
 }
+
+/// A guest whose instruction at `CODE` is `jmp [slot]`, the slot holding the
+/// address of a magic stub (a PLT `jmp [GOT]` onto an import). That one
+/// instruction retires and leaves the program counter on the stub, so the
+/// step it ends is a step with an HLE call still to dispatch. The stub hands
+/// control back to the nops after the slot, which exit.
+fn build_stub_jump_guest(ttd_interval: u64) -> (Emulator, u64, u64) {
+    use crate::signal_delivery_point::CODE;
+    let stub = 0xFFFF_FFF0_0000_0100u64;
+    let slot = CODE + 6;
+    let mut program = vec![0xFF, 0x25, 0, 0, 0, 0]; // jmp qword ptr [rip+0]
+    program.extend_from_slice(&stub.to_le_bytes());
+    program.extend_from_slice(&[0x90, 0x90, 0x90, 0x90]); // nop x4 (CODE + 14)
+    program.extend_from_slice(&[0xB8, 0x3C, 0, 0, 0]); // mov eax, 60
+    program.extend_from_slice(&[0x31, 0xFF]); // xor edi, edi
+    program.extend_from_slice(&[0x0F, 0x05]); // syscall (exit)
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/x64_concolic_branch_sys.elf");
+    let mut bytes = std::fs::read(&path).expect("read fixture");
+    bytes.splice(0x96..0x96, program.iter().copied());
+    for field in [0x60, 0x68] {
+        let old = u64::from_le_bytes(bytes[field..field + 8].try_into().unwrap());
+        bytes[field..field + 8].copy_from_slice(&(old + program.len() as u64).to_le_bytes());
+    }
+    let binary = LoadedBinary::from_bytes(bytes, format!("{}-stubjump", path.display())).unwrap();
+    let mut state = MachineState::new();
+    let info = fission_emulator::os::linux::loader::load_elf(&mut state, &binary).expect("elf");
+    let load_spec = binary.load_spec().expect("spec").clone();
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("frontend")
+        .into_iter()
+        .next()
+        .expect("sleigh");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("arch");
+    let env = StubChainEnv {
+        inner: LinuxEnv::new(),
+        stub,
+        hops_left: std::sync::atomic::AtomicU64::new(0),
+        exit_to: CODE + 14,
+        raise: 0,
+        expire_deadline: false,
+    };
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(env))
+        .expect("emulator")
+        .with_max_inst(Some(4096));
+    if ttd_interval > 0 {
+        emu = emu.with_ttd(ttd_interval);
+    }
+    emu.apply_linux_image(info).expect("image");
+    emu.seed_stdin(b"A");
+    (emu, stub, slot)
+}
+
+/// A step that ends on an HLE stub is answered with the machine after the
+/// stub, whatever stopped the run there. A watchpoint the jumping instruction
+/// tripped, or a breakpoint on the stub, used to end the seek at the step with
+/// the call undispatched: `Ok(HitWatchpoint)` with the program counter on the
+/// stub, and then a second seek to the same step settled it and answered
+/// `Ok(Stepped)` with another machine.
+#[test]
+fn a_hit_at_a_step_on_a_stub_does_not_end_the_seek_unsettled() {
+    use crate::signal_delivery_point::CODE;
+    let (mut probe, stub, slot) = build_stub_jump_guest(0);
+    probe.set_breakpoint(CODE);
+    let _ = probe.resume().expect("run to the jump");
+    let n = probe.inst_count + 1;
+    // The reference: a fresh recorder seeking forward with nothing armed.
+    // The only snapshot is the one at step 0, so none sits on the step: the
+    // seek has to replay forward onto the stub and cannot restore a settled one.
+    let interval = 1000;
+    let (mut fresh, _, _) = build_stub_jump_guest(interval);
+    fresh.record_ttd_snapshot();
+    fresh.ttd_seek(n).expect("reference seek");
+    assert_eq!((fresh.inst_count, fresh.pc), (n, CODE + 14));
+    let want = runtime_facts(&mut fresh);
+
+    for arm in ["watchpoint", "breakpoint"] {
+        let (mut emu, _, _) = build_stub_jump_guest(interval);
+        emu.record_ttd_snapshot();
+        let _ = emu.run();
+        assert!(emu.inst_count > n + 3, "the guest runs past step {n}");
+        match arm {
+            "watchpoint" => emu.set_watchpoint(slot, 8, true, false),
+            _ => emu.set_breakpoint(stub),
+        }
+        for attempt in ["first", "second"] {
+            let outcome = emu
+                .ttd_seek(n)
+                .unwrap_or_else(|e| panic!("{arm}, {attempt} seek: {e:#}"));
+            assert_eq!(
+                (emu.inst_count, emu.pc),
+                (n, CODE + 14),
+                "{arm}, {attempt} seek ({outcome:?}) answered with the stub undispatched"
+            );
+            assert_eq!(outcome, RunOutcome::Stepped, "{arm}, {attempt} seek");
+            assert_same_facts(
+                &runtime_facts(&mut emu),
+                &want,
+                &format!("{arm}, {attempt} seek"),
+            );
+            if arm == "watchpoint" && attempt == "first" {
+                // The debugger still learns the read happened.
+                let hit = emu.last_watch_hit().expect("the hit stays reported");
+                assert_eq!((hit.address, hit.pc), (slot, CODE));
+            }
+        }
+    }
+}
