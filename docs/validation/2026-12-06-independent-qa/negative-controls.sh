@@ -80,7 +80,9 @@ cli = sys.argv[1]
 CTL = [
     ('cmov', 'clamp', '#1968', 'diverged'),
     ('setcc', 'nested', '#1969', 'diverged'),
-    ('udiv', 'mul3plus', '#1970', 'diverged'),
+    # #2046 fixed mul3plus (#1970) and AArch64 umod10 (#1982; compile-and-run 926/935 -> 0);
+    # #2045 fixed the #1985 rows (bs16 exhaustive 32,640/32,768 -> 0). Diverged again = regression.
+    ('udiv', 'mul3plus', '#1970 fixed by #2046', 'equivalent'),
     # #1972 was fixed by #2043 (compile-and-run 0/2,011 wrong on the reproducer); this row
     # now guards against its return: diverged again means the loop is dropped again.
     ('loop_O2', 'sum_to', '#1972 fixed by #2043', 'inconclusive'),
@@ -91,8 +93,8 @@ CTL = [
     ('names', 'encrypt', '#1962 fixed by #2044', 'equivalent'),
     ('names', 'sign', '#2023', 'diverged'),
     ('umulhi', 'umulhi', '#1964 (verifier false positive)', 'diverged'),
-    ('bs16', 'hi_byte', '#1985', 'diverged'),
-    ('bs16', 'bswap16', '#1985', 'diverged'),
+    ('bs16', 'hi_byte', '#1985 fixed by #2045', 'equivalent'),
+    ('bs16', 'bswap16', '#1985 fixed by #2045', 'equivalent'),
     ('fib_O2', 'fib_iter', '#1986', 'diverged'),
     ('w64v.exe', '@0x140001000', '#1987 (bump; PE without symbols)', 'diverged'),
     ('a64g', 'bump', '#1979', 'diverged'),
@@ -101,7 +103,7 @@ CTL = [
     # #2048 fixed sdiv7 (compile-and-run 199,995/200,000 -> 0 wrong) and char_sign (128/256 -> 0);
     # diverged again means the sign of the widening multiply or of movsbl is lost again.
     ('div', 'sdiv7', '#1982 fixed by #2048', 'equivalent'),
-    ('div', 'umod10', '#1982', 'diverged'),
+    ('div', 'umod10', '#1982 fixed by #2046', 'equivalent'),
     ('a64z', 'popc', '#1988', 'diverged'),
     ('a64s_O0', 'u8s16', '#1989', 'diverged'),
     ('a64s_O2', 'u8s16', '#1989', 'diverged'),
@@ -109,7 +111,7 @@ CTL = [
     ('qa1_i386_O0', 'char_sign', '#2004 fixed by #2048', 'equivalent'),
     ('qa1_i386_O0', 'smod16', '#2005', 'diverged'),
     ('qa2_i386_O2', 'call_in_loop', '#2006', 'diverged'),
-    ('qa1_i386_O0', 'bswap16', '#1985 (x86-32)', 'diverged'),
+    ('qa1_i386_O0', 'bswap16', '#1985 (x86-32) fixed by #2045', 'equivalent'),
     ('fm_gcc_O2', 'find_max', '#2012', 'diverged'),
     ('fm_a64_O2', 'find_max', '#2012 (AArch64 NEON)', 'diverged'),
     ('qa1_gccA64_Os', 'fib_iter', '#2034 (AArch64 lost copy)', 'diverged'),
@@ -126,6 +128,7 @@ CTL = [
     ('qa2_gcc_O3', 'copy_n', '#2027 (pointer args: synthetic-only evidence)', 'diverged'),
     ('qa1_gcc_O3', 'sum_arr', '#2027, #2012', 'diverged'),
     ('qa2_gcc_O2', 'mixed_args', '#2057 (regression from #2048)', 'diverged'),
+    ('a64s_O2', 's16', '#2057 (since #2046 on top of #2048)', 'diverged'),
 ]
 
 def addr_of(binary, fn):
