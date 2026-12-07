@@ -7374,3 +7374,115 @@ fn aarch64_guarded_loop_exit_recovers_common_low_lane_carrier() {
         "expected AArch64 low-lane carrier `{expected_name}`, got {recovered:?}"
     );
 }
+
+/// Diamond whose join returns the ABI return register without naming it in
+/// the Return inputs. The join phi is read only implicitly by the Return.
+fn implicit_return_diamond(join_prefix: Vec<PcodeOp>) -> PcodeFunction {
+    let rax = register(REGISTER_SPACE_ID, 0, 8);
+    let cond = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x200, 1);
+    let mut entry = block_at(
+        0x1000,
+        0,
+        vec![op(
+            0,
+            PcodeOpcode::CBranch,
+            None,
+            vec![constant(0x3000), cond],
+        )],
+    );
+    entry.successors = vec![1, 2];
+    let mut arm_a = block_at(
+        0x2000,
+        1,
+        vec![
+            op(1, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(1)]),
+            op(9, PcodeOpcode::Branch, None, vec![constant(0x4000)]),
+        ],
+    );
+    arm_a.successors = vec![3];
+    let mut arm_b = block_at(
+        0x3000,
+        2,
+        vec![op(2, PcodeOpcode::Copy, Some(rax), vec![constant(2)])],
+    );
+    arm_b.successors = vec![3];
+    // The join is one instruction: any prefix op shares the Return's address.
+    let mut join_ops = join_prefix;
+    join_ops.push(op(3, PcodeOpcode::Return, None, vec![]));
+    for join_op in &mut join_ops {
+        join_op.address = 0x4000;
+    }
+    let join = block_at(0x4000, 3, join_ops);
+    pcode_function(vec![entry, arm_a, arm_b, join])
+}
+
+fn return_register_storage() -> SsaStorageKey {
+    SsaStorageKey {
+        space_id: REGISTER_SPACE_ID,
+        offset: 0,
+        size: 8,
+    }
+}
+
+#[test]
+fn ssa_admits_return_register_phi_read_only_by_the_return() {
+    let pcode = implicit_return_diamond(Vec::new());
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let storage = return_register_storage();
+    assert!(
+        builder
+            .scalar_ssa
+            .phis
+            .values()
+            .flatten()
+            .any(|phi| phi.storage == storage),
+        "the diamond must join the return register in a phi"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        builder.ssa_emission.storages.contains(&storage),
+        "a phi planned for transport must also be admitted as storage: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+#[test]
+fn ssa_admission_ignores_return_target_callother_bookkeeping() {
+    // `CALLOTHER` with no output in the Return's own instruction is
+    // return-target bookkeeping: it clobbers no ABI slot.
+    let pcode =
+        implicit_return_diamond(vec![op(4, PcodeOpcode::CallOther, None, vec![constant(7)])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let join = &pcode.blocks[3];
+    assert!(
+        builder.call_is_return_target_artifact(join, 0),
+        "fixture must be classified as return-target bookkeeping"
+    );
+    builder.prepare_ssa_emission();
+    assert!(
+        builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "bookkeeping must not count as a value-clobbering call: {:?}",
+        builder.ssa_emission.storages
+    );
+}
+
+#[test]
+fn ssa_admission_still_rejects_return_register_across_a_real_call() {
+    let pcode =
+        implicit_return_diamond(vec![op(4, PcodeOpcode::Call, None, vec![constant(0x9000)])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.prepare_ssa_emission();
+    assert!(
+        !builder
+            .ssa_emission
+            .storages
+            .contains(&return_register_storage()),
+        "a real call keeps the admission restriction"
+    );
+}
