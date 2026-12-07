@@ -249,6 +249,7 @@ fn an_oversized_mcp_message_does_not_block_the_next_request() {
 /// arguments that would write on the host are refused.
 #[test]
 fn the_emulator_and_read_only_tools_answer_over_the_wire() {
+    let before = fixture_state();
     let replies = session(&[
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
             "protocolVersion": "2025-06-18", "capabilities": {},
@@ -367,4 +368,33 @@ fn the_emulator_and_read_only_tools_answer_over_the_wire() {
     let (patched, is_error) = envelope(&replies, 12);
     assert!(!is_error, "{patched}");
     assert_eq!(patched["command"], "patch");
+    assert_eq!(
+        before,
+        fixture_state(),
+        "a `patch` without `output` changed or created a file"
+    );
+}
+
+/// The fixture file (bytes and modification time) and every sibling named
+/// after it, so a patched copy written next to it shows up.
+fn fixture_state() -> Vec<(String, Vec<u8>, std::time::SystemTime)> {
+    let path = std::path::Path::new(FIXTURE);
+    let dir = path.parent().expect("fixture directory");
+    let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let mut state: Vec<_> = std::fs::read_dir(dir)
+        .expect("read the fixture directory")
+        .map(|entry| entry.expect("directory entry").path())
+        .filter(|entry| entry.file_name().unwrap().to_string_lossy().contains(&stem))
+        .map(|entry| {
+            (
+                entry.file_name().unwrap().to_string_lossy().into_owned(),
+                std::fs::read(&entry).expect("read"),
+                std::fs::metadata(&entry)
+                    .and_then(|meta| meta.modified())
+                    .expect("mtime"),
+            )
+        })
+        .collect();
+    state.sort();
+    state
 }

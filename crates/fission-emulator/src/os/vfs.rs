@@ -162,9 +162,24 @@ impl SimFile {
     }
 }
 
+/// Whether a guest may reach host files it was not explicitly given.
+///
+/// `Allow` keeps the historical behaviour: a guest `open` of an existing host
+/// path reads it (dynlink / library search depends on this). `Deny` makes the
+/// guest's filesystem exactly what the user seeded (`path_seeds`) or aliased
+/// (`host_aliases`); every other host path does not exist for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HostFiles {
+    #[default]
+    Allow,
+    Deny,
+}
+
 /// The Virtual File System (SimVFS) mapping FDs to SimFiles.
 #[derive(Clone, Debug)]
 pub struct SimVFS {
+    /// Host-filesystem policy for guest-driven opens.
+    pub host_files: HostFiles,
     pub files: HashMap<u64, SimFile>,
     pub next_fd: u64,
     /// Guest path (or basename) → preloaded content (e.g. main binary for ld.so).
@@ -191,6 +206,7 @@ impl SimVFS {
         files.insert(1, stdout);
         files.insert(2, stderr);
         Self {
+            host_files: HostFiles::Allow,
             files,
             next_fd: 3,
             path_seeds: HashMap::new(),
@@ -203,7 +219,10 @@ impl SimVFS {
     /// compared before they are copied: they rarely change between two
     /// restores of one saved state, and they can hold whole images.
     pub fn restore_from(&mut self, src: &SimVFS) {
+        // The host-file policy belongs to the live emulator, not to a saved
+        // state: restoring a baseline must not undo it.
         let SimVFS {
+            host_files: _,
             files,
             next_fd,
             path_seeds,
@@ -296,7 +315,7 @@ impl SimVFS {
         }
         // Direct host open when path exists (dynlink / library search).
         let p = Path::new(name);
-        if p.is_file() {
+        if self.host_files == HostFiles::Allow && p.is_file() {
             if let Ok(bytes) = std::fs::read(p) {
                 return (bytes, Some(p.to_path_buf()));
             }
@@ -311,7 +330,13 @@ impl SimVFS {
     pub fn path_known(&self, path: &str) -> bool {
         self.path_seeds.contains_key(path)
             || self.host_aliases.contains_key(path)
-            || Path::new(path).is_file()
+            || self.host_path_exists(path)
+    }
+
+    /// Whether `path` is a host file the guest may see: only under
+    /// [`HostFiles::Allow`].
+    pub fn host_path_exists(&self, path: &str) -> bool {
+        self.host_files == HostFiles::Allow && Path::new(path).is_file()
     }
 
     pub fn contains_fd(&self, fd: u64) -> bool {
@@ -415,6 +440,33 @@ impl Default for SimVFS {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deny_hides_unseeded_host_files_and_allow_reads_them() {
+        let dir = std::env::temp_dir().join(format!("fission_vfs_policy_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("secret.txt");
+        std::fs::write(&host, b"TOPSECRET").unwrap();
+        let name = host.to_str().unwrap();
+
+        let mut vfs = SimVFS::new();
+        assert!(vfs.path_known(name));
+        let fd = vfs.open(name, Vec::new());
+        assert_eq!(vfs.read(fd, 64).unwrap(), b"TOPSECRET");
+
+        let mut vfs = SimVFS::new();
+        vfs.host_files = HostFiles::Deny;
+        assert!(!vfs.path_known(name));
+        let fd = vfs.open(name, Vec::new());
+        assert!(vfs.read(fd, 64).unwrap().is_empty());
+
+        // An explicit alias (a user-supplied flag) stays readable under Deny.
+        vfs.alias_host("input.bin", host.clone());
+        assert!(vfs.path_known("input.bin"));
+        let fd = vfs.open("input.bin", Vec::new());
+        assert_eq!(vfs.read(fd, 64).unwrap(), b"TOPSECRET");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     /// `lseek` may leave the cursor anywhere a `usize` reaches. A write there
     /// computed `cursor + len` unchecked: an overflow panic in a debug build,

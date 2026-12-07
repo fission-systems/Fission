@@ -914,6 +914,10 @@ impl EmulatorHarness {
         };
 
         let mut emu = Emulator::new(state, binary, sleigh, arch, os)?.with_max_inst(max_inst);
+        // A verification harness reports through its caller: guest console
+        // writes must not land on this process's stdout, where a `--json`
+        // report is the only thing that may be.
+        emu.set_host_stdout_echo(false);
 
         if let Some(info) = linux_image {
             emu.apply_linux_image(info)?;
@@ -939,6 +943,12 @@ impl EmulatorHarness {
             last_calls: Vec::new(),
             last_calls_before_unanswered: 0,
         })
+    }
+
+    /// Set whether guest code may open host files it was not explicitly
+    /// given. Survives the per-call baseline restore.
+    pub fn set_host_files(&mut self, policy: fission_emulator::os::vfs::HostFiles) {
+        self.emu.vfs.host_files = policy;
     }
 
     /// Map a readable/writable scratch buffer and fill it, returning its

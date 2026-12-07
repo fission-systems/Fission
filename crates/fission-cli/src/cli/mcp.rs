@@ -157,6 +157,9 @@ const DEFAULT_SANDBOX_TIMEOUT_MS: u64 = 60_000;
 const MAX_SANDBOX_TIMEOUT_MS: u64 = 600_000;
 const MAX_SANDBOX_ARGV: usize = 32;
 const MAX_SANDBOX_SYM_STEPS: u64 = 4_096;
+/// Passed to every tool that runs guest code. Not a tool property: an agent
+/// cannot turn it off, so the emulated program never reaches the host's files.
+const HOST_FILES_DENY: &str = "--host-files=deny";
 const DEFAULT_FUZZ_EXECS: u64 = 20_000;
 /// A small function runs about 100,000 executions a second, so this is
 /// seconds of work for one, and still ends at the call timeout for a heavy one.
@@ -236,7 +239,7 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
         "idempotentHint": false,
         "openWorldHint": false
     });
-    let emulator_note = "Guest code runs only inside Fission's emulator, never natively on this host. Use it only on binaries you are allowed to execute.";
+    let emulator_note = "Guest code runs only inside Fission's emulator, never natively on this host, and through this server it has no host filesystem access: it can read only the binary itself and the input this tool gives it. Use it only on binaries you are allowed to execute.";
     let address = text_property;
     let b = || binary.clone();
     let lift_properties = |extra: Vec<(&'static str, Value)>| {
@@ -672,7 +675,7 @@ fn more_tool_definitions(binary: &Value, read_only: &Value) -> Vec<Value> {
             "sandbox",
             "Run a program in the emulator",
             &format!(
-                "Run the whole program from its entry point in the emulator and report its behaviour: the syscalls and library calls with arguments, how it ended, and with `taint` or `coverage` where its input went and which code ran. `args` is argv after argv[0]; `stdin` is what the program reads. With `sym_explore` the stdin is symbolic and the report lists the inputs that drive each path, to `find` and away from `avoid`. {emulator_note} This tool never writes a file, takes or restores snapshots, or maps a host dynamic loader. `max_inst` defaults to {DEFAULT_SANDBOX_INSTRUCTIONS} (cap {MAX_SANDBOX_INSTRUCTIONS}) and `timeout_ms` to {DEFAULT_SANDBOX_TIMEOUT_MS}."
+                "Run the whole program from its entry point in the emulator and report its behaviour: the syscalls and library calls with arguments, how it ended, and with `taint` or `coverage` where its input went and which code ran. `args` is argv after argv[0]; `stdin` is what the program reads. With `sym_explore` the stdin is symbolic and the report lists the inputs that drive each path, to `find` and away from `avoid`. {emulator_note} This tool never writes a file, takes or restores snapshots, or maps a host dynamic loader. `max_inst` defaults to {DEFAULT_SANDBOX_INSTRUCTIONS} (cap {MAX_SANDBOX_INSTRUCTIONS}) and `timeout_ms` to {DEFAULT_SANDBOX_TIMEOUT_MS}. A call that outlives the server's {DEFAULT_CALL_TIMEOUT_SECS} second limit is stopped; raise FISSION_MCP_CALL_TIMEOUT_SECS in the server's environment for longer runs."
             ),
             vec![
                 ("binary", b()),
@@ -1291,6 +1294,7 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
         }
         "call" => {
             let mut argv = vec!["call".to_string(), args.binary()?];
+            argv.push(HOST_FILES_DENY.to_string());
             match (args.string("address")?, args.string("name")?) {
                 (Some(address), None) => argv.push(flag("addr", address)),
                 (None, Some(name)) => argv.push(flag("name", name)),
@@ -1303,6 +1307,7 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
         }
         "sandbox" => {
             let mut argv = vec!["sandbox".to_string(), args.binary()?];
+            argv.push(HOST_FILES_DENY.to_string());
             // Always bounded: the CLI runs until the program exits otherwise.
             let max_inst = args
                 .integer("max_inst")?
@@ -1343,6 +1348,7 @@ fn tool_argv(tool: &str, arguments: &Map<String, Value>) -> Result<Vec<String>, 
         }
         "fuzz" => {
             let mut argv = vec!["fuzz".to_string(), args.binary()?];
+            argv.push(HOST_FILES_DENY.to_string());
             let function = match (args.string("address")?, args.string("name")?) {
                 (Some(address), None) => {
                     argv.push(flag("addr", address));
@@ -1622,6 +1628,53 @@ mod tests {
                 .iter()
                 .find(|t| t["name"] == "fuzz")
                 .unwrap()["description"]
+                .as_str()
+                .unwrap()
+                .contains("FISSION_MCP_CALL_TIMEOUT_SECS")
+        );
+    }
+
+    /// Every tool that runs guest code gets `--host-files=deny` before any
+    /// guest argument, whatever else is set, and the descriptions say so.
+    #[test]
+    fn emulator_tools_always_deny_host_files() {
+        let mut seen = 0;
+        for (tool, call) in full_calls() {
+            if !["call", "sandbox", "fuzz"].contains(&tool) {
+                continue;
+            }
+            let argv = tool_argv(tool, &call).unwrap();
+            let end = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+            assert_eq!(
+                argv[..end].iter().filter(|a| *a == HOST_FILES_DENY).count(),
+                1,
+                "{tool}: {argv:?}"
+            );
+            seen += 1;
+        }
+        assert!(seen >= 3);
+        for tool in tool_definitions() {
+            if ["call", "sandbox", "fuzz"].contains(&tool["name"].as_str().unwrap()) {
+                assert!(
+                    tool["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("no host filesystem access"),
+                    "{tool}"
+                );
+                assert!(
+                    tool["inputSchema"]["properties"]
+                        .get("host_files")
+                        .is_none()
+                );
+            }
+        }
+        let sandbox = tool_definitions()
+            .into_iter()
+            .find(|t| t["name"] == "sandbox")
+            .unwrap();
+        assert!(
+            sandbox["description"]
                 .as_str()
                 .unwrap()
                 .contains("FISSION_MCP_CALL_TIMEOUT_SECS")
@@ -1947,7 +2000,14 @@ mod tests {
         );
         assert_eq!(
             argv("call", json!({"binary": "h", "name": "f", "args": ["-1"]})),
-            ["call", "h", "--name=f", "--arg=-1", "--json"]
+            [
+                "call",
+                "h",
+                "--host-files=deny",
+                "--name=f",
+                "--arg=-1",
+                "--json"
+            ]
         );
         // The program's own argv follows `--`, after every flag of ours, so
         // a guest argument can never be taken for one.
@@ -1959,6 +2019,7 @@ mod tests {
             [
                 "sandbox",
                 "h",
+                "--host-files=deny",
                 "--max-inst=10000000",
                 "--timeout-ms=60000",
                 "--stdin-mock=hi",
@@ -1974,6 +2035,7 @@ mod tests {
             [
                 "fuzz",
                 "h",
+                "--host-files=deny",
                 "--name=parse",
                 "--seed=1",
                 "--execs=20000",

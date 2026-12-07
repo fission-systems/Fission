@@ -982,6 +982,13 @@ its argument registers are recorded in `calls`, VALUE is returned, and every
 byte stored outside the function's frame is listed in `writes`. This executes
 the binary's code in the emulator; use it only on binaries you may run.
 
+`--host-files allow|deny` (also on `sandbox` and `fuzz`) decides whether the
+emulated program may open host files: `allow` (the default) lets it open any
+existing host path, which dynamic-loader library search relies on; `deny`
+leaves it only the binary itself and the files the command was explicitly given
+(`fuzz --file`, `sandbox --stdin-mock`). The MCP tools always pass `deny`.
+`call` prints only its report on stdout: guest console output is not echoed.
+
 ## Fuzz Command
 
 `fuzz` is **experimental**. It is in the default build (the `fuzz` cargo
@@ -2054,8 +2061,13 @@ Every `binary` argument is a path. Addresses are hex virtual addresses (`0x40123
 | `patch` | `binary`, `address`, one of `bytes` / `nop`, optional `output` | `patch` | writes one new file at `output`, never overwrites (no `force`); without `output` it only reports |
 
 `call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, never
-natively; use them only on binaries you are allowed to execute. A `fuzz` or
-`sandbox` call that outlives the call timeout below is stopped, so raise
+natively; use them only on binaries you are allowed to execute. Through MCP
+the guest has no host filesystem access: the server always passes
+`--host-files=deny`, which is not a tool property, so a guest cannot read host
+files and return them in its output. (The CLI default is `--host-files allow`;
+the dynamic-loader paths the server's own environment sets, such as
+`FISSION_LIB_PATH`, are the one host location a `sandbox` run still reads.) A
+`fuzz` or `sandbox` call that outlives the call timeout below is stopped, so raise
 `FISSION_MCP_CALL_TIMEOUT_SECS` for a larger run. About 100,000 executions a
 second is typical for a small function.
 

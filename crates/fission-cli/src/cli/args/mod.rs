@@ -97,7 +97,7 @@ pub enum ParsedInvocation {
 /// the loaded image, with the arguments given, and report how it ended.
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
+    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary itself exists for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
     after_help = "Examples:\n  fission_cli call app.elf --name add --arg 2 --arg 3 --json\n  fission_cli call app.elf --addr 0x401130 --arg 0x10 --stub-calls 0 --json"
 )]
 pub struct CallArgs {
@@ -125,6 +125,12 @@ pub struct CallArgs {
     #[arg(long, default_value_t = 1_000_000)]
     pub max_inst: u64,
 
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
+
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
@@ -133,6 +139,25 @@ pub struct CallArgs {
     /// flag of this command's own).
     #[arg(skip)]
     pub load: GlobalLoadFlags,
+}
+
+/// Whether the emulated program may open host files (`--host-files`).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HostFilesArg {
+    /// Any existing host path can be opened (library search, plain files)
+    #[default]
+    Allow,
+    /// Only the binary itself and files given by an explicit flag exist
+    Deny,
+}
+
+impl From<HostFilesArg> for fission_emulator::os::vfs::HostFiles {
+    fn from(value: HostFilesArg) -> Self {
+        match value {
+            HostFilesArg::Allow => Self::Allow,
+            HostFilesArg::Deny => Self::Deny,
+        }
+    }
 }
 
 /// `fission_cli evidence`: runtime observations kept apart from static
@@ -945,6 +970,12 @@ pub struct SandboxArgs {
     /// Mock standard input string to feed into console reads
     #[arg(long)]
     pub stdin_mock: Option<String>,
+
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
 
     /// Write the emulator's event trace as JSON lines to this file
     ///
