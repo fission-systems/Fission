@@ -5,6 +5,17 @@ use super::*;
 use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+/// Whether two address-space ids name the same storage space.
+///
+/// The ABI's return register is spelled by the register model, which lists
+/// `REGISTER_SPACE_ID` first for x86, while a lift numbers its registers in
+/// `RUST_SLEIGH_REGISTER_SPACE_ID`. The offset is the register in either
+/// numbering, so every register-space id names the one register file. Unique
+/// temporaries stay in their own spelling: their ids are per-lift scratch.
+fn same_storage_space(a: u64, b: u64) -> bool {
+    a == b || (is_register_space_id(a) && is_register_space_id(b))
+}
+
 /// Values reaching an operation input through the existing phi-copy graph.
 fn operand_live_values(ssa: &NirScalarSsa) -> BTreeSet<SsaValueId> {
     if ssa.phis.values().all(Vec::is_empty) {
@@ -48,6 +59,9 @@ pub(super) struct SsaEmissionPlan {
     pub dead_pieces: BTreeSet<SsaValueId>,
     conditional_edges: BTreeMap<usize, SsaConditionalCopies>,
     transported_phis: BTreeSet<SsaValueId>,
+    /// Values every definition of which is zero: the bytes a zero-extension
+    /// adds above its input, and the phis that merge only such values.
+    zero_values: BTreeSet<SsaValueId>,
 }
 
 #[derive(Debug, Clone)]
@@ -405,6 +419,7 @@ impl<'a> PreviewBuilder<'a> {
         if self.ssa_emission.storages.is_empty() {
             return false;
         }
+        self.ssa_emission.zero_values = self.ssa_zero_values();
         self.prepare_ssa_entry_values();
         self.terminator_cache.clear();
         if !self.prepare_ssa_conditional_copies() {
@@ -593,7 +608,7 @@ impl<'a> PreviewBuilder<'a> {
             .primary_return_registers()
             .iter()
             .any(|vn| {
-                vn.space_id == storage.space_id
+                same_storage_space(vn.space_id, storage.space_id)
                     && vn.offset <= storage.offset
                     && storage.offset.saturating_add(u64::from(storage.size))
                         <= vn.offset.saturating_add(u64::from(vn.size))
@@ -1166,7 +1181,7 @@ impl<'a> PreviewBuilder<'a> {
             let mut offset = 0;
             while offset < vn.size {
                 let storage = self.ssa_emission.storages.iter().find(|storage| {
-                    storage.space_id == vn.space_id
+                    same_storage_space(storage.space_id, vn.space_id)
                         && storage.offset == vn.offset + u64::from(offset)
                         && storage.size <= vn.size - offset
                 })?;
@@ -1201,7 +1216,7 @@ impl<'a> PreviewBuilder<'a> {
                 .output
                 .as_ref()
                 .filter(|output| {
-                    output.space_id == vn.space_id
+                    same_storage_space(output.space_id, vn.space_id)
                         && output.offset <= vn.offset
                         && vn
                             .offset
@@ -1243,7 +1258,13 @@ impl<'a> PreviewBuilder<'a> {
         }
         let ty = type_from_size(vn.size, false);
         let mut combined = None;
+        // The Return's ABI read takes the register's whole width, but a piece
+        // that is zero on every path adds nothing to the value it returns.
+        let at_return = operation.is_some_and(|op| op.opcode == PcodeOpcode::Return);
         for piece in &pieces {
+            if at_return && self.ssa_emission.zero_values.contains(&piece.value) {
+                continue;
+            }
             let value = self.scalar_ssa.value(piece.value)?;
             let name = self.ssa_emission.bindings.get(&piece.value)?;
             if pieces.len() == 1 && value.storage.size == vn.size {
@@ -1275,7 +1296,7 @@ impl<'a> PreviewBuilder<'a> {
                 },
             });
         }
-        combined
+        combined.or_else(|| Some(PreHirExpr::Const(0, ty)))
     }
 
     pub(in crate::midend) fn ssa_emitted_definition(
@@ -1304,6 +1325,65 @@ impl<'a> PreviewBuilder<'a> {
             offset
         };
         bytes * 8
+    }
+
+    /// The values that are zero on every path.
+    ///
+    /// A zero-extension writes nothing but zeros above its input, so a piece
+    /// of its output wholly past that input is zero. A phi is zero when every
+    /// operand is; a loop-carried one is read optimistically (its own value
+    /// around the back edge is zero if the other operands are).
+    fn ssa_zero_values(&self) -> BTreeSet<SsaValueId> {
+        let mut zero = BTreeSet::new();
+        for (site, pieces) in &self.scalar_ssa.operation_outputs {
+            let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
+            let (Some(output), Some(input)) = (op.output.as_ref(), op.inputs.first()) else {
+                continue;
+            };
+            for piece in pieces {
+                let size = self.scalar_ssa.values[piece.value.0 as usize].storage.size;
+                let byte = self.ssa_piece_shift(output.size, piece.byte_offset, size) / 8;
+                let is_zero = match op.opcode {
+                    PcodeOpcode::IntZExt => byte >= input.size,
+                    // The window of a constant that holds no set bit.
+                    PcodeOpcode::Copy if input.is_constant && input.size == output.size => {
+                        let window = 1u128.checked_shl(size * 8).map_or(u128::MAX, |bit| bit - 1);
+                        (u128::from(input.constant_val as u64)
+                            .checked_shr(byte * 8)
+                            .unwrap_or(0))
+                            & window
+                            == 0
+                    }
+                    _ => false,
+                };
+                if is_zero {
+                    zero.insert(piece.value);
+                }
+            }
+        }
+        let phis: Vec<&NirPhiNode> = self.scalar_ssa.phis.values().flatten().collect();
+        let mut candidates: BTreeSet<SsaValueId> = phis
+            .iter()
+            .filter(|phi| !phi.operands.is_empty())
+            .map(|phi| phi.output)
+            .collect();
+        loop {
+            let before = candidates.len();
+            for phi in &phis {
+                if candidates.contains(&phi.output)
+                    && !phi.operands.iter().all(|operand| {
+                        zero.contains(&operand.value) || candidates.contains(&operand.value)
+                    })
+                {
+                    candidates.remove(&phi.output);
+                }
+            }
+            if candidates.len() == before {
+                break;
+            }
+        }
+        zero.extend(candidates);
+        zero
     }
 
     pub(super) fn ssa_definition_piece_stmts(

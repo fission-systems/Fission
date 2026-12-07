@@ -169,6 +169,24 @@ fn an_extending_inner_cast_keeps_its_own_kind() {
 }
 
 #[test]
+fn a_same_width_signed_view_of_a_load_keeps_the_sign_it_chose() {
+    // `movzx eax, byte [p]; movsx eax, al; add eax, ecx`, once cast folding
+    // has dropped the wide layers, is `(uint)(char)*p`. Nothing but that
+    // `(char)` says the byte sign-extends, and the load has no binding type
+    // to contradict it: restating it as `(uint)(uchar)` zero-extends a
+    // `movsx` (#2072).
+    let load = PreHirExpr::Load {
+        ptr: Box::new(var("p")),
+        ty: ty(8, false),
+    };
+    let rhs = cast(ty(32, false), cast(ty(8, true), load));
+    let mut func = assign_wide(vec![binding("p", ty(64, false))], rhs.clone());
+
+    assert!(!canonicalize_extension_binding_casts(&mut func));
+    assert_eq!(assigned_rhs(&func), &rhs);
+}
+
+#[test]
 fn extensions_in_conditions_calls_and_stores_are_canonicalized() {
     let sext = || cast(ty(64, true), var("param_1"));
     let viewed = || cast(ty(64, true), cast(ty(32, true), var("param_1")));

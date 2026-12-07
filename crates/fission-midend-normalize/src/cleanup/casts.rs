@@ -770,6 +770,21 @@ fn canonicalize_extension_cast(
         bits: src_bits,
         signed: *dst_signed,
     };
+    // A same-width view of a typed expression that is not a variable --
+    // `(int)(char)*(uchar *)p` after cast folding has dropped the wide
+    // layer, leaving `(uint)(char)*(uchar *)p` -- is a sign the lowering
+    // chose on purpose: nothing but this view says which way the byte
+    // extends, and no binding type is there to disagree with it. Restating
+    // it as the destination's signedness would zero-extend a `movsx`.
+    if let PreHirExpr::Cast { expr: deeper, .. } = inner.as_ref()
+        && !matches!(deeper.as_ref(), PreHirExpr::Var(_))
+        && matches!(
+            unsigned_compare_binding_type(deeper, binding_types),
+            NirType::Int { bits, .. } if bits == src_bits
+        )
+    {
+        return changed;
+    }
     // `(uint)wide` read as `(int)wide` truncates to the same bits, so a
     // cast that does not extend can take the view's signedness itself
     // rather than gain another layer. One that extends keeps its own kind.
