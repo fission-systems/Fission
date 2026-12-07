@@ -1982,6 +1982,650 @@ mod tests {
         }
     }
 
+    fn u64_t() -> NirType {
+        NirType::Int {
+            bits: 64,
+            signed: false,
+        }
+    }
+
+    fn i32_t() -> NirType {
+        NirType::Int {
+            bits: 32,
+            signed: true,
+        }
+    }
+
+    /// A signum-shaped join (`1` or `0xffffffff`) that narrows the return of a
+    /// `ulong` function to `int`, assigned to the returned temporary `ret`.
+    fn narrowing_join(ret: &str) -> PreHirStmt {
+        make_assign(
+            ret,
+            PreHirExpr::Select {
+                cond: Box::new(PreHirExpr::Var("c1".into())),
+                then_expr: Box::new(PreHirExpr::Const(1, u64_t())),
+                else_expr: Box::new(PreHirExpr::Const(4294967295, u64_t())),
+                ty: u64_t(),
+            },
+        )
+    }
+
+    fn narrowing_func(
+        locals: Vec<PreHirBinding>,
+        mut body: Vec<PreHirStmt>,
+        ret: &str,
+    ) -> PreHirFunction {
+        body.push(PreHirStmt::Return(
+            Some(PreHirExpr::Var(ret.into())),
+            Default::default(),
+        ));
+        PreHirFunction {
+            name: "narrowing".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![
+                make_param(
+                    "param_1",
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                ),
+                make_param("q", u64_t()),
+            ],
+            locals,
+            return_type: u64_t(),
+            surface_return_type_name: None,
+            body,
+            ..Default::default()
+        }
+    }
+
+    fn as_int(expr: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 32,
+                signed: false,
+            },
+            expr: Box::new(expr),
+        }
+    }
+
+    fn zext_param() -> PreHirExpr {
+        PreHirExpr::Cast {
+            ty: u64_t(),
+            expr: Box::new(PreHirExpr::Var("param_1".into())),
+        }
+    }
+
+    fn bin(op: PreHirBinaryOp, lhs: PreHirExpr, rhs: PreHirExpr, ty: NirType) -> PreHirExpr {
+        PreHirExpr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            ty,
+        }
+    }
+
+    /// A condition keeps the wide constant of a masked 64-bit value:
+    /// `q & 0xffffffff` read as `q & -1` keeps the high half.
+    #[test]
+    fn signed_return_narrowing_keeps_wide_mask_in_a_condition() {
+        let mask = bin(
+            PreHirBinaryOp::And,
+            PreHirExpr::Var("q".into()),
+            PreHirExpr::Const(0xffff_ffff, u64_t()),
+            u64_t(),
+        );
+        // `if (q & 0xffffffff)`: the mask is the whole condition.
+        let cond = mask.clone();
+        let mut func = narrowing_func(
+            vec![make_binding("xVar8")],
+            vec![PreHirStmt::If {
+                cond: cond.clone(),
+                then_body: std::rc::Rc::new(vec![narrowing_join("xVar8")]),
+                else_body: std::rc::Rc::new(vec![narrowing_join("xVar8")]),
+                origin: Default::default(),
+            }],
+            "xVar8",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::If { cond: got, .. } = &func.body[0] else {
+            panic!("expected if, got {:?}", func.body[0]);
+        };
+        assert_eq!(*got, mask, "the mask constant was retyped");
+    }
+
+    /// A switch on a zero-extended value keeps its scrutinee: its case labels
+    /// are read in that domain (`case 0x80000000`).
+    #[test]
+    fn signed_return_narrowing_keeps_switch_scrutinee() {
+        let case = PreHirSwitchCase {
+            values: vec![0x8000_0000],
+            body: std::rc::Rc::new(vec![narrowing_join("xVar8")]),
+        };
+        let mut func = narrowing_func(
+            vec![make_binding("xVar8")],
+            vec![PreHirStmt::Switch {
+                expr: zext_param(),
+                cases: vec![case],
+                default: std::rc::Rc::new(vec![narrowing_join("xVar8")]),
+                origin: Default::default(),
+            }],
+            "xVar8",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::Switch { expr, .. } = &func.body[0] else {
+            panic!("expected switch, got {:?}", func.body[0]);
+        };
+        assert_eq!(*expr, zext_param());
+    }
+
+    /// `((ulong)p << 32) & q` must not become `((int)p << 32) & q`.
+    #[test]
+    fn signed_return_narrowing_keeps_wide_left_shift_operand() {
+        let shifted = bin(
+            PreHirBinaryOp::And,
+            bin(
+                PreHirBinaryOp::Shl,
+                zext_param(),
+                PreHirExpr::Const(
+                    32,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                ),
+                u64_t(),
+            ),
+            PreHirExpr::Var("q".into()),
+            u64_t(),
+        );
+        let mut func = narrowing_func(
+            vec![make_binding("xVar8")],
+            vec![
+                narrowing_join("xVar8"),
+                make_assign("xVar8", as_int(shifted)),
+            ],
+            "xVar8",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+            panic!("expected assign, got {:?}", func.body[1]);
+        };
+        // The shift amount may be retyped (value-neutral); the operand may not.
+        let PreHirExpr::Cast { expr, .. } = rhs else {
+            panic!("expected cast, got {rhs:?}");
+        };
+        let PreHirExpr::Binary { lhs, .. } = expr.as_ref() else {
+            panic!("expected and, got {expr:?}");
+        };
+        let PreHirExpr::Binary { lhs: operand, .. } = lhs.as_ref() else {
+            panic!("expected shl, got {lhs:?}");
+        };
+        assert_eq!(**operand, zext_param(), "the shifted operand was narrowed");
+    }
+
+    /// A returned variable that is also compared stays wide:
+    /// `r = (ulong)p; if (r > 0x7fffffff) r = 0xffffffff; return r;` read as
+    /// `int` returns INT_MIN, not -1, for `p = 0x80000000`.
+    #[test]
+    fn signed_return_narrowing_keeps_a_returned_variable_that_is_compared() {
+        let compare = bin(
+            PreHirBinaryOp::Gt,
+            PreHirExpr::Var("r".into()),
+            PreHirExpr::Const(0x7fff_ffff, u64_t()),
+            NirType::Bool,
+        );
+        let mut func = narrowing_func(
+            vec![make_binding("r")],
+            vec![
+                make_assign("r", zext_param()),
+                PreHirStmt::If {
+                    cond: compare,
+                    then_body: std::rc::Rc::new(vec![make_assign(
+                        "r",
+                        PreHirExpr::Const(0xffff_ffff, u64_t()),
+                    )]),
+                    else_body: std::rc::Rc::new(vec![]),
+                    origin: Default::default(),
+                },
+            ],
+            "r",
+        );
+        super::apply_type_inference_pass(&mut func);
+        let PreHirStmt::Assign { rhs, .. } = &func.body[0] else {
+            panic!("expected assign, got {:?}", func.body[0]);
+        };
+        assert_eq!(*rhs, zext_param(), "the zero-extension was rewritten");
+        let r = func.locals.iter().find(|b| b.name == "r").unwrap();
+        assert_ne!(r.ty, i32_t(), "a compared variable was narrowed to int");
+    }
+
+    fn f64_t() -> NirType {
+        NirType::Float { bits: 64 }
+    }
+
+    fn binding_ty(func: &PreHirFunction, name: &str) -> NirType {
+        func.locals
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .ty
+            .clone()
+    }
+
+    /// `r = (uint)(r << n)`: a shift by the width or more (or by an unknown
+    /// amount) reads the upper bits of `r`, so `r` is not narrowed to `int`.
+    #[test]
+    fn signed_return_narrowing_keeps_a_returned_variable_shifted_by_the_width() {
+        for amount in [
+            PreHirExpr::Const(
+                32,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            ),
+            PreHirExpr::Const(
+                40,
+                NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            ),
+            PreHirExpr::Var("c1".into()),
+        ] {
+            let shifted = bin(
+                PreHirBinaryOp::Shl,
+                PreHirExpr::Var("r".into()),
+                amount,
+                u64_t(),
+            );
+            let mut func = narrowing_func(
+                vec![make_binding("r")],
+                vec![narrowing_join("r"), make_assign("r", as_int(shifted))],
+                "r",
+            );
+            super::apply_type_inference_pass(&mut func);
+            assert_ne!(binding_ty(&func, "r"), i32_t(), "narrowed under a shift");
+        }
+    }
+
+    /// `y = (uint)((double)r * 0.5)` converts the whole of `r`.
+    #[test]
+    fn signed_return_narrowing_keeps_a_returned_variable_converted_to_float() {
+        let half = bin(
+            PreHirBinaryOp::Mul,
+            PreHirExpr::Cast {
+                ty: f64_t(),
+                expr: Box::new(PreHirExpr::Var("r".into())),
+            },
+            PreHirExpr::Const(1, f64_t()),
+            f64_t(),
+        );
+        let mut func = narrowing_func(
+            vec![make_binding("r"), make_binding("y")],
+            vec![
+                narrowing_join("r"),
+                narrowing_join("y"),
+                PreHirStmt::If {
+                    cond: PreHirExpr::Var("c2".into()),
+                    then_body: std::rc::Rc::new(vec![PreHirStmt::Return(
+                        Some(PreHirExpr::Var("r".into())),
+                        Default::default(),
+                    )]),
+                    else_body: std::rc::Rc::new(vec![]),
+                    origin: Default::default(),
+                },
+                make_assign("y", as_int(half)),
+            ],
+            "y",
+        );
+        super::apply_type_inference_pass(&mut func);
+        assert_ne!(
+            binding_ty(&func, "r"),
+            i32_t(),
+            "narrowed under a float cast"
+        );
+    }
+
+    /// On a returned variable's own definition, a conversion to a float keeps
+    /// its operand: `(double)(ulong)p` is not `(double)(int)p`.
+    #[test]
+    fn signed_return_narrowing_keeps_the_operand_of_a_float_conversion() {
+        let converted = bin(
+            PreHirBinaryOp::Mul,
+            PreHirExpr::Cast {
+                ty: f64_t(),
+                expr: Box::new(zext_param()),
+            },
+            PreHirExpr::Const(1, f64_t()),
+            f64_t(),
+        );
+        let mut func = narrowing_func(
+            vec![make_binding("r")],
+            vec![narrowing_join("r"), make_assign("r", as_int(converted))],
+            "r",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+            panic!("expected assign");
+        };
+        let PreHirExpr::Cast { expr, .. } = rhs else {
+            panic!("expected cast, got {rhs:?}");
+        };
+        let PreHirExpr::Binary { lhs, .. } = expr.as_ref() else {
+            panic!("expected mul, got {expr:?}");
+        };
+        let PreHirExpr::Cast { expr: operand, .. } = lhs.as_ref() else {
+            panic!("expected float cast, got {lhs:?}");
+        };
+        assert_eq!(**operand, zext_param(), "the float operand was narrowed");
+    }
+
+    /// A returned global is not a local temporary: `g = (ulong)p` is a 64-bit
+    /// store and keeps its zero-extension.
+    #[test]
+    fn signed_return_narrowing_keeps_stores_to_a_returned_global() {
+        let mut func = narrowing_func(
+            vec![],
+            vec![PreHirStmt::If {
+                cond: PreHirExpr::Var("c2".into()),
+                then_body: std::rc::Rc::new(vec![make_assign("DAT_00104010", zext_param())]),
+                else_body: std::rc::Rc::new(vec![narrowing_join("DAT_00104010")]),
+                origin: Default::default(),
+            }],
+            "DAT_00104010",
+        );
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::If { then_body, .. } = &func.body[0] else {
+            panic!("expected if");
+        };
+        let PreHirStmt::Assign { rhs, .. } = &then_body[0] else {
+            panic!("expected assign");
+        };
+        assert_eq!(*rhs, zext_param(), "a store to a global was rewritten");
+    }
+
+    /// `r = (uint)!((ulong)p + 0xffffffff)`: at p = 1 the wide operand is
+    /// 0x100000000, so `!` gives 0; narrowed, `(int)1 + -1 = 0` gives 1.
+    #[test]
+    fn signed_return_narrowing_keeps_the_operand_of_logical_not() {
+        let inner = bin(
+            PreHirBinaryOp::Add,
+            zext_param(),
+            PreHirExpr::Const(0xffff_ffff, u64_t()),
+            u64_t(),
+        );
+        let not = PreHirExpr::Unary {
+            op: PreHirUnaryOp::Not,
+            expr: Box::new(inner.clone()),
+            ty: NirType::Bool,
+        };
+        let mut func = narrowing_func(
+            vec![make_binding("r")],
+            vec![narrowing_join("r"), make_assign("r", as_int(not))],
+            "r",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+            panic!("expected assign");
+        };
+        let PreHirExpr::Cast { expr, .. } = rhs else {
+            panic!("expected cast, got {rhs:?}");
+        };
+        let PreHirExpr::Unary { expr: got, .. } = expr.as_ref() else {
+            panic!("expected not, got {expr:?}");
+        };
+        assert_eq!(**got, inner, "the operand of `!` was narrowed");
+    }
+
+    /// `(uint)(double)(ulong)p`: the conversion reads the whole operand.
+    #[test]
+    fn signed_return_narrowing_keeps_the_operand_of_a_direct_float_cast() {
+        let converted = PreHirExpr::Cast {
+            ty: f64_t(),
+            expr: Box::new(zext_param()),
+        };
+        let mut func = narrowing_func(
+            vec![make_binding("r")],
+            vec![narrowing_join("r"), make_assign("r", as_int(converted))],
+            "r",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+            panic!("expected assign");
+        };
+        let PreHirExpr::Cast { expr, .. } = rhs else {
+            panic!("expected cast, got {rhs:?}");
+        };
+        let PreHirExpr::Cast { expr: operand, .. } = expr.as_ref() else {
+            panic!("expected float cast, got {expr:?}");
+        };
+        assert_eq!(**operand, zext_param(), "the float operand was narrowed");
+    }
+
+    /// A non-integer binary directly over zero-extended operands keeps them.
+    #[test]
+    fn signed_return_narrowing_keeps_the_operands_of_a_float_binary() {
+        let product = bin(PreHirBinaryOp::Mul, zext_param(), zext_param(), f64_t());
+        let mut func = narrowing_func(
+            vec![make_binding("r")],
+            vec![narrowing_join("r"), make_assign("r", as_int(product))],
+            "r",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_t(), "narrowing must still run");
+        let PreHirStmt::Assign { rhs, .. } = &func.body[1] else {
+            panic!("expected assign");
+        };
+        let PreHirExpr::Cast { expr, .. } = rhs else {
+            panic!("expected cast, got {rhs:?}");
+        };
+        let PreHirExpr::Binary { lhs, rhs, .. } = expr.as_ref() else {
+            panic!("expected mul, got {expr:?}");
+        };
+        assert_eq!(**lhs, zext_param(), "the left operand was narrowed");
+        assert_eq!(**rhs, zext_param(), "the right operand was narrowed");
+    }
+
+    /// A local whose address only appears in another binding's initializer
+    /// (the slot pass builds such aliases) is read and written at any width, so
+    /// it is not narrowed and its zero-extended definition is kept.
+    #[test]
+    fn signed_return_narrowing_keeps_a_local_exposed_by_an_initializer() {
+        let address = PreHirExpr::AddressOfLocal("r".into());
+        let offset_form = PreHirExpr::Cast {
+            ty: NirType::Ptr(Box::new(u64_t())),
+            expr: Box::new(bin(
+                PreHirBinaryOp::Add,
+                address.clone(),
+                PreHirExpr::Const(0, u64_t()),
+                u64_t(),
+            )),
+        };
+        for initializer in [address, offset_form] {
+            let mut alias = make_binding("alias");
+            alias.ty = NirType::Ptr(Box::new(u64_t()));
+            alias.initializer = Some(initializer.clone());
+            let mut func = narrowing_func(
+                vec![make_binding("r"), alias],
+                vec![PreHirStmt::If {
+                    cond: PreHirExpr::Var("c2".into()),
+                    then_body: std::rc::Rc::new(vec![make_assign("r", zext_param())]),
+                    else_body: std::rc::Rc::new(vec![narrowing_join("r")]),
+                    origin: Default::default(),
+                }],
+                "r",
+            );
+            super::apply_type_inference_pass(&mut func);
+            assert_ne!(
+                binding_ty(&func, "r"),
+                i32_t(),
+                "{initializer:?}: narrowed an exposed local"
+            );
+            let PreHirStmt::If { then_body, .. } = &func.body[0] else {
+                panic!("expected if");
+            };
+            let PreHirStmt::Assign { rhs, .. } = &then_body[0] else {
+                panic!("expected assign");
+            };
+            assert_eq!(*rhs, zext_param(), "{initializer:?}: definition rewritten");
+        }
+    }
+
+    /// The shape of a magic-number unsigned division after `dec edi`: the
+    /// multiply and the `>> 33` are live and read the full zero-extended value.
+    #[test]
+    fn signed_return_narrowing_keeps_the_magic_multiply_operands() {
+        let i32_ty = i32_t();
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mul = bin(
+            PreHirBinaryOp::Mul,
+            PreHirExpr::Var("xVar7".into()),
+            PreHirExpr::Var("xVar2".into()),
+            NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+        );
+        let shr = bin(
+            PreHirBinaryOp::Shr,
+            PreHirExpr::Var("xVar7".into()),
+            PreHirExpr::Const(33, u32_ty.clone()),
+            u64_t(),
+        );
+        let mut func = narrowing_func(
+            vec![
+                make_typed_binding("rdi", u32_ty.clone(), NirBindingOrigin::Temp),
+                make_typed_binding(
+                    "xVar2",
+                    NirType::Int {
+                        bits: 64,
+                        signed: true,
+                    },
+                    NirBindingOrigin::Temp,
+                ),
+                make_typed_binding("xVar7", u64_t(), NirBindingOrigin::Temp),
+                make_binding("xVar8"),
+            ],
+            vec![
+                make_assign(
+                    "rdi",
+                    bin(
+                        PreHirBinaryOp::Sub,
+                        PreHirExpr::Var("param_1".into()),
+                        PreHirExpr::Const(1, u32_ty.clone()),
+                        i32_ty.clone(),
+                    ),
+                ),
+                make_assign(
+                    "xVar2",
+                    PreHirExpr::Cast {
+                        ty: u64_t(),
+                        expr: Box::new(PreHirExpr::Var("rdi".into())),
+                    },
+                ),
+                make_assign("xVar7", PreHirExpr::Const(0xaaaa_aaab, u64_t())),
+                make_assign("xVar7", mul.clone()),
+                make_assign("xVar7", shr.clone()),
+                narrowing_join("xVar8"),
+                make_assign("xVar8", as_int(PreHirExpr::Var("xVar7".into()))),
+            ],
+            "xVar8",
+        );
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_ty, "narrowing must still run");
+        let rhs_of = |idx: usize| match &func.body[idx] {
+            PreHirStmt::Assign { rhs, .. } => rhs.clone(),
+            other => panic!("expected assign, got {other:?}"),
+        };
+        assert_eq!(
+            rhs_of(1),
+            PreHirExpr::Cast {
+                ty: u64_t(),
+                expr: Box::new(PreHirExpr::Var("rdi".into()))
+            }
+        );
+        assert_eq!(rhs_of(2), PreHirExpr::Const(0xaaaa_aaab, u64_t()));
+        assert_eq!(rhs_of(3), mul);
+        // The shift amount may be retyped (value-neutral); the 64-bit shift stays.
+        assert!(
+            matches!(rhs_of(4), PreHirExpr::Binary { op: PreHirBinaryOp::Shr, ty, .. } if ty == u64_t()),
+            "{:?}",
+            rhs_of(4)
+        );
+    }
+
+    /// Narrowing the return to `int` rewrites only the definitions of the
+    /// returned temporary. A zero-extension or a wide constant assigned to any
+    /// other variable keeps its width: `xVar2 = (ulong)rdi` read as `(int)rdi`
+    /// sign-extends into a later 64-bit multiply (a magic-number unsigned
+    /// division after `dec edi`), and `0xaaaaaaabUL` read as `int` is negative.
+    #[test]
+    fn signed_return_narrowing_keeps_widths_of_non_returned_assignments() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let zext = PreHirExpr::Cast {
+            ty: u64_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("param_1".into())),
+        };
+        let magic = PreHirExpr::Const(0xaaaa_aaab, u64_ty.clone());
+        let mut func = PreHirFunction {
+            name: "wide_non_returned".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![
+                make_binding("xVar2"),
+                make_binding("xVar7"),
+                make_binding("xVar8"),
+            ],
+            return_type: u64_ty.clone(),
+            surface_return_type_name: None,
+            body: vec![
+                make_assign("xVar2", zext.clone()),
+                make_assign("xVar7", magic.clone()),
+                // signum-shaped join: the -1 arm is the signed evidence that
+                // narrows the return to `int`.
+                make_assign(
+                    "xVar8",
+                    PreHirExpr::Select {
+                        cond: Box::new(PreHirExpr::Var("c1".into())),
+                        then_expr: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                        else_expr: Box::new(PreHirExpr::Const(4294967295, u64_ty.clone())),
+                        ty: u64_ty.clone(),
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into())), Default::default()),
+            ],
+            ..Default::default()
+        };
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_ty, "narrowing must still run");
+        let rhs_of = |idx: usize| match &func.body[idx] {
+            PreHirStmt::Assign { rhs, .. } => rhs.clone(),
+            other => panic!("expected assign, got {other:?}"),
+        };
+        assert_eq!(rhs_of(0), zext, "zero-extension of a non-returned var");
+        assert_eq!(rhs_of(1), magic, "wide constant of a non-returned var");
+    }
+
     /// A small unsigned constant operand of a comparison reads the same as
     /// `int`, so the narrowing still retypes it (the flag-condition fold
     /// relies on that); a constant outside `0..=i32::MAX` keeps its type.
