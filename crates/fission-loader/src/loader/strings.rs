@@ -274,16 +274,18 @@ fn proven_nul_boundaries(
             }
         }
 
-        let Some((&offset_delta, _)) = file_mappings.first_key_value() else {
+        if file_mappings.is_empty() {
             return readable_zero_fills > 0;
-        };
-        // Views of the same physical byte corroborate each other. Distinct
-        // backing offsets cannot establish which byte the address denotes.
-        file_mappings.len() == 1
-            && usize::try_from(i128::from(address) + offset_delta)
+        }
+        // Views of the same physical byte corroborate each other, and views
+        // of distinct bytes that are all NUL agree. A view with a non-NUL byte
+        // contradicts the boundary, so every backing key must read as zero.
+        file_mappings.keys().all(|&offset_delta| {
+            usize::try_from(i128::from(address) + offset_delta)
                 .ok()
                 .and_then(|offset| data.get(offset))
                 == Some(&0)
+        })
     });
     boundaries
 }
@@ -581,5 +583,17 @@ mod tests {
         ];
         let proven = scan_ascii_strings_from_sections(b"HELLO\0NEXT\0", &aliased);
         assert_eq!(proven.get(&0x2000).map(String::as_str), Some("HELLO"));
+    }
+
+    #[test]
+    fn overlapping_file_views_that_all_read_nul_prove_the_boundary() {
+        // data[5] and data[6] are both NUL and back distinct (offset - va) keys.
+        let sections = [
+            section_info(".rodata", 0x2000, 5, 0, 5),
+            section_info(".data.rel.ro", 0x2005, 1, 5, 1),
+            section_info(".data", 0x2005, 6, 6, 6),
+        ];
+        let map = scan_ascii_strings_from_sections(b"HELLO\0\0WORLD\0", &sections);
+        assert_eq!(map.get(&0x2000).map(String::as_str), Some("HELLO"));
     }
 }
