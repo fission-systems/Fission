@@ -313,6 +313,70 @@ impl<'a> PreviewBuilder<'a> {
         false
     }
 
+    /// True when the definition at `op_idx` is a bit-field insert into the
+    /// previous value of `output`'s own storage: the new value contains
+    /// old-value bits that this write did not overwrite.
+    ///
+    /// The shape recognised is exactly the one ARM `movt` lifts to
+    /// (`movt rd, #imm` keeps the low half of `rd`):
+    /// `t = reg & <non-zero constant mask>; ...; reg = u | t`. The final op
+    /// names no register input, yet the old bits survive in it. It is checked
+    /// at full register width: the final op is an `IntOr` combining a unique
+    /// temp of the register's size that is `old & mask`, `old` being the
+    /// register itself at the same size, with no narrowing between the old
+    /// value and the result.
+    ///
+    /// Deliberately narrower than "keeps old bits": a write whose result is
+    /// `zext(subpiece(old) & m)` (an AArch64 `w` write) replaces the whole
+    /// register, so it is excluded. Real inserts whose lift differs are not
+    /// recognised either, and keep their own names: ARM/Thumb `bfi` with a
+    /// mask computed in uniques (`IntNegate`), and AArch64 64-bit `bfm`/`bfxil`
+    /// where the destination is first copied to a unique. Those are not
+    /// regressions; they were never shared. x86 sub-register writes (`mov ah,..`)
+    /// are direct writes of a narrower register, not this shape.
+    fn definition_keeps_unwritten_bits_of_prior_value(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+        output: &Varnode,
+    ) -> bool {
+        let op = &block.ops[op_idx];
+        if op.opcode != PcodeOpcode::IntOr {
+            return false;
+        }
+        for input in &op.inputs {
+            if input.is_constant || !is_unique_space_id(input.space_id) || input.size != output.size
+            {
+                continue;
+            }
+            let key = VarnodeKey::from(input);
+            let Some(def_idx) = block.ops[..op_idx].iter().rposition(|candidate| {
+                candidate
+                    .output
+                    .as_ref()
+                    .is_some_and(|out| VarnodeKey::from(out) == key)
+            }) else {
+                continue;
+            };
+            let def = &block.ops[def_idx];
+            if def.opcode != PcodeOpcode::IntAnd || def.inputs.len() != 2 {
+                continue;
+            }
+            let keeps_old = def.inputs.iter().enumerate().any(|(i, old)| {
+                let mask = &def.inputs[1 - i];
+                !old.is_constant
+                    && old.size == output.size
+                    && self.varnode_aliases_value(old, output)
+                    && mask.is_constant
+                    && mask.offset != 0
+            });
+            if keeps_old {
+                return true;
+            }
+        }
+        false
+    }
+
     fn prove_same_block_register_join(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -322,10 +386,33 @@ impl<'a> PreviewBuilder<'a> {
         if output.is_constant || !is_register_space_id(output.space_id) {
             return None;
         }
+        // A bit-field update through temps shares the register's name only
+        // when another block reads the result by that name: such a reader
+        // cannot see this block's temporaries. A value consumed only inside
+        // the block keeps its own name, so constant folding still composes
+        // the two halves (`return 0x64104`, not `0x4104`-then-merge).
         let current_definition_reads_prior_value = block.ops[op_idx]
             .inputs
             .iter()
-            .any(|input| self.varnode_aliases_value(input, output));
+            .any(|input| self.varnode_aliases_value(input, output))
+            || (self
+                .first_output_use_site_outside_block_by_index(
+                    self.lowering_block_index(block),
+                    op_idx,
+                    output,
+                )
+                .is_some()
+                // Cross-block lowering can materialize this definition before
+                // its own block is lowered, when the reader in the other
+                // block asks for it. That reader has then already been given
+                // this definition's name; renaming it to the prior
+                // definition's name now would leave the reader naming a
+                // variable nothing assigns. A definition that already carries
+                // a name keeps it.
+                && !self
+                    .materialized_vns
+                    .contains_key(&MaterializedVarnodeKey::new(output, &block.ops[op_idx]))
+                && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output));
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even
         // though the P-code CALL itself does not list those registers as
