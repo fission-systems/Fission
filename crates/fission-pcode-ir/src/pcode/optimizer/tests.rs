@@ -740,14 +740,14 @@ fn test_cse_basic() {
         constant_val: 0,
     };
     let vn_x = Varnode {
-        space_id: 1,
+        space_id: crate::space::RUST_SLEIGH_REGISTER_SPACE_ID,
         offset: 0x100,
         size: 4,
         is_constant: false,
         constant_val: 0,
     };
     let vn_y = Varnode {
-        space_id: 1,
+        space_id: crate::space::RUST_SLEIGH_REGISTER_SPACE_ID,
         offset: 0x104,
         size: 4,
         is_constant: false,

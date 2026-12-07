@@ -3135,3 +3135,116 @@ fn for_loop_counter(code: &str) -> &str {
     let header = &code[code.find("for (").expect("for loop") + "for (".len()..];
     header.split_once(" = ").expect("for-loop initialiser").0
 }
+
+/// The unroll-by-2 counted loop gcc emits at -O2: a guard, an odd-count
+/// pre-step whose two arms are an early `return` copied *after* the loop
+/// header in layout order and a fall-through into the header, then a
+/// self-looping header that exits into the shared `return`.
+///
+/// ```text
+/// b0 --> b6 (return)        b3 --> b4
+/// b1 --> b4                 b4 --> b4, b5
+/// b2 --> b5 (return), b3    b5, b6 return
+/// ```
+fn odd_prestep_unrolled_loop() -> PcodeFunction {
+    let store_marker = |ptr_offset: i64, value: i64, address: u64, ptr_id: u64| {
+        let ptr = uniq(ptr_id, 8);
+        vec![
+            PcodeOp {
+                seq_num: 0,
+                opcode: PcodeOpcode::IntAdd,
+                address,
+                output: Some(ptr.clone()),
+                inputs: vec![reg(0x28, 8), cst(ptr_offset, 8)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: 1,
+                opcode: PcodeOpcode::Store,
+                address: address + 1,
+                output: None,
+                inputs: vec![cst(0, 4), ptr, cst(value, 4)],
+                asm_mnemonic: None,
+            },
+        ]
+    };
+    let cbranch = |target: u64, flag_reg: u64, address: u64, seq: u32, cond_id: u64| {
+        let cond = uniq(cond_id, 1);
+        vec![
+            PcodeOp {
+                seq_num: seq,
+                opcode: PcodeOpcode::Copy,
+                address,
+                output: Some(cond.clone()),
+                inputs: vec![reg(flag_reg, 1)],
+                asm_mnemonic: None,
+            },
+            PcodeOp {
+                seq_num: seq + 1,
+                opcode: PcodeOpcode::CBranch,
+                address: address + 1,
+                output: None,
+                inputs: vec![cst(target as i64, 8), cond],
+                asm_mnemonic: None,
+            },
+        ]
+    };
+    let ret = |address: u64| {
+        vec![PcodeOp {
+            seq_num: 0,
+            opcode: PcodeOpcode::Return,
+            address,
+            output: None,
+            inputs: vec![cst(0, 8), cst(0, 4)],
+            asm_mnemonic: None,
+        }]
+    };
+    let block = |index: u32, start_address: u64, ops: Vec<PcodeOp>| PcodeBasicBlock {
+        index,
+        start_address,
+        successors: vec![],
+        ops,
+    };
+
+    let mut b2 = store_marker(-0x10, 21, 0x5020, 0x500);
+    b2.extend(cbranch(0x5050, 0x10, 0x5022, 2, 0x501));
+    let b3 = store_marker(-0x14, 31, 0x5030, 0x502);
+    let mut b4 = store_marker(-0x18, 41, 0x5040, 0x503);
+    b4.extend(cbranch(0x5040, 0x18, 0x5042, 2, 0x504));
+    PcodeFunction {
+        blocks: vec![
+            block(0, 0x5000, cbranch(0x5060, 0x08, 0x5000, 0, 0x505)),
+            block(1, 0x5010, cbranch(0x5040, 0x09, 0x5010, 0, 0x506)),
+            block(2, 0x5020, b2),
+            block(3, 0x5030, b3),
+            block(4, 0x5040, b4),
+            block(5, 0x5050, ret(0x5050)),
+            block(6, 0x5060, ret(0x5060)),
+        ],
+    }
+}
+
+#[test]
+fn join_between_returning_arm_and_loop_header_is_not_swallowed() {
+    // The `if` at b2 has one arm that returns through b5, which sits after
+    // the join b4 in layout order, and one arm that falls into b4. b4 is not
+    // part of the `if`; layout must resume there so the loop is printed.
+    let code = render_mlil_preview(
+        &odd_prestep_unrolled_loop(),
+        "odd_prestep_fn",
+        0x5000,
+        &preview_options(),
+    )
+    .expect("preview render");
+    for value in ["= 21;", "= 31;", "= 41;"] {
+        assert_eq!(
+            code.matches(value).count(),
+            1,
+            "store `{value}` must be printed exactly once: {code}"
+        );
+    }
+    assert!(
+        code.contains("while") || code.contains("for (") || code.contains("goto"),
+        "the self-looping block must be printed as a loop: {code}"
+    );
+}

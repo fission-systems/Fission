@@ -139,6 +139,15 @@ pub struct PageMap {
     /// Ordered, non-overlapping, page-aligned mappings, coalesced where
     /// neighbours agree. A page's flags are its mapping's `prot`.
     mappings: Vec<GuestMapping>,
+    /// Names the content of `mappings`: drawn from a process-wide counter
+    /// whenever they change, so two maps with the same generation hold the
+    /// same mappings -- a clone keeps its original's, and a map built or
+    /// deserialised anew gets one nothing else has. What lets
+    /// [`crate::pcode::state::MachineState`] cache a page's flags exactly:
+    /// a cached entry is good while the generation it was read under is
+    /// still the map's.
+    #[serde(skip, default = "next_generation")]
+    generation: u64,
     /// Next address hint for anonymous `mmap` without a fixed base.
     pub mmap_hint: u64,
     /// Current program break (heap end) for `brk`.
@@ -147,6 +156,12 @@ pub struct PageMap {
     pub brk_base: u64,
     /// Guest architecture is 64-bit (affects address space upper bounds).
     pub is_64bit: bool,
+}
+
+/// A generation no page map has had yet.
+fn next_generation() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for PageMap {
@@ -159,6 +174,7 @@ impl PageMap {
     pub fn new() -> Self {
         Self {
             mappings: Vec::new(),
+            generation: next_generation(),
             // High enough to avoid typical ELF load ranges; still below stack.
             mmap_hint: 0x0000_0000_6000_0000,
             brk: 0,
@@ -184,6 +200,19 @@ impl PageMap {
 
     pub fn mappings(&self) -> &[GuestMapping] {
         &self.mappings
+    }
+
+    /// The generation of the current mappings (see the field). Any change
+    /// to them -- map, unmap, `mprotect`, a restored layout -- gives a new
+    /// one.
+    #[inline]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The mappings are about to change.
+    fn new_generation(&mut self) {
+        self.generation = next_generation();
     }
 
     pub fn set_brk_base(&mut self, base: u64) {
@@ -254,6 +283,7 @@ impl PageMap {
                 });
             }
         }
+        self.new_generation();
         self.mappings.splice(range, pieces);
         self.coalesce_mappings();
     }
@@ -289,6 +319,7 @@ impl PageMap {
 
         self.rewrite_range(start, end, |_| None);
         let at = self.mappings.partition_point(|m| m.start < start);
+        self.new_generation();
         self.mappings.insert(
             at,
             GuestMapping {
@@ -353,6 +384,13 @@ impl PageMap {
 
     pub fn check_access(&self, addr: u64, kind: AccessKind) -> Result<(), PageFault> {
         Self::permit(self.page_flags(addr), addr, kind)
+    }
+
+    /// Whether a mapped page with these flags allows `kind`: the test
+    /// [`Self::check_access`] makes, for a caller that already has them.
+    #[inline]
+    pub fn flags_allow(flags: u8, kind: AccessKind) -> bool {
+        flags & prot::VALID != 0 && flags & kind.required_prot() != 0
     }
 
     /// Whether a page with these flags (`None`: no page) allows `kind`.
@@ -500,6 +538,7 @@ impl PageMap {
 
     /// Restore a previously snapshotted mapping layout and hint.
     pub fn restore_layout(&mut self, saved: (Vec<GuestMapping>, u64)) {
+        self.new_generation();
         self.mappings = saved.0;
         self.mmap_hint = saved.1;
     }
@@ -769,6 +808,7 @@ impl PageMap {
         if self.mappings.len() < 2 {
             return;
         }
+        self.new_generation();
         let mut out: Vec<GuestMapping> = Vec::with_capacity(self.mappings.len());
         for m in self.mappings.drain(..) {
             if let Some(last) = out.last_mut() {
