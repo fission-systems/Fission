@@ -791,6 +791,64 @@ impl<'a> PreviewBuilder<'a> {
             .then_some(input.clone())
     }
 
+    /// The width at which a join reads the primary return register when that
+    /// register is also an entry parameter register (`x0`, `r0`, `r3`).
+    ///
+    /// Such a register reaches a return join with its entry value on one path
+    /// and a body write on another. The Return's ABI read covers the whole
+    /// register, whose upper half the body never writes: every write is a
+    /// zero-extension of the same narrower value (`x0 = zext(w0)`). The upper
+    /// half then has no value-carrying definition to merge with the entry
+    /// value, scalar SSA cannot place a carrier for it, and the read falls
+    /// back to the parameter name for every path, dropping the body's writes.
+    /// The value returned is the narrow one those writes produce, so read
+    /// that. A register that is not an entry parameter has no entry value to
+    /// merge and keeps its full-width read.
+    pub(in crate::midend::builder) fn narrow_return_join_read_of_entry_register(
+        &self,
+        ret_vn: &Varnode,
+    ) -> Varnode {
+        let is_entry_param_register = self
+            .abi_state()
+            .param_slot_for_varnode(ret_vn)
+            .is_some_and(|slot| slot < self.named_entry_param_arity());
+        if !self.options.is_64bit || !is_entry_param_register {
+            return ret_vn.clone();
+        }
+        let mut narrow: Option<u32> = None;
+        for op in self.pcode.blocks.iter().flat_map(|block| &block.ops) {
+            let Some(output) = op.output.as_ref() else {
+                continue;
+            };
+            if output.is_constant
+                || output.space_id != ret_vn.space_id
+                || output.offset >= ret_vn.offset.saturating_add(u64::from(ret_vn.size))
+                || ret_vn.offset >= output.offset.saturating_add(u64::from(output.size))
+            {
+                continue;
+            }
+            let source = match (op.opcode, op.inputs.first()) {
+                (PcodeOpcode::IntZExt, Some(source))
+                    if output == ret_vn && source.size < ret_vn.size =>
+                {
+                    source.size
+                }
+                _ => return ret_vn.clone(),
+            };
+            if narrow.is_some_and(|prior| prior != source) {
+                return ret_vn.clone();
+            }
+            narrow = Some(source);
+        }
+        narrow.map_or_else(
+            || ret_vn.clone(),
+            |size| Varnode {
+                size,
+                ..ret_vn.clone()
+            },
+        )
+    }
+
     fn block_has_primary_return_def_before_terminator(&self, idx: usize) -> bool {
         let pcode_idx = self.pcode_block_idx(idx);
         let Some(block) = self.pcode.blocks.get(pcode_idx) else {
@@ -1126,6 +1184,7 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        let ret_vn = self.narrow_return_join_read_of_entry_register(&ret_vn);
         self.with_lowering_site(
             LoweringSite {
                 block_idx: pred_pcode_idx,
@@ -1462,6 +1521,7 @@ impl<'a> PreviewBuilder<'a> {
         else {
             return Ok(None);
         };
+        let ret_vn = self.narrow_return_join_read_of_entry_register(&ret_vn);
         let Some(block_idx) = self.block_position(block) else {
             return Ok(None);
         };

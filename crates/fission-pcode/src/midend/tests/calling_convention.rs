@@ -2836,6 +2836,172 @@ fn aarch64_return_join_with_terminal_store_does_not_synthesize_live_return() {
     assert!(!code.contains("return param_1"), "{code}");
 }
 
+/// `popc`: the entry argument register `x0` is zeroed after the argument is
+/// moved to `x8`, accumulates in the loop, and is returned. The early exit
+/// returns the argument, so the join merges the entry value with the loop's
+/// value; the return must read the merge, not the parameter name.
+#[test]
+fn aarch64_argument_register_reused_as_loop_accumulator_is_returned() {
+    let options = aarch64_preview_options();
+    let x0 = aarch64_reg(0x4000, 8);
+    let w0 = aarch64_reg(0x4000, 4);
+    let x8 = aarch64_reg(0x4040, 8);
+    let w8 = aarch64_reg(0x4040, 4);
+    let x9 = aarch64_reg(0x4048, 8);
+    let w9 = aarch64_reg(0x4048, 4);
+    let x10 = aarch64_reg(0x4050, 8);
+    let w10 = aarch64_reg(0x4050, 4);
+    let x30 = aarch64_reg(0x40f0, 8);
+    let ret_target = aarch64_reg(0, 8);
+    let op =
+        |seq_num: u32, opcode, address, output: Option<Varnode>, inputs: Vec<Varnode>| PcodeOp {
+            seq_num,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        };
+    let is_zero = uniq(0x100, 1);
+    let zero = uniq(0x200, 4);
+    let shifted = uniq(0x300, 4);
+    let low_bit = uniq(0x400, 4);
+    let above_one = uniq(0x500, 1);
+    let sum = uniq(0x600, 4);
+    let func = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1, 3],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntEqual,
+                        0x1000,
+                        Some(is_zero.clone()),
+                        vec![w0.clone(), cst(0, 4)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::CBranch,
+                        0x1000,
+                        None,
+                        vec![cst(0x1020, 8), is_zero],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x1004,
+                successors: vec![2],
+                ops: vec![
+                    op(
+                        2,
+                        PcodeOpcode::IntZExt,
+                        0x1004,
+                        Some(x8.clone()),
+                        vec![w0.clone()],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::Copy,
+                        0x1008,
+                        Some(zero.clone()),
+                        vec![cst(0, 4)],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntZExt,
+                        0x1008,
+                        Some(x0.clone()),
+                        vec![zero],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x100c,
+                successors: vec![2, 3],
+                ops: vec![
+                    op(
+                        5,
+                        PcodeOpcode::IntRight,
+                        0x100c,
+                        Some(shifted.clone()),
+                        vec![w8.clone(), cst(1, 4)],
+                    ),
+                    op(
+                        6,
+                        PcodeOpcode::IntZExt,
+                        0x100c,
+                        Some(x9.clone()),
+                        vec![shifted],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::IntAnd,
+                        0x1010,
+                        Some(low_bit.clone()),
+                        vec![w8.clone(), cst(1, 4)],
+                    ),
+                    op(8, PcodeOpcode::IntZExt, 0x1010, Some(x10), vec![low_bit]),
+                    op(
+                        9,
+                        PcodeOpcode::IntLess,
+                        0x1014,
+                        Some(above_one.clone()),
+                        vec![cst(1, 4), w8],
+                    ),
+                    op(
+                        10,
+                        PcodeOpcode::IntAdd,
+                        0x1018,
+                        Some(sum.clone()),
+                        vec![w0, w10],
+                    ),
+                    op(11, PcodeOpcode::IntZExt, 0x1018, Some(x0), vec![sum]),
+                    op(12, PcodeOpcode::IntZExt, 0x101c, Some(x8), vec![w9]),
+                    op(
+                        13,
+                        PcodeOpcode::CBranch,
+                        0x101c,
+                        None,
+                        vec![cst(0x100c, 8), above_one],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 3,
+                start_address: 0x1020,
+                successors: vec![],
+                ops: vec![
+                    op(
+                        14,
+                        PcodeOpcode::Copy,
+                        0x1020,
+                        Some(ret_target),
+                        vec![x30.clone()],
+                    ),
+                    op(15, PcodeOpcode::Return, 0x1020, None, vec![x30]),
+                ],
+            },
+        ],
+    };
+
+    let code = render_mlil_preview(&func, "popc", 0x1000, &options).expect("preview render");
+    let last_return = code
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with("return"))
+        .expect("a return statement");
+    assert!(
+        !last_return.contains("param_1"),
+        "the loop's accumulator, not the argument, is returned: {code}"
+    );
+    assert!(code.contains("& 1"), "the accumulation is kept: {code}");
+}
+
 #[test]
 fn aarch64_return_join_with_exact_x0_store_preserves_predecessor_return() {
     let mut options = aarch64_preview_options();

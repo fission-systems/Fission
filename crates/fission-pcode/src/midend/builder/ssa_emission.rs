@@ -591,6 +591,9 @@ impl<'a> PreviewBuilder<'a> {
         self.register_namer()
             .primary_return_registers()
             .iter()
+            // The part of an entry-parameter return register the function
+            // returns; its never-written upper half is not a return piece.
+            .map(|vn| self.narrow_return_join_read_of_entry_register(vn))
             .any(|vn| {
                 vn.space_id == storage.space_id
                     && vn.offset <= storage.offset
