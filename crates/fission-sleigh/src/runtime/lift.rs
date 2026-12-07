@@ -2183,6 +2183,92 @@ pub(super) mod tests {
         }
     }
 
+    /// Alpha `lda r1, 16(r31)` exports `*[const]:8 val` (`disp_regz`): the
+    /// value, not memory at it. The lifter lowers the dereference, so no
+    /// consumer sees a LOAD from the const space (the emulator refuses one).
+    #[test]
+    fn alpha_lda_with_the_zero_register_lowers_its_const_dereference() {
+        // lda r1, 0x10(r31) ; ret
+        let bytes: Vec<u8> = [0x203f_0010u32, 0x6bfa_8001]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let frontend = RuntimeSleighFrontend::new_for_language("21264:LE:64:unix")
+            .expect("init 21264:LE:64:unix");
+        let func = frontend
+            .lift_raw_pcode_function(&bytes, 0x100000)
+            .expect("lift lda");
+        let ops: Vec<_> = func.blocks.iter().flat_map(|b| b.ops.iter()).collect();
+        assert!(
+            !ops.iter().any(|op| op.opcode == PcodeOpcode::Load
+                && op
+                    .inputs
+                    .first()
+                    .is_some_and(|v| v.is_constant && v.constant_val == 0)),
+            "lda must not emit a Load from the const space: {ops:?}"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| op.address == 0x100000 && op.opcode == PcodeOpcode::Copy),
+            "lda copies its value: {ops:?}"
+        );
+    }
+
+    /// A conditional branch with a delay slot falls through past the slot
+    /// (MIPS32 Vol. II, BEQ: the target is taken "after the instruction in the
+    /// delay slot is executed"; the not-taken path continues after the slot).
+    /// The branch's p-code already holds the slot's ops, so the slot must not
+    /// also be lifted as the fall-through's first instruction: that ran it
+    /// twice on the not-taken path (`a2 + 4` printed for `a2 + 3`).
+    #[test]
+    fn conditional_branch_falls_through_past_its_delay_slot() {
+        // beq a0,a1,+0x18 ; addiu a2,a2,1 (slot) ; addiu v0,a2,2 ; jr ra ; nop
+        // nop ; jr ra ; addiu v0,a2,4 (slot)
+        let words: [u32; 8] = [
+            0x1085_0005,
+            0x24c6_0001,
+            0x24c2_0002,
+            0x03e0_0008,
+            0,
+            0,
+            0x03e0_0008,
+            0x24c2_0004,
+        ];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let frontend = RuntimeSleighFrontend::new_for_language("MIPS:LE:32:default")
+            .expect("init MIPS:LE:32:default");
+        let func = frontend
+            .lift_raw_pcode_function(&bytes, 0x100000)
+            .expect("lift beq");
+        let starts: Vec<u64> = func.blocks.iter().map(|b| b.start_address).collect();
+        assert!(
+            !starts.contains(&0x100004),
+            "slot lifted as a block: {starts:x?}"
+        );
+        assert!(
+            starts.contains(&0x100008),
+            "no fall-through block: {starts:x?}"
+        );
+        let slot_adds = func
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .filter(|op| {
+                op.opcode == PcodeOpcode::IntAdd
+                    && op.output.as_ref() == op.inputs.first()
+                    && op
+                        .inputs
+                        .get(1)
+                        .is_some_and(|v| v.is_constant && v.constant_val == 1)
+            })
+            .count();
+        assert_eq!(
+            slot_adds, 1,
+            "the slot's addiu runs once: {:?}",
+            func.blocks
+        );
+    }
+
     #[test]
     fn ppc64_rldic_const_deref_and_isel_lift_cleanly() {
         // rldic 4, 4, 63, 0 (BE) followed by blr
@@ -2553,14 +2639,21 @@ impl RuntimeSleighFrontend {
 
             decoded_contexts.insert(current, current_override_val);
             decoded_instruction_records.insert(current, instruction);
-            instruction_lengths.insert(current, decoded_len);
+            // The flow length is the instruction plus the delay-slot instructions
+            // its p-code already contains (`RuntimeExecutionDetails::delay_slot_bytes`,
+            // the one fact the emulator's fall-through reads too): the fall-through
+            // is past the slot, so the slot never runs a second time on its own.
+            let flow_len = decoded_len
+                .checked_add(u64::from(details.delay_slot_bytes))
+                .ok_or_else(|| anyhow!("delay-slot flow length overflows at 0x{:x}", current))?;
+            instruction_lengths.insert(current, flow_len);
 
             let terminal = ins_ops
                 .last()
                 .is_some_and(|op| contract.is_terminal_control_flow(op.opcode));
             let last_opcode = ins_ops.last().map(|op| op.opcode);
             let direct_target = ins_ops.last().and_then(direct_pcode_branch_target);
-            let fallthrough = checked_instruction_fallthrough(current, decoded_len)?;
+            let fallthrough = checked_instruction_fallthrough(current, flow_len)?;
 
             let cbranch_exits_to_fallthrough =
                 instruction_cbranch_exits_to_fallthrough(&ins_ops, fallthrough);
@@ -2664,10 +2757,10 @@ impl RuntimeSleighFrontend {
                     .is_some_and(|op| contract.is_terminal_control_flow(op.opcode));
                 let last_opcode = ins_ops.last().map(|op| op.opcode);
                 let direct_target = ins_ops.last().and_then(direct_pcode_branch_target);
-                let decoded_len = *instruction_lengths
+                let flow_len = *instruction_lengths
                     .get(&addr)
                     .ok_or_else(|| anyhow!("missing instruction length for 0x{:x}", addr))?;
-                let fallthrough = checked_instruction_fallthrough(addr, decoded_len)?;
+                let fallthrough = checked_instruction_fallthrough(addr, flow_len)?;
                 let cbranch_exits_to_fallthrough =
                     instruction_cbranch_exits_to_fallthrough(ins_ops, fallthrough);
 
