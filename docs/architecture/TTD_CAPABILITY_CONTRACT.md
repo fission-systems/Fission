@@ -36,7 +36,7 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay; accepts externally observed input events through the common recording method, but cannot prove that the journal is complete or replay it | Stores register snapshots, external-input events, and memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Common versioned checkpoints restore interpreter state, simulated files, stdin buffer, exact external-input cursor, time counters, Windows last-error, halt, and exit state. In-memory timeline snapshots and archive sidecars also preserve runtime state alongside registers, memory/shadow deltas, VFS, stdin buffer, exact external-input cursor, virtual time counters, Windows last-error, and exit state. File buffers are copy-on-write. Archives preserve the portable expression arena referenced by shadow node IDs; solver assertions, model/SAT internals, and opaque HLE/device state are not included | Host stdin bytes/EOF/errors, host-backed VFS file bytes, failed Linux `openat` and Windows `CreateFile`/CRT `fopen` lookups, and Windows CRT host-file size queries are journaled; strict replay requires a checkpoint paired with a complete same-recording archive journal. Other external inputs are not yet journaled | Registers, memory/shadow deltas, per-snapshot emulator runtime-state sidecars, and the archive's portable solver expression arena |
+| Fission `Emulator` | Instruction count | Common versioned checkpoints restore interpreter state, guest page mappings/protections and brk state, simulated files, stdin buffer, exact external-input cursor, time counters, Windows last-error, halt, and exit state. In-memory timeline snapshots and archive sidecars also preserve these runtime values alongside registers and memory/shadow deltas. File buffers are copy-on-write. Archives preserve the portable expression arena referenced by shadow node IDs; solver assertions, model/SAT internals, and opaque HLE/device state are not included | Host stdin bytes/EOF/errors, host-backed VFS file bytes, failed Linux `openat` and Windows `CreateFile`/CRT `fopen` lookups, and Windows CRT host-file size queries are journaled; strict replay requires a checkpoint paired with a complete same-recording archive journal. Other external inputs are not yet journaled | Registers, memory/shadow deltas, per-snapshot emulator runtime-state sidecars, and the archive's portable solver expression arena |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
 | Linux Mozilla RR adapter | Native trace position | Native seek, reverse-step, reverse-continue, and state restore; common checkpoints are partial local-trace locators | Native deterministic replay with recorded external inputs; common replay uses the native RR trace and does not consume a Fission archive | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
@@ -50,10 +50,13 @@ directory makes restore unavailable. `TraceArchive` stores Fission snapshots,
 external input events, completeness counts, recording identity, and optional
 opaque per-snapshot backend state. It still does not contain the initial
 machine image or execution environment, so an archive alone is not a replayable
-recording; the matching checkpoint is required for emulator replay. Archive
-v6 includes the solver expression arena for shadow node IDs and restores it
-before navigation or replay. Solver assertions, models, and SAT backend state
-remain outside the checkpoint and archive contract.
+recording; the matching checkpoint is required for emulator replay. Emulator
+runtime-state sidecar schema v7 includes guest page mappings and protections as
+well as the solver expression arena for shadow node IDs. Legacy sidecars
+through v6 remain readable for history inspection, but emulator seek rejects
+them because they cannot restore mapping and protection state completely.
+Solver assertions, models, and SAT backend state remain outside the checkpoint
+and archive contract.
 
 The common `TtdBackend` contract exposes capability and completeness reports,
 the retained backend-neutral external-input journal when one is available,

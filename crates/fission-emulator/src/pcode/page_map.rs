@@ -167,6 +167,15 @@ impl PageMap {
         }
     }
 
+    /// Estimate heap retained by this map, including spare mapping capacity.
+    pub(crate) fn estimated_heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>().saturating_add(
+            self.mappings
+                .capacity()
+                .saturating_mul(std::mem::size_of::<GuestMapping>()),
+        )
+    }
+
     pub fn set_64bit(&mut self, is_64bit: bool) {
         self.is_64bit = is_64bit;
         if !is_64bit && self.mmap_hint >= 0xFFFF_0000 {

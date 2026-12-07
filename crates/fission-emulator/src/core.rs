@@ -621,6 +621,9 @@ struct TtdRuntimeSnapshot {
     signals: crate::os::linux::signal::SignalState,
     cortex_m: crate::arch::cortex_m::CortexMState,
     os_state: Option<crate::os::env::OsTtdState>,
+    /// Guest mapping/protection state. Older archive schemas did not record
+    /// this, so `None` means a seek cannot claim to restore the full machine.
+    page_map: Option<crate::pcode::page_map::PageMap>,
 }
 
 impl TtdRuntimeSnapshot {
@@ -630,6 +633,11 @@ impl TtdRuntimeSnapshot {
     fn estimated_memory_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>()
             .saturating_add(self.vfs.estimated_heap_bytes())
+            .saturating_add(
+                self.page_map
+                    .as_ref()
+                    .map_or(0, |map| map.estimated_heap_bytes()),
+            )
             .saturating_add(self.stdin_buffer.as_ref().map_or(0, Vec::capacity))
             .saturating_add(
                 self.signals
@@ -678,13 +686,71 @@ impl TtdRuntimeSnapshot {
     }
 }
 
-/// Version-6 archive state keeps immutable VFS seeds once per trace instead
-/// of serializing the same seeded file bytes into every retained snapshot.
+/// Version-5 runtime state, preserved for backwards archive reads.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV5 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    external_input_cursor: usize,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+    os_state: Option<crate::os::env::OsTtdState>,
+}
+
+/// Version-6 archive state shared immutable VFS seeds between snapshots.
 #[derive(Clone, Serialize, Deserialize)]
 struct TtdRuntimeSnapshotV6 {
+    runtime: TtdRuntimeSnapshotV5,
+    vfs_path_seeds_shared: bool,
+    shared_vfs_path_seeds: Option<HashMap<String, Arc<Vec<u8>>>>,
+}
+
+/// Version-7 archive state adds guest page mappings to runtime snapshots.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV7 {
     runtime: TtdRuntimeSnapshot,
     vfs_path_seeds_shared: bool,
     shared_vfs_path_seeds: Option<HashMap<String, Arc<Vec<u8>>>>,
+}
+
+impl From<TtdRuntimeSnapshotV5> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV5) -> Self {
+        Self {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: snapshot.external_input_cursor,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+            solver_nodes: snapshot.solver_nodes,
+            heap_cursor: snapshot.heap_cursor,
+            scratch: snapshot.scratch,
+            fs_base: snapshot.fs_base,
+            gs_base: snapshot.gs_base,
+            clear_child_tid: snapshot.clear_child_tid,
+            current_tid: snapshot.current_tid,
+            signals: snapshot.signals,
+            cortex_m: snapshot.cortex_m,
+            os_state: snapshot.os_state,
+            page_map: None,
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -780,6 +846,7 @@ impl From<TtdRuntimeSnapshotV4> for TtdRuntimeSnapshot {
             signals: snapshot.signals,
             cortex_m: snapshot.cortex_m,
             os_state: snapshot.os_state,
+            page_map: None,
         }
     }
 }
@@ -806,6 +873,7 @@ impl From<TtdRuntimeSnapshotV3> for TtdRuntimeSnapshot {
             signals: snapshot.signals,
             cortex_m: snapshot.cortex_m,
             os_state: None,
+            page_map: None,
         }
     }
 }
@@ -849,6 +917,7 @@ impl From<TtdRuntimeSnapshotV1> for TtdRuntimeSnapshot {
             signals: crate::os::linux::signal::SignalState::default(),
             cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
             os_state: None,
+            page_map: None,
         }
     }
 }
@@ -3457,7 +3526,8 @@ impl Emulator {
                         )
                     })?,
                 5 => checkpoint_bincode_options()
-                    .deserialize(&state.payload)
+                    .deserialize::<TtdRuntimeSnapshotV5>(&state.payload)
+                    .map(TtdRuntimeSnapshot::from)
                     .map_err(|err| {
                         anyhow::anyhow!(
                             "decode emulator runtime state at step {}: {err}",
@@ -3473,6 +3543,47 @@ impl Emulator {
                                 state.step_index
                             )
                         })?;
+                    if let Some(previous) = vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            previous == archived.vfs_path_seeds_shared,
+                            "archive mixes shared and per-snapshot VFS seed encodings"
+                        );
+                    } else {
+                        vfs_path_seeds_shared = Some(archived.vfs_path_seeds_shared);
+                    }
+                    if archived.vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            archived.runtime.vfs.path_seeds.is_empty(),
+                            "shared VFS seed sidecar also contains per-snapshot seeds"
+                        );
+                    } else {
+                        anyhow::ensure!(
+                            archived.shared_vfs_path_seeds.is_none(),
+                            "per-snapshot VFS seed sidecar contains a shared seed table"
+                        );
+                    }
+                    if let Some(path_seeds) = archived.shared_vfs_path_seeds {
+                        anyhow::ensure!(
+                            shared_vfs_path_seeds.replace(path_seeds).is_none(),
+                            "archive contains more than one shared VFS seed table"
+                        );
+                    }
+                    TtdRuntimeSnapshot::from(archived.runtime)
+                }
+                7 => {
+                    let archived: TtdRuntimeSnapshotV7 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    anyhow::ensure!(
+                        archived.runtime.page_map.is_some(),
+                        "version-7 runtime state at step {} has no guest page map",
+                        state.step_index
+                    );
                     if let Some(previous) = vfs_path_seeds_shared {
                         anyhow::ensure!(
                             previous == archived.vfs_path_seeds_shared,
@@ -3530,7 +3641,7 @@ impl Emulator {
                 archive
                     .backend_states()
                     .iter()
-                    .all(|state| state.schema_version == 6),
+                    .all(|state| matches!(state.schema_version, 6 | 7)),
                 "shared VFS seed archive must use one runtime-state schema"
             );
             let path_seeds = shared_vfs_path_seeds.ok_or_else(|| {
@@ -3645,7 +3756,7 @@ impl Emulator {
                     None
                 };
                 let payload = checkpoint_bincode_options()
-                    .serialize(&TtdRuntimeSnapshotV6 {
+                    .serialize(&TtdRuntimeSnapshotV7 {
                         runtime,
                         vfs_path_seeds_shared: share_vfs_path_seeds,
                         shared_vfs_path_seeds,
@@ -3659,7 +3770,7 @@ impl Emulator {
                 Ok(BackendSnapshotState {
                     step_index: snapshot.step_index,
                     state_type: "fission-emulator.runtime-state".to_string(),
-                    schema_version: 6,
+                    schema_version: 7,
                     payload,
                 })
             })
@@ -4365,6 +4476,7 @@ impl Emulator {
             signals: self.signals.clone(),
             cortex_m: self.cortex_m,
             os_state,
+            page_map: Some(self.state.page_map.clone()),
         };
         let auxiliary_bytes = runtime.estimated_memory_bytes();
         if !self
@@ -4503,6 +4615,13 @@ impl Emulator {
             })?
             .clone();
 
+        let page_map = runtime_snapshot.page_map.clone().ok_or_else(|| {
+            anyhow::anyhow!(
+                "TTD snapshot at step {} does not contain guest page mappings; this legacy trace cannot restore memory protections",
+                snap.step_index
+            )
+        })?;
+
         anyhow::ensure!(
             runtime_snapshot.external_input_cursor <= self.ttd.external_inputs().len(),
             "emulator runtime input cursor exceeds the retained input journal at step {}",
@@ -4529,6 +4648,7 @@ impl Emulator {
         self.state.invalidate_reg_cache();
 
         self.vfs.restore_from(&runtime_snapshot.vfs);
+        self.state.page_map = page_map;
         self.stdin_buffer.clone_from(&runtime_snapshot.stdin_buffer);
         self.external_input_cursor = runtime_snapshot.external_input_cursor;
         self.replaying_external_inputs =
@@ -5895,6 +6015,74 @@ mod tests {
     }
 
     #[test]
+    fn ttd_seek_restores_guest_page_map_and_brk_state() {
+        use crate::pcode::page_map::prot;
+
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let original_page_map = emulator.state.page_map.clone();
+        let mapping = original_page_map
+            .mappings()
+            .iter()
+            .find(|mapping| mapping.prot & prot::READ != 0)
+            .expect("fixture has readable guest memory");
+        let address = mapping.start;
+        let len = mapping.len();
+
+        emulator.state.page_map.mprotect(address, len, prot::NONE);
+        emulator.state.page_map.unmap_region(address, len);
+        emulator.state.page_map.mmap_hint = 0x1234_0000;
+        emulator.state.page_map.brk = 0x5678_0000;
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(
+            emulator.state.page_map.mappings(),
+            original_page_map.mappings()
+        );
+        assert_eq!(
+            emulator.state.page_map.mmap_hint,
+            original_page_map.mmap_hint
+        );
+        assert_eq!(emulator.state.page_map.brk, original_page_map.brk);
+        assert_eq!(emulator.state.page_map.brk_base, original_page_map.brk_base);
+        assert_eq!(emulator.state.page_map.is_64bit, original_page_map.is_64bit);
+    }
+
+    #[test]
+    fn ttd_seek_rejects_legacy_runtime_state_before_mutating_machine() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator
+            .ttd_runtime_snapshots
+            .get_mut(&0)
+            .expect("step-zero runtime state")
+            .page_map = None;
+
+        emulator.inst_count = 1;
+        emulator.tick_count = 73;
+        let pc = emulator.pc;
+        let page_map = emulator.state.page_map.clone();
+        let error = emulator
+            .ttd_seek(0)
+            .expect_err("legacy snapshot without a page map is not fully restorable");
+
+        assert!(
+            error
+                .to_string()
+                .contains("does not contain guest page mappings")
+        );
+        assert_eq!(emulator.inst_count, 1);
+        assert_eq!(emulator.tick_count, 73);
+        assert_eq!(emulator.pc, pc);
+        assert_eq!(emulator.state.page_map.mappings(), page_map.mappings());
+    }
+
+    #[test]
     fn checkpoint_restores_machine_vfs_stdin_and_time_counters() {
         let mut emulator = fixture_emulator();
         let address = emulator
@@ -7057,7 +7245,7 @@ mod tests {
             archive
                 .backend_states()
                 .iter()
-                .all(|state| state.schema_version == 6)
+                .all(|state| state.schema_version == 7)
         );
         let v6_runtime_state_bytes: usize = archive
             .backend_states()
@@ -7136,12 +7324,18 @@ mod tests {
     }
 
     #[test]
-    fn archive_v6_keeps_per_snapshot_vfs_seeds_when_they_change() {
+    fn archive_v7_keeps_per_snapshot_vfs_seeds_and_page_maps() {
         let mut source = fixture_emulator();
         source.ttd.start_recording();
         source.record_ttd_snapshot();
+        let initial_page_map = source.state.page_map.clone();
 
         source.vfs.seed_path("/late-seed", b"late data".to_vec());
+        let mapping = source.state.page_map.mappings()[0];
+        source
+            .state
+            .page_map
+            .unmap_region(mapping.start, mapping.len());
         source.inst_count = 1;
         source.record_ttd_snapshot();
 
@@ -7161,13 +7355,18 @@ mod tests {
             .backend_states()
             .iter()
             .map(|state| {
-                assert_eq!(state.schema_version, 6);
+                assert_eq!(state.schema_version, 7);
                 checkpoint_bincode_options()
-                    .deserialize::<TtdRuntimeSnapshotV6>(&state.payload)
+                    .deserialize::<TtdRuntimeSnapshotV7>(&state.payload)
                     .unwrap()
             })
             .collect();
         assert!(sidecars.iter().all(|state| !state.vfs_path_seeds_shared));
+        assert!(
+            sidecars
+                .iter()
+                .all(|state| state.runtime.page_map.is_some())
+        );
         assert!(
             sidecars
                 .iter()
@@ -7201,6 +7400,12 @@ mod tests {
                 .vfs
                 .path_seeds
                 .contains_key("/late-seed")
+        );
+        restored.inst_count = 1;
+        restored.ttd_seek(0).unwrap();
+        assert_eq!(
+            restored.state.page_map.mappings(),
+            initial_page_map.mappings()
         );
     }
 
