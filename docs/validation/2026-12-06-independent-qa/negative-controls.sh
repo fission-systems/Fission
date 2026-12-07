@@ -86,7 +86,9 @@ CTL = [
     # #1972 was fixed by #2043 (compile-and-run 0/2,011 wrong on the reproducer); this row
     # now guards against its return: diverged again means the loop is dropped again.
     ('loop_O2', 'sum_to', '#1972 fixed by #2043', 'inconclusive'),
-    ('loop_Os', 'sum_to', '#1973', 'diverged'),
+    # Right on main c44e7060 since #2046 (compile-and-run 0/3,062); verify cannot finish its long
+    # loops, so inconclusive is the expected verdict and diverged would mean the shape is back.
+    ('loop_Os', 'sum_to', '#1973 reproducer, right since #2046', 'inconclusive'),
     ('fib', 'fib_iter', '#1976', 'diverged'),
     # #1962's encrypt was fixed by #2044 (compile-and-run 15/16 -> 0/16 wrong); a
     # return of the library prototype reads diverged again.
