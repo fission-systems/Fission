@@ -2660,6 +2660,7 @@ impl<'a> PreviewBuilder<'a> {
                         if self.join_web_placement_declines(&record) {
                             self.join_web_abort(
                                 crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                                &record,
                             );
                         }
                         self.join_web.placements.push(record);

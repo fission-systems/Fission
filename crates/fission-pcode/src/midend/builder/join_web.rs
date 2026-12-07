@@ -838,7 +838,7 @@ impl<'a> PreviewBuilder<'a> {
             };
             if self.join_web.placements.last() != Some(&record) {
                 if self.join_web_placement_declines(&record) {
-                    self.join_web_abort(JoinWebRepairFailure::Reevaluation);
+                    self.join_web_abort(JoinWebRepairFailure::Reevaluation, &record);
                 }
                 self.join_web.placements.push(record);
             }
@@ -855,7 +855,10 @@ impl<'a> PreviewBuilder<'a> {
         };
         if leaked {
             self.join_web.leaks.push((key, format!("{expr:?}")));
-            self.join_web_abort(JoinWebRepairFailure::Validation);
+            self.join_web_abort(
+                JoinWebRepairFailure::Validation,
+                &(key, format!("{expr:?}")),
+            );
         }
     }
 
@@ -889,7 +892,7 @@ impl<'a> PreviewBuilder<'a> {
                 };
                 if self.join_web.placements.last() != Some(&record) {
                     if self.join_web_placement_declines(&record) {
-                        self.join_web_abort(JoinWebRepairFailure::Reevaluation);
+                        self.join_web_abort(JoinWebRepairFailure::Reevaluation, &record);
                     }
                     self.join_web.placements.push(record);
                 }
@@ -1122,7 +1125,14 @@ impl<'a> PreviewBuilder<'a> {
     /// Stop the rebuild at the first violation no later check can clear: the
     /// verdict is already a discard, so the rest of the lowering is wasted
     /// work. The first reason found is kept.
-    pub(in crate::midend::builder) fn join_web_abort(&mut self, reason: JoinWebRepairFailure) {
+    pub(in crate::midend::builder) fn join_web_abort(
+        &mut self,
+        reason: JoinWebRepairFailure,
+        detail: &dyn std::fmt::Debug,
+    ) {
+        if self.join_web.aborted.is_none() && join_web_diag_enabled() {
+            eprintln!("[JOINWEB] rebuild stopped ({reason:?}): {detail:?}");
+        }
         self.join_web.aborted.get_or_insert(reason);
     }
 
