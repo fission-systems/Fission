@@ -1414,9 +1414,18 @@ fn eval_unary(op: PreHirUnaryOp, a: i64, a_ty: &NirType, ty: &NirType) -> Option
 /// already carries the extension the lowering meant, so it is kept and only
 /// truncated to the destination width. A float source is a conversion, not a
 /// bit copy, and is not folded.
+///
+/// A *signed* narrow source is the exception: the lowering states a sign
+/// extension by casting the operand to its own signed width first
+/// (`(long long)(int)Const`), so the constant is read at that width and
+/// sign-extended. Masking it instead zero-extended `(long long)(int)0x92492493`
+/// into `2454267027`.
 fn eval_cast_const(a: i64, src_ty: &NirType, dst_ty: &NirType) -> Option<i64> {
     let dst_bits = int_or_bool_bits(dst_ty)?;
     match src_ty {
+        NirType::Int { bits, signed: true } if *bits > 0 && *bits < 64 => {
+            Some(mask_to_bits(sign_extend_bits(a, *bits), dst_bits))
+        }
         NirType::Int { .. } | NirType::Bool | NirType::Ptr(_) | NirType::Unknown => {
             Some(mask_to_bits(a, dst_bits))
         }
@@ -2506,6 +2515,34 @@ mod tests {
         assert!(
             matches!(sext_imm, PreHirExpr::Const(-1_840_700_269, _)),
             "{sext_imm:?}"
+        );
+
+        // The lowering states `INT_SEXT` of a narrow value as a cast to the
+        // operand's own signed width first: `(long long)(int)Const(0x92492493)`
+        // sign-extends. Folding it zero-extended it into 2454267027.
+        let mut sext_stated = PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: 64,
+                signed: true,
+            },
+            expr: Box::new(PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
+                expr: Box::new(PreHirExpr::Const(
+                    0x9249_2493,
+                    NirType::Int {
+                        bits: 32,
+                        signed: false,
+                    },
+                )),
+            }),
+        };
+        assert!(fold_expr_hir(&mut sext_stated));
+        assert!(
+            matches!(sext_stated, PreHirExpr::Const(-1_840_700_269, _)),
+            "{sext_stated:?}"
         );
 
         // Signed 32-bit MIN / -1 must not fold.

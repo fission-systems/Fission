@@ -3699,6 +3699,62 @@ fn cdq_piece_int_srem_uses_low_half_only() {
     );
 }
 
+/// `IntSExt` must state its sign extension in the tree: a cast to a wider signed
+/// type extends by the *operand's* signedness, so the operand is viewed at its
+/// own signed width first. A `uint` (or a `u32` constant with bit 31 set) cast
+/// straight to `long long` would zero-extend.
+#[test]
+fn int_sext_views_its_source_as_signed_at_the_input_width() {
+    let eax = register(0x0, 4);
+    let low = unique_sized(0x500, 4);
+    let mut wide = varnode(0x510);
+    wide.size = 8;
+    let pcode = pcode_function(vec![block_at(
+        0x1000,
+        0,
+        vec![
+            op(
+                0,
+                PcodeOpcode::IntOr,
+                Some(low.clone()),
+                vec![eax, constant_sized(0x9249_2493, 4)],
+            ),
+            op(1, PcodeOpcode::IntSExt, Some(wide.clone()), vec![low]),
+            op(
+                2,
+                PcodeOpcode::Return,
+                None,
+                vec![constant(0), wide.clone()],
+            ),
+        ],
+    )]);
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.current_lowering_site = Some(LoweringSite {
+        block_idx: 0,
+        op_idx: 2,
+    });
+    let lowered = builder
+        .lower_varnode(&wide, &mut HashSet::default())
+        .expect("lower the sign-extended value");
+    let i64_ty = NirType::Int {
+        bits: 64,
+        signed: true,
+    };
+    let i32_ty = NirType::Int {
+        bits: 32,
+        signed: true,
+    };
+    let PreHirExpr::Cast { ty, expr } = &lowered else {
+        panic!("expected the widening cast: {lowered:?}");
+    };
+    assert_eq!(*ty, i64_ty, "{lowered:?}");
+    assert!(
+        matches!(expr.as_ref(), PreHirExpr::Cast { ty, .. } if *ty == i32_ty),
+        "the operand must be viewed as a signed 32-bit value before widening: {lowered:?}"
+    );
+}
+
 /// SLEIGH idiv form: IntSExt → SubPiece(hi) → (ZExt(hi)<<32)|ZExt(lo) → IntSRem.
 #[test]
 fn cdq_sext_subpiece_or_int_srem_uses_low_half_only() {
