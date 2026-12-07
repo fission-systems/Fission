@@ -258,42 +258,40 @@ fn loop_head_comparison_reads_the_reloaded_out_parameter() {
 
 /// `mov dest, [esp + disp]`.
 fn load_esp(address: u64, dest: Varnode, disp: i64) -> Vec<PcodeOp> {
+    let loaded = uniq(0x17300 + address, 4);
     ops_at(
         address,
         vec![
             (
                 PcodeOpcode::IntAdd,
-                Some(uniq(0x7600, 4)),
-                vec![cst(disp, 4), esp()],
+                Some(uniq(0x7600 + address, 4)),
+                vec![esp(), cst(disp, 4)],
             ),
             (
                 PcodeOpcode::Load,
-                Some(uniq(0x17300, 4)),
-                vec![cst(3, 4), uniq(0x7600, 4)],
+                Some(loaded.clone()),
+                vec![cst(3, 4), uniq(0x7600 + address, 4)],
             ),
-            (PcodeOpcode::Copy, Some(dest), vec![uniq(0x17300, 4)]),
+            (PcodeOpcode::Copy, Some(dest), vec![loaded]),
         ],
     )
 }
 
 /// `mov [esp + disp], src`; a zero `disp` stores through the bare `esp`.
 fn store_esp(address: u64, disp: i64, src: Varnode) -> Vec<PcodeOp> {
-    let mut ops = vec![(PcodeOpcode::Copy, Some(uniq(0xa400, 4)), vec![src])];
+    let staged = uniq(0xa400 + address, 4);
+    let mut ops = vec![(PcodeOpcode::Copy, Some(staged.clone()), vec![src])];
     let pointer = if disp == 0 {
         esp()
     } else {
         ops.push((
             PcodeOpcode::IntAdd,
-            Some(uniq(0x7600, 4)),
-            vec![cst(disp, 4), esp()],
+            Some(uniq(0x7600 + address, 4)),
+            vec![esp(), cst(disp, 4)],
         ));
-        uniq(0x7600, 4)
+        uniq(0x7600 + address, 4)
     };
-    ops.push((
-        PcodeOpcode::Store,
-        None,
-        vec![cst(3, 4), pointer, uniq(0xa400, 4)],
-    ));
+    ops.push((PcodeOpcode::Store, None, vec![cst(3, 4), pointer, staged]));
     ops_at(address, ops)
 }
 
@@ -430,5 +428,75 @@ fn a_store_through_the_bare_esp_after_a_push_is_not_an_argument() {
     assert!(
         !rendered.contains("esp"),
         "no raw stack pointer: {rendered}"
+    );
+    // The reload after `add esp, 4` reads the slot the store wrote and the
+    // call was handed, not another local.
+    let local = call
+        .split("(&")
+        .nth(1)
+        .and_then(|rest| rest.split(')').next())
+        .unwrap_or_else(|| panic!("no local in {call}"));
+    assert!(
+        rendered.contains(&format!("{local} = param_1;"))
+            && rendered.contains(&format!("return {local} << 1;")),
+        "the return reads the initialised {local}: {rendered}"
+    );
+}
+
+/// `push ecx; mov edx, [esp+8]; mov [esp], edx; push fmt; call f; add esp,
+/// 8`: MSVC's shape for a stack slot reserved by a push and then filled by a
+/// store (a float argument is `fstp [esp]`). `f(fmt, a)`: the staged store is
+/// the second argument, and the reserved push below it is overwritten.
+#[test]
+fn a_staged_store_into_a_pushed_slot_and_a_later_push_are_both_arguments() {
+    let edx = || reg(0x8, 4);
+    let rendered = render_single_block(vec![
+        push(0x401000, reg(0x4, 4), 0x41600),
+        load_esp(0x401001, edx(), 8),
+        store_esp(0x401005, 0, edx()),
+        push(0x401008, cst(0x402000, 4), 0x88900),
+        call(0x40100d, 5, 0x401100),
+        release_stack(0x401012, 8),
+        double_and_return(0x401015),
+    ]);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("(4202496, param_1)"),
+        "fmt first, then the staged value: {rendered}"
+    );
+}
+
+/// `sub esp, 8; mov [esp], ecx; mov [esp+4], edx; mov eax, esp; call f`: a
+/// cdecl callee reads no register, so `eax` holding a stack address hands it
+/// nothing, and both staged stores are its arguments.
+#[test]
+fn a_scratch_register_holding_a_stack_address_does_not_hide_the_arguments() {
+    let rendered = render_single_block(vec![
+        load_esp(0x400ff0, reg(0x4, 4), 4),
+        load_esp(0x400ff4, reg(0x8, 4), 8),
+        ops_at(
+            0x401000,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(8, 4)])],
+        ),
+        store_esp(0x401003, 0, reg(0x4, 4)),
+        store_esp(0x401006, 4, reg(0x8, 4)),
+        ops_at(
+            0x401009,
+            vec![(PcodeOpcode::Copy, Some(eax()), vec![esp()])],
+        ),
+        call(0x40100b, 5, 0x401100),
+        release_stack(0x401010, 8),
+        double_and_return(0x401013),
+    ]);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(
+        call.contains("(param_1, param_2)"),
+        "two arguments: {rendered}"
     );
 }

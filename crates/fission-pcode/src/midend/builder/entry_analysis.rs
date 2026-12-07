@@ -275,12 +275,17 @@ pub(super) fn infer_entry_stack_layout(
             && let Some(output) = op.output.as_ref()
             && op.inputs.len() == 2
         {
+            // The compiler spec names the stack pointer; the register names
+            // stand in where no spec is loaded.
             let is_sp = |vn: &Varnode| {
                 is_register_varnode(vn)
-                    && matches!(
-                        register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
-                        Some("esp") | Some("rsp")
-                    )
+                    && match options.cspec_stack_pointer_offset {
+                        Some(offset) => vn.offset == offset && vn.size == options.pointer_size,
+                        None => matches!(
+                            register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
+                            Some("esp") | Some("rsp")
+                        ),
+                    }
             };
             if is_sp(output)
                 && is_sp(&op.inputs[0])

@@ -96,7 +96,10 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or(fallback)
     }
 
-    fn is_callee_saved_register_varnode(&self, vn: &Varnode) -> bool {
+    pub(in crate::midend::builder) fn is_callee_saved_register_varnode(
+        &self,
+        vn: &Varnode,
+    ) -> bool {
         if is_register_varnode(vn) && !self.options.cspec_unaffected_offsets.is_empty() {
             if self.options.cspec_unaffected_offsets.contains(&vn.offset) {
                 return true;
@@ -1255,6 +1258,31 @@ impl<'a> PreviewBuilder<'a> {
             if current_push_address.is_some_and(|address| address == prev.address) {
                 continue;
             }
+            let site = LoweringSite {
+                block_idx: block.index as usize,
+                op_idx: prev_idx,
+            };
+            // A pushed slot (`push ecx` reserving room) a staged `mov [esp],
+            // edx` overwrote, and the staged store itself, are placed by their
+            // distance from the stack pointer at the call: `push ecx; mov
+            // edx, [esp+8]; mov [esp], edx; push fmt; call f` passes `fmt`
+            // and then `edx`.
+            let slot = (!out.is_empty() && prev.opcode == PcodeOpcode::Store)
+                .then(|| self.x86_32_staged_store_call_slot(block, prev_idx, call_idx))
+                .flatten();
+            if let Some(slot) = slot
+                && slot < out.len()
+            {
+                continue;
+            }
+            if slot == Some(out.len()) && !self.x86_32_store_is_push(block, prev_idx) {
+                let value = self.with_lowering_site(site, |this| {
+                    this.lower_x86_32_staged_store_value(prev.inputs.last().expect("store rhs"))
+                })?;
+                out.push(self.normalize_recovered_call_arg(value));
+                current_push_address = Some(prev.address);
+                continue;
+            }
             if !self.x86_32_stack_push_store(prev)
                 || !self.x86_32_store_through_esp_is_a_push(block, prev_idx)
             {
@@ -1263,10 +1291,6 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 continue;
             }
-            let site = LoweringSite {
-                block_idx: block.index as usize,
-                op_idx: prev_idx,
-            };
             let value = self.with_lowering_site(site, |this| {
                 this.lower_varnode(
                     prev.inputs.last().expect("store rhs"),
@@ -2330,7 +2354,7 @@ impl<'a> PreviewBuilder<'a> {
             .ops
             .get(store_idx)
             .and_then(|store| store.inputs.get(1))
-            .is_some_and(|pointer| self.is_x86_32_esp(pointer));
+            .is_some_and(|pointer| self.is_cspec_stack_pointer(pointer));
         !through_bare_esp || self.x86_32_store_is_push(block, store_idx)
     }
 
@@ -2435,10 +2459,26 @@ impl<'a> PreviewBuilder<'a> {
                 PcodeOpcode::CallInd | PcodeOpcode::Call | PcodeOpcode::BranchInd
             ) {
                 // Skip only the call instruction's own return-address push.
-                return candidate.address != op.address
-                    && self
-                        .x86_32_staged_store_call_slot(block, op_idx, call_idx)
-                        .is_some();
+                // The store is an argument only if recovery can emit it: every
+                // slot below it must be written too, or the argument list
+                // stops short of it and the store would be dropped unprinted.
+                let Some(slot) = (candidate.address != op.address)
+                    .then(|| self.x86_32_staged_store_call_slot(block, op_idx, call_idx))
+                    .flatten()
+                else {
+                    return false;
+                };
+                let start = block.ops[..call_idx]
+                    .iter()
+                    .rposition(|op| op.opcode.is_control_flow() && op.address != candidate.address)
+                    .map_or(0, |boundary| boundary + 1);
+                return (0..slot).all(|below| {
+                    (start..call_idx).any(|idx| {
+                        block.ops[idx].opcode == PcodeOpcode::Store
+                            && self.x86_32_staged_store_call_slot(block, idx, call_idx)
+                                == Some(below)
+                    })
+                });
             }
         }
         false
@@ -2501,7 +2541,7 @@ impl<'a> PreviewBuilder<'a> {
                 || !op
                     .output
                     .as_ref()
-                    .is_some_and(|output| self.is_x86_32_esp(output))
+                    .is_some_and(|output| self.is_cspec_stack_pointer(output))
             {
                 continue;
             }
@@ -2567,7 +2607,7 @@ impl<'a> PreviewBuilder<'a> {
                 continue;
             }
             let value_of = |vn: &Varnode, sp: i64, held: &[(Varnode, i64)]| -> Option<i64> {
-                if self.is_x86_32_esp(vn) {
+                if self.is_cspec_stack_pointer(vn) {
                     return Some(sp);
                 }
                 held.iter()
@@ -2597,7 +2637,7 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 _ => None,
             };
-            if self.is_x86_32_esp(output) {
+            if self.is_cspec_stack_pointer(output) {
                 // `esp` itself: only a constant adjustment can be followed.
                 sp = derived?;
                 continue;
@@ -2608,7 +2648,16 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         for (storage, address) in &held {
-            if is_register_varnode(storage) && !self.is_x86_32_frame_pointer(storage) {
+            // A callee reads the registers its convention passes arguments in
+            // (and the stack); a scratch register holding a stack address
+            // hands it nothing.
+            if is_register_varnode(storage)
+                && self
+                    .options
+                    .cspec_param_offsets
+                    .as_deref()
+                    .is_some_and(|offsets| offsets.contains(&storage.offset))
+            {
                 expose(*address);
             }
         }
@@ -2669,6 +2718,19 @@ impl<'a> PreviewBuilder<'a> {
                 .register_namer()
                 .hw_name_at(vn.offset, vn.size)
                 .is_some_and(|name| name == "ebp")
+    }
+
+    /// The stack pointer, as the compiler spec names it. Without a loaded
+    /// spec the x86-32 register name stands in.
+    pub(in crate::midend::builder) fn is_cspec_stack_pointer(&self, vn: &Varnode) -> bool {
+        match self.options.cspec_stack_pointer_offset {
+            Some(offset) => {
+                is_register_varnode(vn)
+                    && vn.offset == offset
+                    && vn.size == self.options.pointer_size
+            }
+            None => self.is_x86_32_esp(vn),
+        }
     }
 
     pub(super) fn is_x86_32_esp(&self, vn: &Varnode) -> bool {
