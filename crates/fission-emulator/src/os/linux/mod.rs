@@ -315,6 +315,19 @@ impl OsEnvironment for LinuxEnv {
         Ok(Some(std::sync::Arc::new(snapshot)))
     }
 
+    fn concolic_state_bytes(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> usize {
+        snapshot
+            .downcast_ref::<task::LinuxTaskScheduler>()
+            .map_or(0, task::LinuxTaskScheduler::approx_bytes)
+    }
+
+    fn describe_concolic_state(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
+        match snapshot.downcast_ref::<task::LinuxTaskScheduler>() {
+            Some(scheduler) => format!("{scheduler:?}"),
+            None => "mismatched snapshot type".to_string(),
+        }
+    }
+
     fn restore_concolic_state(
         &self,
         snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
@@ -946,6 +959,27 @@ mod tests {
     use super::*;
     use crate::pcode::page_map::prot;
     use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
+
+    /// A Linux snapshot's fingerprint carries the scheduler's content, so two
+    /// machines with different process identities do not compare equal.
+    #[test]
+    fn a_linux_snapshot_fingerprints_the_scheduler() {
+        let env = LinuxEnv::new();
+        let first = env.capture_concolic_state().unwrap().unwrap();
+        *env.task_scheduler.lock().unwrap() =
+            task::LinuxTaskScheduler::with_process_identity(task::GuestProcessIdentity {
+                pid: 4242,
+                ppid: 1,
+                pgid: 4242,
+                sid: 4242,
+            });
+        let second = env.capture_concolic_state().unwrap().unwrap();
+        assert_ne!(
+            env.describe_concolic_state(&*first),
+            env.describe_concolic_state(&*second)
+        );
+        assert!(env.concolic_state_bytes(&*first) > 0);
+    }
 
     #[test]
     fn patch_imports_32bit_does_not_clobber_adjacent_slot() {

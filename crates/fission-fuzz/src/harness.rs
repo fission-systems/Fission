@@ -457,7 +457,10 @@ impl Harness {
                 match source {
                     ProgramInput::Stdin => self.emu.seed_stdin(input),
                     ProgramInput::File(path) => {
-                        self.emu.vfs.path_seeds.insert(path, input.to_vec());
+                        self.emu
+                            .vfs
+                            .path_seeds
+                            .insert(path, std::sync::Arc::new(input.to_vec()));
                     }
                 }
                 self.emu.resume()

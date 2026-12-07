@@ -54,3 +54,7 @@ crates/fission-causal/testdata/x64_xor_gate_o2.elf x86_64
 # (0x201330), on main as well -- a harness asymmetry, not a decompiler fault.
 crates/fission-dir/testdata/global_access_fixture_aarch64.elf aarch64
 crates/fission-dir/testdata/global_access_fixture.elf x86_64 tier=ground-truth
+# #1986: clang's unroll-by-8 remainder loop (`xor edx, edx` zeroing on two
+# paths into the join); built from unrolled_remainder_clang18.c.
+crates/fission-dir/testdata/unrolled_remainder_clang18_x64_o2.elf x86_64 tier=ground-truth
+crates/fission-dir/testdata/unrolled_remainder_clang18_x86_o2.elf x86 tier=ground-truth

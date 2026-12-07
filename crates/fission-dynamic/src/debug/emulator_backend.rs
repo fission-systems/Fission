@@ -2,7 +2,9 @@ use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{ProcessInfo, RegisterState};
 use fission_core::Result as FissionResult;
-use fission_emulator::core::{Emulator, InstructionShape, RunOutcome, TtdSeekIncomplete};
+use fission_emulator::core::{
+    Emulator, InstructionShape, RunOutcome, TtdSeekIncomplete, TtdSeekRefused,
+};
 use fission_ttd::RegisterValue;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -86,7 +88,8 @@ pub struct EmulatorBackend {
     /// What has happened, oldest first, waiting to be polled.
     events: std::collections::VecDeque<crate::debug::types::DebugEvent>,
     /// How much of the guest's standard output has already been reported as
-    /// an `OutputString` event.
+    /// an `OutputString` event: a high-water mark that only a fresh machine
+    /// (launch, detach) resets. A time-travel seek never lowers it.
     stdout_reported: usize,
     /// Execution deadline for bounded emulator runs.
     deadline: Option<std::time::Instant>,
@@ -545,11 +548,18 @@ impl ExecutionBackend for EmulatorBackend {
                 "this session records no execution history; start it with --record to seek"
             ));
         }
-        let result = self
+        let emu = self
             .emulator
             .as_mut()
-            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?
-            .ttd_seek(step);
+            .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
+        let result = emu.ttd_seek(step);
+        // `stdout_reported` is a high-water mark and a seek does not move it.
+        // Guest output lives in the VFS, which a seek puts back as it was at
+        // the step reached; a rewind therefore shortens it and the replay
+        // regrows it, but what an event client was already told stays told:
+        // the replay's output is reported only past the furthest point ever
+        // reported, so a rewind then a forward seek never repeats a byte.
+        // (A seek forward past the mark reports the output on the way.)
         match result {
             Ok(outcome) => {
                 self.record_stop(outcome);
@@ -565,6 +575,25 @@ impl ExecutionBackend for EmulatorBackend {
                         self.drain_guest_output();
                     }
                     Err(fission_core::err!(debug, "{incomplete}"))
+                } else if let Some(refused) = error.downcast_ref::<TtdSeekRefused>() {
+                    if matches!(refused, TtdSeekRefused::HaltedAtTarget { .. }) {
+                        // The replay moved the machine and it is halted at
+                        // the target: the session is over, as after a run.
+                        let outcome = emu.halted_outcome();
+                        self.record_stop(outcome);
+                    } else if matches!(refused, TtdSeekRefused::HleSettleUnbounded { .. }) {
+                        // The run dispatched stubs before it was cut: the
+                        // machine moved and no run outcome describes it. Same
+                        // bookkeeping as a replay that stopped early.
+                        self.last_outcome = None;
+                        self.record_timeline_stop();
+                        self.drain_guest_output();
+                    }
+                    // Every other refusal was decided before anything moved:
+                    // the machine, and what the session last reported (a
+                    // process that already exited stays exited), are as they
+                    // were. A seek past the exit is not a stop.
+                    Err(fission_core::err!(debug, "seek to step {step}: {error}"))
                 } else {
                     self.last_outcome = None;
                     Err(fission_core::err!(debug, "seek to step {step}: {error}"))
@@ -1412,6 +1441,237 @@ mod hand_change_replay_tests {
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![9]);
         backend.seek_step(0).unwrap();
         assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![1]);
+    }
+}
+
+#[cfg(test)]
+mod stdout_cursor_tests {
+    use super::*;
+    use crate::debug::types::DebugEvent;
+
+    fn printf_backend() -> Option<EmulatorBackend> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/x64_static_printf_malloc.elf");
+        let bytes = std::fs::read(&path).ok()?;
+        let binary =
+            fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
+                .expect("load fixture");
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(50);
+        backend.launch_loaded(binary, &[]).expect("launch fixture");
+        Some(backend)
+    }
+
+    /// Every guest-output event queued so far, in order.
+    fn reported_output(backend: &mut EmulatorBackend) -> String {
+        let mut out = String::new();
+        while let Some(event) = backend.poll_event(0).expect("poll") {
+            if let DebugEvent::OutputString { message } = event {
+                out.push_str(&message);
+            }
+        }
+        out
+    }
+
+    /// The reported-output cursor is a high-water mark. A seek back puts the
+    /// guest's stdout back as it was at that step, but what an event client
+    /// was already told stays told: the replay writes the same bytes again
+    /// and none of them is reported a second time, whether the machine is
+    /// continued or sought forward.
+    #[test]
+    fn a_rewind_then_forward_never_reports_output_twice() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
+        let high_water = backend.stdout_reported;
+        assert_eq!(high_water, "msg=hello n=5\n".len());
+
+        backend.seek_step(500).expect("seek back");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "a rewind reported output that had not been written yet"
+        );
+        assert_eq!(
+            backend.stdout_reported, high_water,
+            "the rewind lowered the high-water mark"
+        );
+
+        backend.continue_execution().expect("replay to exit");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "the replayed output was reported a second time"
+        );
+
+        backend.seek_step(500).expect("seek back again");
+        backend
+            .seek_step(5_500)
+            .expect("seek forward past the write");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "a rewind then a forward seek reported output again"
+        );
+        assert_eq!(backend.stdout_reported, high_water);
+    }
+
+    /// A seek forward leaves the cursor where it was, so the output on the
+    /// way to the target is reported rather than skipped.
+    #[test]
+    fn a_seek_forward_reports_the_output_it_passes() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        assert_eq!(reported_output(&mut backend), "");
+        backend.seek_step(5_500).expect("seek forward");
+        assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
+    }
+
+    /// A program that exited stays exited, whatever a seek does. A seek
+    /// refused before anything moved (past the exit) must not un-finish the
+    /// session -- the next `continue` would run code the program never
+    /// reached -- and a seek that lands on the exit step is the exit, not a
+    /// running machine.
+    #[test]
+    fn a_refused_seek_past_the_exit_leaves_the_session_finished() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        let end = backend.execution_step().expect("a step");
+        assert!(backend.has_finished());
+
+        let error = backend.seek_step(end + 10).expect_err("past the exit");
+        assert!(
+            format!("{error}").contains("past the step where the guest halted"),
+            "{error}"
+        );
+        assert!(
+            backend.has_finished(),
+            "a refused seek un-finished the session"
+        );
+        assert_eq!(backend.execution_step(), Some(end), "nothing moved");
+        backend
+            .continue_execution()
+            .expect_err("the program has stopped for good");
+
+        // Back, then onto the exit step itself: the exit again, not Stepped.
+        backend.seek_step(500).expect("seek back");
+        assert!(!backend.has_finished(), "step 500 is before the exit");
+        backend.seek_step(end).expect("seek to the exit step");
+        assert!(
+            backend.has_finished(),
+            "a seek onto the exit reported a running machine (outcome {:?})",
+            backend.last_outcome
+        );
+        backend
+            .continue_execution()
+            .expect_err("the exit is still final after a seek onto it");
+        backend
+            .single_step()
+            .expect_err("so is a step: no code after the exit runs");
+    }
+
+    /// A seek cut inside a chain of HLE stubs has moved the machine and no run
+    /// outcome describes it: the session reports no stop, as after a replay
+    /// that stopped early, and does not keep an earlier one (`Stepped`) that
+    /// is no longer true.
+    #[test]
+    fn a_seek_cut_in_a_stub_chain_reports_no_stop() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/win_x64_exit.exe");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let launch = || {
+            let binary = fission_loader::loader::LoadedBinary::from_bytes(
+                bytes.clone(),
+                path.display().to_string(),
+            )
+            .expect("load fixture");
+            let mut backend = EmulatorBackend::new();
+            backend.set_ttd_recording(50);
+            backend.launch_loaded(binary, &[]).expect("launch fixture");
+            backend
+        };
+        // The step at which the guest first stands on an HLE stub.
+        let mut probe = launch();
+        let stub_step = loop {
+            let emu = probe.emulator.as_ref().expect("emulator");
+            if emu.pc >= 0xFFFF_FFF0_0000_0000 {
+                break emu.inst_count;
+            }
+            assert!(emu.inst_count < 5_000, "the guest never reached a stub");
+            probe.single_step().expect("step");
+        };
+
+        let mut backend = launch();
+        backend.single_step().expect("one step");
+        assert!(
+            backend.last_outcome.is_some(),
+            "premise: a stop is on record"
+        );
+        backend
+            .emulator
+            .as_mut()
+            .expect("emulator")
+            .seek_settle_dispatch_limit = 0;
+        let error = backend
+            .seek_step(stub_step)
+            .expect_err("the stub does not settle within a bound of none");
+        assert!(format!("{error}").contains("HLE stubs in a row"), "{error}");
+        assert_eq!(
+            backend.last_outcome, None,
+            "the machine moved; the earlier stop no longer describes it"
+        );
+        assert!(!backend.has_finished());
+    }
+
+    /// A seek that replays onto the halt with no snapshot of the halted
+    /// machine is refused (`HaltedAtTarget`) but the machine did move and it
+    /// is halted: the session reports the exit, as after a run, and a
+    /// continue is refused.
+    #[test]
+    fn a_replayed_halt_without_its_snapshot_finishes_the_session() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        let end = backend.execution_step().expect("a step");
+        backend.seek_step(2000).expect("seek back");
+        assert!(!backend.has_finished(), "step 2000 is before the exit");
+        // The halt snapshot is the only one past the last interval boundary.
+        let dropped = backend
+            .emulator
+            .as_mut()
+            .expect("emulator")
+            .ttd
+            .truncate_after(end - 1);
+        assert!(dropped >= 1, "no snapshot was held at the halt");
+
+        let error = backend
+            .seek_step(end)
+            .expect_err("a halt cannot be replayed exactly");
+        assert!(
+            format!("{error}").contains("no snapshot holds the halted machine"),
+            "{error}"
+        );
+        assert!(
+            backend.has_finished(),
+            "the replay halted the machine but the session still looks live (outcome {:?})",
+            backend.last_outcome
+        );
+        assert_eq!(
+            backend.execution_step(),
+            Some(end),
+            "the replay reached the halt"
+        );
+        backend
+            .continue_execution()
+            .expect_err("the program has stopped for good");
     }
 }
 

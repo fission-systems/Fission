@@ -15,6 +15,7 @@ mod ground_truth_fixture_regressions;
 mod ground_truth_initial_state;
 mod ground_truth_memory;
 mod ground_truth_return_pair;
+mod ground_truth_return_width;
 mod ground_truth_undefined;
 mod ground_truth_unhandled_userop;
 mod metamorphic_relations;

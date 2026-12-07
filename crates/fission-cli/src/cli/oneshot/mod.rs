@@ -1420,6 +1420,14 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         outcome?;
     }
 
+    // How the run ended. A seek restores the machine to an earlier step,
+    // exit and halt state and the guest's output included, but the report's
+    // top-level `exit_code`, `halt_requested` and `guest_output` describe the
+    // run; the machine at the sought step is `ttd_state`.
+    let run_halt_requested = emu.halt_requested;
+    let run_exit_code = emu.exit_code;
+    let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
+
     let mut ttd_state = None;
     if let Some(seek_step) = args.ttd_seek {
         tracing::info!("Seeking to TTD step {} after execution", seek_step);
@@ -1471,7 +1479,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fission_emulator::SandboxMetricsReport::from_run_quality(
             binary_label.clone(),
             emu.binary.format.clone(),
-            emu.halt_requested,
+            run_halt_requested,
             emu.pc,
             emu.metrics.clone(),
             Some((max_events, max_kinds, max_hle, max_unk)),
@@ -1480,7 +1488,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fission_emulator::SandboxMetricsReport::from_run(
             binary_label.clone(),
             emu.binary.format.clone(),
-            emu.halt_requested,
+            run_halt_requested,
             emu.pc,
             emu.metrics.clone(),
             None,
@@ -1504,12 +1512,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     } else {
         report
     };
-    if let Some(code) = emu.exit_code {
+    if let Some(code) = run_exit_code {
         tracing::info!("Guest exited with code {code}");
     }
     let report = report
-        .with_exit_code(emu.exit_code)
-        .with_guest_output(&emu.vfs);
+        .with_exit_code(run_exit_code)
+        .with_guest_output(run_guest_vfs.as_ref().unwrap_or(&emu.vfs));
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
         None => report,

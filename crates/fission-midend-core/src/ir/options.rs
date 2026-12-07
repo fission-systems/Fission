@@ -1623,6 +1623,15 @@ mod resource_limits_tests {
             ("xCORE:LE:32:XS3", false, false),
             ("sBPF:LE:64:v2", true, false),
             ("Wasm:LE:32:default", false, false),
+            ("EBC:LE:64:default", true, false),
+            ("AMDGPU:LE:64:GFX10", true, false),
+            ("CSKY:LE:32:v2", false, false),
+            ("CSKY:BE:32:v1", false, true),
+            ("Blackfin:LE:32:default", false, false),
+            ("RL78:LE:16:default", false, false),
+            ("PRU:LE:32:v4", false, false),
+            ("M32R:BE:32:default", false, true),
+            ("SPU:BE:32:default", false, true),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1647,6 +1656,12 @@ mod resource_limits_tests {
             ("MicroBlaze:BE:64:default", true, true),
             ("sBPF:LE:64:v1", true, false),
             ("xCORE:LE:32:XS1", false, false),
+            ("EBC:LE:32:default", false, false),
+            ("AMDGPU:LE:64:GFX9", true, false),
+            ("ARC:LE:32:ARCv2", false, false),
+            ("CSKY:BE:32:v2", false, true),
+            ("PRU:LE:32:v0", false, false),
+            ("RL78:LE:16:S2", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(

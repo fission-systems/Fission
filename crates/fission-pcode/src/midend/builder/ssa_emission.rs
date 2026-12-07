@@ -1,5 +1,6 @@
 //! Emitted identities for complete scalar phi storage. Heritage owns the
 //! values; this plan owns only their names and placement of edge copies.
+use super::expr::binary_op_folds_to_constant_zero;
 use super::*;
 use fission_midend_core::ir::SSA_ENTRY_PREDECESSOR;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -959,6 +960,15 @@ impl<'a> PreviewBuilder<'a> {
                 }
                 let op = &self.pcode.blocks[site.block as usize].ops[site.op as usize];
                 if self.is_callee_saved_push_store(op) {
+                    return false;
+                }
+                // An operation that operand lowering folds to a constant
+                // (`xor r, r`, `sub r, r`, `and r, 0`, `mult r, 0`) reads
+                // nothing: no emitted statement mentions its inputs. Counted
+                // as a read, `xor edx, edx` makes the register look like it
+                // carries a caller value in, and its whole storage is refused
+                // (#1986). The predicate is the one `lower_binary_op` folds by.
+                if binary_op_folds_to_constant_zero(op) {
                     return false;
                 }
                 if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {

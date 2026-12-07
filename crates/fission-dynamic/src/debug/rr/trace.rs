@@ -40,8 +40,87 @@ fn response_ends_read(resp: &MiResponse, token: u32) -> bool {
             class,
             ..
         } => class != "running" && result_token.is_none_or(|t| t == token),
-        MiResponse::ExecAsync { class, .. } => class == "stopped",
+        // A stop that names another command's token is that command's, still
+        // in the pipe: it must not end this read.
+        MiResponse::ExecAsync {
+            token: stop_token,
+            class,
+            ..
+        } => class == "stopped" && stop_token.is_none_or(|t| t == token),
         _ => false,
+    }
+}
+
+/// Reject a command GDB answered with `^error`, or whose answer never
+/// finished (GDB closed its output first). Both used to come back as `Ok` with
+/// whatever records had arrived, so a seek that GDB refused was reported as a
+/// seek that happened.
+fn validate_command_response(
+    responses: &[MiResponse],
+    completed: bool,
+    command_token: u32,
+) -> Result<(), String> {
+    if let Some(MiResponse::Result { results, .. }) = responses.iter().find(|response| {
+        matches!(
+            response,
+            MiResponse::Result { token, class, .. }
+                if class == "error" && token.is_none_or(|token| token == command_token)
+        )
+    }) {
+        let message = match results.get("msg") {
+            Some(MiValue::Const(message)) => message.as_str(),
+            _ => "GDB/MI command failed",
+        };
+        return Err(message.to_string());
+    }
+    if !completed {
+        return Err("GDB/MI closed its output before the command completed".to_string());
+    }
+    Ok(())
+}
+
+/// The rr event a navigation command's own records name (`when`), if any.
+/// A result carrying another command's token is that command's answer.
+fn event_position_from_responses(responses: &[MiResponse], command_token: u32) -> Option<u64> {
+    responses.iter().rev().find_map(|response| {
+        let results = match response {
+            MiResponse::Result { token, results, .. }
+                if token.is_none_or(|token| token == command_token) =>
+            {
+                results
+            }
+            MiResponse::ExecAsync { results, .. } => results,
+            _ => return None,
+        };
+        match results.get("when") {
+            Some(MiValue::Const(position)) => position.parse().ok(),
+            _ => None,
+        }
+    })
+}
+
+/// The event number in the console output of rr's `when`: the number after the
+/// last `=` (`$1 = 42`) or `:` (`Current event: 42`) on the last such line.
+fn event_position_from_when_output(responses: &[MiResponse]) -> Option<u64> {
+    responses.iter().rev().find_map(|response| {
+        let MiResponse::ConsoleStream(output) = response else {
+            return None;
+        };
+        output.lines().rev().find_map(|line| {
+            let (_, position) = line.rsplit_once(['=', ':'])?;
+            position.trim().parse().ok()
+        })
+    })
+}
+
+/// A seek is complete only where it was asked to land.
+fn ensure_rr_seek_reached(requested: u64, actual: u64) -> Result<(), String> {
+    if requested == actual {
+        Ok(())
+    } else {
+        Err(format!(
+            "RR reached event {actual} when seek requested event {requested}"
+        ))
     }
 }
 
@@ -321,6 +400,11 @@ impl RRDebugger {
             return Err(format!("Trace directory does not exist: {:?}", trace_path));
         }
 
+        // A debugger may be reused for another trace. Retire the previous
+        // replay process and its position and register state first, or the
+        // new trace would start out at the old one's event and extent.
+        self.disconnect();
+
         // Start rr replay with GDB in MI mode
         let mut child = Command::new("rr")
             .arg("replay")
@@ -337,11 +421,22 @@ impl RRDebugger {
         self.gdb_process = Some(child);
         self.trace_dir = Some(trace_path);
         self.state = RRState::Replaying;
+        self.initialize_replay()
+    }
 
-        self.send_command("set confirm off")?;
-        self.send_command("set pagination off")?;
+    /// GDB setup once the replay process is installed. A setup command GDB
+    /// refuses must not leave a half-connected child behind reporting itself
+    /// as a replay.
+    #[cfg(any(target_os = "linux", test))]
+    fn initialize_replay(&mut self) -> Result<(), String> {
+        let setup = self
+            .send_command("set confirm off")
+            .and_then(|_| self.send_command("set pagination off"));
+        if let Err(error) = setup {
+            self.disconnect();
+            return Err(error);
+        }
         self.detect_target_arch();
-
         Ok(())
     }
 
@@ -395,9 +490,11 @@ impl RRDebugger {
         // Records kept from the previous read come first.
         let carried: Vec<MiResponse> = self.pending_responses.drain(..).collect();
         if self.consume_batch(carried, &mut responses) {
+            validate_command_response(&responses, true, self.token_counter)?;
             return Ok(responses);
         }
 
+        let mut completed = false;
         loop {
             let mut line = String::new();
             let Some(reader) = self.gdb_reader.as_mut() else {
@@ -409,6 +506,7 @@ impl RRDebugger {
                     self.mi_parser.feed(&line);
                     let parsed = self.mi_parser.parse();
                     if self.consume_batch(parsed, &mut responses) {
+                        completed = true;
                         break;
                     }
                 }
@@ -416,6 +514,7 @@ impl RRDebugger {
             }
         }
 
+        validate_command_response(&responses, completed, self.token_counter)?;
         Ok(responses)
     }
 
@@ -436,6 +535,53 @@ impl RRDebugger {
             }
             _ => {}
         }
+    }
+
+    /// Where a navigation command left the replay, as rr says it.
+    ///
+    /// GDB/MI does not reliably put rr's event number in a stop record, so
+    /// when the command's own records omit it rr is asked (`when`). A
+    /// position that cannot be read is an error: the caller would otherwise
+    /// label the snapshot with an event the replay may not be at.
+    fn position_after_navigation(&mut self, responses: &[MiResponse]) -> Result<u64, String> {
+        let position = match event_position_from_responses(responses, self.token_counter) {
+            Some(position) => position,
+            None => {
+                let when = self.send_command("-interpreter-exec console \"when\"")?;
+                event_position_from_when_output(&when).ok_or_else(|| {
+                    "GDB/MI `when` response did not contain an RR event".to_string()
+                })?
+            }
+        };
+        self.note_position(position);
+        Ok(position)
+    }
+
+    /// Read the registers at the position just reached. A reply with no
+    /// register list leaves the previous position's registers in
+    /// `last_registers`; reporting those as the new position's is a false
+    /// success, so it is an error.
+    fn refresh_registers(&mut self) -> Result<RegisterState, String> {
+        let responses = self.send_command("-data-list-register-values x")?;
+        let registers = responses.iter().find_map(|response| match response {
+            MiResponse::Result { results, .. } if results.contains_key("register-values") => {
+                Some(self.parse_registers(results))
+            }
+            _ => None,
+        });
+        let registers =
+            registers.ok_or_else(|| "GDB/MI returned no register values".to_string())?;
+        self.last_registers = registers.clone();
+        Ok(registers)
+    }
+
+    /// Run a navigation command and report the snapshot where it left the
+    /// replay: the event rr reports, and the registers read there.
+    fn navigate(&mut self, command: &str) -> FissionResult<ExecutionSnapshot> {
+        let responses = self.send_command(command)?;
+        let position = self.position_after_navigation(&responses)?;
+        let registers = self.refresh_registers()?;
+        Ok(ExecutionSnapshot::new(position, registers, 0))
     }
 
     /// Record where the replay now stands.
@@ -534,6 +680,12 @@ impl RRDebugger {
         }
         self.state = RRState::Disconnected;
         self.trace_dir = None;
+        self.current_position = 0;
+        self.max_position = 0;
+        self.last_registers = RegisterState::default();
+        self.token_counter = 0;
+        self.pending_responses.clear();
+        self.mi_parser = GdbMiParser::new();
     }
 }
 
@@ -573,91 +725,46 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        // Use rr's "when" command to get current event, and "run <N>" to seek
-        // Note: 'run N' in rr-gdb is a custom command to jump to event N
-        // `run N` is a console (CLI) command of rr's gdb; the `mi` interpreter
-        // would try to parse it as an MI command.
+        // `run N` is a console (CLI) command of rr's gdb that jumps to event N;
+        // the `mi` interpreter would try to parse it as an MI command. The
+        // snapshot is labelled with the event rr reports having reached, and
+        // landing anywhere but N is an error.
         let cmd = format!("-interpreter-exec console \"run {}\"", position);
-        let _responses = self.send_command(&cmd)?;
-
-        // Fetch registers after seek
-        let _reg_resp = self.send_command("-data-list-register-values x")?;
-
-        self.note_position(position);
-
-        Ok(ExecutionSnapshot::new(
-            position,
-            self.last_registers.clone(),
-            0,
-        ))
+        let responses = self.send_command(&cmd)?;
+        let actual = self.position_after_navigation(&responses)?;
+        if let Err(error) = ensure_rr_seek_reached(position, actual) {
+            return Err(FissionError::debug(error));
+        }
+        let registers = self.refresh_registers()?;
+        Ok(ExecutionSnapshot::new(actual, registers, 0))
     }
 
     fn reverse_step(&mut self) -> FissionResult<ExecutionSnapshot> {
         if !self.is_replay_mode() {
             return Err(FissionError::debug("Not in replay mode"));
         }
-
-        let _responses = self.send_command("reverse-stepi")?;
-
-        // Fetch registers after step to ensure we have current state
-        let _reg_resp = self.send_command("-data-list-register-values x")?;
-
-        Ok(ExecutionSnapshot::new(
-            self.current_position,
-            self.last_registers.clone(),
-            0,
-        ))
+        self.navigate("reverse-stepi")
     }
 
     fn reverse_continue(&mut self) -> FissionResult<ExecutionSnapshot> {
         if !self.is_replay_mode() {
             return Err(FissionError::debug("Not in replay mode"));
         }
-
-        let _responses = self.send_command("reverse-continue")?;
-
-        // Fetch registers after continue stops
-        let _reg_resp = self.send_command("-data-list-register-values x")?;
-
-        Ok(ExecutionSnapshot::new(
-            self.current_position,
-            self.last_registers.clone(),
-            0,
-        ))
+        self.navigate("reverse-continue")
     }
 
     fn forward_step(&mut self) -> FissionResult<ExecutionSnapshot> {
         if !self.is_replay_mode() {
             return Err(FissionError::debug("Not in replay mode"));
         }
-
-        let _responses = self.send_command("-exec-step-instruction")?;
-
-        // Fetch registers after step
-        let _reg_resp = self.send_command("-data-list-register-values x")?;
-
-        Ok(ExecutionSnapshot::new(
-            self.current_position,
-            self.last_registers.clone(),
-            0,
-        ))
+        self.navigate("-exec-step-instruction")
     }
 
     fn forward_continue(&mut self) -> FissionResult<ExecutionSnapshot> {
         if !self.is_replay_mode() {
             return Err(FissionError::debug("Not in replay mode"));
         }
-
-        let _responses = self.send_command("-exec-continue")?;
-
-        // Fetch registers after continue
-        let _reg_resp = self.send_command("-data-list-register-values x")?;
-
-        Ok(ExecutionSnapshot::new(
-            self.current_position,
-            self.last_registers.clone(),
-            0,
-        ))
+        self.navigate("-exec-continue")
     }
 
     fn current_position(&self) -> Option<u64> {
@@ -696,10 +803,14 @@ impl TtdBackend for RRDebugger {
             // rr creates traces through its external record command; this
             // debugger instance is used to replay an already-created trace.
             recording: CapabilitySupport::Partial,
-            // seek, state_restore and deterministic_replay stay Partial until
-            // the adapter's false-success paths are fixed: it ignores GDB/MI
-            // `^error` replies, and it labels the requested event instead of
-            // the event actually reached. They move to Available only then.
+            // seek, state_restore and deterministic_replay stay Partial. The
+            // adapter now rejects GDB/MI `^error` replies and truncated
+            // output, reports the event rr says it reached (and refuses a
+            // seek that landed elsewhere), and refuses registers it did not
+            // read -- all tested over a pipe against a scripted GDB. None of
+            // it has run against a live rr (Linux only, not in CI), and how
+            // rr words its `when` output is an assumption; Available waits
+            // for that evidence.
             seek: CapabilitySupport::Partial,
             reverse_step: CapabilitySupport::Available,
             reverse_continue: CapabilitySupport::Available,
@@ -752,10 +863,9 @@ mod tests {
         assert_eq!(completeness.emitted_snapshot_history_retained(), None);
     }
 
-    /// The adapter ignores GDB/MI `^error` replies and labels the requested
-    /// event rather than the one actually reached, so a seek can report
-    /// success without having landed. Until that is fixed it must not claim
-    /// Available for these three; update this test together with the fix.
+    /// The false-success paths are fixed and tested against a scripted GDB
+    /// (`replay_with_fake_gdb`), but never against a live rr, so these three
+    /// stay Partial. Move them to Available together with a live-rr run.
     #[test]
     fn rr_reports_seek_restore_replay_as_partial() {
         let capabilities = RRDebugger::new().ttd_capabilities();
@@ -936,6 +1046,19 @@ mod tests {
         assert!(response_ends_read(&result_with_token(Some(5), "error"), 5));
     }
 
+    #[test]
+    fn a_stop_for_another_token_does_not_end_the_read() {
+        let stop = |token| MiResponse::ExecAsync {
+            token,
+            class: "stopped".to_string(),
+            results: HashMap::new(),
+        };
+        assert!(!response_ends_read(&stop(Some(3)), 5), "stale stop for 3");
+        assert!(response_ends_read(&stop(Some(5)), 5));
+        // gdb usually leaves exec records untokened; those still end the read.
+        assert!(response_ends_read(&stop(None), 5));
+    }
+
     fn stopped_at(when: &str) -> MiResponse {
         let mut results = HashMap::new();
         results.insert("when".to_string(), MiValue::Const(when.to_string()));
@@ -989,5 +1112,213 @@ mod tests {
         let carried: Vec<MiResponse> = rr.pending_responses.drain(..).collect();
         assert!(!rr.consume_batch(carried, &mut next));
         assert_eq!(next.len(), 1);
+    }
+
+    fn error_record(token: u32, message: &str) -> MiResponse {
+        let mut results = HashMap::new();
+        results.insert("msg".to_string(), MiValue::Const(message.to_string()));
+        MiResponse::Result {
+            token: Some(token),
+            class: "error".to_string(),
+            results,
+        }
+    }
+
+    #[test]
+    fn command_response_validation_rejects_gdb_errors_and_unfinished_replies() {
+        let refused = error_record(1, "cannot seek to requested event");
+        assert_eq!(
+            validate_command_response(&[refused], true, 1).unwrap_err(),
+            "cannot seek to requested event"
+        );
+        assert_eq!(
+            validate_command_response(&[result_record("running")], false, 1).unwrap_err(),
+            "GDB/MI closed its output before the command completed"
+        );
+        assert!(validate_command_response(&[result_record("done")], true, 1).is_ok());
+
+        // Another command's late error is not this command's answer.
+        assert!(validate_command_response(&[error_record(0, "stale")], true, 1).is_ok());
+    }
+
+    #[test]
+    fn navigation_position_is_the_current_commands_or_rrs_when_output() {
+        let mut stale_results = HashMap::new();
+        stale_results.insert("when".to_string(), MiValue::Const("42".to_string()));
+        let stale = MiResponse::Result {
+            token: Some(3),
+            class: "done".to_string(),
+            results: stale_results,
+        };
+        assert_eq!(event_position_from_responses(&[stale], 4), None);
+        assert_eq!(
+            event_position_from_responses(&[stopped_at("7")], 4),
+            Some(7)
+        );
+
+        let mut parser = GdbMiParser::new();
+        parser.feed("~\"$12 = 33818\\n\"\n");
+        assert_eq!(
+            event_position_from_when_output(&parser.parse()),
+            Some(33_818)
+        );
+        parser.feed("~\"Current event: 91\\n\"\n");
+        assert_eq!(event_position_from_when_output(&parser.parse()), Some(91));
+
+        assert_eq!(ensure_rr_seek_reached(7, 7), Ok(()));
+        assert_eq!(
+            ensure_rr_seek_reached(8, 7).unwrap_err(),
+            "RR reached event 7 when seek requested event 8"
+        );
+    }
+
+    #[test]
+    fn disconnect_clears_position_state_before_the_backend_is_reused() {
+        let mut rr = RRDebugger::new();
+        rr.state = RRState::Replaying;
+        rr.process_response_state(&stopped_at("42"));
+        assert_eq!(rr.timeline_range(), Some((0, 42)));
+        assert_eq!(rr.step_count(), 42);
+
+        rr.disconnect();
+        rr.state = RRState::Replaying;
+        assert_eq!(rr.timeline_range(), None);
+        assert_eq!(rr.step_count(), 0);
+
+        rr.process_response_state(&stopped_at("7"));
+        assert_eq!(rr.timeline_range(), Some((0, 7)));
+    }
+
+    #[test]
+    fn failed_replay_initialization_disconnects_the_partial_session() {
+        let mut rr = RRDebugger::new();
+        rr.state = RRState::Replaying;
+        rr.trace_dir = Some(std::env::temp_dir());
+        rr.current_position = 42;
+        rr.max_position = 42;
+
+        assert_eq!(rr.initialize_replay().unwrap_err(), "No GDB process");
+        assert_eq!(rr.state(), RRState::Disconnected);
+        assert!(rr.trace_dir.is_none());
+        assert_eq!(rr.timeline_range(), None);
+    }
+
+    /// A stand-in for rr's gdb: answers GDB/MI lines on stdin by `mode`, so
+    /// the adapter's handling of refusals, wrong landings and truncated
+    /// replies is exercised end to end over a real pipe. It is the adapter's
+    /// reading of the protocol that is under test, not rr's behaviour.
+    #[cfg(unix)]
+    const FAKE_GDB: &str = r#"
+mode=$1
+while IFS= read -r line; do
+  tok=$(printf '%s' "$line" | sed 's/[^0-9].*//')
+  case "$line" in
+    *'"run '*)
+      case "$mode" in
+        error) printf '%s^error,msg="Invalid event"\n' "$tok" ;;
+        eof) exit 0 ;;
+        short) printf '*stopped,reason="signal-received",when="3"\n%s^done\n' "$tok" ;;
+        silent) printf '%s^done\n' "$tok" ;;
+        *) printf '*stopped,reason="signal-received",when="5"\n%s^done\n' "$tok" ;;
+      esac ;;
+    *'"when"'*)
+      printf '~"Current event: 5\\n"\n%s^done\n' "$tok" ;;
+    *data-list-register-values*)
+      case "$mode" in
+        noregs) printf '%s^done\n' "$tok" ;;
+        *) printf '%s^done,register-values=[{number="16",value="0x1000"}]\n' "$tok" ;;
+      esac ;;
+    *reverse-stepi*)
+      printf '*stopped,reason="end-stepping-range",when="9"\n%s^done\n' "$tok" ;;
+    *) printf '%s^done\n' "$tok" ;;
+  esac
+done
+"#;
+
+    #[cfg(unix)]
+    fn replay_with_fake_gdb(mode: &str) -> RRDebugger {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(FAKE_GDB)
+            .arg("fake-gdb")
+            .arg(mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        let mut rr = RRDebugger::new();
+        rr.gdb_reader = child.stdout.take().map(BufReader::new);
+        rr.gdb_process = Some(child);
+        rr.trace_dir = Some(std::env::temp_dir());
+        rr.state = RRState::Replaying;
+        rr
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_seek_reports_the_event_and_registers_rr_reached() {
+        let mut rr = replay_with_fake_gdb("ok");
+        let snapshot = rr.seek_to(5).expect("seek");
+        assert_eq!(snapshot.step_index, 5);
+        assert_eq!(snapshot.registers.pc, 0x1000);
+        assert_eq!(rr.current_position(), Some(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_seek_gdb_refuses_is_an_error_not_a_success() {
+        let mut rr = replay_with_fake_gdb("error");
+        let error = rr.seek_to(5).expect_err("seek GDB refused");
+        assert!(error.to_string().contains("Invalid event"), "{error}");
+        assert_eq!(rr.current_position(), Some(0), "the position moved anyway");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_seek_that_lands_elsewhere_is_an_error_naming_where() {
+        let mut rr = replay_with_fake_gdb("short");
+        let error = rr.seek_to(5).expect_err("seek landed at event 3");
+        assert!(
+            error
+                .to_string()
+                .contains("RR reached event 3 when seek requested event 5"),
+            "{error}"
+        );
+        // The adapter reports where rr is, not where it was sent.
+        assert_eq!(rr.current_position(), Some(3));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_with_no_event_is_resolved_by_asking_rr() {
+        let mut rr = replay_with_fake_gdb("silent");
+        let snapshot = rr.seek_to(5).expect("seek");
+        assert_eq!(snapshot.step_index, 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registers_that_were_not_returned_are_not_reported_as_the_new_position() {
+        let mut rr = replay_with_fake_gdb("noregs");
+        let error = rr.seek_to(5).expect_err("seek with no registers");
+        assert!(error.to_string().contains("no register values"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gdb_that_goes_away_mid_command_is_an_error() {
+        let mut rr = replay_with_fake_gdb("eof");
+        rr.seek_to(5).expect_err("seek on a closed GDB");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_step_is_labelled_with_the_event_rr_reports() {
+        let mut rr = replay_with_fake_gdb("ok");
+        assert_eq!(rr.current_position(), Some(0));
+        let snapshot = rr.reverse_step().expect("reverse step");
+        assert_eq!(snapshot.step_index, 9, "labelled with a stale position");
+        assert_eq!(rr.current_position(), Some(9));
     }
 }
