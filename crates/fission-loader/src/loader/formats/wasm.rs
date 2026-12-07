@@ -1109,6 +1109,10 @@ fn lower_function_body(
         local_types.extend(std::iter::repeat_n(*ty, *rep as usize));
     }
 
+    // The prologue writes one record per parameter and local, before any
+    // instruction is lowered: check it against the budget first.
+    check_text_budget(text_out, local_types.len() * RECORD_BYTES, text_limit)
+        .map_err(|e| format!("function prologue: {e}"))?;
     for (idx, ty) in sig.params.iter().enumerate() {
         let i = idx as u32;
         push_record(text_out, OP_PARAM, *ty as u8, 0, i, i);
@@ -1729,6 +1733,12 @@ fn lower_function_body(
                 frames.last_mut().unwrap().unreachable = true;
             }
         }
+    }
+
+    // Every `end` of the function frame pops it and stops the loop, so a
+    // frame still open means the body ran out first.
+    if !frames.is_empty() {
+        return Err("code body ends before its final `end`".to_string());
     }
 
     let size = text_out.len() - start_off;
@@ -2568,6 +2578,33 @@ mod tests {
         let err = parse_err(wasm);
         assert!(
             err.contains("lowered .text exceeds 16777216 bytes"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn function_prologues_count_against_the_text_budget() {
+        // 200 `() -> ()` functions, each declaring 8191 i32 locals: 6 bytes
+        // of input and 131,056 bytes of prologue records apiece.
+        let funcs = [0u32; 200];
+        let module = |body: &[u8]| {
+            let bodies = vec![body; funcs.len()];
+            build_minimal_wasm(&[(&[], &[])], &funcs, &[], &bodies, None, &[])
+        };
+
+        // A body with no instructions at all never reaches its final `end`.
+        let err = parse_err(module(&[0x01, 0xff, 0x3f, 0x7f]));
+        assert!(
+            err.contains("code body ends before its final `end`"),
+            "{err}"
+        );
+
+        // With `end`, the prologues are checked before they are written.
+        let wasm = module(&[0x01, 0xff, 0x3f, 0x7f, 0x0b]);
+        assert!(wasm.len() < 2048, "input is {} bytes", wasm.len());
+        let err = parse_err(wasm);
+        assert!(
+            err.contains("function prologue: lowered .text exceeds 16777216 bytes"),
             "{err}"
         );
     }
