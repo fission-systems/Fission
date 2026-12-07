@@ -139,18 +139,49 @@ fn adrp_offset_global_store_matches_the_machine() {
 }
 
 /// `clamp` (`mov eax, edx; cmp; cmovl eax, edi; cmp; cmovl eax, esi`) and
-/// `scale_selected` (`mov eax, 2; cmp; cmovge eax, ecx; imul eax, esi`), #1968.
-/// The default value of the register was dropped when the guarded value was
-/// consumed and the register redefined later in the block (a second cmov, an
-/// `imul`): the HIR read an unassigned local on the path where the condition
-/// was false. Both functions are `Diverged` on the unfixed builder.
+/// `scale_selected` (`lea ecx, [rdi-1]; cmp edi, 4; mov eax, 2; cmovge eax, ecx;
+/// imul eax, esi`), #1968. The default value of the register was dropped when
+/// the guarded value was consumed and the register redefined later in the block
+/// (a second cmov, an `imul`): the HIR read an unassigned local on the path
+/// where the condition was false. Both functions are `Diverged` on the unfixed
+/// builder.
 #[test]
 fn cmov_default_value_reaches_the_join() {
-    for (name, address) in [("clamp", 0x2011e0), ("scale_selected", 0x2011f0)] {
+    for (name, address) in [("clamp", 0x201220), ("scale_selected", 0x201230)] {
         let (outcome, checked, planned) = ground_truth_at("cmov_default_fixture.elf", address);
         assert!(
             matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
             "{name}: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
         );
+    }
+}
+
+/// `widen_mul` / `widen_add` (`mov eax, 3; cmovl eax, edi; imul rax, rdx`): the
+/// machine zero-extends the guarded 32-bit value, and the default is a 64-bit
+/// constant copy. Sharing one variable between the two sign-extended the guarded
+/// value (86 wrong results). These stay `Diverged` for the older reason (the
+/// default is not yet carried to the join, so the HIR reads an unassigned local),
+/// but no run may compute a value that disagrees with the machine.
+#[test]
+fn cmov_default_join_does_not_change_the_width_of_the_guarded_value() {
+    for (name, address) in [("widen_mul", 0x201250), ("widen_add", 0x201260)] {
+        let (outcome, checked, planned) = ground_truth_at("cmov_default_fixture.elf", address);
+        if let VerifyOutcome::Diverged(divergences) = &outcome {
+            for d in divergences {
+                assert!(
+                    d.hir_result.is_none(),
+                    "{name}: the HIR computed {:?} where the machine gave {:?} for {:?} \
+                     ({checked}/{planned} runs)",
+                    d.hir_result,
+                    d.emulator_result,
+                    d.args
+                );
+            }
+        } else {
+            assert!(
+                matches!(outcome, VerifyOutcome::Equivalent { .. }),
+                "{name}: unexpected {outcome:?}"
+            );
+        }
     }
 }
