@@ -1201,10 +1201,14 @@ fn run_ground_truth_suite(
         );
 
         let interp_synthetic_reads = RefCell::new(Vec::<u64>::new());
+        let interp_read_seeded = std::cell::Cell::new(false);
         let initial_mem_map: HashMap<u64, u8> = image_slice.iter().copied().collect();
         let eval_tree_side = |baseline_src: &EmulatorHarness, is_prehir: bool| {
             let backing = |addr: u64| -> Option<u8> {
                 if let Some(byte) = baseline_src.baseline_byte(addr) {
+                    if baseline_src.seeded_byte(addr).is_some() {
+                        interp_read_seeded.set(true);
+                    }
                     return Some(byte);
                 }
                 if let Some(&byte) = initial_mem_map.get(&addr) {
@@ -1801,7 +1805,20 @@ fn run_ground_truth_suite(
 
         let prehir_r = eval_tree_side(harness, true);
         // Either evaluator may have read synthetic memory.
-        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty();
+        // A run that seeded zero-initialized image memory is a model of a
+        // program that has already written its globals, not a native start,
+        // once anything it did reads or writes those bytes.
+        let touched_seeded = harness.seeded_zero_init()
+            && (interp_read_seeded.get()
+                || machine
+                    .all_writes
+                    .keys()
+                    .any(|a| harness.seeded_byte(*a).is_some())
+                || [hir_r.as_ref().ok(), prehir_r.as_ref().ok()]
+                    .into_iter()
+                    .flatten()
+                    .any(|run| run.writes.keys().any(|a| harness.seeded_byte(*a).is_some())));
+        let interp_used_synthetic = !interp_synthetic_reads.borrow().is_empty() || touched_seeded;
         if hir_r.is_ok() && prehir_r.is_err() {
             denominators.prehir_skipped_runs += 1;
         }
@@ -2640,8 +2657,11 @@ fn classify_run_admissibility(
         ));
     }
     if interp_used_synthetic {
-        synthetic_reasons
-            .push("interpreter read bytes from synthetic InitialState lazy memory".to_string());
+        synthetic_reasons.push(
+            "run used bytes from the synthetic InitialState: lazy memory, or the seeded zeros \
+             of the image's zero-initialized data"
+                .to_string(),
+        );
     }
     if !calls.is_empty() {
         synthetic_reasons.push(format!(

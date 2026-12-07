@@ -792,7 +792,12 @@ call and is stubbed the same way, then returns. A call statically proven not
 to return ends both runs there; stores made before it are still compared. A
 callee's own effects -- an out-parameter it would have written -- are absent
 on both sides. Globals are the ones the pseudocode declares, read and written
-at their declared width in the program image.
+at their declared width in the program image. Writable zero-initialized image
+memory (`.bss`, up to 256 KiB) starts as zeros in even-numbered runs and as
+the run's synthetic bytes in odd-numbered ones: a program has usually written
+its globals by the time a function is called, and over zeros a store wider
+than the machine's changes nothing a comparison could see. A run that reads or
+writes those bytes is counted as a synthetic-model run, not native-admissible.
 
 Refused rather than guessed: a function whose decode is incomplete (cut off at
 its instruction limit, or a call whose continuation was not decoded and is not
@@ -910,9 +915,10 @@ fission_cli verify ./a.out --all --mutate --mutate-sites 2 --runs 64
 `--mutate` measures the verifier rather than the decompiler (ADR 0021,
 #1684). For every tier that calls a function `equivalent`, it re-runs that
 tier on deliberately broken copies of the printed tree and counts how many it
-catches. There are six operators: `flip_comparison` (`<` and `<=`, `==` and
+catches. There are seven operators: `flip_comparison` (`<` and `<=`, `==` and
 `!=`), `const_off_by_one`, `drop_store`, `swap_call_args`, `swap_extension`
-(zero- and sign-extension) and `remove_mask`. `--mutate-sites` (default 2)
+(zero- and sign-extension), `remove_mask` and `widen_store` (a store
+writes twice its width, the extra bytes zero). `--mutate-sites` (default 2)
 caps the mutants per operator per function; they are spread evenly over the
 body. Each function's JSON gains `mutation.tiers.<tier>.<operator>`, with
 `sites`, `mutants`, `killed`, `survived` and `inconclusive`, and

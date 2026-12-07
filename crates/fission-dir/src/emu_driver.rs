@@ -586,6 +586,55 @@ pub struct EmulatorHarness {
     /// See [`EmulatorHarness::last_failed_run_calls`].
     last_calls: Vec<ObservedCall>,
     last_calls_before_unanswered: usize,
+    /// Writable, zero-initialized parts of the image (`.bss` and the like),
+    /// capped at [`MAX_SEEDED_ZERO_INIT_BYTES`] bytes in all.
+    zero_init: Vec<std::ops::Range<u64>>,
+    /// The state whose bytes the current run put into `zero_init`, when it
+    /// did. See [`EmulatorHarness::begin_run`].
+    seeded: Option<crate::initial_state::InitialState>,
+}
+
+/// The most zero-initialized image bytes one run seeds. Bounds the per-run
+/// cost; ranges past it keep their zeros.
+const MAX_SEEDED_ZERO_INIT_BYTES: u64 = 256 * 1024;
+
+/// The writable, zero-initialized byte ranges of `binary`'s image: the part
+/// of a writable section past its file bytes (all of a `.bss`). Excluded:
+/// a range another section with file bytes also covers, which is how an ELF
+/// `.tbss` (a TLS template with no storage of its own) overlaps the data
+/// behind it.
+fn zero_init_ranges(binary: &LoadedBinary) -> Vec<std::ops::Range<u64>> {
+    let sections = &binary.inner().sections;
+    let file_backed: Vec<std::ops::Range<u64>> = sections
+        .iter()
+        .filter(|s| s.is_addressable() && s.file_size > 0 && s.virtual_size > 0)
+        .map(|s| {
+            s.virtual_address
+                ..s.virtual_address
+                    .saturating_add(s.file_size.min(s.virtual_size))
+        })
+        .collect();
+    let mut out: Vec<std::ops::Range<u64>> = Vec::new();
+    let mut budget = MAX_SEEDED_ZERO_INIT_BYTES;
+    for s in sections {
+        if !s.is_writable || s.virtual_size <= s.file_size || s.name.starts_with(".tbss") {
+            continue;
+        }
+        let start = s.virtual_address.saturating_add(s.file_size);
+        let end = s
+            .virtual_address
+            .saturating_add(s.virtual_size)
+            .min(start.saturating_add(budget));
+        if end <= start {
+            continue;
+        }
+        if file_backed.iter().any(|f| f.start < end && start < f.end) {
+            continue;
+        }
+        budget -= end - start;
+        out.push(start..end);
+    }
+    out
 }
 
 fn collect_memory_access_audit(
@@ -864,6 +913,7 @@ impl EmulatorHarness {
     /// embedder with no file path (the wasm module) loads the same image the
     /// same way.
     pub fn from_binary(binary: LoadedBinary, max_inst: Option<u64>) -> Result<Self> {
+        let zero_init = zero_init_ranges(&binary);
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
@@ -938,6 +988,8 @@ impl EmulatorHarness {
             last_unanswered: BTreeMap::new(),
             last_calls: Vec::new(),
             last_calls_before_unanswered: 0,
+            zero_init,
+            seeded: None,
         })
     }
 
@@ -1119,6 +1171,9 @@ impl EmulatorHarness {
     }
 
     pub fn baseline_byte(&self, addr: u64) -> Option<u8> {
+        if let Some(byte) = self.seeded_byte(addr) {
+            return Some(byte);
+        }
         // The raw space read zero-fills a page nothing mapped, which would
         // let a tree's stray load agree with machine code that never made it.
         if self.baseline_state.enforce_page_faults
@@ -1135,6 +1190,22 @@ impl EmulatorHarness {
             .read_space_readonly(ram, addr, 1)
             .ok()
             .and_then(|bytes| bytes.first().copied())
+    }
+
+    /// The byte the current run seeded at `addr` in zero-initialized image
+    /// memory, if it did.
+    pub fn seeded_byte(&self, addr: u64) -> Option<u8> {
+        let state = self.seeded.as_ref()?;
+        self.zero_init
+            .iter()
+            .any(|r| r.contains(&addr))
+            .then(|| state.memory_byte(addr))
+    }
+
+    /// Whether the current run replaced the zeros of zero-initialized image
+    /// memory with bytes of its initial state.
+    pub fn seeded_zero_init(&self) -> bool {
+        self.seeded.is_some()
     }
 
     /// Call `address` as [`Self::call`] does, but stop at every call
@@ -1177,6 +1248,20 @@ impl EmulatorHarness {
         let lazy = *state;
         self.emu.state.lazy_memory = Some(Arc::new(move |addr| lazy.memory_byte(addr)));
         self.lazy_memory_active = true;
+        // A global the program has already written holds whatever it holds
+        // when a function is called, not the zeros the loader left. Every
+        // other run starts from those zeros, so the image's own bytes stay
+        // exercised; the odd runs fill them from the state, which is what
+        // lets a store wider than the machine's show: over a zero it
+        // changes nothing the comparison could see.
+        if state.run() % 2 == 1 && !self.zero_init.is_empty() {
+            let ram = self.emu.state.ram_space();
+            for range in self.zero_init.clone() {
+                let bytes: Vec<u8> = range.clone().map(|a| state.memory_byte(a)).collect();
+                self.emu.state.write_space(ram, range.start, &bytes)?;
+            }
+            self.seeded = Some(*state);
+        }
         let sp = self.emu.arch.sp_reg;
         let pc = self.emu.arch.pc_reg;
         let link = self.emu.arch.cc.return_addr_reg();
@@ -1785,6 +1870,7 @@ impl EmulatorHarness {
         // them saw what the first left.
         self.baseline_process.restore(&mut self.emu);
         self.lazy_memory_active = false;
+        self.seeded = None;
         self.last_call_args.clear();
     }
 

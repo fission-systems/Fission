@@ -46,16 +46,22 @@ pub enum MutationOperator {
     SwapExtension,
     /// `x & c` (with `c` constant) becomes `x`, at the `&`'s own width.
     RemoveMask,
+    /// A store through a pointer writes twice its width: `*(u8 *)p = x`
+    /// becomes `*(u16 *)p = (u16)x` (up to 64 bits), zero-extended. The
+    /// extra bytes are what a byte comparison against zero-filled memory
+    /// cannot see.
+    WidenStore,
 }
 
 impl MutationOperator {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::FlipComparison,
         Self::ConstOffByOne,
         Self::DropStore,
         Self::SwapCallArgs,
         Self::SwapExtension,
         Self::RemoveMask,
+        Self::WidenStore,
     ];
 
     #[must_use]
@@ -67,6 +73,7 @@ impl MutationOperator {
             Self::SwapCallArgs => "swap_call_args",
             Self::SwapExtension => "swap_extension",
             Self::RemoveMask => "remove_mask",
+            Self::WidenStore => "widen_store",
         }
     }
 }
@@ -384,6 +391,28 @@ fn walk_stmts(stmts: &mut Vec<HirStmt>, ctx: &Ctx<'_>, cursor: &mut Cursor) {
             stmts.remove(i);
             return;
         }
+        if ctx.op == MutationOperator::WidenStore
+            && let HirStmt::Assign {
+                lhs: HirLValue::Deref { ty, .. },
+                rhs,
+                ..
+            } = &mut stmts[i]
+            && let NirType::Int { bits, .. } = ty
+            && (1..64).contains(bits)
+            && cursor.hit()
+        {
+            let wide = NirType::Int {
+                bits: (*bits * 2).min(64),
+                signed: false,
+            };
+            *ty = wide.clone();
+            let narrow = std::mem::replace(rhs, HirExpr::Var(String::new()));
+            *rhs = HirExpr::Cast {
+                ty: wide,
+                expr: Box::new(narrow),
+            };
+            return;
+        }
         walk_stmt(&mut stmts[i], ctx, cursor);
         cursor.origin = outer;
         i += 1;
@@ -552,7 +581,7 @@ fn try_mutate(expr: &mut HirExpr, ctx: &Ctx<'_>, cursor: &mut Cursor) -> bool {
             }
             false
         }
-        MutationOperator::DropStore => false,
+        MutationOperator::DropStore | MutationOperator::WidenStore => false,
         MutationOperator::SwapCallArgs => {
             let HirExpr::Call { args, .. } = expr else {
                 return false;
@@ -757,6 +786,7 @@ mod tests {
                 (MutationOperator::SwapCallArgs, 1),
                 (MutationOperator::SwapExtension, 1),
                 (MutationOperator::RemoveMask, 1),
+                (MutationOperator::WidenStore, 1),
             ]
         );
     }
@@ -820,6 +850,24 @@ mod tests {
                 ..
             }
         ));
+
+        let widened = apply(&hir, MutationOperator::WidenStore, 0).unwrap();
+        let HirStmt::If { then_body, .. } = &widened.body[0] else {
+            panic!("if");
+        };
+        let HirStmt::Assign {
+            lhs: HirLValue::Deref { ty, .. },
+            rhs: HirExpr::Cast { ty: cast_ty, .. },
+            ..
+        } = &then_body[0]
+        else {
+            panic!("a widened store of a cast");
+        };
+        let sixty_four = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        assert_eq!((ty, cast_ty), (&sixty_four, &sixty_four));
 
         let unmasked = apply(&hir, MutationOperator::RemoveMask, 0).unwrap();
         let HirStmt::If { then_body, .. } = &unmasked.body[0] else {
