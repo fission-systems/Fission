@@ -866,6 +866,105 @@ fn same_block_register_binding_never_skips_unmaterialized_definition() {
     );
 }
 
+fn int_temp(name: &str, bits: u32) -> PreHirBinding {
+    PreHirBinding {
+        name: name.to_string(),
+        ty: NirType::Int { bits, signed: true },
+        surface_type_name: None,
+        origin: Some(NirBindingOrigin::Temp),
+        initializer: None,
+    }
+}
+
+#[test]
+fn same_block_register_binding_is_not_claimed_by_a_wider_definition() {
+    // `add edi, -2` (4 bytes), then `imul rdi, rcx` (8 bytes, reads rdi): the
+    // self-update would reuse the 4-byte definition's name, and a binding
+    // declared 32 bits wide cannot hold the 64-bit product.
+    let edi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 4);
+    let rdi = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x38, 8);
+    let rcx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x08, 8);
+    let block = block(vec![
+        op(
+            1,
+            PcodeOpcode::IntAdd,
+            Some(edi.clone()),
+            vec![edi.clone(), Varnode::constant(-2, 4)],
+        ),
+        op(
+            2,
+            PcodeOpcode::IntMult,
+            Some(rdi.clone()),
+            vec![rdi.clone(), rcx],
+        ),
+    ]);
+    let pcode = pcode_function(vec![block.clone()]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.materialized_vns.insert(
+        MaterializedVarnodeKey::new(&edi, &block.ops[0]),
+        "narrow_value".to_string(),
+    );
+
+    builder
+        .temps
+        .insert("narrow_value".to_string(), int_temp("narrow_value", 32));
+    assert_eq!(
+        builder.same_block_prior_register_binding_name(&block, 1, &rdi),
+        None,
+        "a 32-bit binding cannot hold the 64-bit definition"
+    );
+
+    builder
+        .temps
+        .insert("narrow_value".to_string(), int_temp("narrow_value", 64));
+    assert_eq!(
+        builder.same_block_prior_register_binding_name(&block, 1, &rdi),
+        Some("narrow_value".to_string()),
+        "a binding that holds the definition is still claimed"
+    );
+}
+
+#[test]
+fn a_binding_a_wider_definition_joins_is_widened_to_hold_it() {
+    // A name a merge or loop shares cannot be replaced by a fresh one, so a
+    // wider definition joining it widens the declaration; a narrower one
+    // leaves it alone.
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let al = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 1);
+    let first = op(1, PcodeOpcode::Copy, Some(eax.clone()), vec![constant(1)]);
+    let second = op(2, PcodeOpcode::Copy, Some(rax.clone()), vec![constant(2)]);
+    let third = op(3, PcodeOpcode::Copy, Some(al.clone()), vec![constant(3)]);
+    let pcode = pcode_function(vec![block(vec![
+        first.clone(),
+        second.clone(),
+        third.clone(),
+    ])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .temps
+        .insert("shared".to_string(), int_temp("shared", 32));
+
+    builder.bind_materialized_output_to_existing_name(&first, &eax, "shared", false);
+    assert!(matches!(
+        builder.temps["shared"].ty,
+        NirType::Int { bits: 32, .. }
+    ));
+    builder.bind_materialized_output_to_existing_name(&second, &rax, "shared", false);
+    assert!(
+        matches!(builder.temps["shared"].ty, NirType::Int { bits: 64, .. }),
+        "{:?}",
+        builder.temps["shared"].ty
+    );
+    builder.bind_materialized_output_to_existing_name(&third, &al, "shared", false);
+    assert!(matches!(
+        builder.temps["shared"].ty,
+        NirType::Int { bits: 64, .. }
+    ));
+}
+
 #[test]
 fn fallback_register_materialization_never_aliases_distinct_definitions() {
     let r12 = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0xa0, 8);

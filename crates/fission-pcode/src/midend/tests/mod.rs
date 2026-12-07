@@ -24,6 +24,7 @@ mod bootstrap_x86;
 mod calling_convention;
 mod clamp_dump;
 mod cross_pass_validation;
+mod declared_width;
 mod entry_param_promotion;
 mod line_provenance;
 mod movw_movt_pair;

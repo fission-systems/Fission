@@ -14,7 +14,8 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Option<String> {
         let proof = self.prove_same_block_register_join(block, op_idx, output)?;
         debug_assert!(proof.prior_op_idx < op_idx);
-        Some(proof.binding_name)
+        self.binding_covers_output_width(&proof.binding_name, output)
+            .then_some(proof.binding_name)
     }
 
     /// Reuse an entry-owned register parameter as the carrier for a guarded

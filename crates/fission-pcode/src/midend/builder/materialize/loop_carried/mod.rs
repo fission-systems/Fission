@@ -669,6 +669,28 @@ impl<'a> PreviewBuilder<'a> {
         Some(name)
     }
 
+    /// Whether the existing temporary `name` is declared wide enough to hold
+    /// a definition of `output`. A binding keeps the type its first
+    /// definition gave it, so a wider write of the same register (`RDI` after
+    /// `EDI`) that took it over would be stored at the narrower declared
+    /// width: every assignment truncates to the declaration, and a later read
+    /// of the wide value sees only the low lane. A name that only one
+    /// definition site and its readers use (the same-block join) is not
+    /// claimed by a definition it cannot hold; the definition gets a binding
+    /// of its own width. A name shared across definitions
+    /// (`bind_materialized_output_to_existing_name`) cannot be replaced, so
+    /// the declaration is widened instead.
+    pub(in crate::midend::builder) fn binding_covers_output_width(
+        &self,
+        name: &str,
+        output: &Varnode,
+    ) -> bool {
+        match self.temps.get(name).map(|binding| &binding.ty) {
+            Some(NirType::Int { bits, .. }) => *bits >= output.size.saturating_mul(8),
+            _ => true,
+        }
+    }
+
     pub(super) fn bind_materialized_output_to_existing_name(
         &mut self,
         op: &PcodeOp,
@@ -679,6 +701,19 @@ impl<'a> PreviewBuilder<'a> {
         self.materialized_vns
             .insert(MaterializedVarnodeKey::new(output, op), name.to_string());
         self.invalidate_materialization_dependent_caches();
+        // The declaration holds every definition that binds the name: the
+        // evaluator truncates an assignment to the declared type, so a wider
+        // definition of a shared name needs a wider declaration. Unsigned,
+        // like a register-sized carrier (`ssa_piece_type`).
+        if let Some(binding) = self.temps.get_mut(name)
+            && let NirType::Int { bits, .. } = &binding.ty
+            && *bits < output.size.saturating_mul(8)
+        {
+            binding.ty = NirType::Int {
+                bits: output.size.saturating_mul(8),
+                signed: false,
+            };
+        }
         if preserve_materialization
             && let Some(binding) = self.temps.get_mut(name)
             && !binding.preserves_materialization()
