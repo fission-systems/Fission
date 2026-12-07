@@ -2604,3 +2604,233 @@ fn signed_greater_branch_after_destructive_sub_reads_the_input() {
     let code = render_destructive_sub_flag_branch(&pcode);
     assert!(code.contains("if (xVar0 + 3 <= 3)"), "{code}");
 }
+
+/// `while (n-- > 0)` at -O0: the loop header copies the stack slot `n` into
+/// EAX, stores `eax - 1` back to the slot, and tests EAX (`test eax, eax; jg`).
+/// Structuring asks for a block's terminator before it lowers the block's
+/// statements, so the condition used to be rebuilt from the definition's
+/// source -- the slot -- after the store had already overwritten it, and the
+/// loop tested the decremented value.
+#[test]
+fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let unique = |offset: u64, size: u32| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (rax, eax, edx, rbp, rsp) = (
+        reg(0, 8),
+        reg(0, 4),
+        reg(0x10, 4),
+        reg(0x28, 8),
+        reg(0x20, 8),
+    );
+    let (zf, sf, of) = (reg(518, 1), reg(519, 1), reg(523, 1));
+    let slot_addr = |offset| unique(offset, 8);
+    let ram = Varnode::constant(3, 8);
+    let mut seq = 0;
+    let mut next = |opcode, address: u64, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        seq += 1;
+        PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+    let entry = PcodeBasicBlock {
+        index: 0,
+        start_address: 0x1000,
+        successors: vec![1],
+        ops: vec![
+            next(
+                PcodeOpcode::Copy,
+                0x1000,
+                Some(rbp.clone()),
+                vec![rsp.clone()],
+            ),
+            next(
+                PcodeOpcode::IntAdd,
+                0x1001,
+                Some(slot_addr(0x100)),
+                vec![rbp.clone(), Varnode::constant(-0x14, 8)],
+            ),
+            next(
+                PcodeOpcode::Store,
+                0x1002,
+                None,
+                vec![ram.clone(), slot_addr(0x100), reg(0x38, 4)],
+            ),
+            next(
+                PcodeOpcode::Branch,
+                0x1003,
+                None,
+                vec![Varnode::constant(0x1010, 8)],
+            ),
+        ],
+    };
+    let header = PcodeBasicBlock {
+        index: 1,
+        start_address: 0x1010,
+        successors: vec![2, 3],
+        ops: vec![
+            next(
+                PcodeOpcode::IntAdd,
+                0x1010,
+                Some(slot_addr(0x200)),
+                vec![rbp.clone(), Varnode::constant(-0x14, 8)],
+            ),
+            next(
+                PcodeOpcode::Load,
+                0x1010,
+                Some(eax.clone()),
+                vec![ram.clone(), slot_addr(0x200)],
+            ),
+            next(PcodeOpcode::IntZExt, 0x1010, Some(rax), vec![eax.clone()]),
+            next(
+                PcodeOpcode::IntAdd,
+                0x1013,
+                Some(edx.clone()),
+                vec![eax.clone(), Varnode::constant(-1, 4)],
+            ),
+            next(
+                PcodeOpcode::IntAdd,
+                0x1016,
+                Some(slot_addr(0x210)),
+                vec![rbp.clone(), Varnode::constant(-0x14, 8)],
+            ),
+            next(
+                PcodeOpcode::Store,
+                0x1016,
+                None,
+                vec![ram.clone(), slot_addr(0x210), edx],
+            ),
+            next(
+                PcodeOpcode::IntAnd,
+                0x1019,
+                Some(unique(0x220, 4)),
+                vec![eax.clone(), eax],
+            ),
+            next(
+                PcodeOpcode::IntSLess,
+                0x1019,
+                Some(sf.clone()),
+                vec![unique(0x220, 4), Varnode::constant(0, 4)],
+            ),
+            next(
+                PcodeOpcode::IntEqual,
+                0x1019,
+                Some(zf.clone()),
+                vec![unique(0x220, 4), Varnode::constant(0, 4)],
+            ),
+            next(
+                PcodeOpcode::Copy,
+                0x1019,
+                Some(of.clone()),
+                vec![Varnode::constant(0, 1)],
+            ),
+            next(
+                PcodeOpcode::BoolNegate,
+                0x101b,
+                Some(unique(0x230, 1)),
+                vec![zf],
+            ),
+            next(
+                PcodeOpcode::IntEqual,
+                0x101b,
+                Some(unique(0x240, 1)),
+                vec![of, sf],
+            ),
+            next(
+                PcodeOpcode::BoolAnd,
+                0x101b,
+                Some(unique(0x250, 1)),
+                vec![unique(0x230, 1), unique(0x240, 1)],
+            ),
+            next(
+                PcodeOpcode::CBranch,
+                0x101b,
+                None,
+                vec![Varnode::constant(0x1020, 8), unique(0x250, 1)],
+            ),
+        ],
+    };
+    let body = PcodeBasicBlock {
+        index: 2,
+        start_address: 0x1020,
+        successors: vec![1],
+        ops: vec![next(
+            PcodeOpcode::Branch,
+            0x1020,
+            None,
+            vec![Varnode::constant(0x1010, 8)],
+        )],
+    };
+    let exit = PcodeBasicBlock {
+        index: 3,
+        start_address: 0x1030,
+        successors: Vec::new(),
+        ops: vec![next(
+            PcodeOpcode::Return,
+            0x1030,
+            None,
+            vec![Varnode::constant(0, 8)],
+        )],
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![entry, header, body, exit],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF".to_string(),
+        image_base: 0,
+        sections: vec![(0x1000, 0x6000)],
+        region_linearize_structuring: false,
+        force_linear_structuring: false,
+        conservative_irreducible_fallback: false,
+        structuring_engine: StructuringEngineKind::GraphCollapseV1,
+        global_names: Default::default(),
+        global_sizes: Default::default(),
+        relocation_names: Default::default(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let terminator = builder.lower_block_terminator(1).expect("lower terminator");
+    let header_stmts = builder
+        .lower_block_stmts(&pcode.blocks[1])
+        .expect("lower header statements");
+    let fission_midend_structuring::LoweredTerminator::Cond { cond, .. } = terminator else {
+        panic!("expected a conditional terminator, got {terminator:?}");
+    };
+    // The slot is the variable the store writes; the test must not read it.
+    let slot = header_stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            fission_midend_prehir::PreHirStmt::Assign {
+                lhs: fission_midend_prehir::PreHirLValue::Var(name),
+                ..
+            } if name.starts_with("local_") => Some(name.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no store to the stack slot in {header_stmts:?}"));
+    assert!(
+        !format!("{cond:?}").contains(&format!("Var({slot:?})")),
+        "the loop test reads `{slot}` after the block overwrote it: {cond:?}\n{header_stmts:?}"
+    );
+}

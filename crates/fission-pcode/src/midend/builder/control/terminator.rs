@@ -1906,7 +1906,45 @@ impl<'a> PreviewBuilder<'a> {
             .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address))
     }
 
+    /// Lower a block's terminator.
+    ///
+    /// Structuring asks for a terminator before it lowers the block's
+    /// statements. A condition that was rebuilt from a definition's source
+    /// then reads whatever that source holds at the terminator, not at the
+    /// definition: `eax = [n]; [n] = eax - 1; test eax, eax; jg` tested the
+    /// decremented `n`. Which definitions are named variables is settled
+    /// while the statements are lowered, so when the condition was built from
+    /// a stack slot the block rewrites first (`stale_slot_read_in_terminator`),
+    /// the statements are lowered and the terminator is lowered again, now
+    /// reading the definition's name.
     pub(in crate::midend) fn lower_block_terminator(
+        &mut self,
+        idx: usize,
+    ) -> Result<LoweredTerminator, MlilPreviewError> {
+        if let Some(cached) = self.terminator_cache.get(&idx) {
+            return Ok(cached.clone());
+        }
+        let enclosing = std::mem::replace(&mut self.stale_slot_read_in_terminator, false);
+        let enclosing_scope = std::mem::replace(&mut self.lowering_terminator, true);
+        let mut lowered = self.lower_block_terminator_once(idx);
+        if std::mem::replace(&mut self.stale_slot_read_in_terminator, false) {
+            let pcode_idx = self.pcode_block_idx(idx);
+            let pcode = self.pcode;
+            self.lowering_terminator = false;
+            if !self.lowered_block_stmts_cache.contains_key(&pcode_idx)
+                && self.lower_block_stmts(&pcode.blocks[pcode_idx]).is_ok()
+            {
+                self.terminator_cache.remove(&idx);
+                self.lowering_terminator = true;
+                lowered = self.lower_block_terminator_once(idx);
+            }
+        }
+        self.lowering_terminator = enclosing_scope;
+        self.stale_slot_read_in_terminator = enclosing;
+        lowered
+    }
+
+    fn lower_block_terminator_once(
         &mut self,
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
@@ -2869,10 +2907,59 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             let src = op.inputs[0].clone();
-            return self
-                .with_lowering_site(site, |this| this.lower_wrapped_varnode(&src, visiting));
+            let use_site = self.current_lowering_site;
+            let lowered =
+                self.with_lowering_site(site, |this| this.lower_wrapped_varnode(&src, visiting));
+            // The source was lowered where the copy reads it, and the result
+            // is used here, after the block may have rewritten what it names.
+            if let (Ok(expr), Some(use_site)) = (&lowered, use_site)
+                && self.expr_reads_slot_rewritten_between(expr, site, use_site)
+            {
+                self.stale_slot_read_in_terminator = true;
+            }
+            return lowered;
         }
         self.lower_wrapped_varnode(vn, visiting)
+    }
+
+    /// Whether `expr` names a stack slot that a store in the same block
+    /// rewrites strictly between `from` and `to`.
+    pub(in crate::midend::builder) fn expr_reads_slot_rewritten_between(
+        &mut self,
+        expr: &PreHirExpr,
+        from: LoweringSite,
+        to: LoweringSite,
+    ) -> bool {
+        if from.block_idx != to.block_idx || from.op_idx + 1 >= to.op_idx {
+            return false;
+        }
+        let mut names = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut names);
+        if names.is_empty() {
+            return false;
+        }
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(self.pcode_block_idx(from.block_idx)) else {
+            return false;
+        };
+        for op_idx in from.op_idx + 1..to.op_idx.min(block.ops.len()) {
+            let op = &block.ops[op_idx];
+            if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
+                continue;
+            }
+            let store_ty = self.memory_value_type_for_varnode(&op.inputs[2]);
+            let site = LoweringSite {
+                block_idx: from.block_idx,
+                op_idx,
+            };
+            let slot = self.with_lowering_site(site, |this| {
+                this.try_stack_slot_lvalue_for_memory_op(op, &op.inputs[1], store_ty)
+            });
+            if slot.is_some_and(|(name, _)| names.contains(&name)) {
+                return true;
+            }
+        }
+        false
     }
 
     fn lower_x86_branch_predicate(
