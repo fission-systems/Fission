@@ -115,6 +115,8 @@ CTL = [
     ('qa2_i386_O2', 'call_in_loop', '#2006', 'diverged'),
     ('qa1_i386_O0', 'bswap16', '#1985 (x86-32) fixed by #2045', 'equivalent'),
     ('fm_gcc_O2', 'find_max', '#2012', 'diverged'),
+    # Since #1995 verify reports this one `inconclusive` (136/256 runs unknown), but the printed code is still
+    # wrong (uninitialized `x10`/`q0`, returns a vector-path-only variable), so the expectation stays `diverged`.
     ('fm_a64_O2', 'find_max', '#2012 (AArch64 NEON)', 'diverged'),
     ('qa1_gccA64_Os', 'fib_iter', '#2034 (AArch64 lost copy)', 'diverged'),
     ('acc_gcc_Os', 'gcd', '#2015', 'diverged'),
