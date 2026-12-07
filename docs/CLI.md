@@ -867,7 +867,7 @@ what it rests on:
   `suspect_runs`, `asymmetric_fault_runs`, `unknown_runs` (with
   `abi_violation_runs` and `unjustified_frame_runs` among them), runs skipped
   because the interpreter or the emulator failed, `budget_stopped_runs`
-  (planned runs not attempted because the first 64 runs all exhausted a step
+  (planned runs not attempted because the first 66 runs all exhausted a step
   budget and nothing was checked; the verdict is then `inconclusive`, and
   `attempted_runs + budget_stopped_runs == planned_runs`), and
   `consistency_error` (`null` when every run sits in exactly one bucket).

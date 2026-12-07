@@ -124,9 +124,9 @@ fn a_correct_narrow_function_stays_equivalent() {
 /// `movb $1, %al` on x86-64 leave bits 8..63 of the register as the caller had
 /// them. A correct bool return must not be called undecided because of those
 /// bits. `lt` is decompiled as `bool` and is the plain case. The recovered
-/// tree of `either` returns `int`, which the machine's high bits contradict
-/// whatever this check does, so its return is declared `bool`, as the source
-/// says, before checking.
+/// tree of `either` returns `int` (#2081), which the machine's high bits
+/// contradict whatever this check does, so its return is declared `bool`, as
+/// the source says, before checking.
 #[test]
 fn a_correct_sub_word_return_written_to_the_low_byte_stays_equivalent() {
     let bool_return = |pair: &mut PreHirHirPair| {

@@ -64,7 +64,7 @@ const MAX_INTERP_SYNTHETIC_SAMPLES: usize = 16;
 /// ([`GroundTruthDenominators::budget_stopped_runs`]). The uniform and edge
 /// runs ([`crate::initial_state::EDGE_RUNS`]) plus 48 drawn runs, so an input
 /// that finishes one drawn run in sixteen is still seen with probability
-/// above 95% (1 - (15/16)^48 = 95.4%). Keeping the 48 drawn runs when #2073
+/// above 95% (1 - (15/16)^48, about 95.5%). Keeping the 48 drawn runs when #2073
 /// added two uniform runs is why this is not a fixed multiple of EDGE_RUNS.
 pub const BUDGET_STOP_RUNS: usize = crate::initial_state::EDGE_RUNS as usize + 48;
 
