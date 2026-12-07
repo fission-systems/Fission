@@ -70,7 +70,7 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) x86_branch_recovery_attempts: usize,
     /// Set, while a terminator is lowered, when its condition was rebuilt from
     /// a stack slot, register or flag that the same block rewrites before it.
-    pub(crate) stale_slot_read_in_terminator: bool,
+    pub(crate) stale_storage_read_in_terminator: bool,
     /// True while `lower_block_terminator` lowers a terminator's operands.
     pub(crate) lowering_terminator: bool,
     /// Blocks whose terminator is being lowered a second time, after their

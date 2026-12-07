@@ -112,10 +112,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Element/value type for a store/load varnode: float when the defining
     /// p-code op is float-class, otherwise the integer size default.
-    pub(in crate::midend::builder) fn memory_value_type_for_varnode(
-        &self,
-        vn: &Varnode,
-    ) -> NirType {
+    fn memory_value_type_for_varnode(&self, vn: &Varnode) -> NirType {
         let mut current = vn.clone();
         // Peel a short Copy/Cast chain so FLOAT_MULT → unique → Store sees float.
         for _ in 0..6 {

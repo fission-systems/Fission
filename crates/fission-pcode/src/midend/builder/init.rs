@@ -376,7 +376,7 @@ impl<'a> PreviewBuilder<'a> {
             candidate_def_keys_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
             terminator_cache: BuilderCacheMap::default(),
             x86_branch_recovery_attempts: 0,
-            stale_slot_read_in_terminator: false,
+            stale_storage_read_in_terminator: false,
             lowering_terminator: false,
             terminator_retry_blocks: HashSet::default(),
             address_to_index,

@@ -5508,11 +5508,23 @@ fn setcc_lane_read_whole_after_two_flag_rewrites_keeps_the_captured_flag() {
     // The value is `5 - ((b != c) & (a == 0))`. Rebuilding AL from the ZF
     // live at the return reads the `and`'s own flag: a `== 0` of the combined
     // value (`... & (uVar == 0)`), always zero where it should be `a == 0`.
-    let returned = code.rsplit("return ").next().expect("a return statement");
+    // The value is `5 - ((b != c) & (a == 0))`, where `a == 0` is the ZF the
+    // `and` captured (`rdi == 0`). Rebuilding AL from the ZF live at the
+    // return reads the `and`'s own flag instead: a `== 0` of the combined
+    // value (`... & (uVar == 0)`). Whether the value is inlined or goes
+    // through a variable, the path that returns it may test zero only on
+    // `rdi`, and must test it.
+    let (_, tail) = code
+        .split_once("} else {")
+        .unwrap_or_else(|| panic!("no else path in:\n{code}"));
+    let zero_tests: Vec<&str> = tail
+        .match_indices("== 0")
+        .map(|(at, _)| &tail[..at])
+        .collect();
     assert!(
-        returned.starts_with("5 - ") && !returned.contains("=="),
-        "the return must use the value the `and` produced, not a flag \
-         rebuilt after it:\n{code}"
+        !zero_tests.is_empty() && zero_tests.iter().all(|before| before.ends_with("rdi ")),
+        "the returned value must test the flag the `and` captured (`rdi == 0`), \
+         not a flag rebuilt after it:\n{code}"
     );
 }
 

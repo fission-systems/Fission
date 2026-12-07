@@ -1914,8 +1914,8 @@ impl<'a> PreviewBuilder<'a> {
     /// definition: `eax = [n]; [n] = eax - 1; test eax, eax; jg` tested the
     /// decremented `n`. Which definitions are named variables is settled
     /// while the statements are lowered, so when the condition was built from
-    /// a stack slot the block rewrites first (`stale_slot_read_in_terminator`),
-    /// the statements are lowered and the terminator is lowered again, now
+    /// a stack slot, register or flag the block rewrites first
+    /// (`stale_storage_read_in_terminator`), the statements are lowered and the terminator is lowered again, now
     /// reading the definition's name.
     pub(in crate::midend) fn lower_block_terminator(
         &mut self,
@@ -1924,11 +1924,10 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(cached) = self.terminator_cache.get(&idx) {
             return Ok(cached.clone());
         }
-        let enclosing = std::mem::replace(&mut self.stale_slot_read_in_terminator, false);
+        let enclosing = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
         let enclosing_scope = std::mem::replace(&mut self.lowering_terminator, true);
-        let attempts = self.x86_branch_recovery_attempts;
         let mut lowered = self.lower_block_terminator_once(idx);
-        let mut stale = std::mem::replace(&mut self.stale_slot_read_in_terminator, false);
+        let mut stale = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
         if stale {
             let pcode_idx = self.pcode_block_idx(idx);
             let pcode = self.pcode;
@@ -1944,12 +1943,15 @@ impl<'a> PreviewBuilder<'a> {
                 self.terminator_retry_blocks.remove(&pcode_idx);
                 if body.is_ok() {
                     // The retry re-reads the same condition, so it does not
-                    // spend a second unit of the recovery budget.
-                    self.x86_branch_recovery_attempts = attempts;
+                    // spend a second unit of the recovery budget. Only the
+                    // retry's own spending is refunded: what the block's
+                    // statements spent (other blocks' conditions) stays spent.
+                    let after_body = self.x86_branch_recovery_attempts;
                     self.terminator_cache.remove(&idx);
                     self.lowering_terminator = true;
                     lowered = self.lower_block_terminator_once(idx);
-                    stale = std::mem::replace(&mut self.stale_slot_read_in_terminator, false);
+                    self.x86_branch_recovery_attempts = after_body;
+                    stale = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
                 }
             }
         }
@@ -1964,7 +1966,7 @@ impl<'a> PreviewBuilder<'a> {
             ));
         }
         self.lowering_terminator = enclosing_scope;
-        self.stale_slot_read_in_terminator = enclosing;
+        self.stale_storage_read_in_terminator = enclosing;
         lowered
     }
 
@@ -2712,7 +2714,7 @@ impl<'a> PreviewBuilder<'a> {
         // Callers lower other blocks' conditions while lowering a block's own
         // statements, so there is no retry here: a condition that reads
         // storage its block rewrote is declined rather than returned.
-        let enclosing = std::mem::replace(&mut self.stale_slot_read_in_terminator, false);
+        let enclosing = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
         let enclosing_scope = std::mem::replace(&mut self.lowering_terminator, true);
         let cond = self
             .with_lowering_site(
@@ -2731,7 +2733,7 @@ impl<'a> PreviewBuilder<'a> {
             )
             .ok();
         self.lowering_terminator = enclosing_scope;
-        let stale = std::mem::replace(&mut self.stale_slot_read_in_terminator, enclosing);
+        let stale = std::mem::replace(&mut self.stale_storage_read_in_terminator, enclosing);
         if stale {
             return None;
         }
@@ -2950,7 +2952,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let (Ok(expr), Some(use_site)) = (&lowered, use_site)
                 && self.expr_reads_storage_rewritten_between(expr, site, use_site)
             {
-                self.stale_slot_read_in_terminator = true;
+                self.stale_storage_read_in_terminator = true;
             }
             return lowered;
         }
@@ -2979,10 +2981,14 @@ impl<'a> PreviewBuilder<'a> {
         let Some(block) = pcode.blocks.get(self.pcode_block_idx(from.block_idx)) else {
             return false;
         };
-        // `subs x9, x9, 1` computes its flags from x9 and then writes x9 in the
-        // same instruction: that write is the instruction's own destination
-        // (read-modify-write of the def's input), not a later rewrite, and a read
-        // of it is the new value by design (see `restate_rebound_compare_inputs`).
+        // The defining instruction's own destination is not a later rewrite.
+        // `subs x9, x9, 1` computes its flags from x9 and writes the result to
+        // x9 in the same instruction: when the write is a register that the
+        // defining op reads, it holds the instruction's own result, which the
+        // flags describe, and the condition built on it reads that result.
+        // (Not `restate_rebound_compare_inputs`: that is the x86 predicate path
+        // only. This was checked on the AArch64 `subs`/`b.ne` loops of the
+        // verify-gate fixtures, where declining it fails the decompile.)
         let def_op = block.ops.get(from.op_idx);
         for op_idx in from.op_idx + 1..to.op_idx.min(block.ops.len()) {
             let op = &block.ops[op_idx];
@@ -2999,12 +3005,18 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(output) = op.output.as_ref()
                 && is_register_varnode(output)
             {
-                // The names a register read takes, at each width of it.
-                for size in [1u32, 2, 4, 8, 16] {
-                    if let Some(name) = self.sla_hw_name(output.offset, size)
-                        && names.contains(&name)
-                    {
-                        return true;
+                // Any register that shares a byte with the written range, at
+                // any width (`ah` against `eax`, `eax` against `rax`), by the
+                // name a read of it would take.
+                let end = output.offset + u64::from(output.size);
+                for offset in output.offset.saturating_sub(15)..end {
+                    for size in [1u32, 2, 4, 8, 16] {
+                        if offset + u64::from(size) > output.offset
+                            && let Some(name) = self.sla_hw_name(offset, size)
+                            && names.contains(&name)
+                        {
+                            return true;
+                        }
                     }
                 }
             }

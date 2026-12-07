@@ -1231,13 +1231,13 @@ impl<'a> PreviewBuilder<'a> {
         visiting.remove(&key);
         // The expression is the definition's value where the definition is,
         // and is used here. A terminator reading it after its own block
-        // rewrote a stack slot it names would read the new value.
+        // rewrote a stack slot, register or flag it names would read the new value.
         if self.lowering_terminator
             && let (Ok(expr), Some((def_site, _)), Some(use_site)) =
                 (&result, def_site, self.current_lowering_site)
             && self.expr_reads_storage_rewritten_between(expr, def_site, use_site)
         {
-            self.stale_slot_read_in_terminator = true;
+            self.stale_storage_read_in_terminator = true;
         }
         // Bound the *output*, not just the work spent producing it. Anything
         // past the cap becomes the named binding for this storage, which is
