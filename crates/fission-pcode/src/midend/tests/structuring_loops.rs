@@ -2644,23 +2644,31 @@ fn do_while_x86_zext_passthrough_accumulator_naming() {
         .expect("preview render");
 
     // Primary invariant: the return must carry the accumulated loop value, not a
-    // pre-loop snapshot that was stuck at the initial zero.
+    // pre-loop snapshot that was stuck at the initial zero. `xor eax, eax` reads
+    // nothing, so the accumulator is planned like any other storage and the
+    // return may state the width it narrows to (`(uint)xVar4`).
     let returned = code
         .lines()
         .find_map(|line| line.trim().strip_prefix("return ")?.strip_suffix(';'))
         .unwrap_or_else(|| panic!("expected a return value: {code}"));
+    assert_ne!(returned, "0", "stale zero returned: {code}");
+    let returned_locals: Vec<&str> = returned
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| word.ends_with(|c: char| c.is_ascii_digit()) && word.contains("Var"))
+        .collect();
     assert!(
-        returned != "0" && returned.chars().all(|c| c.is_alphanumeric() || c == '_'),
+        !returned_locals.is_empty(),
         "expected the accumulated value returned, got stale temp or zero: {code}"
     );
 
-    // Secondary invariant: the loop body accumulates *into* the returned
-    // variable, not into a temp the return never sees.
+    // Secondary invariant: the loop body defines the variable the return reads,
+    // not a temp the return never sees.
     let (_, loop_body) = code.split_once("do {").expect("do-while loop");
     assert!(
-        loop_body.contains(&format!("{returned} +="))
-            || loop_body.contains(&format!("{returned} = {returned} +")),
-        "expected the returned variable as the loop accumulator in the body: {code}"
+        returned_locals.iter().any(|local| {
+            loop_body.contains(&format!("{local} = ")) || loop_body.contains(&format!("{local} +="))
+        }),
+        "expected the loop to define the returned variable: {code}"
     );
 }
 

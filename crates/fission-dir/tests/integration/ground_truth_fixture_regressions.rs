@@ -87,19 +87,24 @@ fn read_modify_write_low_lane_matches_the_machine() {
 /// garbage.
 #[test]
 fn unrolled_loop_remainder_carries_its_counter_and_both_values() {
-    let (fixture, address) = ("unrolled_remainder_clang18_x64_o2.elf", 0x1130);
-    let (outcome, checked, planned) = ground_truth_at(fixture, address);
-    assert!(
-        !matches!(
-            outcome,
-            VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
-        ),
-        "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
-    );
-    // A divergence stops the run at the first few counterexamples (8 checked
-    // before the fix); a clean function runs the whole plan.
-    assert!(
-        checked > 8,
-        "{fixture} {address:#x}: only {checked}/{planned} runs executed"
-    );
+    // x86-64 and x86-32 builds of one source (see the fixture's `.c`).
+    for (fixture, address) in [
+        ("unrolled_remainder_clang18_x64_o2.elf", 0x2011c0),
+        ("unrolled_remainder_clang18_x86_o2.elf", 0x401140),
+    ] {
+        let (outcome, checked, planned) = ground_truth_at(fixture, address);
+        assert!(
+            !matches!(
+                outcome,
+                VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+            ),
+            "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+        );
+        // A divergence stops the run at the first few counterexamples (8
+        // checked before the fix); a clean function runs the whole plan.
+        assert!(
+            checked > 8,
+            "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+        );
+    }
 }

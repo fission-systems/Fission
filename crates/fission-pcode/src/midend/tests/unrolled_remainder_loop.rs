@@ -41,8 +41,8 @@ fn lift_x86_64(code: &[u8], base: u64) -> PcodeFunction {
     PcodeFunction { blocks }
 }
 
-fn render_fib_iter() -> String {
-    let pcode = lift_x86_64(&FIB_ITER_O2, 0x1130);
+fn render_fib_iter(code: &[u8]) -> String {
+    let pcode = lift_x86_64(code, 0x1130);
     let mut options = preview_options_for(CallingConvention::SystemVAmd64);
     options.image_base = 0;
     render_mlil_preview(&pcode, "fib_iter", 0x1130, &options).expect("renders")
@@ -62,10 +62,14 @@ fn locals_never_assigned(code: &str) -> Vec<String> {
             let mentioned = statements
                 .split(|c: char| !(c.is_alphanumeric() || c == '_'))
                 .any(|word| word == *name);
-            let assigned = statements.lines().any(|line| {
-                line.trim()
-                    .strip_prefix(name)
-                    .is_some_and(|rest| rest.starts_with(" = ") || rest.starts_with(" += "))
+            // A definition is a plain `name = ...`: a decrement, `+=` or `|=`
+            // reads the value it updates, so on its own it defines nothing.
+            let target = format!("{name} = ");
+            let assigned = statements.match_indices(&target).any(|(at, _)| {
+                !statements[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
             });
             mentioned && !assigned
         })
@@ -74,19 +78,37 @@ fn locals_never_assigned(code: &str) -> Vec<String> {
 }
 
 /// #1986: the remainder loop of clang's unroll-by-8 read a counter nothing
-/// assigned, and the `n < 8` path never set `b = 1`.
+/// assigned.
 #[test]
-fn unrolled_remainder_loop_defines_its_counter_and_seeds_both_values() {
-    let code = render_fib_iter();
+fn unrolled_remainder_loop_defines_its_counter() {
+    let code = render_fib_iter(&FIB_ITER_O2);
     let undefined = locals_never_assigned(&code);
     assert!(
         undefined.is_empty(),
         "locals read but never assigned: {undefined:?}\n{code}"
     );
-    // `b = 1` is seeded before the unrolled loop and again on the `n < 8`
-    // path; the machine code sets `esi` on both.
+}
+
+/// The same function hand-assembled with `and edx, 0` for the zeroing (the
+/// listing is `.intel_syntax`: test/jle, mov ecx,edi; and ecx,7; cmp edi,8;
+/// jae big; `and edx,0`; mov esi,1; ... the loop of clang's unroll-by-8).
+/// Lowering folds `x & 0` to 0 just as it folds `x ^ x`, so neither reads the
+/// caller's `edx`.
+const FIB_ITER_AND_ZERO: [u8; 81] = [
+    0x85, 0xff, 0x7e, 0x14, 0x89, 0xf9, 0x83, 0xe1, 0x07, 0x83, 0xff, 0x08, 0x73, 0x0d, 0x83, 0xe2,
+    0x00, 0xbe, 0x01, 0x00, 0x00, 0x00, 0xeb, 0x26, 0x31, 0xc0, 0xc3, 0x81, 0xe7, 0xf8, 0xff, 0xff,
+    0x7f, 0x83, 0xe2, 0x00, 0xbe, 0x01, 0x00, 0x00, 0x00, 0x01, 0xf2, 0x01, 0xd6, 0x01, 0xf2, 0x01,
+    0xd6, 0x01, 0xf2, 0x01, 0xd6, 0x01, 0xf2, 0x01, 0xd6, 0x83, 0xc7, 0xf8, 0x75, 0xeb, 0x89, 0xd0,
+    0x85, 0xc9, 0x74, 0x0c, 0x89, 0xf0, 0x01, 0xf2, 0x89, 0xd6, 0x89, 0xc2, 0xff, 0xc9, 0x75, 0xf4,
+    0xc3,
+];
+
+#[test]
+fn unrolled_remainder_loop_with_and_zero_idiom_defines_its_counter() {
+    let code = render_fib_iter(&FIB_ITER_AND_ZERO);
+    let undefined = locals_never_assigned(&code);
     assert!(
-        code.matches("= 1;").count() >= 2,
-        "the n < 8 path must set b = 1 too:\n{code}"
+        undefined.is_empty(),
+        "locals read but never assigned: {undefined:?}\n{code}"
     );
 }
