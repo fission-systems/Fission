@@ -4,10 +4,14 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::all)]
 
+mod capability;
 mod recorder;
 mod snapshot;
 mod types;
 
+pub use capability::{
+    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 pub use recorder::{RecordingStatus, TTDRecorder};
 pub use snapshot::{ExecutionSnapshot, MemoryDelta, ShadowDelta, SnapshotStats};
 pub use types::{
@@ -17,7 +21,7 @@ pub use types::{
 
 /// Object-safe timeline interface for consumers that should not depend on a
 /// concrete backend implementation.
-pub trait TimelineDriver: Send {
+pub trait TimelineDriver: Send + TtdBackend {
     /// Start a new recording session on this timeline.
     fn start_recording(&mut self);
     /// Stop recording on this timeline.

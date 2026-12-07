@@ -10,7 +10,10 @@ use crate::debug::rr::RRDebugger;
 // Windows build cannot tell.
 #[cfg(target_os = "linux")]
 use crate::debug::traits::TimeTravelDebugger;
-use fission_ttd::{RegisterState, SnapshotStats, TTDRecorder, TimelineDriver};
+use fission_ttd::{
+    CapabilitySupport, RegisterState, SnapshotStats, TTDRecorder, TimelineDriver,
+    TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 
 pub use fission_ttd::{ExecutionSnapshot, MemoryDelta, RecordingStatus};
 
@@ -404,6 +407,37 @@ impl TimelineDriver for Timeline {
     }
 }
 
+impl TtdBackend for Timeline {
+    fn ttd_capabilities(&self) -> TtdCapabilities {
+        match &self.backend {
+            Backend::Internal(_) => TtdCapabilities {
+                position_kind: TimelinePositionKind::BackendDefined,
+                recording: CapabilitySupport::Available,
+                // This backend moves among snapshots; it does not control or
+                // restore the process that produced the stop events.
+                seek: CapabilitySupport::Available,
+                reverse_step: CapabilitySupport::Partial,
+                reverse_continue: CapabilitySupport::Unsupported,
+                state_restore: CapabilitySupport::Unsupported,
+                deterministic_replay: CapabilitySupport::Unsupported,
+                memory_history: CapabilitySupport::Unsupported,
+                shadow_history: CapabilitySupport::Unsupported,
+                external_inputs: CapabilitySupport::Unsupported,
+            },
+            #[cfg(target_os = "linux")]
+            Backend::RR(rr) => rr.ttd_capabilities(),
+        }
+    }
+
+    fn ttd_completeness(&self) -> TraceCompleteness {
+        match &self.backend {
+            Backend::Internal(recorder) => recorder.ttd_completeness(),
+            #[cfg(target_os = "linux")]
+            Backend::RR(rr) => rr.ttd_completeness(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +541,29 @@ mod tests {
         assert!(matches!(timeline.seek_start(), SeekResult::Empty));
         assert!(matches!(timeline.seek_end(), SeekResult::Empty));
         assert!(matches!(timeline.seek_to(0), SeekResult::Empty));
+    }
+
+    #[test]
+    fn internal_timeline_reports_snapshot_navigation_without_state_replay() {
+        let mut recorder = TTDRecorder::with_max_snapshots(2);
+        recorder.start_recording();
+        for step in [0, 1, 2] {
+            recorder.record_step(step, RegisterState::at(0x1000 + step), 1);
+        }
+        let timeline = Timeline::from_recorder(recorder);
+
+        let capabilities = timeline.ttd_capabilities();
+        assert_eq!(capabilities.recording, CapabilitySupport::Available);
+        assert_eq!(capabilities.seek, CapabilitySupport::Available);
+        assert_eq!(capabilities.state_restore, CapabilitySupport::Unsupported);
+        assert_eq!(
+            capabilities.deterministic_replay,
+            CapabilitySupport::Unsupported
+        );
+        let completeness = timeline.ttd_completeness();
+        assert_eq!(completeness.retained_range, Some((1, 2)));
+        assert_eq!(completeness.retained_snapshots, Some(2));
+        assert_eq!(completeness.evicted_snapshots, Some(1));
     }
 
     #[test]
