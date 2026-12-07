@@ -1826,6 +1826,11 @@ mod preparation_cache_tests {
             ("nios2:LE:32:R1", false, "r2"),
             ("RX:LE:32:RXv3", false, "r1"),
             ("Allegrex:LE:32:default", false, "v0"),
+            ("VAX:LE:32:default", false, "r0"),
+            ("lanai:BE:32:default", false, "rv"),
+            ("xCORE:LE:32:XS3", false, "r0"),
+            ("sBPF:LE:64:v2", true, "r0"),
+            ("Wasm:LE:32:default", false, "ri0"),
         ] {
             let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
             let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))

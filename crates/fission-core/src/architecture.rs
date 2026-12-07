@@ -1683,11 +1683,16 @@ mod tests {
                 "Allegrex",
                 "Alpha",
                 "EmotionEngine",
+                "Lanai",
                 "MicroBlaze",
                 "NiosII",
                 "RX",
                 "SH",
-                "s390x"
+                "VAX",
+                "Wasm",
+                "s390x",
+                "sBPF",
+                "xCORE"
             ]
         );
         let mut languages: Vec<&str> = fission_sleigh_specs::imported_languages()
@@ -1703,15 +1708,22 @@ mod tests {
                 "Allegrex:LE:32:default",
                 "MicroBlaze:BE:32:default",
                 "RX:LE:32:RXv3",
+                "VAX:LE:32:default",
+                "Wasm:LE:32:default",
+                "lanai:BE:32:default",
                 "nios2:LE:32:R1",
                 "r5900:LE:32:default",
                 "s390x:BE:64:default",
+                "sBPF:LE:64:v2",
                 "sh3:LE:32:default",
+                "xCORE:LE:32:XS3",
             ]
         );
         assert!(!is_promoted_imported_language("21264:LE:64:nt"));
         assert!(!is_promoted_imported_language("MicroBlaze:BE:64:default"));
         assert!(!is_promoted_imported_language("MMIX:BE:64:default"));
+        assert!(!is_promoted_imported_language("sBPF:LE:64:v1"));
+        assert!(!is_promoted_imported_language("xCORE:LE:32:XS1"));
         assert!(!is_promoted_imported_language("RISCV:LE:64:RV64GC"));
     }
 
@@ -1723,9 +1735,13 @@ mod tests {
         const EM_SH: u16 = 42;
         const EM_VAX: u16 = 75;
         const EM_MMIX: u16 = 80;
+        const EM_M32R: u16 = 88;
         const EM_ALTERA_NIOS2: u16 = 113;
         const EM_RX: u16 = 173;
         const EM_MICROBLAZE: u16 = 189;
+        const EM_XCORE: u16 = 203;
+        const EM_LANAI: u16 = 244;
+        const EM_SBPF: u16 = 263;
         const EM_ALPHA: u16 = 36902;
 
         let (_, s390x) =
@@ -1808,8 +1824,33 @@ mod tests {
             .expect("EmotionEngine R5900");
         assert_eq!(r5900.pair.language_id.as_str(), "r5900:LE:32:default");
 
+        let (_, vax) =
+            select_elf_load_spec(EM_VAX, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("VAX ELF");
+        assert_eq!(vax.pair.language_id.as_str(), "VAX:LE:32:default");
+
+        let (_, xcore) =
+            select_elf_load_spec(EM_XCORE, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("xCORE ELF");
+        assert_eq!(xcore.pair.language_id.as_str(), "xCORE:LE:32:XS3");
+
+        let (_, lanai) =
+            select_elf_load_spec(EM_LANAI, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("Lanai ELF");
+        assert_eq!(lanai.pair.language_id.as_str(), "lanai:BE:32:default");
+
+        // sBPF v1 (e_flags=0) is compile-only: no oracle runs it.
+        assert!(
+            select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 0, 0)
+                .map_or(true, |(_, spec)| {
+                    spec.pair.language_id.as_str() != "sBPF:LE:64:v1"
+                }),
+            "sBPF v1 selected while compile-only"
+        );
+
+        let (_, sbpf_v2) =
+            select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 2, 0).expect("sBPF v2 ELF");
+        assert_eq!(sbpf_v2.pair.language_id.as_str(), "sBPF:LE:64:v2");
+
         assert!(matches!(
-            select_elf_load_spec(EM_VAX, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            select_elf_load_spec(EM_M32R, ELFCLASS32, ELFDATA2MSB, 0, 0),
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
         ));
         // Hexagon's opinion is only in the spec tree, like the imported
@@ -1821,7 +1862,14 @@ mod tests {
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
         ));
         let known = known_language_ids().expect("known_language_ids");
-        assert!(!known.contains("VAX:LE:32:default"));
+        assert!(known.contains("VAX:LE:32:default"));
+        assert!(known.contains("lanai:BE:32:default"));
+        assert!(known.contains("xCORE:LE:32:XS3"));
+        assert!(known.contains("sBPF:LE:64:v2"));
+        assert!(!known.contains("sBPF:LE:64:v1"));
+        assert!(!known.contains("xCORE:LE:32:XS1"));
+        assert!(known.contains("Wasm:LE:32:default"));
+        assert!(!known.contains("M32R:BE:32:default"));
         assert!(!known.contains("TC32:LE:32:default"));
         assert!(known.contains("s390x:BE:64:default"));
     }

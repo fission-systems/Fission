@@ -99,11 +99,13 @@ pub fn compile_frontend(
         pcode_ops,
         pattern_nodes: collector.pattern_nodes,
         sla_spaces: BTreeMap::new(),
+        sla_default_space_index: None,
         sla_unique_space_index: u64::MAX,
         sla_register_space_index: u64::MAX,
         sla_uniqbase: 0,
         sla_uniqmask: 0,
         sla_alignment: 1,
+        sla_context_flow_mask: Vec::new(),
         userops: std::sync::Arc::new(BTreeMap::new()),
         fast_spaces: Default::default(),
     })
@@ -230,11 +232,32 @@ pub fn build_frontend_from_sla_native_model(
     // space IDs. These replace UNIQUE_SPACE_ID=3, register space=4, and the
     // 0x9300 unique offset seed that were previously architecture-specific constants.
     compiled.sla_spaces = library.spaces.clone();
+    compiled.sla_default_space_index = library.default_space_index;
     compiled.sla_unique_space_index = library.unique_space_index;
     compiled.sla_register_space_index = library.register_space_index;
     compiled.sla_uniqbase = library.uniqbase;
     compiled.sla_uniqmask = library.uniqmask;
     compiled.sla_alignment = library.alignment;
+    let mut flow_override = PackedContextOverride::default();
+    let mut noflow_override = PackedContextOverride::default();
+    for field in &library.native.context_fields {
+        if let Some((bit_offset, bit_width)) = field.bit_range() {
+            if bit_width > 0 {
+                if field.flow {
+                    let _ = flow_override.set_bits(bit_offset, bit_width, 0);
+                } else {
+                    let _ = noflow_override.set_bits(bit_offset, bit_width, 0);
+                }
+            }
+        }
+    }
+    compiled.sla_context_flow_mask = flow_override
+        .mask()
+        .words()
+        .iter()
+        .zip(noflow_override.mask().words().iter())
+        .map(|(&f, &nf)| f & !nf)
+        .collect();
     compiled.userops = std::sync::Arc::new(library.userops.clone());
     // Once a packaged .sla library is available, runtime execution must be
     // driven by that constructor identity domain only.
@@ -329,6 +352,11 @@ fn executable_constructor_from_sla_template(
         .ops
         .iter()
         .any(|op| op.opcode != CompiledOpTplOpcode::Build)
+        // Constructors with an explicit `export` handle (for example VAX
+        // `R1_1: M1_1 is M1_1 { export *:1 M1_1; }` or Rabbit `mAbs2`) must
+        // materialize their own exported `HandleTpl` rather than letting the
+        // child subtable replace them.
+        || sla_template.constructor_template.result.is_some()
         || sla_template.named_templates.iter().any(|template| {
             template.as_ref().is_some_and(|template| {
                 template

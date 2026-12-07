@@ -62,6 +62,27 @@ fn get_well_known_function_hints(name: &str) -> Option<NirFunctionHints> {
     })
 }
 
+/// Whether the function at `address` *is* the library function its name says.
+///
+/// A name alone is not evidence: a first-party `int encrypt(int)` shares its
+/// name with glibc's `void encrypt(char *, int)`, and taking that prototype
+/// replaced the recovered return type and parameters (and printed the body as
+/// `return;`). The API database may describe a function's own signature only
+/// when something other than the spelling ties the function to a library: it
+/// is an import (or a thunk that jumps through an import slot, which the call
+/// target index already files as an import), or a FID match named it.
+fn function_is_library_function(
+    target_ref: &CallTargetRef,
+    fact_store: &FactStore,
+    address: u64,
+) -> bool {
+    target_ref.provenance == CallTargetProvenance::Import
+        || fact_store.chosen_name_fact(address).is_some_and(|fact| {
+            fact.provenance == FactProvenance::StrongFid
+                && sanitize_nir_symbol_name(&fact.name) == target_ref.symbol
+        })
+}
+
 fn get_go_function_hints(name: &str, binary: &LoadedBinary) -> Option<NirFunctionHints> {
     let go_ver = binary.go_version.as_deref()?;
     let goos = GoTypeinfoDatabase::goos_from_format(&binary.format);
@@ -274,13 +295,33 @@ pub(crate) fn build_nir_type_context(
         .map(|(address, target_ref)| (*address, target_ref.clone()))
         .collect::<HashMap<_, _>>();
 
+    // The targets the binary *defines* take nothing from the API database by
+    // name: only those tied to a library by more than their spelling do.
+    let library_target_refs = all_target_refs
+        .iter()
+        .filter(|(target_address, target_ref)| {
+            function_is_library_function(target_ref, fact_store, **target_address)
+        })
+        .map(|(target_address, target_ref)| (*target_address, target_ref.clone()))
+        .collect::<HashMap<_, _>>();
+    let library_names = library_target_refs
+        .values()
+        .map(|target_ref| target_ref.symbol.as_str())
+        .collect::<HashSet<_>>();
+    let defined_names = all_target_refs
+        .values()
+        .map(|target_ref| target_ref.symbol.as_str())
+        .filter(|name| !library_names.contains(name))
+        .collect::<HashSet<_>>();
+
     let mut function_hints = build_nir_function_hints(binary, fact_store, address);
     if function_hints.is_none() {
-        let name = all_target_refs
-            .get(&address)
-            .map(|tr| tr.symbol.as_str())
-            .unwrap_or("");
-        if let Some(well_known) = get_well_known_function_hints(name) {
+        let target_ref = all_target_refs.get(&address);
+        let name = target_ref.map(|tr| tr.symbol.as_str()).unwrap_or("");
+        if let Some(well_known) = target_ref
+            .filter(|tr| function_is_library_function(tr, fact_store, address))
+            .and_then(|tr| get_well_known_function_hints(&tr.symbol))
+        {
             function_hints = Some(well_known);
         } else if let Some(go_hints) = get_go_function_hints(name, binary) {
             function_hints = Some(go_hints);
@@ -303,10 +344,12 @@ pub(crate) fn build_nir_type_context(
         callee_argument_register_writes: HashMap::new(),
         callee_stack_frames: HashMap::new(),
         call_prototype_summaries,
-        call_result_is_source_value: build_nir_call_result_facts(&all_target_refs),
+        call_result_is_source_value: build_nir_call_result_facts(&library_target_refs),
         call_param_rules: call_param_rules_for_binary(binary, &all_target_refs)
-            .as_ref()
-            .clone(),
+            .iter()
+            .filter(|rule| !defined_names.contains(rule.callee_name.as_str()))
+            .cloned()
+            .collect(),
         function_hints,
         struct_types: build_nir_struct_type_hints(binary),
         function_type_aliases: binary
@@ -4612,6 +4655,108 @@ mod tests {
         assert!(
             differs,
             "expected at least one Win32 call_param_rule struct size to differ between 32-bit and 64-bit"
+        );
+    }
+
+    /// An ELF carrying one function named `name` at 0x1000, imported or not.
+    fn named_function_binary(name: &str, is_import: bool) -> fission_loader::loader::LoadedBinary {
+        LoadedBinaryBuilder::new("named.elf".to_string(), DataBuffer::Heap(vec![0u8; 0x3000]))
+            .format("ELF")
+            .is_64bit(true)
+            .add_section(fission_loader::loader::SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x1000,
+                virtual_size: 0x2000,
+                file_offset: 0,
+                file_size: 0x2000,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .add_function(fission_loader::loader::types::FunctionInfo {
+                name: name.to_string(),
+                address: 0x1000,
+                size: 8,
+                is_import,
+                ..Default::default()
+            })
+            .build()
+            .expect("build named fixture")
+    }
+
+    /// A function whose body is defined in the binary does not take a library
+    /// prototype because its name matches one: glibc's `void encrypt(char *,
+    /// int)` made a local `int encrypt(int)` print as `return;`.
+    #[test]
+    fn defined_function_takes_no_api_prototype_from_its_name_alone() {
+        let binary = named_function_binary("encrypt", false);
+        let facts = FactStore::from_binary_without_signature_matches(&binary);
+        let ctx = super::build_nir_type_context(&binary, &facts, 0x1000);
+        assert!(
+            ctx.function_hints.is_none(),
+            "a defined function must keep its recovered signature, got {:?}",
+            ctx.function_hints
+        );
+    }
+
+    /// Negative control: an import is the library function, so the database
+    /// prototype still names its parameters and return type.
+    #[test]
+    fn imported_function_still_takes_its_api_prototype() {
+        let binary = named_function_binary("encrypt", true);
+        let facts = FactStore::from_binary_without_signature_matches(&binary);
+        let ctx = super::build_nir_type_context(&binary, &facts, 0x1000);
+        let hints = ctx.function_hints.expect("an import keeps its prototype");
+        assert_eq!(hints.return_type_name.as_deref(), Some("void"));
+        assert_eq!(hints.param_names.len(), 2);
+    }
+
+    /// Negative control: a statically linked library function that a FID match
+    /// named is that library function, whatever the symbol table says.
+    #[test]
+    fn fid_matched_function_still_takes_its_api_prototype() {
+        let binary = named_function_binary("encrypt", false);
+        let mut facts = FactStore::from_binary_without_signature_matches(&binary);
+        facts.ingest_name_fact(
+            0x1000,
+            "encrypt".to_string(),
+            fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+        );
+        let ctx = super::build_nir_type_context(&binary, &facts, 0x1000);
+        let hints = ctx.function_hints.expect("a FID match keeps its prototype");
+        assert_eq!(hints.return_type_name.as_deref(), Some("void"));
+    }
+
+    /// The call side of the same rule: a call to a defined function is not
+    /// told its result is void, nor given the library's pointer-parameter
+    /// rules, because of its name. Calls to the real import still are.
+    #[test]
+    fn calls_to_a_defined_function_take_no_api_facts_from_its_name() {
+        for name in ["encrypt", "AccessCheckAndAuditAlarmA"] {
+            let binary = named_function_binary(name, false);
+            let facts = FactStore::from_binary_without_signature_matches(&binary);
+            let ctx = super::build_nir_type_context(&binary, &facts, 0x2000);
+            assert!(
+                ctx.call_result_is_source_value.get(name).is_none(),
+                "{name}: a defined function's result is not void by name"
+            );
+            assert!(
+                !ctx.call_param_rules.iter().any(|r| r.callee_name == name),
+                "{name}: a defined function takes no library parameter rule by name"
+            );
+        }
+        let binary = named_function_binary("encrypt", true);
+        let facts = FactStore::from_binary_without_signature_matches(&binary);
+        let ctx = super::build_nir_type_context(&binary, &facts, 0x2000);
+        assert_eq!(ctx.call_result_is_source_value.get("encrypt"), Some(&false));
+        let binary = named_function_binary("AccessCheckAndAuditAlarmA", true);
+        let facts = FactStore::from_binary_without_signature_matches(&binary);
+        let ctx = super::build_nir_type_context(&binary, &facts, 0x2000);
+        assert!(
+            ctx.call_param_rules
+                .iter()
+                .any(|r| r.callee_name == "AccessCheckAndAuditAlarmA"),
+            "an import keeps its parameter rule"
         );
     }
 

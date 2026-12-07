@@ -38,7 +38,6 @@ KR1878
 KVX
 KonamiCPU
 LM32
-Lanai
 Lua
 M32R
 M6800
@@ -108,12 +107,10 @@ Uxn
 V60
 V810
 V8Ignition
-VAX
 VMU
 VideoCore4
 Visium
 WE32100
-Wasm
 WonderSwan
 XA
 XaviX
@@ -123,9 +120,7 @@ Z8000
 eZ80
 i860
 nanoMIPS
-sBPF
 uPD7725
 uPD7810
 uPD78xx
 unSP
-xCORE
