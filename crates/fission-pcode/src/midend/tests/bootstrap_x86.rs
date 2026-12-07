@@ -1831,6 +1831,7 @@ fn render_branch_to_unnamed_entry(
     options: MlilPreviewOptions,
     arg_reg: Option<Varnode>,
     entry_is_function: bool,
+    context: PreviewTypeContext,
 ) -> String {
     let (base, target) = (0x406000_u64, 0x407000_u64);
     let mut ops = Vec::new();
@@ -1895,7 +1896,7 @@ fn render_branch_to_unnamed_entry(
         base,
         &options,
         Some(&binary),
-        Some(&PreviewTypeContext::default()),
+        Some(&context),
         None,
     )
     .expect("preview render")
@@ -1904,7 +1905,12 @@ fn render_branch_to_unnamed_entry(
 #[test]
 fn preview_direct_branch_to_unnamed_function_entry_is_a_tail_call() {
     // i686 gcc -O2: `jmp helper` to a static function of a stripped binary.
-    let code = render_branch_to_unnamed_entry(preview_options_x86(), None, true);
+    let code = render_branch_to_unnamed_entry(
+        preview_options_x86(),
+        None,
+        true,
+        PreviewTypeContext::default(),
+    );
     assert!(code.contains("return sub_407000();"), "{code}");
     assert!(!code.contains("(*)())("), "{code}");
     // The callee is no data object either.
@@ -1916,15 +1922,35 @@ fn preview_direct_branch_to_unnamed_function_entry_recovers_its_args() {
     // The same identity lets the tail call's staged arguments be recovered,
     // as for a named callee.
     let rcx = reg(0x08, 8);
-    let code = render_branch_to_unnamed_entry(preview_options_win64(), Some(rcx), true);
+    let code = render_branch_to_unnamed_entry(
+        preview_options_win64(),
+        Some(rcx),
+        true,
+        PreviewTypeContext::default(),
+    );
     assert!(code.contains("return sub_407000(7);"), "{code}");
+}
+
+#[test]
+fn preview_direct_branch_to_an_ambiguous_unnamed_entry_is_not_guessed() {
+    // The entry is listed, but the address has several identities: naming
+    // it `sub_407000` would pick one of them, so the jump keeps its surface.
+    let mut context = PreviewTypeContext::default();
+    context.ambiguous_call_targets.insert(0x407000);
+    let code = render_branch_to_unnamed_entry(preview_options_x86(), None, true, context);
+    assert!(!code.contains("return sub_407000();"), "{code}");
 }
 
 #[test]
 fn preview_direct_branch_to_a_non_entry_is_not_named_a_call() {
     // Negative control: the address names no function entry, so the jump is
     // not proven to be a call and keeps its indirect-transfer surface.
-    let code = render_branch_to_unnamed_entry(preview_options_x86(), None, false);
+    let code = render_branch_to_unnamed_entry(
+        preview_options_x86(),
+        None,
+        false,
+        PreviewTypeContext::default(),
+    );
     assert!(!code.contains("return sub_407000();"), "{code}");
 }
 
