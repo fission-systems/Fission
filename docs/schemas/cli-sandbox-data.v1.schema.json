@@ -668,6 +668,116 @@
           },
           "additionalProperties": true
         },
+        "ttd_status": {
+          "description": "Versioned backend capabilities and retained-history facts when a TTD option was requested.",
+          "type": "object",
+          "required": [
+            "schema_version",
+            "capabilities",
+            "completeness"
+          ],
+          "properties": {
+            "schema_version": {
+              "type": "integer",
+              "const": 1
+            },
+            "capabilities": {
+              "type": "object",
+              "required": [
+                "position_kind",
+                "recording",
+                "checkpoint",
+                "seek",
+                "reverse_step",
+                "reverse_continue",
+                "state_restore",
+                "deterministic_replay",
+                "memory_history",
+                "shadow_history",
+                "external_inputs"
+              ],
+              "properties": {
+                "position_kind": {
+                  "type": "string",
+                  "enum": [
+                    "instruction_count",
+                    "timeline_event",
+                    "native_trace",
+                    "backend_defined",
+                    "unknown"
+                  ]
+                },
+                "recording": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "checkpoint": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "seek": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "reverse_step": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "reverse_continue": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "state_restore": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "deterministic_replay": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "memory_history": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "shadow_history": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                },
+                "external_inputs": {
+                  "type": "string",
+                  "enum": ["available", "partial", "unsupported", "unknown"]
+                }
+              },
+              "additionalProperties": false
+            },
+            "completeness": {
+              "type": "object",
+              "required": [
+                "retained_range",
+                "retained_snapshots",
+                "evicted_snapshots",
+                "retained_external_inputs",
+                "evicted_external_inputs",
+                "retained_backend_states"
+              ],
+              "properties": {
+                "retained_range": {
+                  "type": ["array", "null"],
+                  "items": { "type": "integer" },
+                  "minItems": 2,
+                  "maxItems": 2
+                },
+                "retained_snapshots": { "type": ["integer", "null"] },
+                "evicted_snapshots": { "type": ["integer", "null"] },
+                "retained_external_inputs": { "type": ["integer", "null"] },
+                "evicted_external_inputs": { "type": ["integer", "null"] },
+                "retained_backend_states": { "type": ["integer", "null"] }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "warnings": {
           "description": "Reasons the run's verdict may not be the program's (also lifted into the envelope's `warnings`). Absent when there are none.",
           "type": "array",

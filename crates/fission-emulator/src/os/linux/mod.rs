@@ -267,6 +267,9 @@ pub(crate) fn decode_linux_syscall_errno(ret: u64, pointer_size: u8) -> Option<i
 /// silence, it is the only honest one, and it is the answer every caller of an
 /// optional syscall is already written for.
 const ENOSYS: u64 = (-38i64) as u64;
+const LINUX_TTD_STATE_TYPE: &str = "fission-linux.task-scheduler";
+const LINUX_TTD_STATE_SCHEMA: u16 = 1;
+const MAX_LINUX_TTD_STATE_BYTES: usize = 64 * 1024 * 1024;
 
 impl OsEnvironment for LinuxEnv {
     fn delivers_fault_signals(&self) -> bool {
@@ -318,6 +321,66 @@ impl OsEnvironment for LinuxEnv {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .restore_concolic_snapshot(saved)
+    }
+
+    fn capture_ttd_state(&self) -> Result<Option<super::env::OsTtdState>> {
+        anyhow::ensure!(
+            self.plt_lazy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "TTD checkpoint does not support active Linux lazy PLT binding state"
+        );
+        let scheduler = self
+            .task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let payload = serde_json::to_vec(&scheduler)
+            .map_err(|error| anyhow::anyhow!("serialize Linux TTD scheduler state: {error}"))?;
+        anyhow::ensure!(
+            payload.len() <= MAX_LINUX_TTD_STATE_BYTES,
+            "Linux TTD scheduler state exceeds the {MAX_LINUX_TTD_STATE_BYTES} byte limit"
+        );
+        Ok(Some(super::env::OsTtdState {
+            state_type: LINUX_TTD_STATE_TYPE.to_string(),
+            schema_version: LINUX_TTD_STATE_SCHEMA,
+            payload,
+        }))
+    }
+
+    fn restore_ttd_state(&self, state: Option<&super::env::OsTtdState>) -> Result<()> {
+        anyhow::ensure!(
+            self.plt_lazy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_none(),
+            "TTD restore does not support active Linux lazy PLT binding state"
+        );
+        let state = state.ok_or_else(|| {
+            anyhow::anyhow!("TTD checkpoint is missing Linux task scheduler state")
+        })?;
+        anyhow::ensure!(
+            state.state_type == LINUX_TTD_STATE_TYPE,
+            "unsupported Linux TTD state type `{}`",
+            state.state_type
+        );
+        anyhow::ensure!(
+            state.schema_version == LINUX_TTD_STATE_SCHEMA,
+            "unsupported Linux TTD state schema {}",
+            state.schema_version
+        );
+        anyhow::ensure!(
+            state.payload.len() <= MAX_LINUX_TTD_STATE_BYTES,
+            "Linux TTD scheduler state exceeds the {MAX_LINUX_TTD_STATE_BYTES} byte limit"
+        );
+        let scheduler: task::LinuxTaskScheduler = serde_json::from_slice(&state.payload)
+            .map_err(|error| anyhow::anyhow!("decode Linux TTD scheduler state: {error}"))?;
+        *self
+            .task_scheduler
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = scheduler;
+        Ok(())
     }
 
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
@@ -922,6 +985,7 @@ fn taint_syscall_output(emu: &mut Emulator, number: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::os::env::OsEnvironment;
     use crate::pcode::page_map::prot;
     use fission_loader::loader::{DataBuffer, LoadedBinaryBuilder};
 
@@ -956,6 +1020,27 @@ mod tests {
         // Slot 2 must remain completely intact
         let slot2_bytes = state.read_space(state.ram_space(), got_slot2, 4).unwrap();
         assert_eq!(slot2_bytes, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+    }
+
+    #[test]
+    fn linux_ttd_state_round_trips_scheduler_identity_and_rejects_active_lazy_plt() {
+        let identity = GuestProcessIdentity {
+            pid: 4242,
+            ppid: 41,
+            pgid: 42,
+            sid: 43,
+        };
+        let source = LinuxEnv::with_process_identity(identity);
+        let state = source.capture_ttd_state().unwrap().unwrap();
+        assert_eq!(state.state_type, LINUX_TTD_STATE_TYPE);
+        assert_eq!(state.schema_version, LINUX_TTD_STATE_SCHEMA);
+
+        let target = LinuxEnv::new();
+        target.restore_ttd_state(Some(&state)).unwrap();
+        assert_eq!(target.capture_ttd_state().unwrap().as_ref(), Some(&state));
+
+        target.set_plt_lazy(dynlink::PltLazyTable::default());
+        assert!(target.capture_ttd_state().is_err());
     }
 
     #[test]

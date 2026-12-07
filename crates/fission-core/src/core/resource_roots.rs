@@ -321,11 +321,7 @@ fn materialize_embedded_sleigh_specs(primary: Option<&Path>) -> PathBuf {
         Err(e) => tracing::warn!("no private temporary directory: {e}"),
     }
     let fresh = match fission_util::tempdir::tempdir() {
-        Ok(dir) => {
-            let path = dir.path().to_path_buf();
-            std::mem::forget(dir);
-            path
-        }
+        Ok(dir) => dir.keep(),
         Err(e) => {
             tracing::error!("no directory for the embedded SLEIGH specs: {e}");
             return PathBuf::from("/nonexistent-fission-sleigh-specs");

@@ -327,11 +327,11 @@ impl SimProcedure for SysOpen {
         let flags = emu.syscall_arg(1);
         let filename = read_string(emu, filename_ptr).unwrap_or_else(|_| "unknown".into());
         tracing::info!("sys_open(\"{}\", flags=0x{:X})", filename, flags);
-        let fd = emu.vfs.open_with_access(
+        let fd = emu.open_vfs_file(
             &filename,
             Vec::new(),
             VfsOpenAccess::from_linux_open_flags(flags),
-        );
+        )?;
         emu.set_syscall_return(fd)?;
         Ok(HleResult::Continue)
     }
@@ -351,20 +351,33 @@ impl SimProcedure for SysOpenat {
             filename,
             flags
         );
+        if let Some(errno) = emu.ttd_replay_host_file_open_error(&filename)? {
+            emu.set_syscall_return((-(i64::from(errno))) as u64)?;
+            return Ok(HleResult::Continue);
+        }
         // O_DIRECTORY / missing file: still return a seed fd when path is registered.
-        let fd = emu.vfs.open_with_access(
+        let fd = emu.open_vfs_file(
             &filename,
             Vec::new(),
             VfsOpenAccess::from_linux_open_flags(flags),
-        );
+        )?;
         // If open produced an empty never-seeded file and path is absolute missing, return -ENOENT.
         if let Some(sz) = emu.vfs.file_size(fd) {
             if sz == 0
                 && !emu.vfs.path_seeds.contains_key(&filename)
                 && !std::path::Path::new(&filename).is_file()
+                && !emu
+                    .vfs
+                    .files
+                    .get(&fd)
+                    .is_some_and(|file| file.host_path.is_some())
                 && !filename.is_empty()
                 && filename.starts_with('/')
             {
+                // The failed existence check is a host input. Preserve it so
+                // replay cannot turn ENOENT into a successful open if the
+                // path appears on the host later.
+                emu.ttd_record_host_file_open_error(&filename, 2)?;
                 let _ = emu.vfs.close(fd);
                 // ENOENT = 2
                 emu.set_syscall_return((-2i64) as u64)?;

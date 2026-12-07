@@ -385,6 +385,48 @@ impl Solver {
         &self.nodes
     }
 
+    /// Return the registered expression arena in stable ID order for
+    /// portable debugger/checkpoint state. Solver clauses and query state are
+    /// intentionally excluded; callers can restore expressions referenced by
+    /// shadow memory without claiming to restore a prior solver session.
+    #[must_use]
+    pub fn portable_node_arena(&self) -> Vec<(SymNodeId, SymExpr)> {
+        let mut nodes: Vec<_> = self
+            .nodes
+            .iter()
+            .map(|(id, expr)| (*id, expr.clone()))
+            .collect();
+        nodes.sort_by_key(|(id, _)| *id);
+        nodes
+    }
+
+    /// Construct a fresh solver whose node IDs and expressions match a
+    /// portable arena. This does not restore assertions, models, or SAT state.
+    pub fn from_portable_node_arena(nodes: &[(SymNodeId, SymExpr)]) -> anyhow::Result<Self> {
+        let mut restored = Self::new();
+        let mut previous = None;
+        for (id, expr) in nodes {
+            anyhow::ensure!(
+                previous.is_none_or(|prior| prior < *id),
+                "portable solver node IDs must be strictly increasing"
+            );
+            restored
+                .insert_node(*id, expr.clone())
+                .map_err(|error| anyhow::anyhow!("invalid portable solver node {id}: {error}"))?;
+            previous = Some(*id);
+        }
+        restored
+            .validate_assertions()
+            .map_err(|error| anyhow::anyhow!("invalid portable solver node arena: {error}"))?;
+        if let Some(max_id) = previous {
+            let next_id = max_id
+                .checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("portable solver node ID space is exhausted"))?;
+            crate::ast::VAR_COUNTER.fetch_max(next_id, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(restored)
+    }
+
     /// One registered node.
     #[must_use]
     pub fn node(&self, id: SymNodeId) -> Option<&SymExpr> {
@@ -1809,6 +1851,30 @@ mod configuration_survives_rebuilds {
         assert_eq!(solver.sat().restart_unit(), Some(7), "after a rebuild");
         solver.set_restart_unit(Some(0));
         assert_eq!(solver.sat().restart_unit(), None);
+    }
+
+    #[test]
+    fn portable_node_arena_keeps_ids_and_expressions() {
+        let mut source = Solver::new();
+        let variable = source.register_var("portable_input".into(), 8);
+        let expression = SymExpr::new_eq(
+            SymExpr::Var {
+                id: variable,
+                name: "portable_input".into(),
+                sort: crate::ast::Sort::BitVector(8),
+            },
+            SymExpr::new_const(0x41, 8),
+        );
+        let expression_id = source.register_node(expression);
+        let nodes = source.portable_node_arena();
+
+        let restored = Solver::from_portable_node_arena(&nodes).unwrap();
+        assert_eq!(restored.portable_node_arena(), nodes);
+        assert_eq!(restored.node(expression_id), source.node(expression_id));
+
+        let mut restored = restored;
+        let next_id = restored.register_var("after_restore".into(), 8);
+        assert!(next_id > nodes.last().unwrap().0);
     }
 
     /// A one-bit constant answers by its payload's low bit, the only bit

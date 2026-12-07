@@ -1,5 +1,7 @@
 //! Shared register state used by debugger and TTD layers.
 
+use serde::{Deserialize, Serialize};
+
 /// One machine's registers, named the way its own architecture names them.
 ///
 /// This was eighteen `u64` fields called `rax`..`r15`, `rip`, `rflags`. The
@@ -24,7 +26,7 @@
 /// too. [`Self::get`] answers only for the ones that fit in a `u64`, which is
 /// what almost every caller wants; [`Self::get_bytes`] answers for all of
 /// them.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegisterState {
     entries: Vec<(Box<str>, RegisterValue)>,
     raw_pc_register: bool,
@@ -56,7 +58,7 @@ impl Eq for RegisterState {}
 /// registers fit in a `u64`, and a snapshot is taken every few thousand
 /// instructions, so making the common case allocate would be paid over and
 /// over for the sake of sixteen vector registers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RegisterValue {
     /// A register value that fits in a `u64`.
     Word(u64),

@@ -342,6 +342,36 @@ fn invalid_fd_access_offsets_and_flags_return_typed_errors_without_mutating_stat
 }
 
 #[test]
+fn openat_replay_preserves_a_recorded_missing_host_file() {
+    let path = std::env::temp_dir().join(format!(
+        "fission-ttd-missing-host-file-{}.bin",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let guest_path = path.to_string_lossy().into_owned();
+    let (env, mut emu) = build_x64_linux_emu();
+    emu.ttd.start_recording();
+    let checkpoint = emu.ttd_checkpoint().expect("checkpoint before open");
+
+    assert_eq!(call_sys_openat(&env, &mut emu, &guest_path, 0), -2);
+    assert_eq!(emu.ttd.external_inputs().len(), 1);
+    assert_eq!(
+        emu.ttd.external_inputs()[0].source,
+        format!("host_file_open_error:{guest_path}")
+    );
+
+    std::fs::write(&path, b"appeared after recording").expect("create host file before replay");
+    emu.ttd_restore_checkpoint(&checkpoint)
+        .expect("restore pre-open checkpoint");
+    assert_eq!(
+        call_sys_openat(&env, &mut emu, &guest_path, 0),
+        -2,
+        "replay must preserve the recorded ENOENT even though the host file appeared"
+    );
+    std::fs::remove_file(path).expect("remove test host file");
+}
+
+#[test]
 fn fixed_noreplace_preserves_existing_bytes_permissions_and_allows_empty_slots() {
     let (env, mut emu) = build_x64_linux_emu();
     let ram = emu.state.ram_space();

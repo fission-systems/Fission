@@ -3,8 +3,10 @@
 //! Used by Linux open/openat/read and (when seeded) by the dynlink path so
 //! `ld.so` can open the main binary and libraries without a real host FS tree.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The largest a simulated file grows. Its bytes are host memory, and where a
 /// write lands is the guest's choice (`lseek` reaches any offset), so without
@@ -34,7 +36,7 @@ impl VfsError {
 type Result<T> = std::result::Result<T, VfsError>;
 
 /// Access mode granted when a guest descriptor is opened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VfsOpenAccess {
     ReadOnly,
     WriteOnly,
@@ -64,10 +66,10 @@ impl VfsOpenAccess {
 }
 
 /// Represents a single file inside the Virtual File System.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimFile {
     pub name: String,
-    pub content: Vec<u8>,
+    pub content: Arc<Vec<u8>>,
     pub cursor: usize,
     pub eof: bool,
     pub access: VfsOpenAccess,
@@ -81,7 +83,7 @@ impl SimFile {
     pub fn new(name: impl Into<String>, content: Vec<u8>) -> Self {
         Self {
             name: name.into(),
-            content,
+            content: Arc::new(content),
             cursor: 0,
             eof: false,
             access: VfsOpenAccess::ReadWrite,
@@ -136,10 +138,11 @@ impl SimFile {
         if data.is_empty() {
             return Ok(0);
         }
-        if self.content.len() < end {
-            self.content.resize(end, 0);
+        let content = Arc::make_mut(&mut self.content);
+        if content.len() < end {
+            content.resize(end, 0);
         }
-        self.content[start..end].copy_from_slice(data);
+        content[start..end].copy_from_slice(data);
         self.cursor = end;
         Ok(data.len())
     }
@@ -159,12 +162,12 @@ impl SimFile {
 }
 
 /// The Virtual File System (SimVFS) mapping FDs to SimFiles.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SimVFS {
     pub files: HashMap<u64, SimFile>,
     pub next_fd: u64,
     /// Guest path (or basename) → preloaded content (e.g. main binary for ld.so).
-    pub path_seeds: HashMap<String, Vec<u8>>,
+    pub path_seeds: HashMap<String, Arc<Vec<u8>>>,
     /// Guest path → host path for lazy open.
     pub host_aliases: HashMap<String, PathBuf>,
     /// Explicit guest symlinks available to `readlinkat`.
@@ -195,6 +198,58 @@ impl SimVFS {
         }
     }
 
+    /// Estimate heap bytes owned by the retained VFS tables and their values.
+    /// This uses allocation capacities and buffer lengths without walking file
+    /// contents byte by byte, so snapshot accounting stays cheap for large
+    /// seeded images.
+    pub(crate) fn estimated_heap_bytes(&self) -> usize {
+        let mut bytes = self
+            .files
+            .capacity()
+            .saturating_mul(std::mem::size_of::<(u64, SimFile)>() + std::mem::size_of::<usize>());
+        for file in self.files.values() {
+            bytes = bytes
+                .saturating_add(file.name.capacity())
+                .saturating_add(std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>())
+                .saturating_add(file.content.capacity())
+                .saturating_add(
+                    file.host_path
+                        .as_ref()
+                        .map_or(0, |path| path.as_os_str().len()),
+                );
+        }
+
+        bytes = bytes.saturating_add(self.path_seeds.capacity().saturating_mul(
+            std::mem::size_of::<(String, Arc<Vec<u8>>)>() + std::mem::size_of::<usize>(),
+        ));
+        for (name, content) in &self.path_seeds {
+            bytes = bytes
+                .saturating_add(name.capacity())
+                .saturating_add(std::mem::size_of::<Vec<u8>>() + 2 * std::mem::size_of::<usize>())
+                .saturating_add(content.capacity());
+        }
+
+        bytes = bytes.saturating_add(self.host_aliases.capacity().saturating_mul(
+            std::mem::size_of::<(String, PathBuf)>() + std::mem::size_of::<usize>(),
+        ));
+        for (guest, host) in &self.host_aliases {
+            bytes = bytes
+                .saturating_add(guest.capacity())
+                .saturating_add(host.as_os_str().len());
+        }
+
+        // BTreeMap has no capacity accessor. Include a conservative three
+        // pointer links per node in addition to each key/value allocation.
+        let tree_node_overhead = std::mem::size_of::<(String, String)>()
+            .saturating_add(3 * std::mem::size_of::<usize>());
+        bytes.saturating_add(self.symlinks.iter().fold(0usize, |total, (guest, target)| {
+            total
+                .saturating_add(tree_node_overhead)
+                .saturating_add(guest.capacity())
+                .saturating_add(target.capacity())
+        }))
+    }
+
     /// Become a copy of `src`, reusing this VFS's tables. Seeded paths are
     /// compared before they are copied: they rarely change between two
     /// restores of one saved state, and they can hold whole images.
@@ -219,10 +274,93 @@ impl SimVFS {
         }
     }
 
+    pub(crate) fn validate_checkpoint_payload(&self, max_bytes: usize) -> anyhow::Result<()> {
+        const MAX_VFS_ENTRIES: usize = 65_536;
+        const MAX_VFS_NAME_BYTES: usize = 1 << 20;
+        let mut total_bytes = 0usize;
+        let mut account = |bytes: usize| -> anyhow::Result<()> {
+            total_bytes = total_bytes
+                .checked_add(bytes)
+                .ok_or_else(|| anyhow::anyhow!("checkpoint VFS size overflow"))?;
+            anyhow::ensure!(
+                total_bytes <= max_bytes,
+                "checkpoint VFS exceeds its {max_bytes} byte limit"
+            );
+            Ok(())
+        };
+
+        anyhow::ensure!(
+            self.files.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS files"
+        );
+        anyhow::ensure!(
+            self.path_seeds.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS path seeds"
+        );
+        anyhow::ensure!(
+            self.host_aliases.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS host aliases"
+        );
+        anyhow::ensure!(
+            self.symlinks.len() <= MAX_VFS_ENTRIES,
+            "too many checkpoint VFS symlinks"
+        );
+
+        for file in self.files.values() {
+            anyhow::ensure!(
+                file.content.len() <= MAX_FILE_SIZE,
+                "checkpoint VFS file exceeds the simulated file size limit"
+            );
+            anyhow::ensure!(
+                file.name.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS file name is too long"
+            );
+            account(file.content.len())?;
+            account(file.name.len())?;
+            if let Some(path) = &file.host_path {
+                account(path.to_string_lossy().len())?;
+            }
+        }
+        for (name, content) in &self.path_seeds {
+            anyhow::ensure!(
+                name.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS path seed is too long"
+            );
+            account(name.len())?;
+            account(content.len())?;
+        }
+        for (guest, host) in &self.host_aliases {
+            anyhow::ensure!(
+                guest.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS alias is too long"
+            );
+            anyhow::ensure!(
+                host.to_string_lossy().len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS host path is too long"
+            );
+            account(guest.len())?;
+            account(host.to_string_lossy().len())?;
+        }
+        for (guest, target) in &self.symlinks {
+            anyhow::ensure!(
+                guest.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS symlink is too long"
+            );
+            anyhow::ensure!(
+                target.len() <= MAX_VFS_NAME_BYTES,
+                "checkpoint VFS target is too long"
+            );
+            account(guest.len())?;
+            account(target.len())?;
+        }
+        Ok(())
+    }
+
     /// Preload a guest-visible path with bytes (in-memory).
     pub fn seed_path(&mut self, guest_path: impl Into<String>, content: Vec<u8>) {
         let g = guest_path.into();
-        self.path_seeds.insert(g.clone(), content.clone());
+        let content = Arc::new(content);
+        self.path_seeds.insert(g.clone(), Arc::clone(&content));
         // Also alias basename for open("./prog") style.
         if let Some(base) = Path::new(&g).file_name().and_then(|s| s.to_str()) {
             self.path_seeds.entry(base.to_string()).or_insert(content);
@@ -257,18 +395,67 @@ impl SimVFS {
     /// Open by name with explicit descriptor access permissions.
     pub fn open_with_access(&mut self, name: &str, content: Vec<u8>, access: VfsOpenAccess) -> u64 {
         let resolved = self.resolve_content(name, content);
+        self.insert_open_file(name, resolved.0, access, resolved.1)
+    }
+
+    /// Open with bytes from a recorded host-file event, without consulting the
+    /// current host filesystem. The guest path is retained for diagnostics.
+    pub(crate) fn open_with_recorded_content(
+        &mut self,
+        name: &str,
+        content: Vec<u8>,
+        access: VfsOpenAccess,
+    ) -> u64 {
+        self.insert_open_file(name, content, access, Some(PathBuf::from(name)))
+    }
+
+    fn insert_open_file(
+        &mut self,
+        name: &str,
+        content: Vec<u8>,
+        access: VfsOpenAccess,
+        host_path: Option<PathBuf>,
+    ) -> u64 {
         let fd = self.next_fd;
         self.next_fd += 1;
-        let mut file = SimFile::new(name, resolved.0);
+        let mut file = SimFile::new(name, content);
         file.access = access;
-        file.host_path = resolved.1;
+        file.host_path = host_path;
         self.files.insert(fd, file);
         fd
     }
 
+    /// Whether this path resolves to initialized VFS content rather than an
+    /// input read from the host filesystem.
+    pub(crate) fn has_seeded_content(&self, name: &str) -> bool {
+        if self.path_seeds.contains_key(name) {
+            return true;
+        }
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name);
+        base != name && self.path_seeds.contains_key(base)
+    }
+
+    /// Whether an open could obtain its bytes from the host filesystem.
+    /// Seeded guest content always takes precedence over host aliases.
+    pub(crate) fn is_host_backed_candidate(&self, name: &str) -> bool {
+        if self.has_seeded_content(name) {
+            return false;
+        }
+        let base = Path::new(name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(name);
+        self.host_aliases.contains_key(name)
+            || self.host_aliases.contains_key(base)
+            || Path::new(name).is_file()
+    }
+
     fn resolve_content(&self, name: &str, fallback: Vec<u8>) -> (Vec<u8>, Option<PathBuf>) {
         if let Some(c) = self.path_seeds.get(name) {
-            return (c.clone(), self.host_aliases.get(name).cloned());
+            return (c.as_ref().clone(), self.host_aliases.get(name).cloned());
         }
         // Try absolute/relative normalization of trailing component.
         let base = Path::new(name)
@@ -277,7 +464,7 @@ impl SimVFS {
             .unwrap_or(name);
         if base != name {
             if let Some(c) = self.path_seeds.get(base) {
-                return (c.clone(), self.host_aliases.get(base).cloned());
+                return (c.as_ref().clone(), self.host_aliases.get(base).cloned());
             }
         }
         if let Some(host) = self
@@ -451,6 +638,15 @@ mod tests {
         assert_eq!(vfs.file_bytes(fd, 1, usize::MAX).unwrap(), b"ello");
         assert_eq!(vfs.file_bytes(fd, usize::MAX, usize::MAX).unwrap(), b"");
         assert_eq!(vfs.peek(fd, 3, 4).unwrap(), [b'l', b'o', 0, 0]);
+    }
+
+    #[test]
+    fn vfs_retained_byte_estimate_accounts_for_seeded_file_contents() {
+        let mut vfs = SimVFS::new();
+        let before = vfs.estimated_heap_bytes();
+        vfs.seed_path("/guest/seed.bin", vec![0; 4096]);
+
+        assert!(vfs.estimated_heap_bytes() >= before + 4096);
     }
 
     #[test]

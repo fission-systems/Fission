@@ -63,6 +63,7 @@ mod taint_flow;
 mod taint_through_memory;
 mod throughput_bench;
 mod translation_coverage;
+mod ttd_performance;
 mod ttd_sym_unit;
 mod ttd_travel;
 mod unimplemented_opcode_is_reported;

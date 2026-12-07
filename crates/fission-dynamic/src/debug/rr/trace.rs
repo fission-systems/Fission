@@ -13,10 +13,13 @@ use super::gdb_mi::{GdbMiParser, MiResponse, MiValue};
 use crate::debug::timeline::ExecutionSnapshot;
 use crate::debug::traits::TimeTravelDebugger;
 use crate::debug::types::RegisterState;
+use anyhow::Context;
 use fission_core::{FissionError, Result as FissionResult};
 use fission_ttd::{
-    CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+    BackendCheckpoint, CapabilitySupport, TimelinePositionKind, TraceArchive, TraceCompleteness,
+    TtdBackend, TtdCapabilities,
 };
+use serde::{Deserialize, Serialize};
 
 /// One line of GDB/MI input: the token, then the command exactly as the caller
 /// wrote it. GDB/MI takes both MI commands (`-exec-continue`) and CLI commands
@@ -42,6 +45,77 @@ fn response_ends_read(resp: &MiResponse, token: u32) -> bool {
         } => class != "running" && result_token.is_none_or(|t| t == token),
         MiResponse::ExecAsync { class, .. } => class == "stopped",
         _ => false,
+    }
+}
+
+/// Reject commands that GDB answered with `^error`, and commands whose
+/// response stream ended before a matching result or stop event arrived.
+fn validate_command_response(
+    responses: &[MiResponse],
+    completed: bool,
+    command_token: u32,
+) -> Result<(), String> {
+    if !completed {
+        return Err("GDB/MI closed stdout before the command completed".to_string());
+    }
+
+    if let Some(MiResponse::Result { results, .. }) = responses.iter().find(|response| {
+        matches!(
+            response,
+            MiResponse::Result { token, class, .. }
+                if class == "error" && token.is_none_or(|token| token == command_token)
+        )
+    }) {
+        let message = results
+            .get("msg")
+            .and_then(|value| match value {
+                MiValue::Const(message) => Some(message.as_str()),
+                _ => None,
+            })
+            .unwrap_or("GDB/MI command failed");
+        return Err(message.to_string());
+    }
+
+    Ok(())
+}
+
+fn event_position_from_responses(responses: &[MiResponse], command_token: u32) -> Option<u64> {
+    responses.iter().rev().find_map(|response| {
+        let results = match response {
+            MiResponse::Result { token, results, .. }
+                if token.is_none_or(|token| token == command_token) =>
+            {
+                results
+            }
+            MiResponse::ExecAsync { results, .. } => results,
+            _ => return None,
+        };
+        match results.get("when") {
+            Some(MiValue::Const(position)) => position.parse().ok(),
+            _ => None,
+        }
+    })
+}
+
+fn event_position_from_when_output(responses: &[MiResponse]) -> Option<u64> {
+    responses.iter().rev().find_map(|response| {
+        let MiResponse::ConsoleStream(output) = response else {
+            return None;
+        };
+        output.lines().rev().find_map(|line| {
+            let (_, position) = line.rsplit_once('=')?;
+            position.trim().parse().ok()
+        })
+    })
+}
+
+fn ensure_rr_seek_reached(requested: u64, actual: u64) -> Result<(), String> {
+    if requested == actual {
+        Ok(())
+    } else {
+        Err(format!(
+            "RR reached event {actual} when seek requested event {requested}"
+        ))
     }
 }
 
@@ -127,6 +201,29 @@ pub struct TraceInfo {
     pub event_count: u64,
     /// Recording timestamp
     pub timestamp: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RrCheckpointLocator {
+    trace_dir: PathBuf,
+    position: u64,
+}
+
+const RR_CHECKPOINT_BACKEND: &str = "fission-rr";
+const RR_CHECKPOINT_SCHEMA: u16 = 1;
+
+fn decode_rr_checkpoint(checkpoint: &BackendCheckpoint) -> anyhow::Result<RrCheckpointLocator> {
+    anyhow::ensure!(
+        checkpoint.backend_id() == RR_CHECKPOINT_BACKEND,
+        "checkpoint backend `{}` does not match `{RR_CHECKPOINT_BACKEND}`",
+        checkpoint.backend_id()
+    );
+    anyhow::ensure!(
+        checkpoint.schema_version() == RR_CHECKPOINT_SCHEMA,
+        "unsupported RR checkpoint schema {}",
+        checkpoint.schema_version()
+    );
+    serde_json::from_slice(checkpoint.payload()).map_err(Into::into)
 }
 
 /// RR Debugger - Integrates with Mozilla's Record and Replay debugger
@@ -321,6 +418,11 @@ impl RRDebugger {
             return Err(format!("Trace directory does not exist: {:?}", trace_path));
         }
 
+        // A debugger may be reused for a different trace. Retire the previous
+        // replay process and its position/register state before attaching the
+        // new native timeline.
+        self.disconnect();
+
         // Start rr replay with GDB in MI mode
         let mut child = Command::new("rr")
             .arg("replay")
@@ -337,12 +439,7 @@ impl RRDebugger {
         self.gdb_process = Some(child);
         self.trace_dir = Some(trace_path);
         self.state = RRState::Replaying;
-
-        self.send_command("set confirm off")?;
-        self.send_command("set pagination off")?;
-        self.detect_target_arch();
-
-        Ok(())
+        self.initialize_replay()
     }
 
     #[cfg(not(target_os = "linux"))]
@@ -395,9 +492,11 @@ impl RRDebugger {
         // Records kept from the previous read come first.
         let carried: Vec<MiResponse> = self.pending_responses.drain(..).collect();
         if self.consume_batch(carried, &mut responses) {
+            validate_command_response(&responses, true, self.token_counter)?;
             return Ok(responses);
         }
 
+        let mut completed = false;
         loop {
             let mut line = String::new();
             let Some(reader) = self.gdb_reader.as_mut() else {
@@ -409,6 +508,7 @@ impl RRDebugger {
                     self.mi_parser.feed(&line);
                     let parsed = self.mi_parser.parse();
                     if self.consume_batch(parsed, &mut responses) {
+                        completed = true;
                         break;
                     }
                 }
@@ -416,6 +516,7 @@ impl RRDebugger {
             }
         }
 
+        validate_command_response(&responses, completed, self.token_counter)?;
         Ok(responses)
     }
 
@@ -436,6 +537,23 @@ impl RRDebugger {
             }
             _ => {}
         }
+    }
+
+    /// Resolve the position reached by a navigation command. GDB/MI does not
+    /// consistently include rr's event number in stop records, so query rr's
+    /// `when` command when the response omitted it.
+    fn position_after_navigation(&mut self, responses: &[MiResponse]) -> Result<u64, String> {
+        let position = match event_position_from_responses(responses, self.token_counter) {
+            Some(position) => position,
+            None => {
+                let when = self.send_command("-interpreter-exec console \"when\"")?;
+                event_position_from_when_output(&when).ok_or_else(|| {
+                    "GDB/MI `when` response did not contain an RR event".to_string()
+                })?
+            }
+        };
+        self.note_position(position);
+        Ok(position)
     }
 
     /// Record where the replay now stands.
@@ -475,6 +593,21 @@ impl RRDebugger {
                 }
             }
         }
+    }
+
+    /// Finish GDB setup after the replay process has been installed.
+    /// A failed setup must not leave a half-connected child behind.
+    #[cfg(any(target_os = "linux", test))]
+    fn initialize_replay(&mut self) -> Result<(), String> {
+        let setup = self
+            .send_command("set confirm off")
+            .and_then(|_| self.send_command("set pagination off"));
+        if let Err(error) = setup {
+            self.disconnect();
+            return Err(error);
+        }
+        self.detect_target_arch();
+        Ok(())
     }
 
     /// Parse register state from GDB/MI response
@@ -534,6 +667,12 @@ impl RRDebugger {
         }
         self.state = RRState::Disconnected;
         self.trace_dir = None;
+        self.current_position = 0;
+        self.max_position = 0;
+        self.last_registers = RegisterState::default();
+        self.token_counter = 0;
+        self.pending_responses.clear();
+        self.mi_parser = GdbMiParser::new();
     }
 }
 
@@ -578,15 +717,17 @@ impl TimeTravelDebugger for RRDebugger {
         // `run N` is a console (CLI) command of rr's gdb; the `mi` interpreter
         // would try to parse it as an MI command.
         let cmd = format!("-interpreter-exec console \"run {}\"", position);
-        let _responses = self.send_command(&cmd)?;
+        let responses = self.send_command(&cmd)?;
+        let actual_position = self.position_after_navigation(&responses)?;
+        if let Err(error) = ensure_rr_seek_reached(position, actual_position) {
+            return Err(FissionError::debug(error));
+        }
 
         // Fetch registers after seek
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
-        self.note_position(position);
-
         Ok(ExecutionSnapshot::new(
-            position,
+            actual_position,
             self.last_registers.clone(),
             0,
         ))
@@ -597,13 +738,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("reverse-stepi")?;
+        let responses = self.send_command("reverse-stepi")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after step to ensure we have current state
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -614,13 +756,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("reverse-continue")?;
+        let responses = self.send_command("reverse-continue")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after continue stops
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -631,13 +774,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("-exec-step-instruction")?;
+        let responses = self.send_command("-exec-step-instruction")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after step
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -648,13 +792,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("-exec-continue")?;
+        let responses = self.send_command("-exec-continue")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after continue
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -696,6 +841,9 @@ impl TtdBackend for RRDebugger {
             // rr creates traces through its external record command; this
             // debugger instance is used to replay an already-created trace.
             recording: CapabilitySupport::Partial,
+            // Checkpoints reference a local native trace directory; they do
+            // not package or relocate the rr trace itself.
+            checkpoint: CapabilitySupport::Partial,
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Available,
             reverse_continue: CapabilitySupport::Available,
@@ -711,6 +859,78 @@ impl TtdBackend for RRDebugger {
 
     fn ttd_completeness(&self) -> TraceCompleteness {
         TraceCompleteness::unknown()
+    }
+
+    fn create_checkpoint(&self) -> anyhow::Result<BackendCheckpoint> {
+        anyhow::ensure!(
+            self.is_replay_mode(),
+            "RR checkpoint requires an active replay trace"
+        );
+        let trace_dir = self
+            .trace_dir
+            .as_ref()
+            .context("RR replay has no trace directory")?
+            .canonicalize()
+            .context("resolve RR trace directory for checkpoint")?;
+        let locator = RrCheckpointLocator {
+            trace_dir,
+            position: self.current_position,
+        };
+        BackendCheckpoint::new(
+            RR_CHECKPOINT_BACKEND,
+            RR_CHECKPOINT_SCHEMA,
+            serde_json::to_vec(&locator).context("serialize RR checkpoint locator")?,
+        )
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &BackendCheckpoint) -> anyhow::Result<()> {
+        let locator = decode_rr_checkpoint(checkpoint)?;
+        anyhow::ensure!(
+            locator.trace_dir.is_dir(),
+            "RR checkpoint trace directory does not exist: {}",
+            locator.trace_dir.display()
+        );
+        self.disconnect();
+        if let Err(error) = self.replay(&locator.trace_dir) {
+            self.disconnect();
+            anyhow::bail!("open RR checkpoint trace: {error}");
+        }
+        if let Err(error) = TimeTravelDebugger::seek_to(self, locator.position) {
+            self.disconnect();
+            anyhow::bail!(
+                "restore RR checkpoint position {}: {error}",
+                locator.position
+            );
+        }
+        Ok(())
+    }
+
+    fn replay_from_checkpoint(
+        &mut self,
+        checkpoint: &BackendCheckpoint,
+        archive: Option<&TraceArchive>,
+        target_position: u64,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            archive.is_none(),
+            "RR replay consumes its native trace and does not use a Fission trace archive"
+        );
+        let locator = decode_rr_checkpoint(checkpoint)?;
+        anyhow::ensure!(
+            locator.trace_dir.is_dir(),
+            "RR checkpoint trace directory does not exist: {}",
+            locator.trace_dir.display()
+        );
+        self.disconnect();
+        if let Err(error) = self.replay(&locator.trace_dir) {
+            self.disconnect();
+            anyhow::bail!("open RR trace for replay: {error}");
+        }
+        if let Err(error) = TimeTravelDebugger::seek_to(self, target_position) {
+            self.disconnect();
+            anyhow::bail!("replay RR trace to position {target_position}: {error}");
+        }
+        Ok(())
     }
 }
 
@@ -734,7 +954,7 @@ mod tests {
 
     #[test]
     fn rr_reports_native_replay_and_unknown_snapshot_retention() {
-        let rr = RRDebugger::new();
+        let mut rr = RRDebugger::new();
         let capabilities = rr.ttd_capabilities();
         assert_eq!(
             capabilities.position_kind,
@@ -744,8 +964,28 @@ mod tests {
             capabilities.deterministic_replay,
             CapabilitySupport::Available
         );
+        assert_eq!(capabilities.checkpoint, CapabilitySupport::Partial);
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
+        assert!(rr.ttd_external_inputs().is_none());
         assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
+        assert!(rr.create_checkpoint().is_err());
+
+        let locator = RrCheckpointLocator {
+            trace_dir: std::env::temp_dir().join(format!(
+                "missing-rr-checkpoint-trace-{}",
+                std::process::id()
+            )),
+            position: 42,
+        };
+        let checkpoint = BackendCheckpoint::new(
+            RR_CHECKPOINT_BACKEND,
+            RR_CHECKPOINT_SCHEMA,
+            serde_json::to_vec(&locator).unwrap(),
+        )
+        .unwrap();
+        let error = rr.restore_checkpoint(&checkpoint).unwrap_err();
+        assert!(error.to_string().contains("trace directory does not exist"));
+        assert_eq!(decode_rr_checkpoint(&checkpoint).unwrap(), locator);
 
         let completeness = rr.ttd_completeness();
         assert_eq!(completeness.evicted_snapshots, None);
@@ -899,6 +1139,33 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn command_response_validation_rejects_gdb_errors_and_incomplete_streams() {
+        let mut results = HashMap::new();
+        results.insert(
+            "msg".to_string(),
+            MiValue::Const("cannot seek to requested event".to_string()),
+        );
+        let error = MiResponse::Result {
+            token: Some(1),
+            class: "error".to_string(),
+            results,
+        };
+
+        assert_eq!(
+            validate_command_response(&[error], true, 1).unwrap_err(),
+            "cannot seek to requested event"
+        );
+        assert_eq!(
+            validate_command_response(&[result_record("running")], false, 1).unwrap_err(),
+            "GDB/MI closed stdout before the command completed"
+        );
+        assert!(validate_command_response(&[result_record("done")], true, 1).is_ok());
+
+        let late_error = result_with_token(Some(0), "error");
+        assert!(validate_command_response(&[late_error], true, 1).is_ok());
+    }
+
     fn result_with_token(token: Option<u32>, class: &str) -> MiResponse {
         MiResponse::Result {
             token,
@@ -932,6 +1199,32 @@ mod tests {
     }
 
     #[test]
+    fn rr_navigation_position_uses_the_current_command_or_queries_when() {
+        let mut stale_results = HashMap::new();
+        stale_results.insert("when".to_string(), MiValue::Const("42".to_string()));
+        let stale = MiResponse::Result {
+            token: Some(3),
+            class: "done".to_string(),
+            results: stale_results,
+        };
+        assert_eq!(event_position_from_responses(&[stale], 4), None);
+        assert_eq!(
+            event_position_from_responses(&[stopped_at("7")], 4),
+            Some(7)
+        );
+
+        let mut parser = GdbMiParser::new();
+        parser.feed("~\"$12 = 33818\\n\"\n");
+        let when_output = parser.parse();
+        assert_eq!(event_position_from_when_output(&when_output), Some(33_818));
+        assert_eq!(ensure_rr_seek_reached(7, 7), Ok(()));
+        assert_eq!(
+            ensure_rr_seek_reached(8, 7).unwrap_err(),
+            "RR reached event 7 when seek requested event 8"
+        );
+    }
+
+    #[test]
     fn the_timeline_reaches_as_far_as_the_replay_has_been() {
         let mut rr = RRDebugger::new();
         rr.state = RRState::Replaying;
@@ -948,6 +1241,39 @@ mod tests {
         rr.process_response_state(&stopped_at("7"));
         assert_eq!(rr.current_position(), Some(7));
         assert_eq!(rr.timeline_range(), Some((0, 42)));
+    }
+
+    #[test]
+    fn rr_disconnect_clears_position_state_before_reusing_the_backend() {
+        let mut rr = RRDebugger::new();
+        rr.state = RRState::Replaying;
+        rr.process_response_state(&stopped_at("42"));
+        assert_eq!(rr.timeline_range(), Some((0, 42)));
+        assert_eq!(rr.step_count(), 42);
+
+        rr.disconnect();
+        rr.state = RRState::Replaying;
+        assert_eq!(rr.timeline_range(), None);
+        assert_eq!(rr.step_count(), 0);
+
+        rr.process_response_state(&stopped_at("7"));
+        assert_eq!(rr.timeline_range(), Some((0, 7)));
+        assert_eq!(rr.step_count(), 7);
+    }
+
+    #[test]
+    fn failed_rr_replay_initialization_disconnects_the_partial_session() {
+        let mut rr = RRDebugger::new();
+        rr.state = RRState::Replaying;
+        rr.trace_dir = Some(std::env::temp_dir());
+        rr.current_position = 42;
+        rr.max_position = 42;
+
+        assert_eq!(rr.initialize_replay().unwrap_err(), "No GDB process");
+        assert_eq!(rr.state(), RRState::Disconnected);
+        assert!(rr.trace_dir.is_none());
+        assert_eq!(rr.timeline_range(), None);
+        assert_eq!(rr.step_count(), 0);
     }
 
     #[test]

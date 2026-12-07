@@ -4,15 +4,20 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::all)]
 
+mod archive;
 mod capability;
+mod checkpoint;
 mod recorder;
 mod snapshot;
 mod types;
 
+pub use archive::{BackendSnapshotState, MAX_ARCHIVE_BYTES, TraceArchive, TraceManifest};
 pub use capability::{
     CapabilitySupport, TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+    TtdStatusReport,
 };
-pub use recorder::{RecordingStatus, TTDRecorder};
+pub use checkpoint::BackendCheckpoint;
+pub use recorder::{ExternalInputRecordError, RecordingStatus, TTDRecorder};
 pub use snapshot::{
     ExecutionSnapshot, ExternalInputEvent, ExternalInputResult, MemoryDelta, ShadowDelta,
     SnapshotStats,

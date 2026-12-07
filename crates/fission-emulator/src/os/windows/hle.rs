@@ -8,7 +8,12 @@ use crate::os::windows::threads::{StartConvention, WindowsThreads};
 use crate::pcode::state::MachineState;
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+
+const WINDOWS_TTD_STATE_TYPE: &str = "fission-windows.runtime";
+const WINDOWS_TTD_STATE_SCHEMA: u16 = 1;
+const MAX_WINDOWS_TTD_STATE_BYTES: usize = 64 * 1024 * 1024;
 
 /// The one instant this process believes it started at: 2026-01-01T00:00:00Z.
 /// Fixed, because a replay has to read the same clock.
@@ -61,7 +66,7 @@ const LEGACY_STDOUT: u64 = 0x77777777;
 /// stub cannot answer in a single step: it has to hand control back to the
 /// guest and be re-entered when that constructor returns. This is the cursor
 /// it resumes from.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct InitTermCall {
     /// Next table slot to call.
     cursor: u64,
@@ -75,6 +80,15 @@ struct InitTermCall {
     /// higher, the constructor having popped our address) from a fresh
     /// nested call.
     entry_sp: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WindowsTtdState {
+    heap: DummyHeap,
+    imports: ImportTable,
+    initterm: Vec<InitTermCall>,
+    crt_globals: Option<CrtGlobals>,
+    threads: WindowsThreads,
 }
 
 pub struct WindowsEnv {
@@ -177,6 +191,66 @@ impl Default for WindowsEnv {
 }
 
 impl OsEnvironment for WindowsEnv {
+    fn capture_ttd_state(&self) -> Result<Option<crate::os::env::OsTtdState>> {
+        let snapshot = WindowsTtdState {
+            heap: self.heap.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            imports: self
+                .imports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            initterm: self
+                .initterm
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            crt_globals: *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()),
+            threads: self
+                .threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        };
+        let payload = serde_json::to_vec(&snapshot)
+            .map_err(|error| anyhow::anyhow!("serialize Windows TTD state: {error}"))?;
+        anyhow::ensure!(
+            payload.len() <= MAX_WINDOWS_TTD_STATE_BYTES,
+            "Windows TTD state exceeds the {MAX_WINDOWS_TTD_STATE_BYTES} byte limit"
+        );
+        Ok(Some(crate::os::env::OsTtdState {
+            state_type: WINDOWS_TTD_STATE_TYPE.to_string(),
+            schema_version: WINDOWS_TTD_STATE_SCHEMA,
+            payload,
+        }))
+    }
+
+    fn restore_ttd_state(&self, state: Option<&crate::os::env::OsTtdState>) -> Result<()> {
+        let state = state
+            .ok_or_else(|| anyhow::anyhow!("TTD checkpoint is missing Windows runtime state"))?;
+        anyhow::ensure!(
+            state.state_type == WINDOWS_TTD_STATE_TYPE,
+            "unsupported Windows TTD state type `{}`",
+            state.state_type
+        );
+        anyhow::ensure!(
+            state.schema_version == WINDOWS_TTD_STATE_SCHEMA,
+            "unsupported Windows TTD state schema {}",
+            state.schema_version
+        );
+        anyhow::ensure!(
+            state.payload.len() <= MAX_WINDOWS_TTD_STATE_BYTES,
+            "Windows TTD state exceeds the {MAX_WINDOWS_TTD_STATE_BYTES} byte limit"
+        );
+        let snapshot: WindowsTtdState = serde_json::from_slice(&state.payload)
+            .map_err(|error| anyhow::anyhow!("decode Windows TTD state: {error}"))?;
+        *self.heap.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.heap;
+        *self.imports.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.imports;
+        *self.initterm.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.initterm;
+        *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.crt_globals;
+        *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = snapshot.threads;
+        Ok(())
+    }
+
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
         // The data page has to exist before the IAT is written, because some
         // of those slots point into it.
@@ -2823,7 +2897,7 @@ mod guest_size_tests {
         handle_write_console_w(&mut emu).expect("WriteConsoleW");
         assert_eq!(emu.read_register_u64("rax").unwrap(), 1);
         assert_eq!(emu.state.read_space(ram, written, 4).unwrap(), [2, 0, 0, 0]);
-        assert_eq!(emu.vfs.files[&1].content, b"hi");
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"hi");
     }
 }
 
@@ -3103,5 +3177,32 @@ mod win32_abi_tests {
             "heap allocation 0x{ptr:x} collided with image_info path region"
         );
         assert!(emu.state.page_map.is_mapped(ptr));
+    }
+}
+
+#[cfg(test)]
+mod ttd_state_tests {
+    use super::*;
+    use crate::os::env::OsEnvironment;
+
+    #[test]
+    fn windows_ttd_state_round_trips_heap_imports_and_initterm_cursor() {
+        let source = WindowsEnv::new();
+        source.heap.lock().unwrap().alloc(33);
+        source.imports.lock().unwrap().alloc_stub("GetProcAddress");
+        source.initterm.lock().unwrap().push(InitTermCall {
+            cursor: 0x1000,
+            end: 0x1010,
+            caller_return: 0x2000,
+            entry_sp: 0x3000,
+        });
+        let expected = source.capture_ttd_state().unwrap().unwrap();
+
+        let target = WindowsEnv::new();
+        target.restore_ttd_state(Some(&expected)).unwrap();
+        assert_eq!(
+            target.capture_ttd_state().unwrap().as_ref(),
+            Some(&expected)
+        );
     }
 }

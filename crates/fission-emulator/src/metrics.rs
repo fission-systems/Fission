@@ -1,6 +1,7 @@
 //! Runtime telemetry for emulator quality and coverage.
 
 use fission_pcode_ir::ir::PcodeOpcode;
+use fission_ttd::TtdStatusReport;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -447,6 +448,9 @@ pub struct SandboxMetricsReport {
     /// The machine after a time-travel seek (`--ttd-seek`), when one ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttd_state: Option<MachineStateReport>,
+    /// Backend capabilities and retained-history facts when TTD was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttd_status: Option<TtdStatusReport>,
     /// Reasons the run's verdict may not be the program's. Absent when there
     /// are none, so a clean run's report is unchanged. Same element shape as
     /// the `--contract v1` envelope's `warnings`.
@@ -620,6 +624,7 @@ impl SandboxMetricsReport {
             guest_output: None,
             symbolic: None,
             ttd_state: None,
+            ttd_status: None,
             warnings,
         }
     }
@@ -631,6 +636,11 @@ impl SandboxMetricsReport {
 
     pub fn with_ttd_state(mut self, report: MachineStateReport) -> Self {
         self.ttd_state = Some(report);
+        self
+    }
+
+    pub fn with_ttd_status(mut self, report: TtdStatusReport) -> Self {
+        self.ttd_status = Some(report);
         self
     }
 

@@ -72,6 +72,7 @@ use xrefs::run_xrefs;
 
 use crate::cli::args::{OneShotArgs, ParsedInvocation, parse_oneshot_args};
 use anyhow::{Context, Result};
+use fission_emulator::TtdBackend;
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::discover_functions_with_runtime;
 #[cfg(feature = "script")]
@@ -463,8 +464,12 @@ pub(super) fn verify_function_value(
         Ok(pair) => {
             if run_concrete {
                 let samples = fission_dir::default_samples(pair.hir.params.len());
-                let report =
-                    fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
+                let report = fission_dir::diff_prehir_hir_declared(
+                    &pair.prehir,
+                    &pair.hir,
+                    &samples,
+                    pair.debug_info_declares_void,
+                );
                 tiers.push((
                     "concrete",
                     report.outcome.category().into(),
@@ -660,10 +665,15 @@ fn verify_mutation_matrix(
 
     let samples = fission_dir::default_samples(pair.hir.params.len());
     let mut concrete = |hir: &HirFunction| {
-        fission_dir::diff_prehir_hir_detailed(&pair.prehir, hir, &samples)
-            .outcome
-            .category()
-            .to_string()
+        fission_dir::diff_prehir_hir_declared(
+            &pair.prehir,
+            hir,
+            &samples,
+            pair.debug_info_declares_void,
+        )
+        .outcome
+        .category()
+        .to_string()
     };
 
     let plan = ground_truth_plan(args);
@@ -1182,6 +1192,29 @@ fn report_tier(
 /// each one costs a solver query, and the counts per stash cover the rest.
 const SYMBOLIC_REPORT_STATE_CAP: usize = 64;
 
+/// Read the backend-neutral checkpoint envelope, or adapt a legacy emulator
+/// checkpoint file into that envelope for backwards-compatible replay.
+fn load_ttd_backend_checkpoint(
+    path: &std::path::Path,
+) -> Result<fission_emulator::BackendCheckpoint> {
+    match fission_emulator::BackendCheckpoint::load_from_disk(path) {
+        Ok(checkpoint) => Ok(checkpoint),
+        Err(envelope_error) => {
+            let legacy = fission_emulator::EmulatorCheckpoint::load_from_disk(path).with_context(
+                || {
+                    format!(
+                        "not a backend-neutral checkpoint ({envelope_error:#}) or a legacy emulator checkpoint"
+                    )
+                },
+            )?;
+            let payload = legacy.to_bytes()?;
+            anyhow::ensure!(payload.len() >= 10, "truncated legacy emulator checkpoint");
+            let schema_version = u16::from_le_bytes([payload[8], payload[9]]);
+            fission_emulator::BackendCheckpoint::new("fission-emulator", schema_version, payload)
+        }
+    }
+}
+
 fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Offline SRD diff: no guest execution required.
     if let Some(paths) = &args.srd_diff {
@@ -1203,6 +1236,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         println!("{json}");
         return Ok(());
     }
+
+    anyhow::ensure!(
+        args.ttd_read.is_empty() || args.ttd_seek.is_some() || args.ttd_replay_checkpoint.is_some(),
+        "--ttd-read requires --ttd-seek or --ttd-replay-checkpoint"
+    );
 
     let binary_path = args.binary.as_ref().ok_or_else(|| {
         anyhow::anyhow!("sandbox requires BINARY (or use --srd-diff LEFT RIGHT for offline SRD)")
@@ -1248,7 +1286,6 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Parse binary using fission-loader
     crate::cli::unpack::require_runtime_resources()?;
     let binary = load::load_execution_image(binary_path, &args.load)?;
-
     let mut state = fission_emulator::MachineState::new();
 
     // Load binary sections into emulator RAM (format-aware)
@@ -1306,6 +1343,19 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let lang_id = load_spec.pair.language_id.as_str();
     let arch = fission_emulator::ArchInfo::from_language_id(lang_id, Some(&binary))
         .with_context(|| format!("Unsupported architecture: {}", lang_id))?;
+    let ttd_manifest = fission_emulator::TraceManifest {
+        binary_sha256: Some(binary.hash.clone()),
+        architecture: Some(arch.name.to_string()),
+        operating_system: Some(match binary.format.as_str() {
+            "PE" => "windows".to_string(),
+            _ => "linux".to_string(),
+        }),
+        backend: "fission-emulator".to_string(),
+        position_kind: None,
+        capability_schema_version: None,
+        capabilities: None,
+        shadow_node_ids_portable: None,
+    };
 
     // Choose OS environment based on binary format
     let os: Box<dyn fission_emulator::OsEnvironment> = match binary.format.as_str() {
@@ -1343,6 +1393,24 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     }
     if let Some(info) = pe_image {
         emu.apply_windows_image(info)?;
+    }
+
+    if args.ttd_checkpoint_out.is_some() || args.ttd_archive_out.is_some() {
+        anyhow::ensure!(
+            args.ttd_record.is_some_and(|interval| interval > 0),
+            "--ttd-checkpoint-out and --ttd-archive-out require --ttd-record with a positive interval"
+        );
+    }
+    if args.ttd_reverse_step {
+        anyhow::ensure!(
+            args.ttd_record.is_some_and(|interval| interval > 0),
+            "--ttd-reverse-step requires --ttd-record with a positive interval"
+        );
+    }
+    if let Some(path) = &args.ttd_checkpoint_out {
+        emu.create_checkpoint()
+            .and_then(|checkpoint| checkpoint.save_atomic(path))
+            .with_context(|| format!("write TTD checkpoint to {}", path.display()))?;
     }
 
     // Setup Ctrl+C handler
@@ -1395,6 +1463,18 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         sym_runner.explore()?;
         symbolic_report = Some(sym_runner.report(SYMBOLIC_REPORT_STATE_CAP));
         emu = sym_runner.emu;
+    } else if let Some(checkpoint_path) = &args.ttd_replay_checkpoint {
+        let checkpoint = load_ttd_backend_checkpoint(checkpoint_path)
+            .with_context(|| format!("read TTD checkpoint from {}", checkpoint_path.display()))?;
+        let archive_path = args
+            .ttd_replay_archive
+            .as_ref()
+            .expect("clap requires a replay archive with a checkpoint");
+        let archive = fission_emulator::TraceArchive::open(archive_path)
+            .with_context(|| format!("read TTD trace archive from {}", archive_path.display()))?;
+        let target_step = args.ttd_replay_to.expect("clap requires a replay target");
+        emu.replay_from_checkpoint(&checkpoint, Some(&archive), target_step)
+            .with_context(|| format!("replay TTD recording to instruction {target_step}"))?;
     } else {
         let outcome = emu.run().map(|_| ());
         // A run that failed still observed something; the trace says it is
@@ -1411,11 +1491,30 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         outcome?;
     }
 
+    if let Some(path) = &args.ttd_archive_out {
+        // Pin the successful run's exact endpoint so replay targets cannot
+        // silently continue beyond the recorded execution.
+        emu.record_ttd_snapshot();
+        let archive = emu.ttd_trace_archive(ttd_manifest)?;
+        archive
+            .save_atomic(path)
+            .with_context(|| format!("write TTD trace archive to {}", path.display()))?;
+    }
+
     let mut ttd_state = None;
     if let Some(seek_step) = args.ttd_seek {
         tracing::info!("Seeking to TTD step {} after execution", seek_step);
         emu.ttd_seek(seek_step)?;
         tracing::info!("PC after seek: 0x{:X}", emu.pc);
+        ttd_state = Some(emu.machine_state_report(&args.ttd_read));
+    } else if args.ttd_reverse_step {
+        anyhow::ensure!(
+            emu.ttd_reverse_step()?,
+            "cannot reverse-step before the oldest retained TTD position"
+        );
+        tracing::info!("PC after reverse-step: 0x{:X}", emu.pc);
+        ttd_state = Some(emu.machine_state_report(&[]));
+    } else if args.ttd_replay_to.is_some() {
         ttd_state = Some(emu.machine_state_report(&args.ttd_read));
     }
 
@@ -1501,6 +1600,17 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let report = report
         .with_exit_code(emu.exit_code)
         .with_guest_output(&emu.vfs);
+    let ttd_status_requested = args.ttd_record.is_some()
+        || args.ttd_seek.is_some()
+        || args.ttd_reverse_step
+        || args.ttd_checkpoint_out.is_some()
+        || args.ttd_archive_out.is_some()
+        || args.ttd_replay_checkpoint.is_some();
+    let report = if ttd_status_requested {
+        report.with_ttd_status(TtdBackend::ttd_status(&emu))
+    } else {
+        report
+    };
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
         None => report,

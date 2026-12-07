@@ -458,12 +458,10 @@ pub fn stat64(emu: &mut Emulator, globals: &CrtGlobals, wide_size: bool) -> Resu
 
     let size = if let Some(content) = emu.vfs.path_seeds.get(&path) {
         Some(content.len() as u64)
+    } else if let Some(host) = emu.vfs.host_aliases.get(&path).cloned() {
+        emu.host_file_size(&path, &host)?
     } else {
-        emu.vfs
-            .host_aliases
-            .get(&path)
-            .and_then(|host| std::fs::metadata(host).ok())
-            .map(|meta| meta.len())
+        None
     };
     match size {
         Some(size) => {
@@ -632,15 +630,21 @@ pub fn fopen(emu: &mut Emulator, globals: &CrtGlobals) -> Result<()> {
     let path = read_c_string(emu, path_pointer, 512);
     let mode = read_c_string(emu, mode_pointer, 16);
 
+    if let Some(errno) = emu.ttd_replay_host_file_open_error(&path)? {
+        set_errno(emu, globals, errno as u32)?;
+        return emu.write_return_val(0);
+    }
+
     let writing = mode.contains(['w', 'a', '+']);
-    let known = emu.vfs.path_known(&path);
+    let known = emu.vfs.path_known(&path) || emu.ttd_has_recorded_host_file(&path);
     if !known && !writing {
         tracing::debug!("fopen({path}, {mode}) -> no such file");
+        emu.ttd_record_host_file_open_error(&path, 2)?;
         set_errno(emu, globals, 2)?; // ENOENT
         return emu.write_return_val(0);
     }
 
-    let fd = emu.vfs.open(&path, Vec::new());
+    let fd = emu.open_vfs_file(&path, Vec::new(), crate::os::vfs::VfsOpenAccess::ReadWrite)?;
     let stream = globals.stream(fd);
     if stream == 0 {
         // Out of `FILE` slots. Give the descriptor back rather than leaving

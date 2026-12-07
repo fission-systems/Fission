@@ -1,17 +1,34 @@
 use crate::arch::ArchInfo;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::pcode::state::MachineState;
-use crate::snapshot::EmulatorSnapshot;
+use crate::snapshot::{EmulatorSnapshot, SnapshotLimits, SnapshotMetadata};
 use crate::trace::{ExecutionTrace, TraceEntry};
 use anyhow::Result;
+use bincode::Options;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 use fission_ttd::{
-    CapabilitySupport, ExternalInputEvent, ExternalInputResult, RegisterState, TTDRecorder,
-    TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+    BackendCheckpoint, BackendSnapshotState, CapabilitySupport, ExternalInputEvent,
+    ExternalInputResult, RegisterState, TTDRecorder, TimelinePositionKind, TraceArchive,
+    TraceCompleteness, TraceManifest, TtdBackend, TtdCapabilities,
 };
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+const CHECKPOINT_MAGIC: &[u8; 8] = b"FISSTTDC";
+const CHECKPOINT_VERSION: u16 = 4;
+const CHECKPOINT_VERSION_V3: u16 = 3;
+const CHECKPOINT_VERSION_V2: u16 = 2;
+const CHECKPOINT_VERSION_V1: u16 = 1;
+const CHECKPOINT_HEADER_BYTES: usize = 8 + 2 + 8 + 32;
+const MAX_CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
+static CHECKPOINT_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 pub static IS_INTERRUPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -47,6 +64,7 @@ pub(crate) enum HostStdinError {
     WouldBlock,
     Io,
     ReplayMismatch,
+    RecordingFailed,
 }
 
 impl HostStdinError {
@@ -57,6 +75,7 @@ impl HostStdinError {
             HostStdinError::WouldBlock => 11, // EAGAIN
             HostStdinError::Io => 5,          // EIO
             HostStdinError::ReplayMismatch => 5,
+            HostStdinError::RecordingFailed => 5,
         }
     }
 }
@@ -148,6 +167,9 @@ pub struct Emulator {
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
+    /// Runtime state paired with retained instruction snapshots. VFS file
+    /// buffers are shared copy-on-write across these snapshots.
+    ttd_runtime_snapshots: BTreeMap<u64, TtdRuntimeSnapshot>,
     /// Interval at which to record full snapshots for TTD (0 = disabled).
     pub ttd_snapshot_interval: u64,
     /// Instruction count at the last snapshot taken or restored, so a block
@@ -369,11 +391,12 @@ pub struct SymBranch {
 
 /// In-memory emulator checkpoint used to resume one recorded machine state.
 ///
-/// This captures interpreter state, simulated files and time counters. It does
-/// not snapshot opaque OS-environment internals or the solver's full history;
-/// callers should consult [`Emulator::ttd_capabilities`] for the completeness
-/// boundary.
-#[derive(Clone)]
+/// This captures interpreter state, simulated files, time counters, allocator
+/// and TLS cursors, signal state, and modeled Cortex-M state. It does not
+/// snapshot opaque OS-environment internals, task schedulers, or the solver's
+/// full history; callers should consult [`Emulator::ttd_capabilities`] for the
+/// completeness boundary.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EmulatorCheckpoint {
     step_index: u64,
     pc: u64,
@@ -383,6 +406,536 @@ pub struct EmulatorCheckpoint {
     tick_count: u64,
     tsc_reads: u64,
     external_input_cursor: usize,
+    recording_id: Option<u128>,
+    metadata: SnapshotMetadata,
+    register_shadowed: bool,
+    unique_shadowed: bool,
+    tracing_memory: bool,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+    os_state: Option<crate::os::env::OsTtdState>,
+}
+
+/// Version-1 durable checkpoint wire shape, retained for backwards reads.
+#[derive(Serialize, Deserialize)]
+struct EmulatorCheckpointV1 {
+    step_index: u64,
+    pc: u64,
+    state: MachineState,
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    external_input_cursor: usize,
+    recording_id: Option<u128>,
+    metadata: SnapshotMetadata,
+    register_shadowed: bool,
+    unique_shadowed: bool,
+    tracing_memory: bool,
+}
+
+/// Version-2 durable checkpoint wire shape, retained for backwards reads.
+#[derive(Serialize, Deserialize)]
+struct EmulatorCheckpointV2 {
+    step_index: u64,
+    pc: u64,
+    state: MachineState,
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    external_input_cursor: usize,
+    recording_id: Option<u128>,
+    metadata: SnapshotMetadata,
+    register_shadowed: bool,
+    unique_shadowed: bool,
+    tracing_memory: bool,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+}
+
+/// Version-3 durable checkpoint wire shape, retained for backwards reads.
+#[derive(Serialize, Deserialize)]
+struct EmulatorCheckpointV3 {
+    step_index: u64,
+    pc: u64,
+    state: MachineState,
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    external_input_cursor: usize,
+    recording_id: Option<u128>,
+    metadata: SnapshotMetadata,
+    register_shadowed: bool,
+    unique_shadowed: bool,
+    tracing_memory: bool,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+}
+
+impl From<EmulatorCheckpointV3> for EmulatorCheckpoint {
+    fn from(checkpoint: EmulatorCheckpointV3) -> Self {
+        Self {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state,
+            vfs: checkpoint.vfs,
+            stdin_buffer: checkpoint.stdin_buffer,
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata,
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: checkpoint.win_last_error,
+            halt_requested: checkpoint.halt_requested,
+            exit_code: checkpoint.exit_code,
+            exit_signal: checkpoint.exit_signal,
+            heap_cursor: checkpoint.heap_cursor,
+            scratch: checkpoint.scratch,
+            fs_base: checkpoint.fs_base,
+            gs_base: checkpoint.gs_base,
+            clear_child_tid: checkpoint.clear_child_tid,
+            current_tid: checkpoint.current_tid,
+            signals: checkpoint.signals,
+            cortex_m: checkpoint.cortex_m,
+            os_state: None,
+        }
+    }
+}
+
+impl From<EmulatorCheckpointV2> for EmulatorCheckpoint {
+    fn from(checkpoint: EmulatorCheckpointV2) -> Self {
+        Self {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state,
+            vfs: checkpoint.vfs,
+            stdin_buffer: checkpoint.stdin_buffer,
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata,
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: checkpoint.win_last_error,
+            halt_requested: checkpoint.halt_requested,
+            exit_code: checkpoint.exit_code,
+            exit_signal: checkpoint.exit_signal,
+            heap_cursor: 0,
+            scratch: None,
+            fs_base: 0,
+            gs_base: 0,
+            clear_child_tid: 0,
+            current_tid: 1000,
+            signals: crate::os::linux::signal::SignalState::default(),
+            cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
+            os_state: None,
+        }
+    }
+}
+
+impl From<EmulatorCheckpointV1> for EmulatorCheckpoint {
+    fn from(checkpoint: EmulatorCheckpointV1) -> Self {
+        Self {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state,
+            vfs: checkpoint.vfs,
+            stdin_buffer: checkpoint.stdin_buffer,
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata,
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: 0,
+            halt_requested: false,
+            exit_code: None,
+            exit_signal: None,
+            heap_cursor: 0,
+            scratch: None,
+            fs_base: 0,
+            gs_base: 0,
+            clear_child_tid: 0,
+            current_tid: 1000,
+            signals: crate::os::linux::signal::SignalState::default(),
+            cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
+            os_state: None,
+        }
+    }
+}
+
+/// Emulator-owned runtime state that must travel with an instruction snapshot
+/// for backward seek and deterministic recomputation.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshot {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    /// Exact consumed-input position. Several external reads can share one
+    /// retired-instruction count, so reconstructing this from `step_index`
+    /// would replay inputs that had already been consumed at the snapshot.
+    external_input_cursor: usize,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+    os_state: Option<crate::os::env::OsTtdState>,
+    /// Guest mapping/protection state. Older archive schemas did not record
+    /// this, so `None` means a seek cannot claim to restore the full machine.
+    page_map: Option<crate::pcode::page_map::PageMap>,
+}
+
+impl TtdRuntimeSnapshot {
+    /// Estimate heap retained by this runtime snapshot without serializing its
+    /// VFS contents. `SimVFS` uses copy-on-write file buffers, so the estimate
+    /// is conservative and may count shared backing data once per snapshot.
+    fn estimated_memory_bytes(&self) -> usize {
+        let mut bytes = std::mem::size_of::<Self>()
+            .saturating_add(self.vfs.estimated_heap_bytes())
+            .saturating_add(
+                self.page_map
+                    .as_ref()
+                    .map_or(0, |map| map.estimated_heap_bytes()),
+            )
+            .saturating_add(self.stdin_buffer.as_ref().map_or(0, Vec::capacity))
+            .saturating_add(
+                self.signals
+                    .actions
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<crate::os::linux::signal::SigAction>()),
+            )
+            .saturating_add(
+                self.signals
+                    .flags
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.signals
+                    .masks
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.signals
+                    .frames
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<crate::os::linux::signal::SignalFrame>()),
+            );
+        for frame in &self.signals.frames {
+            if let Some(registers) = &frame.saved_registers {
+                bytes = bytes.saturating_add(registers.heap_bytes());
+            }
+        }
+        if let Some(state) = &self.os_state {
+            bytes = bytes
+                .saturating_add(state.state_type.capacity())
+                .saturating_add(state.payload.capacity());
+        }
+        if let Some(nodes) = &self.solver_nodes {
+            bytes = bytes.saturating_add(
+                checkpoint_bincode_options()
+                    .serialized_size(nodes)
+                    .ok()
+                    .and_then(|size| usize::try_from(size).ok())
+                    .unwrap_or(usize::MAX),
+            );
+        }
+        bytes
+    }
+}
+
+/// Version-5 runtime state, preserved for backwards archive reads.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV5 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    external_input_cursor: usize,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+    os_state: Option<crate::os::env::OsTtdState>,
+}
+
+/// Version-6 archive state shared immutable VFS seeds between snapshots.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV6 {
+    runtime: TtdRuntimeSnapshotV5,
+    vfs_path_seeds_shared: bool,
+    shared_vfs_path_seeds: Option<HashMap<String, Arc<Vec<u8>>>>,
+}
+
+/// Version-7 archive state adds guest page mappings to runtime snapshots.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV7 {
+    runtime: TtdRuntimeSnapshot,
+    vfs_path_seeds_shared: bool,
+    shared_vfs_path_seeds: Option<HashMap<String, Arc<Vec<u8>>>>,
+}
+
+impl From<TtdRuntimeSnapshotV5> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV5) -> Self {
+        Self {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: snapshot.external_input_cursor,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+            solver_nodes: snapshot.solver_nodes,
+            heap_cursor: snapshot.heap_cursor,
+            scratch: snapshot.scratch,
+            fs_base: snapshot.fs_base,
+            gs_base: snapshot.gs_base,
+            clear_child_tid: snapshot.clear_child_tid,
+            current_tid: snapshot.current_tid,
+            signals: snapshot.signals,
+            cortex_m: snapshot.cortex_m,
+            os_state: snapshot.os_state,
+            page_map: None,
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV1 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+}
+
+/// Version-2 runtime sidecar wire shape, retained for backwards reads.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV2 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+}
+
+/// Version-3 runtime sidecar wire shape, retained for backwards reads.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV3 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+}
+
+/// Version-4 runtime sidecar wire shape, retained for backwards reads.
+#[derive(Clone, Serialize, Deserialize)]
+struct TtdRuntimeSnapshotV4 {
+    vfs: crate::os::vfs::SimVFS,
+    stdin_buffer: Option<Vec<u8>>,
+    tick_count: u64,
+    tsc_reads: u64,
+    win_last_error: u32,
+    halt_requested: bool,
+    exit_code: Option<u32>,
+    exit_signal: Option<i32>,
+    solver_nodes: Option<Vec<(fission_solver::ast::SymNodeId, fission_solver::ast::SymExpr)>>,
+    heap_cursor: u64,
+    scratch: Option<(u64, u64)>,
+    fs_base: u64,
+    gs_base: u64,
+    clear_child_tid: u64,
+    current_tid: u64,
+    signals: crate::os::linux::signal::SignalState,
+    cortex_m: crate::arch::cortex_m::CortexMState,
+    os_state: Option<crate::os::env::OsTtdState>,
+}
+
+impl From<TtdRuntimeSnapshotV4> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV4) -> Self {
+        Self {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: 0,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+            solver_nodes: snapshot.solver_nodes,
+            heap_cursor: snapshot.heap_cursor,
+            scratch: snapshot.scratch,
+            fs_base: snapshot.fs_base,
+            gs_base: snapshot.gs_base,
+            clear_child_tid: snapshot.clear_child_tid,
+            current_tid: snapshot.current_tid,
+            signals: snapshot.signals,
+            cortex_m: snapshot.cortex_m,
+            os_state: snapshot.os_state,
+            page_map: None,
+        }
+    }
+}
+
+impl From<TtdRuntimeSnapshotV3> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV3) -> Self {
+        Self {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: 0,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+            solver_nodes: snapshot.solver_nodes,
+            heap_cursor: snapshot.heap_cursor,
+            scratch: snapshot.scratch,
+            fs_base: snapshot.fs_base,
+            gs_base: snapshot.gs_base,
+            clear_child_tid: snapshot.clear_child_tid,
+            current_tid: snapshot.current_tid,
+            signals: snapshot.signals,
+            cortex_m: snapshot.cortex_m,
+            os_state: None,
+            page_map: None,
+        }
+    }
+}
+
+impl From<TtdRuntimeSnapshotV2> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV2) -> Self {
+        let mut current = TtdRuntimeSnapshot::from(TtdRuntimeSnapshotV1 {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+        });
+        current.solver_nodes = snapshot.solver_nodes;
+        current
+    }
+}
+
+impl From<TtdRuntimeSnapshotV1> for TtdRuntimeSnapshot {
+    fn from(snapshot: TtdRuntimeSnapshotV1) -> Self {
+        Self {
+            vfs: snapshot.vfs,
+            stdin_buffer: snapshot.stdin_buffer,
+            external_input_cursor: 0,
+            tick_count: snapshot.tick_count,
+            tsc_reads: snapshot.tsc_reads,
+            win_last_error: snapshot.win_last_error,
+            halt_requested: snapshot.halt_requested,
+            exit_code: snapshot.exit_code,
+            exit_signal: snapshot.exit_signal,
+            solver_nodes: None,
+            heap_cursor: 0,
+            scratch: None,
+            fs_base: 0,
+            gs_base: 0,
+            clear_child_tid: 0,
+            current_tid: 1000,
+            signals: crate::os::linux::signal::SignalState::default(),
+            cortex_m: crate::arch::cortex_m::CortexMState::at_reset(),
+            os_state: None,
+            page_map: None,
+        }
+    }
+}
+
+fn ensure_archive_shadow_history_restorable(archive: &TraceArchive) -> Result<()> {
+    let has_shadow_history = archive
+        .snapshots()
+        .iter()
+        .any(|snapshot| !snapshot.shadow_deltas.is_empty());
+    anyhow::ensure!(
+        !has_shadow_history
+            || (archive.manifest().shadow_node_ids_portable == Some(true)
+                && archive.manifest().capabilities.is_some_and(|capabilities| {
+                    capabilities.shadow_history == fission_ttd::CapabilitySupport::Available
+                })),
+        "trace archive contains solver-local shadow node ids without a restorable solver arena"
+    );
+    Ok(())
 }
 
 impl EmulatorCheckpoint {
@@ -390,6 +943,194 @@ impl EmulatorCheckpoint {
     pub fn step_index(&self) -> u64 {
         self.step_index
     }
+
+    /// Encode this checkpoint in a bounded, checksummed durable format.
+    /// Symbolic solver history is not included.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        self.validate()?;
+        let payload = checkpoint_bincode_options()
+            .serialize(self)
+            .map_err(|err| anyhow::anyhow!("serialize emulator checkpoint: {err}"))?;
+        anyhow::ensure!(
+            payload.len() as u64 <= MAX_CHECKPOINT_BYTES,
+            "emulator checkpoint exceeds the {MAX_CHECKPOINT_BYTES} byte limit"
+        );
+        let mut bytes = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + payload.len());
+        bytes.extend_from_slice(CHECKPOINT_MAGIC);
+        bytes.extend_from_slice(&CHECKPOINT_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crate::snapshot::sha256(&payload));
+        bytes.extend_from_slice(&payload);
+        Ok(bytes)
+    }
+
+    /// Atomically save this checkpoint to `path`; the parent must exist.
+    pub fn save_atomic(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let name = path
+            .file_name()
+            .ok_or_else(|| anyhow::anyhow!("checkpoint path has no file name"))?
+            .to_string_lossy();
+        let id = CHECKPOINT_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), id));
+        let result = (|| -> Result<()> {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            file.write_all(&self.to_bytes()?)?;
+            file.flush()?;
+            file.sync_all()?;
+            fs::rename(&temporary, path)?;
+            #[cfg(unix)]
+            File::open(parent)?.sync_all()?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    /// Load and validate a checkpoint from disk before exposing its state.
+    pub fn load_from_disk(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let file = File::open(path)?;
+        let size = file.metadata()?.len();
+        anyhow::ensure!(
+            size >= CHECKPOINT_HEADER_BYTES as u64
+                && size <= MAX_CHECKPOINT_BYTES + CHECKPOINT_HEADER_BYTES as u64,
+            "checkpoint file size {size} is outside the supported range"
+        );
+        let mut bytes = Vec::with_capacity(usize::try_from(size)?);
+        file.take(MAX_CHECKPOINT_BYTES + CHECKPOINT_HEADER_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// Decode and structurally validate a durable emulator checkpoint.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        anyhow::ensure!(
+            bytes.len() >= CHECKPOINT_HEADER_BYTES,
+            "truncated emulator checkpoint header"
+        );
+        anyhow::ensure!(
+            &bytes[..8] == CHECKPOINT_MAGIC,
+            "invalid emulator checkpoint magic"
+        );
+        let version = u16::from_le_bytes([bytes[8], bytes[9]]);
+        anyhow::ensure!(
+            version == CHECKPOINT_VERSION
+                || version == CHECKPOINT_VERSION_V3
+                || version == CHECKPOINT_VERSION_V2
+                || version == CHECKPOINT_VERSION_V1,
+            "unsupported emulator checkpoint version {version}"
+        );
+        let payload_len = u64::from_le_bytes(bytes[10..18].try_into().expect("fixed header"));
+        anyhow::ensure!(
+            payload_len <= MAX_CHECKPOINT_BYTES,
+            "emulator checkpoint exceeds the {MAX_CHECKPOINT_BYTES} byte limit"
+        );
+        let expected_len = CHECKPOINT_HEADER_BYTES
+            .checked_add(usize::try_from(payload_len)?)
+            .ok_or_else(|| anyhow::anyhow!("emulator checkpoint length overflow"))?;
+        anyhow::ensure!(
+            bytes.len() == expected_len,
+            "checkpoint length does not match header"
+        );
+        let payload = &bytes[CHECKPOINT_HEADER_BYTES..];
+        anyhow::ensure!(
+            crate::snapshot::sha256(payload) == bytes[18..CHECKPOINT_HEADER_BYTES],
+            "emulator checkpoint checksum mismatch"
+        );
+        let checkpoint: Self = match version {
+            CHECKPOINT_VERSION_V1 => {
+                let legacy: EmulatorCheckpointV1 = checkpoint_bincode_options()
+                    .deserialize(payload)
+                    .map_err(|err| anyhow::anyhow!("decode emulator checkpoint v1: {err}"))?;
+                legacy.into()
+            }
+            CHECKPOINT_VERSION_V2 => {
+                let legacy: EmulatorCheckpointV2 = checkpoint_bincode_options()
+                    .deserialize(payload)
+                    .map_err(|err| anyhow::anyhow!("decode emulator checkpoint v2: {err}"))?;
+                legacy.into()
+            }
+            CHECKPOINT_VERSION_V3 => {
+                let legacy: EmulatorCheckpointV3 = checkpoint_bincode_options()
+                    .deserialize(payload)
+                    .map_err(|err| anyhow::anyhow!("decode emulator checkpoint v3: {err}"))?;
+                legacy.into()
+            }
+            _ => checkpoint_bincode_options()
+                .deserialize(payload)
+                .map_err(|err| anyhow::anyhow!("decode emulator checkpoint: {err}"))?,
+        };
+        checkpoint.validate()?;
+        Ok(checkpoint)
+    }
+
+    fn as_snapshot(&self) -> EmulatorSnapshot {
+        EmulatorSnapshot {
+            state: self.state.clone(),
+            pc: self.pc,
+            trigger_addr: self.pc,
+            created_at: SystemTime::UNIX_EPOCH,
+            metadata: Some(self.metadata.clone()),
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        self.validate_components()?;
+        anyhow::ensure!(
+            !self.has_unserialized_symbolic_state(),
+            "durable emulator checkpoints do not yet include symbolic solver history"
+        );
+        Ok(())
+    }
+
+    fn validate_components(&self) -> Result<()> {
+        self.as_snapshot().validate(&SnapshotLimits::default())?;
+        self.vfs
+            .validate_checkpoint_payload(MAX_CHECKPOINT_BYTES as usize)?;
+        anyhow::ensure!(
+            self.stdin_buffer
+                .as_ref()
+                .is_none_or(|buffer| buffer.len() <= MAX_CHECKPOINT_BYTES as usize),
+            "checkpoint stdin buffer exceeds the byte limit"
+        );
+        Ok(())
+    }
+
+    fn validate_for_emulator(&self, emulator: &Emulator) -> Result<()> {
+        self.validate_components()?;
+        self.as_snapshot()
+            .validate_for_emulator(emulator, &SnapshotLimits::default())?;
+        Ok(())
+    }
+
+    fn has_unserialized_symbolic_state(&self) -> bool {
+        self.state.spaces.values().any(|space| {
+            space.pages.values().any(|page| match page {
+                crate::pcode::state::MemoryPage::Concrete(_) => false,
+                crate::pcode::state::MemoryPage::Symbolic { shadow, .. } => {
+                    shadow.iter().any(Option::is_some)
+                }
+                crate::pcode::state::MemoryPage::ArrayTheory { .. } => true,
+            })
+        })
+    }
+}
+
+fn checkpoint_bincode_options() -> impl Options {
+    bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .reject_trailing_bytes()
+        .with_limit(MAX_CHECKPOINT_BYTES)
 }
 
 /// Taint inputs captured before the interpreter mutates output varnodes.
@@ -557,6 +1298,7 @@ impl Emulator {
             host_stdin_reader: None,
             host_stdout: true,
             ttd: TTDRecorder::new(),
+            ttd_runtime_snapshots: BTreeMap::new(),
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             tick_count: 0,
@@ -2046,18 +2788,336 @@ impl Emulator {
                 Ok(n) => ExternalInputResult::Bytes(buf[..*n].to_vec()),
                 Err(HostStdinError::Interrupted) => ExternalInputResult::Error(4),
                 Err(HostStdinError::WouldBlock) => ExternalInputResult::Error(11),
-                Err(HostStdinError::Io | HostStdinError::ReplayMismatch) => {
-                    ExternalInputResult::Error(5)
-                }
+                Err(
+                    HostStdinError::Io
+                    | HostStdinError::ReplayMismatch
+                    | HostStdinError::RecordingFailed,
+                ) => ExternalInputResult::Error(5),
             };
-            let _ = self.ttd.record_external_input(ExternalInputEvent {
-                step_index: self.inst_count,
-                source: "host_stdin".to_string(),
-                request_len: buf.len(),
-                result,
-            });
+            let record_result = TtdBackend::try_record_external_input(
+                self,
+                ExternalInputEvent {
+                    step_index: self.inst_count,
+                    source: "host_stdin".to_string(),
+                    request_len: buf.len(),
+                    result,
+                },
+            );
+            if let Err(error) = record_result {
+                tracing::error!(%error, "failed to record host stdin input; reporting EIO");
+                return Err(HostStdinError::RecordingFailed);
+            }
         }
         outcome
+    }
+
+    /// Whether the next retained input event says this guest path was opened
+    /// from the host at the current instruction position.
+    pub(crate) fn ttd_has_recorded_host_file(&self, name: &str) -> bool {
+        let source = format!("host_file:{name}");
+        self.ttd
+            .external_inputs()
+            .get(self.external_input_cursor)
+            .is_some_and(|event| event.step_index == self.inst_count && event.source == source)
+    }
+
+    /// Consume a recorded failed host-file open at the current guest
+    /// instruction. Failed lookups are inputs too: the same path may exist
+    /// during replay even though an open API failed while recording.
+    pub(crate) fn ttd_replay_host_file_open_error(&mut self, name: &str) -> Result<Option<i32>> {
+        if !(self.replaying_external_inputs || self.strict_external_input_replay) {
+            return Ok(None);
+        }
+        let source = format!("host_file_open_error:{name}");
+        let host_candidate = self.vfs.is_host_backed_candidate(name)
+            || (name.starts_with('/') && !self.vfs.path_seeds.contains_key(name));
+        loop {
+            let Some(event) = self
+                .ttd
+                .external_inputs()
+                .get(self.external_input_cursor)
+                .cloned()
+            else {
+                return Ok(None);
+            };
+            if event.step_index < self.inst_count {
+                if self.strict_external_input_replay {
+                    anyhow::bail!(
+                        "host file open replay skipped recorded input at instruction {}",
+                        event.step_index
+                    );
+                }
+                self.external_input_cursor += 1;
+                continue;
+            }
+            if event.step_index > self.inst_count {
+                if self.strict_external_input_replay
+                    && event.source.starts_with("host_file_open_error:")
+                    && (event.source == source || host_candidate)
+                {
+                    anyhow::bail!(
+                        "host file open replay reached `{name}` at instruction {} before recorded failed open `{}` at {}",
+                        self.inst_count,
+                        event.source,
+                        event.step_index
+                    );
+                }
+                return Ok(None);
+            }
+            if event.source == source {
+                anyhow::ensure!(
+                    event.request_len == 0,
+                    "recorded failed host open has invalid request width"
+                );
+                let ExternalInputResult::Error(errno) = event.result else {
+                    anyhow::bail!("recorded failed host open has a malformed result");
+                };
+                anyhow::ensure!(errno > 0, "recorded failed host open has an invalid errno");
+                self.external_input_cursor += 1;
+                return Ok(Some(errno));
+            }
+            if self.strict_external_input_replay
+                && host_candidate
+                && event.source.starts_with("host_file_open_error:")
+            {
+                anyhow::bail!(
+                    "host file open replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                    self.inst_count,
+                    event.source
+                );
+            }
+            return Ok(None);
+        }
+    }
+
+    /// Retain a failed host-file lookup so replay does not depend on whether
+    /// that path appears or disappears on the host after recording.
+    pub(crate) fn ttd_record_host_file_open_error(&mut self, name: &str, errno: i32) -> Result<()> {
+        if !self.ttd.is_recording() {
+            return Ok(());
+        }
+        TtdBackend::try_record_external_input(
+            self,
+            ExternalInputEvent {
+                step_index: self.inst_count,
+                source: format!("host_file_open_error:{name}"),
+                request_len: 0,
+                result: ExternalInputResult::Error(errno),
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Read the host-backed file size for Windows CRT stat calls while
+    /// journaling the result. Replays consume this metadata event rather than
+    /// consulting a potentially changed host filesystem.
+    pub(crate) fn host_file_size(&mut self, name: &str, path: &Path) -> Result<Option<u64>> {
+        let source = format!("host_file_metadata:{name}");
+        let is_host_candidate = self.vfs.host_aliases.contains_key(name);
+        if self.replaying_external_inputs || self.strict_external_input_replay {
+            loop {
+                let Some(event) = self
+                    .ttd
+                    .external_inputs()
+                    .get(self.external_input_cursor)
+                    .cloned()
+                else {
+                    break;
+                };
+                if event.step_index < self.inst_count {
+                    if self.strict_external_input_replay {
+                        anyhow::bail!(
+                            "host metadata replay skipped recorded input at instruction {}",
+                            event.step_index
+                        );
+                    }
+                    self.external_input_cursor += 1;
+                    continue;
+                }
+                if event.step_index == self.inst_count {
+                    if event.source == source {
+                        anyhow::ensure!(
+                            event.request_len == std::mem::size_of::<u64>(),
+                            "recorded host metadata request has an invalid width"
+                        );
+                        self.external_input_cursor += 1;
+                        return match event.result {
+                            ExternalInputResult::Bytes(bytes)
+                                if bytes.len() == std::mem::size_of::<u64>() =>
+                            {
+                                Ok(Some(u64::from_le_bytes(
+                                    bytes.try_into().expect("validated 8-byte metadata"),
+                                )))
+                            }
+                            ExternalInputResult::Error(_) => Ok(None),
+                            ExternalInputResult::Bytes(_) | ExternalInputResult::Eof => {
+                                anyhow::bail!("recorded host metadata result is malformed")
+                            }
+                        };
+                    }
+                    if is_host_candidate {
+                        anyhow::bail!(
+                            "host metadata replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                            self.inst_count,
+                            event.source
+                        );
+                    }
+                    break;
+                }
+
+                if self.strict_external_input_replay {
+                    anyhow::bail!(
+                        "host metadata replay reached `{name}` at instruction {} before the next recorded input at {}",
+                        self.inst_count,
+                        event.step_index
+                    );
+                }
+                if is_host_candidate {
+                    self.replaying_external_inputs = false;
+                    self.ttd.truncate_external_inputs_after(self.inst_count);
+                    break;
+                }
+                break;
+            }
+            if self.external_input_cursor >= self.ttd.external_inputs().len() {
+                if self.strict_external_input_replay {
+                    anyhow::bail!("host metadata replay journal exhausted at `{name}`");
+                }
+                self.replaying_external_inputs = false;
+            }
+        }
+
+        let size = fs::metadata(path).map(|metadata| metadata.len());
+        if self.ttd.is_recording() {
+            let result = match &size {
+                Ok(size) => ExternalInputResult::Bytes(size.to_le_bytes().to_vec()),
+                Err(_) => ExternalInputResult::Error(2),
+            };
+            let record_result = TtdBackend::try_record_external_input(
+                self,
+                ExternalInputEvent {
+                    step_index: self.inst_count,
+                    source,
+                    request_len: std::mem::size_of::<u64>(),
+                    result,
+                },
+            );
+            record_result?;
+        }
+        Ok(size.ok())
+    }
+
+    /// Open a VFS path while recording or replaying a host-backed file input.
+    /// Seeded files remain part of checkpoint state; bytes read from the host
+    /// are copied into the journal so a replay never reopens mutable input.
+    pub fn open_vfs_file(
+        &mut self,
+        name: &str,
+        fallback: Vec<u8>,
+        access: crate::os::vfs::VfsOpenAccess,
+    ) -> Result<u64> {
+        let source = format!("host_file:{name}");
+        let is_host_candidate = self.vfs.is_host_backed_candidate(name);
+
+        if self.replaying_external_inputs || self.strict_external_input_replay {
+            loop {
+                let Some(event) = self
+                    .ttd
+                    .external_inputs()
+                    .get(self.external_input_cursor)
+                    .cloned()
+                else {
+                    break;
+                };
+                if event.step_index < self.inst_count {
+                    if self.strict_external_input_replay {
+                        anyhow::bail!(
+                            "host file replay skipped recorded input at instruction {}",
+                            event.step_index
+                        );
+                    }
+                    self.external_input_cursor += 1;
+                    continue;
+                }
+                if event.step_index == self.inst_count {
+                    if event.source == source {
+                        let ExternalInputResult::Bytes(bytes) = event.result else {
+                            anyhow::bail!("recorded host file input has no byte payload");
+                        };
+                        anyhow::ensure!(
+                            event.request_len == bytes.len(),
+                            "recorded host file input length does not match its payload"
+                        );
+                        self.external_input_cursor += 1;
+                        return Ok(self.vfs.open_with_recorded_content(name, bytes, access));
+                    }
+                    if is_host_candidate {
+                        anyhow::bail!(
+                            "host file replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                            self.inst_count,
+                            event.source
+                        );
+                    }
+                    if event.source.starts_with("host_file:") && !self.vfs.has_seeded_content(name)
+                    {
+                        anyhow::bail!(
+                            "host file replay diverged at instruction {}: requested `{name}`, recorded `{}`",
+                            self.inst_count,
+                            event.source
+                        );
+                    }
+                    break;
+                }
+
+                if self.strict_external_input_replay
+                    && (is_host_candidate || event.source == source)
+                {
+                    anyhow::bail!(
+                        "host file replay reached `{name}` at instruction {} before the next recorded input at {}",
+                        self.inst_count,
+                        event.step_index
+                    );
+                }
+                if is_host_candidate {
+                    self.replaying_external_inputs = false;
+                    self.ttd.truncate_external_inputs_after(self.inst_count);
+                    break;
+                }
+                break;
+            }
+            if self.external_input_cursor >= self.ttd.external_inputs().len() {
+                if self.strict_external_input_replay && is_host_candidate {
+                    anyhow::bail!("host file replay journal exhausted at `{name}`");
+                }
+                self.replaying_external_inputs = false;
+            }
+        }
+
+        let fd = self.vfs.open_with_access(name, fallback, access);
+        if self.ttd.is_recording()
+            && !self.vfs.has_seeded_content(name)
+            && self
+                .vfs
+                .files
+                .get(&fd)
+                .is_some_and(|file| file.host_path.is_some())
+        {
+            let bytes = self.vfs.file_bytes(fd, 0, usize::MAX)?.to_vec();
+            let record_result = TtdBackend::try_record_external_input(
+                self,
+                ExternalInputEvent {
+                    step_index: self.inst_count,
+                    source,
+                    request_len: bytes.len(),
+                    result: ExternalInputResult::Bytes(bytes),
+                },
+            );
+            if let Err(error) = record_result {
+                let _ = self.vfs.close(fd);
+                anyhow::bail!("failed to record host file input: {error}");
+            }
+        }
+        Ok(fd)
     }
 
     /// One raw `read` from host standard input (injected reader or the
@@ -2119,7 +3179,7 @@ impl Emulator {
         // Keep VFS fd 0 in sync so `sys_read` (not only libc read) sees the mock.
         if let Some(ref bytes) = self.stdin_buffer {
             if let Some(f) = self.vfs.files.get_mut(&0) {
-                f.content = bytes.clone();
+                f.content = Arc::new(bytes.clone());
                 f.cursor = 0;
             }
         }
@@ -2134,7 +3194,7 @@ impl Emulator {
     pub fn seed_stdin(&mut self, data: &[u8]) {
         self.stdin_buffer = Some(data.to_vec());
         if let Some(f) = self.vfs.files.get_mut(&0) {
-            f.content = data.to_vec();
+            f.content = Arc::new(data.to_vec());
             f.cursor = 0;
         }
     }
@@ -2168,13 +3228,21 @@ impl Emulator {
         self
     }
 
+    fn ttd_effective_external_input_cursor(&self) -> usize {
+        if self.replaying_external_inputs || self.strict_external_input_replay {
+            self.external_input_cursor
+        } else {
+            self.ttd.external_inputs().len()
+        }
+    }
+
     /// Capture an in-memory checkpoint at the current instruction boundary.
-    pub fn ttd_checkpoint(&self) -> EmulatorCheckpoint {
+    pub fn ttd_checkpoint(&self) -> Result<EmulatorCheckpoint> {
         // Capture the exact point in the input journal. Several input events
         // may share one instruction position, so a step-based partition would
         // replay already-consumed inputs when checkpointed between them.
-        let external_input_cursor = self.ttd.external_inputs().len();
-        EmulatorCheckpoint {
+        let external_input_cursor = self.ttd_effective_external_input_cursor();
+        Ok(EmulatorCheckpoint {
             step_index: self.inst_count,
             pc: self.pc,
             state: self.state.clone(),
@@ -2183,19 +3251,66 @@ impl Emulator {
             tick_count: self.tick_count,
             tsc_reads: self.tsc_reads,
             external_input_cursor,
-        }
+            recording_id: self.ttd.recording_id(),
+            metadata: SnapshotMetadata {
+                arch_name: Some(self.arch.name.to_string()),
+                pointer_size: Some(self.arch.pointer_size),
+                endian: Some(match self.arch.endian {
+                    crate::arch::Endianness::Little => "little".to_string(),
+                    crate::arch::Endianness::Big => "big".to_string(),
+                }),
+                binary_hash: Some(self.binary.hash.clone()),
+            },
+            register_shadowed: self.state.register_shadowed,
+            unique_shadowed: self.state.unique_shadowed,
+            tracing_memory: self.state.tracing_memory,
+            win_last_error: self.win_last_error,
+            halt_requested: self.halt_requested,
+            exit_code: self.exit_code,
+            exit_signal: self.exit_signal,
+            heap_cursor: self.heap_cursor,
+            scratch: self.scratch,
+            fs_base: self.fs_base,
+            gs_base: self.gs_base,
+            clear_child_tid: self.clear_child_tid,
+            current_tid: self.current_tid,
+            signals: self.signals.clone(),
+            cortex_m: self.cortex_m,
+            os_state: self.os.capture_ttd_state()?,
+        })
     }
 
-    /// Restore the interpreter and simulated I/O state captured by a checkpoint.
-    /// Opaque host OS state and solver history are not part of this checkpoint.
-    pub fn ttd_restore_checkpoint(&mut self, checkpoint: &EmulatorCheckpoint) {
+    /// Restore a checkpoint previously captured by this emulator instance.
+    /// Use [`Self::ttd_restore_checkpoint_checked`] for a loaded checkpoint or
+    /// one created by another emulator. Solver history is not part of the checkpoint.
+    pub fn ttd_restore_checkpoint(&mut self, checkpoint: &EmulatorCheckpoint) -> Result<()> {
+        self.os.restore_ttd_state(checkpoint.os_state.as_ref())?;
+        let target_lazy_memory = self.state.lazy_memory.take();
         self.state.restore_from(&checkpoint.state);
+        if checkpoint.state.lazy_memory.is_none() {
+            self.state.lazy_memory = target_lazy_memory;
+        }
+        self.state.register_shadowed = checkpoint.register_shadowed;
+        self.state.unique_shadowed = checkpoint.unique_shadowed;
+        self.state.tracing_memory = checkpoint.tracing_memory;
         self.vfs.restore_from(&checkpoint.vfs);
         self.pc = checkpoint.pc;
         self.inst_count = checkpoint.step_index;
         self.tick_count = checkpoint.tick_count;
         self.tsc_reads = checkpoint.tsc_reads;
         self.stdin_buffer.clone_from(&checkpoint.stdin_buffer);
+        self.win_last_error = checkpoint.win_last_error;
+        self.halt_requested = checkpoint.halt_requested;
+        self.exit_code = checkpoint.exit_code;
+        self.exit_signal = checkpoint.exit_signal;
+        self.heap_cursor = checkpoint.heap_cursor;
+        self.scratch = checkpoint.scratch;
+        self.fs_base = checkpoint.fs_base;
+        self.gs_base = checkpoint.gs_base;
+        self.clear_child_tid = checkpoint.clear_child_tid;
+        self.current_tid = checkpoint.current_tid;
+        self.signals.clone_from(&checkpoint.signals);
+        self.cortex_m = checkpoint.cortex_m;
         self.ttd_last_snapshot_inst = checkpoint.step_index;
         self.external_input_cursor = checkpoint.external_input_cursor;
         self.replaying_external_inputs =
@@ -2204,6 +3319,16 @@ impl Emulator {
         self.block_cache.flush_all();
         self.sym_events.clear();
         self.sym_stop_requested = false;
+        Ok(())
+    }
+
+    /// Validate checkpoint identity and structure before restoring it.
+    pub fn ttd_restore_checkpoint_checked(
+        &mut self,
+        checkpoint: &EmulatorCheckpoint,
+    ) -> Result<()> {
+        checkpoint.validate_for_emulator(self)?;
+        self.ttd_restore_checkpoint(checkpoint)
     }
 
     /// Restore a checkpoint and execute to `target_step`, replaying journaled
@@ -2213,6 +3338,18 @@ impl Emulator {
         checkpoint: &EmulatorCheckpoint,
         target_step: u64,
     ) -> Result<()> {
+        anyhow::ensure!(
+            checkpoint.recording_id.is_some() && checkpoint.recording_id == self.ttd.recording_id(),
+            "checkpoint and input journal do not identify the same recording"
+        );
+        anyhow::ensure!(
+            checkpoint.external_input_cursor <= self.ttd.external_inputs().len(),
+            "checkpoint input cursor exceeds the retained input journal"
+        );
+        anyhow::ensure!(
+            self.ttd.evicted_external_input_count() == 0,
+            "cannot replay from a checkpoint after external input history was evicted"
+        );
         if target_step < checkpoint.step_index {
             anyhow::bail!(
                 "Replay target {} precedes checkpoint step {}",
@@ -2220,7 +3357,7 @@ impl Emulator {
                 checkpoint.step_index
             );
         }
-        self.ttd_restore_checkpoint(checkpoint);
+        self.ttd_restore_checkpoint_checked(checkpoint)?;
         let saved_interval = self.ttd_snapshot_interval;
         self.ttd_snapshot_interval = 0;
         self.strict_external_input_replay = true;
@@ -2242,6 +3379,415 @@ impl Emulator {
         self.strict_external_input_replay = false;
         self.ttd_snapshot_interval = saved_interval;
         result
+    }
+
+    /// Restore a checkpoint and replay using a complete input journal from a
+    /// durable trace archive. The checkpoint must come from the same recording.
+    pub fn ttd_replay_from_checkpoint_with_archive(
+        &mut self,
+        checkpoint: &EmulatorCheckpoint,
+        archive: &TraceArchive,
+        target_step: u64,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            archive.manifest().backend == "fission-emulator",
+            "trace archive backend is not fission-emulator"
+        );
+        ensure_archive_shadow_history_restorable(archive)?;
+        anyhow::ensure!(
+            archive
+                .completeness()
+                .emitted_external_input_history_retained()
+                == Some(true),
+            "trace archive does not prove that its external input history is complete"
+        );
+        anyhow::ensure!(
+            checkpoint.recording_id.is_some() && archive.recording_id() == checkpoint.recording_id,
+            "trace archive and checkpoint do not identify the same recording"
+        );
+        anyhow::ensure!(
+            checkpoint.external_input_cursor <= archive.external_inputs().len(),
+            "checkpoint input cursor exceeds the archived input journal"
+        );
+        let (_, recorded_end) = archive
+            .step_range()
+            .ok_or_else(|| anyhow::anyhow!("trace archive contains no instruction snapshots"))?;
+        anyhow::ensure!(
+            target_step <= recorded_end,
+            "replay target {target_step} exceeds the last retained trace snapshot at {recorded_end}"
+        );
+        anyhow::ensure!(
+            archive
+                .manifest()
+                .binary_sha256
+                .as_ref()
+                .is_none_or(|hash| hash == &self.binary.hash),
+            "trace archive binary identity does not match the target emulator"
+        );
+        anyhow::ensure!(
+            archive
+                .manifest()
+                .architecture
+                .as_ref()
+                .is_none_or(|arch| arch == self.arch.name),
+            "trace archive architecture does not match the target emulator"
+        );
+        if archive.backend_state_coverage_complete() == Some(true) {
+            self.ttd_import_trace_archive(archive)?;
+        } else {
+            self.ttd.replace_history_from_archive(archive)?;
+            self.ttd_runtime_snapshots.clear();
+        }
+        self.ttd_replay_from_checkpoint(checkpoint, target_step)
+    }
+
+    /// Import a durable emulator archive so its retained snapshots can be
+    /// navigated with [`Self::ttd_seek`]. This restores recorded history, not
+    /// the current machine state; call `ttd_seek` at a retained position.
+    pub fn ttd_import_trace_archive(&mut self, archive: &TraceArchive) -> Result<()> {
+        anyhow::ensure!(
+            archive.manifest().backend == "fission-emulator",
+            "trace archive backend is not fission-emulator"
+        );
+        ensure_archive_shadow_history_restorable(archive)?;
+        anyhow::ensure!(
+            archive
+                .manifest()
+                .binary_sha256
+                .as_ref()
+                .is_none_or(|hash| hash == &self.binary.hash),
+            "trace archive binary identity does not match the target emulator"
+        );
+        anyhow::ensure!(
+            archive
+                .manifest()
+                .architecture
+                .as_ref()
+                .is_none_or(|arch| arch == self.arch.name),
+            "trace archive architecture does not match the target emulator"
+        );
+        anyhow::ensure!(
+            archive.backend_state_coverage_complete() == Some(true),
+            "trace archive does not contain emulator runtime state for every retained snapshot"
+        );
+        anyhow::ensure!(
+            archive.recording_id().is_some(),
+            "trace archive has no recording identity"
+        );
+        let mut runtime_snapshots = BTreeMap::new();
+        let mut solver_nodes = None;
+        let mut shared_vfs_path_seeds = None;
+        let mut vfs_path_seeds_shared = None;
+        for state in archive.backend_states() {
+            anyhow::ensure!(
+                state.state_type == "fission-emulator.runtime-state",
+                "unsupported emulator backend state type {:?}",
+                state.state_type
+            );
+            let mut runtime: TtdRuntimeSnapshot = match state.schema_version {
+                1 => {
+                    let legacy: TtdRuntimeSnapshotV1 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    legacy.into()
+                }
+                2 => {
+                    let legacy: TtdRuntimeSnapshotV2 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    legacy.into()
+                }
+                3 => checkpoint_bincode_options()
+                    .deserialize::<TtdRuntimeSnapshotV3>(&state.payload)
+                    .map(TtdRuntimeSnapshot::from)
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "decode emulator runtime state at step {}: {err}",
+                            state.step_index
+                        )
+                    })?,
+                4 => checkpoint_bincode_options()
+                    .deserialize::<TtdRuntimeSnapshotV4>(&state.payload)
+                    .map(TtdRuntimeSnapshot::from)
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "decode emulator runtime state at step {}: {err}",
+                            state.step_index
+                        )
+                    })?,
+                5 => checkpoint_bincode_options()
+                    .deserialize::<TtdRuntimeSnapshotV5>(&state.payload)
+                    .map(TtdRuntimeSnapshot::from)
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "decode emulator runtime state at step {}: {err}",
+                            state.step_index
+                        )
+                    })?,
+                6 => {
+                    let archived: TtdRuntimeSnapshotV6 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    if let Some(previous) = vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            previous == archived.vfs_path_seeds_shared,
+                            "archive mixes shared and per-snapshot VFS seed encodings"
+                        );
+                    } else {
+                        vfs_path_seeds_shared = Some(archived.vfs_path_seeds_shared);
+                    }
+                    if archived.vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            archived.runtime.vfs.path_seeds.is_empty(),
+                            "shared VFS seed sidecar also contains per-snapshot seeds"
+                        );
+                    } else {
+                        anyhow::ensure!(
+                            archived.shared_vfs_path_seeds.is_none(),
+                            "per-snapshot VFS seed sidecar contains a shared seed table"
+                        );
+                    }
+                    if let Some(path_seeds) = archived.shared_vfs_path_seeds {
+                        anyhow::ensure!(
+                            shared_vfs_path_seeds.replace(path_seeds).is_none(),
+                            "archive contains more than one shared VFS seed table"
+                        );
+                    }
+                    TtdRuntimeSnapshot::from(archived.runtime)
+                }
+                7 => {
+                    let archived: TtdRuntimeSnapshotV7 = checkpoint_bincode_options()
+                        .deserialize(&state.payload)
+                        .map_err(|err| {
+                            anyhow::anyhow!(
+                                "decode emulator runtime state at step {}: {err}",
+                                state.step_index
+                            )
+                        })?;
+                    anyhow::ensure!(
+                        archived.runtime.page_map.is_some(),
+                        "version-7 runtime state at step {} has no guest page map",
+                        state.step_index
+                    );
+                    if let Some(previous) = vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            previous == archived.vfs_path_seeds_shared,
+                            "archive mixes shared and per-snapshot VFS seed encodings"
+                        );
+                    } else {
+                        vfs_path_seeds_shared = Some(archived.vfs_path_seeds_shared);
+                    }
+                    if archived.vfs_path_seeds_shared {
+                        anyhow::ensure!(
+                            archived.runtime.vfs.path_seeds.is_empty(),
+                            "shared VFS seed sidecar also contains per-snapshot seeds"
+                        );
+                    } else {
+                        anyhow::ensure!(
+                            archived.shared_vfs_path_seeds.is_none(),
+                            "per-snapshot VFS seed sidecar contains a shared seed table"
+                        );
+                    }
+                    if let Some(path_seeds) = archived.shared_vfs_path_seeds {
+                        anyhow::ensure!(
+                            shared_vfs_path_seeds.replace(path_seeds).is_none(),
+                            "archive contains more than one shared VFS seed table"
+                        );
+                    }
+                    archived.runtime
+                }
+                version => {
+                    anyhow::bail!("unsupported emulator runtime state schema version {version}")
+                }
+            };
+            if state.schema_version < 5 {
+                // Older sidecars did not carry an exact cursor. Their only
+                // recoverable approximation is the set of inputs at earlier
+                // instruction positions; same-position ordering was lost.
+                runtime.external_input_cursor = archive
+                    .external_inputs()
+                    .partition_point(|event| event.step_index < state.step_index);
+            }
+            anyhow::ensure!(
+                runtime.external_input_cursor <= archive.external_inputs().len(),
+                "archive runtime input cursor exceeds the retained input journal at step {}",
+                state.step_index
+            );
+            if let Some(nodes) = runtime.solver_nodes.as_ref() {
+                anyhow::ensure!(
+                    solver_nodes.replace(nodes.clone()).is_none(),
+                    "archive contains more than one portable solver node arena"
+                );
+            }
+            runtime_snapshots.insert(state.step_index, runtime);
+        }
+        if vfs_path_seeds_shared == Some(true) {
+            anyhow::ensure!(
+                archive
+                    .backend_states()
+                    .iter()
+                    .all(|state| matches!(state.schema_version, 6 | 7)),
+                "shared VFS seed archive must use one runtime-state schema"
+            );
+            let path_seeds = shared_vfs_path_seeds.ok_or_else(|| {
+                anyhow::anyhow!("shared VFS seed archive is missing its seed table")
+            })?;
+            for runtime in runtime_snapshots.values_mut() {
+                if runtime.vfs.path_seeds.is_empty() {
+                    runtime.vfs.path_seeds.clone_from(&path_seeds);
+                }
+            }
+        }
+        anyhow::ensure!(
+            runtime_snapshots.len() == archive.snapshots().len()
+                && archive
+                    .snapshots()
+                    .iter()
+                    .all(|snapshot| runtime_snapshots.contains_key(&snapshot.step_index)),
+            "archive emulator runtime state does not cover every retained snapshot"
+        );
+        let has_shadow_history = archive
+            .snapshots()
+            .iter()
+            .any(|snapshot| !snapshot.shadow_deltas.is_empty());
+        if has_shadow_history {
+            let nodes = solver_nodes.as_ref().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "archive marks shadow node IDs portable but has no solver arena payload"
+                )
+            })?;
+            let node_ids: std::collections::HashSet<_> = nodes.iter().map(|(id, _)| *id).collect();
+            for delta in archive
+                .snapshots()
+                .iter()
+                .flat_map(|snapshot| &snapshot.shadow_deltas)
+            {
+                for id in [delta.old_node, delta.new_node].into_iter().flatten() {
+                    anyhow::ensure!(
+                        node_ids.contains(&id),
+                        "portable solver arena is missing shadow node {id}"
+                    );
+                }
+            }
+        }
+        let restored_solver = if let Some(nodes) = solver_nodes {
+            anyhow::ensure!(
+                self.solver.nodes().is_empty() && self.solver.assertions().is_empty(),
+                "cannot import a portable solver arena into a non-empty solver"
+            );
+            Some(fission_solver::Solver::from_portable_node_arena(&nodes)?)
+        } else {
+            None
+        };
+        let backend_state_bytes: Vec<_> = runtime_snapshots
+            .iter()
+            .map(|(step, runtime)| (*step, runtime.estimated_memory_bytes()))
+            .collect();
+        self.ttd
+            .replace_history_from_archive_with_backend_state_bytes(archive, &backend_state_bytes)?;
+        self.ttd_runtime_snapshots = runtime_snapshots;
+        if let Some(solver) = restored_solver {
+            self.solver = solver;
+        }
+        Ok(())
+    }
+
+    /// Build a durable archive containing normalized trace history and the
+    /// emulator-owned state needed to restore each retained snapshot.
+    pub fn ttd_trace_archive(&self, manifest: TraceManifest) -> Result<TraceArchive> {
+        let mut manifest = manifest.with_ttd_status(TtdBackend::ttd_status(self));
+        manifest.shadow_node_ids_portable = Some(true);
+        let snapshots: Vec<_> = self.ttd.snapshots().into_iter().cloned().collect();
+        let last_snapshot_step = snapshots.last().map(|snapshot| snapshot.step_index);
+        let common_vfs_path_seeds = snapshots
+            .first()
+            .and_then(|snapshot| self.ttd_runtime_snapshots.get(&snapshot.step_index))
+            .map(|runtime| runtime.vfs.path_seeds.clone());
+        let share_vfs_path_seeds = common_vfs_path_seeds.as_ref().is_some_and(|common| {
+            snapshots.iter().all(|snapshot| {
+                self.ttd_runtime_snapshots
+                    .get(&snapshot.step_index)
+                    .is_some_and(|runtime| runtime.vfs.path_seeds == *common)
+            })
+        });
+        let solver_nodes = self.solver.portable_node_arena();
+        let mut completeness = self.ttd.ttd_completeness();
+        let backend_states = snapshots
+            .iter()
+            .enumerate()
+            .map(|(snapshot_index, snapshot)| {
+                let mut runtime = self
+                    .ttd_runtime_snapshots
+                    .get(&snapshot.step_index)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "emulator runtime state unavailable for TTD snapshot at step {}",
+                            snapshot.step_index
+                        )
+                    })?
+                    .clone();
+                if Some(snapshot.step_index) == last_snapshot_step {
+                    runtime.solver_nodes = Some(solver_nodes.clone());
+                }
+                let shared_vfs_path_seeds = if share_vfs_path_seeds {
+                    runtime.vfs.path_seeds.clear();
+                    (snapshot_index == 0).then(|| {
+                        common_vfs_path_seeds
+                            .as_ref()
+                            .expect("shared VFS seeds were checked")
+                            .clone()
+                    })
+                } else {
+                    None
+                };
+                let payload = checkpoint_bincode_options()
+                    .serialize(&TtdRuntimeSnapshotV7 {
+                        runtime,
+                        vfs_path_seeds_shared: share_vfs_path_seeds,
+                        shared_vfs_path_seeds,
+                    })
+                    .map_err(|err| {
+                        anyhow::anyhow!(
+                            "serialize emulator runtime state at step {}: {err}",
+                            snapshot.step_index
+                        )
+                    })?;
+                Ok(BackendSnapshotState {
+                    step_index: snapshot.step_index,
+                    state_type: "fission-emulator.runtime-state".to_string(),
+                    schema_version: 7,
+                    payload,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        completeness.retained_backend_states = Some(backend_states.len() as u64);
+        let recording_id = self.ttd.recording_id();
+        let mut archive = TraceArchive::with_history_and_backend_states(
+            manifest,
+            snapshots,
+            self.ttd.external_inputs().to_vec(),
+            backend_states,
+            completeness,
+        )?;
+        if let Some(recording_id) = recording_id {
+            archive = archive.with_recording_id(recording_id);
+        }
+        Ok(archive)
     }
 
     /// The registers a TTD snapshot should record, from the language's own
@@ -2825,17 +4371,23 @@ impl Emulator {
     /// seek forward replays that future, and a seek back undoes writes the
     /// changed machine never made.
     ///
-    /// A machine that was only sought (not changed) keeps its future: the
-    /// replay is then exact, which re-execution is not -- the OS layer's own
-    /// state (the allocator, open files) is not in a snapshot and has
-    /// already moved on.
+    /// A machine that was only sought (not changed) keeps its future. Replay
+    /// then uses recorded snapshots and inputs; opaque OS state such as the
+    /// allocator is not captured, while simulated VFS state is.
     pub fn ttd_discard_future(&mut self) {
+        let input_cursor = self.ttd_effective_external_input_cursor();
         self.ttd.truncate_after(self.inst_count);
+        self.ttd.truncate_external_inputs_from_cursor(input_cursor);
+        self.external_input_cursor = self.ttd.external_inputs().len();
+        self.replaying_external_inputs = false;
+        self.strict_external_input_replay = false;
+        self.ttd_runtime_snapshots
+            .retain(|step, _| *step <= self.inst_count);
     }
 
     /// Run from the current state until `target_step` instructions have
-    /// retired (or the program stops first), recording as the run loop
-    /// always does.
+    /// retired, recording as the run loop always does. Propagate execution
+    /// failures and reject a clean halt before the requested position.
     fn ttd_run_forward_to(&mut self, target_step: u64) -> Result<()> {
         if target_step == self.inst_count {
             return Ok(());
@@ -2845,11 +4397,19 @@ impl Emulator {
         self.max_inst = Some(target_step);
         self.halt_requested = false;
         self.sym_stop_requested = false;
-        let _ = self.run();
+        let run_result = self.run();
+        let reached_target = self.inst_count >= target_step;
         self.max_inst = saved_max;
         if !self.halt_requested {
             self.halt_requested = saved_halt;
         }
+        run_result?;
+        anyhow::ensure!(
+            reached_target,
+            "execution stopped at instruction {} before TTD target {}",
+            self.inst_count,
+            target_step
+        );
         Ok(())
     }
 
@@ -2867,11 +4427,80 @@ impl Emulator {
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_step_with_memory(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_runtime_state();
         tracing::trace!(
             "TTD: recorded step {} at PC=0x{:X}",
             self.inst_count,
             self.pc
         );
+    }
+
+    fn record_ttd_runtime_state(&mut self) {
+        let Some((first_step, last_step)) = self.ttd.step_range() else {
+            self.ttd_runtime_snapshots.clear();
+            return;
+        };
+        self.prune_ttd_runtime_snapshots(first_step, last_step);
+        if self.ttd.get_snapshot(self.inst_count).is_none() {
+            return;
+        }
+        let os_state = match self.os.capture_ttd_state() {
+            Ok(state) => state,
+            Err(error) => {
+                self.ttd_runtime_snapshots.remove(&self.inst_count);
+                tracing::error!(
+                    step_index = self.inst_count,
+                    %error,
+                    "TTD snapshot has no restorable OS runtime state"
+                );
+                return;
+            }
+        };
+        let runtime = TtdRuntimeSnapshot {
+            vfs: self.vfs.clone(),
+            stdin_buffer: self.stdin_buffer.clone(),
+            external_input_cursor: self.ttd_effective_external_input_cursor(),
+            tick_count: self.tick_count,
+            tsc_reads: self.tsc_reads,
+            win_last_error: self.win_last_error,
+            halt_requested: self.halt_requested,
+            exit_code: self.exit_code,
+            exit_signal: self.exit_signal,
+            solver_nodes: None,
+            heap_cursor: self.heap_cursor,
+            scratch: self.scratch,
+            fs_base: self.fs_base,
+            gs_base: self.gs_base,
+            clear_child_tid: self.clear_child_tid,
+            current_tid: self.current_tid,
+            signals: self.signals.clone(),
+            cortex_m: self.cortex_m,
+            os_state,
+            page_map: Some(self.state.page_map.clone()),
+        };
+        let auxiliary_bytes = runtime.estimated_memory_bytes();
+        if !self
+            .ttd
+            .set_snapshot_auxiliary_bytes(self.inst_count, auxiliary_bytes)
+        {
+            self.prune_ttd_runtime_snapshots_to_history();
+            return;
+        }
+        self.prune_ttd_runtime_snapshots_to_history();
+        self.ttd_runtime_snapshots.insert(self.inst_count, runtime);
+    }
+
+    fn prune_ttd_runtime_snapshots(&mut self, first_step: u64, last_step: u64) {
+        self.ttd_runtime_snapshots
+            .retain(|step, _| *step >= first_step && *step <= last_step);
+    }
+
+    fn prune_ttd_runtime_snapshots_to_history(&mut self) {
+        if let Some((first_step, last_step)) = self.ttd.step_range() {
+            self.prune_ttd_runtime_snapshots(first_step, last_step);
+        } else {
+            self.ttd_runtime_snapshots.clear();
+        }
     }
 
     /// The memory and shadow writes traced since the last snapshot, as the
@@ -2919,20 +4548,30 @@ impl Emulator {
         if !self.ttd.is_recording() {
             return;
         }
+        let input_cursor = self.ttd_effective_external_input_cursor();
+        self.ttd.truncate_external_inputs_from_cursor(input_cursor);
+        self.external_input_cursor = self.ttd.external_inputs().len();
+        self.replaying_external_inputs = false;
+        self.strict_external_input_replay = false;
         let regs = self.register_state();
         let (deltas, shadow_deltas) = self.take_traced_writes();
         self.ttd
             .record_change_at(self.inst_count, regs, 0, deltas, shadow_deltas);
+        self.record_ttd_runtime_state();
         self.ttd_last_snapshot_inst = self.inst_count;
     }
 
     /// Seek the TTD timeline to a given instruction step index.
     ///
-    /// 1. Restore the nearest snapshot at or before `target_step` (registers +
-    ///    forward memory/shadow deltas recorded with that snapshot).
+    /// 1. Restore the nearest snapshot at or before `target_step` (registers,
+    ///    memory/shadow deltas, and captured emulator runtime state).
     /// 2. If still short of `target_step`, **recompute** by running with
     ///    `max_inst` set to the remaining steps.
     pub fn ttd_seek(&mut self, target_step: u64) -> Result<()> {
+        anyhow::ensure!(
+            target_step >= self.inst_count || self.ttd.evicted_external_input_count() == 0,
+            "cannot seek backward after external input history was evicted"
+        );
         // Forward with no recorded future to replay -- none was recorded yet,
         // or it was discarded because the machine was changed by hand
         // (`ttd_discard_future`): run from where the machine is. Restoring
@@ -2965,10 +4604,69 @@ impl Emulator {
             );
         };
 
+        let runtime_snapshot = self
+            .ttd_runtime_snapshots
+            .get(&snap.step_index)
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "emulator runtime state unavailable for TTD snapshot at step {}",
+                    snap.step_index
+                )
+            })?
+            .clone();
+
+        let page_map = runtime_snapshot.page_map.clone().ok_or_else(|| {
+            anyhow::anyhow!(
+                "TTD snapshot at step {} does not contain guest page mappings; this legacy trace cannot restore memory protections",
+                snap.step_index
+            )
+        })?;
+
+        anyhow::ensure!(
+            runtime_snapshot.external_input_cursor <= self.ttd.external_inputs().len(),
+            "emulator runtime input cursor exceeds the retained input journal at step {}",
+            snap.step_index
+        );
+        for (name, _) in snap.registers.iter_all() {
+            anyhow::ensure!(
+                self.register_map
+                    .keys()
+                    .any(|known| known.eq_ignore_ascii_case(name)),
+                "TTD snapshot at step {} contains unsupported register `{name}`",
+                snap.step_index
+            );
+        }
+
+        // Restore OS-owned scheduler state before mutating the emulator core.
+        // Unsupported or missing state is an error instead of a partial seek.
+        self.os
+            .restore_ttd_state(runtime_snapshot.os_state.as_ref())?;
+
         // Where the machine is now, before the restore moves the counter.
         let came_from = self.inst_count;
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
+
+        self.vfs.restore_from(&runtime_snapshot.vfs);
+        self.state.page_map = page_map;
+        self.stdin_buffer.clone_from(&runtime_snapshot.stdin_buffer);
+        self.external_input_cursor = runtime_snapshot.external_input_cursor;
+        self.replaying_external_inputs =
+            self.external_input_cursor < self.ttd.external_inputs().len();
+        self.tick_count = runtime_snapshot.tick_count;
+        self.tsc_reads = runtime_snapshot.tsc_reads;
+        self.win_last_error = runtime_snapshot.win_last_error;
+        self.halt_requested = runtime_snapshot.halt_requested;
+        self.exit_code = runtime_snapshot.exit_code;
+        self.exit_signal = runtime_snapshot.exit_signal;
+        self.heap_cursor = runtime_snapshot.heap_cursor;
+        self.scratch = runtime_snapshot.scratch;
+        self.fs_base = runtime_snapshot.fs_base;
+        self.gs_base = runtime_snapshot.gs_base;
+        self.clear_child_tid = runtime_snapshot.clear_child_tid;
+        self.current_tid = runtime_snapshot.current_tid;
+        self.signals.clone_from(&runtime_snapshot.signals);
+        self.cortex_m = runtime_snapshot.cortex_m;
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
@@ -2986,15 +4684,6 @@ impl Emulator {
         self.pc = snap.registers.pc;
         self.inst_count = snap.step_index;
         self.ttd_last_snapshot_inst = snap.step_index;
-        if came_from > target_step {
-            self.external_input_cursor = self
-                .ttd
-                .external_inputs()
-                .partition_point(|event| event.step_index < snap.step_index);
-            self.replaying_external_inputs =
-                self.external_input_cursor < self.ttd.external_inputs().len();
-        }
-
         // Restoring memory is the recorder putting back what it saw, not a
         // guest access: a page unmapped or made read-only after the target
         // still takes its old bytes. Any other failure is an error.
@@ -3011,22 +4700,32 @@ impl Emulator {
 
         // Recompute remaining guest instructions to reach target_step.
         if self.inst_count < target_step {
-            let remaining = target_step - self.inst_count;
-            let saved_max = self.max_inst;
             let saved_ttd_interval = self.ttd_snapshot_interval;
-            let saved_halt = self.halt_requested;
+            let saved_strict_input_replay = self.strict_external_input_replay;
+            let strict_replay = came_from > target_step;
             // Pause TTD recording during recompute to avoid nested snapshots.
             self.ttd_snapshot_interval = 0;
-            self.max_inst = Some(self.inst_count.saturating_add(remaining));
-            self.halt_requested = false;
-            self.sym_stop_requested = false;
-            let _ = self.run();
-            self.max_inst = saved_max;
-            self.ttd_snapshot_interval = saved_ttd_interval;
-            // Don't force-clear halt if recompute hit a real halt.
-            if !self.halt_requested {
-                self.halt_requested = saved_halt;
+            if strict_replay {
+                self.strict_external_input_replay = true;
             }
+            let result = self.ttd_run_forward_to(target_step).and_then(|()| {
+                if strict_replay
+                    && self
+                        .ttd
+                        .external_inputs()
+                        .get(self.external_input_cursor)
+                        .is_some_and(|event| event.step_index < target_step)
+                {
+                    anyhow::bail!(
+                        "TTD rewind skipped recorded external input at instruction {}",
+                        self.ttd.external_inputs()[self.external_input_cursor].step_index
+                    );
+                }
+                Ok(())
+            });
+            self.strict_external_input_replay = saved_strict_input_replay;
+            self.ttd_snapshot_interval = saved_ttd_interval;
+            result?;
             tracing::info!(
                 "TTD: recomputed to step {} (target {}, PC=0x{:X})",
                 self.inst_count,
@@ -3035,6 +4734,81 @@ impl Emulator {
             );
         }
         Ok(())
+    }
+
+    /// Move to the immediately preceding retired-instruction position.
+    /// Returns `false` when the current position is already at the oldest
+    /// retained snapshot. Restoration and recomputation use [`Self::ttd_seek`]
+    /// so memory, shadow state, registers, and emulator runtime state follow
+    /// the same path as ordinary timeline navigation.
+    pub fn ttd_reverse_step(&mut self) -> Result<bool> {
+        let saved_breakpoints = std::mem::take(&mut self.breakpoints);
+        let result = self.ttd_reverse_step_position();
+        self.breakpoints = saved_breakpoints;
+        if !self.breakpoints.is_empty() {
+            self.block_cache.flush_all();
+        }
+        result
+    }
+
+    fn ttd_reverse_step_position(&mut self) -> Result<bool> {
+        let Some((oldest_retained, _)) = self.ttd.step_range() else {
+            anyhow::bail!("No TTD snapshots are available for reverse step");
+        };
+        if self.inst_count <= oldest_retained {
+            return Ok(false);
+        }
+        let target_step = self.inst_count - 1;
+        if target_step < oldest_retained {
+            return Ok(false);
+        }
+        self.ttd_seek(target_step)?;
+        anyhow::ensure!(
+            self.inst_count == target_step,
+            "reverse step stopped at instruction {} before target {}",
+            self.inst_count,
+            target_step
+        );
+        Ok(true)
+    }
+
+    /// Continue backwards until the prior breakpoint or the oldest retained
+    /// position. At most `instruction_budget` retired-instruction positions
+    /// are examined; returns the hit position, or `None` at the retained start.
+    /// If the budget expires or reconstruction fails, returns an error and
+    /// leaves the emulator at the last successfully reconstructed position.
+    pub fn ttd_reverse_continue(&mut self, instruction_budget: u64) -> Result<Option<u64>> {
+        anyhow::ensure!(
+            !self.breakpoints.is_empty(),
+            "reverse continue requires at least one breakpoint"
+        );
+        anyhow::ensure!(
+            instruction_budget > 0,
+            "reverse-continue instruction budget must be positive"
+        );
+        let saved_breakpoints = std::mem::take(&mut self.breakpoints);
+        let result = (|| {
+            for scanned in 0..instruction_budget {
+                if !self.ttd_reverse_step_position()? {
+                    return Ok(None);
+                }
+                if saved_breakpoints.contains(&self.pc) {
+                    return Ok(Some(self.inst_count));
+                }
+                if scanned + 1 == instruction_budget {
+                    anyhow::bail!(
+                        "reverse continue exhausted its {instruction_budget}-instruction budget at step {}",
+                        self.inst_count
+                    );
+                }
+            }
+            unreachable!("positive reverse-continue budget has at least one iteration")
+        })();
+        self.breakpoints = saved_breakpoints;
+        if !self.breakpoints.is_empty() {
+            self.block_cache.flush_all();
+        }
+        result
     }
 
     // ── Register I/O ─────────────────────────────────────────────────────────
@@ -3925,13 +5699,19 @@ impl TtdBackend for Emulator {
     fn ttd_capabilities(&self) -> TtdCapabilities {
         TtdCapabilities {
             position_kind: TimelinePositionKind::InstructionCount,
-            recording: CapabilitySupport::Available,
+            recording: if self.ttd.status() == fission_ttd::RecordingStatus::MemoryLimitReached {
+                CapabilitySupport::Partial
+            } else {
+                CapabilitySupport::Available
+            },
+            checkpoint: CapabilitySupport::Available,
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Partial,
-            reverse_continue: CapabilitySupport::Unsupported,
+            reverse_continue: CapabilitySupport::Partial,
             state_restore: CapabilitySupport::Partial,
-            // Replay is exact for recorded host stdin reads; other HLE and OS
-            // environment inputs are not journaled yet.
+            // Replay is exact for the external sources explicitly journaled
+            // by the emulator; other HLE and OS environment inputs remain
+            // outside the replay guarantee.
             deterministic_replay: CapabilitySupport::Partial,
             memory_history: CapabilitySupport::Available,
             shadow_history: CapabilitySupport::Available,
@@ -3940,13 +5720,227 @@ impl TtdBackend for Emulator {
     }
 
     fn ttd_completeness(&self) -> TraceCompleteness {
-        self.ttd.ttd_completeness()
+        let mut completeness = self.ttd.ttd_completeness();
+        let retained_backend_states = self
+            .ttd
+            .snapshots()
+            .iter()
+            .filter(|snapshot| {
+                self.ttd_runtime_snapshots
+                    .contains_key(&snapshot.step_index)
+            })
+            .count();
+        completeness.retained_backend_states = Some(retained_backend_states as u64);
+        completeness
     }
+
+    fn ttd_external_inputs(&self) -> Option<&[ExternalInputEvent]> {
+        Some(self.ttd.external_inputs())
+    }
+
+    fn try_record_external_input(
+        &mut self,
+        event: ExternalInputEvent,
+    ) -> Result<(), fission_ttd::ExternalInputRecordError> {
+        self.ttd.try_record_external_input(event)?;
+        self.prune_ttd_runtime_snapshots_to_history();
+        Ok(())
+    }
+
+    fn create_checkpoint(&self) -> Result<BackendCheckpoint> {
+        BackendCheckpoint::new(
+            "fission-emulator",
+            CHECKPOINT_VERSION,
+            Emulator::ttd_checkpoint(self)?.to_bytes()?,
+        )
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: &BackendCheckpoint) -> Result<()> {
+        let checkpoint = decode_emulator_backend_checkpoint(checkpoint)?;
+        self.ttd_restore_checkpoint_checked(&checkpoint)
+    }
+
+    fn replay_from_checkpoint(
+        &mut self,
+        checkpoint: &BackendCheckpoint,
+        archive: Option<&TraceArchive>,
+        target_position: u64,
+    ) -> Result<()> {
+        let checkpoint = decode_emulator_backend_checkpoint(checkpoint)?;
+        let archive = archive.ok_or_else(|| {
+            anyhow::anyhow!("emulator checkpoint replay requires a TTD trace archive")
+        })?;
+        self.ttd_replay_from_checkpoint_with_archive(&checkpoint, archive, target_position)
+    }
+}
+
+fn decode_emulator_backend_checkpoint(
+    checkpoint: &BackendCheckpoint,
+) -> Result<EmulatorCheckpoint> {
+    anyhow::ensure!(
+        checkpoint.backend_id() == "fission-emulator",
+        "checkpoint backend `{}` does not match `fission-emulator`",
+        checkpoint.backend_id()
+    );
+    let payload = checkpoint.payload();
+    anyhow::ensure!(payload.len() >= 10, "truncated emulator checkpoint payload");
+    let encoded_version = u16::from_le_bytes([payload[8], payload[9]]);
+    anyhow::ensure!(
+        checkpoint.schema_version() == encoded_version,
+        "checkpoint wrapper schema {} does not match payload schema {}",
+        checkpoint.schema_version(),
+        encoded_version
+    );
+    anyhow::ensure!(
+        encoded_version == CHECKPOINT_VERSION
+            || encoded_version == CHECKPOINT_VERSION_V3
+            || encoded_version == CHECKPOINT_VERSION_V2
+            || encoded_version == CHECKPOINT_VERSION_V1,
+        "unsupported emulator checkpoint schema {encoded_version}"
+    );
+    EmulatorCheckpoint::from_bytes(payload)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archived_shadow_node_ids_require_a_restorable_solver_arena() {
+        let mut snapshot = fission_ttd::ExecutionSnapshot::new(0, RegisterState::at(0x1000), 0);
+        snapshot.add_shadow_delta(fission_ttd::ShadowDelta {
+            space_id: 1,
+            address: 0x2000,
+            old_node: None,
+            new_node: Some(7),
+        });
+        let archive = TraceArchive::new(
+            TraceManifest {
+                binary_sha256: None,
+                architecture: None,
+                operating_system: None,
+                backend: "fission-emulator".to_string(),
+                position_kind: Some(fission_ttd::TimelinePositionKind::InstructionCount),
+                capability_schema_version: Some(1),
+                capabilities: Some(fission_ttd::TtdCapabilities::unknown()),
+                shadow_node_ids_portable: Some(false),
+            },
+            vec![snapshot],
+        )
+        .unwrap();
+
+        let error = ensure_archive_shadow_history_restorable(&archive).unwrap_err();
+        assert!(error.to_string().contains("solver-local shadow node ids"));
+    }
+
+    #[test]
+    fn archive_round_trip_restores_shadow_nodes_and_rewinds_their_state() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        source.state.tracing_memory = true;
+        let node_id = source.solver.register_var("archive_input".into(), 8);
+        source.record_ttd_snapshot();
+
+        let ram = source.state.ram_space();
+        source.state.set_shadow_memory(ram, 0x2000, node_id);
+        source.inst_count = 1;
+        source.record_ttd_snapshot();
+        let archive = source
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(source.binary.hash.clone()),
+                architecture: Some(source.arch.name.to_string()),
+                operating_system: Some("linux".into()),
+                backend: "fission-emulator".into(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        assert_eq!(archive.manifest().shadow_node_ids_portable, Some(true));
+
+        let mut bytes = Vec::new();
+        archive.write_to(&mut bytes).unwrap();
+        let archive = TraceArchive::read_from(bytes.as_slice()).unwrap();
+        assert_eq!(
+            archive.manifest().capabilities.unwrap().shadow_history,
+            fission_ttd::CapabilitySupport::Available
+        );
+
+        let mut restored = fixture_emulator();
+        restored.ttd_import_trace_archive(&archive).unwrap();
+        assert_eq!(restored.solver.node(node_id), source.solver.node(node_id));
+        restored.ttd_seek(1).unwrap();
+        let ram = restored.state.ram_space();
+        assert_eq!(restored.state.get_shadow_memory(ram, 0x2000), Some(node_id));
+        restored.ttd_seek(0).unwrap();
+        assert_eq!(restored.state.get_shadow_memory(ram, 0x2000), None);
+    }
+
+    #[test]
+    fn archive_import_rejects_a_portable_shadow_claim_without_an_arena() {
+        let source = fixture_emulator();
+        let mut snapshot = fission_ttd::ExecutionSnapshot::new(0, RegisterState::at(0x1000), 0);
+        snapshot.add_shadow_delta(fission_ttd::ShadowDelta {
+            space_id: 1,
+            address: 0x2000,
+            old_node: None,
+            new_node: Some(99),
+        });
+        let runtime = TtdRuntimeSnapshotV1 {
+            vfs: source.vfs.clone(),
+            stdin_buffer: None,
+            tick_count: 0,
+            tsc_reads: 0,
+            win_last_error: 0,
+            halt_requested: false,
+            exit_code: None,
+            exit_signal: None,
+        };
+        let payload = checkpoint_bincode_options().serialize(&runtime).unwrap();
+        let mut manifest = TraceManifest {
+            binary_sha256: Some(source.binary.hash.clone()),
+            architecture: Some(source.arch.name.to_string()),
+            operating_system: Some("linux".into()),
+            backend: "fission-emulator".into(),
+            position_kind: None,
+            capability_schema_version: None,
+            capabilities: None,
+            shadow_node_ids_portable: Some(true),
+        }
+        .with_ttd_status(TtdBackend::ttd_status(&source));
+        manifest.shadow_node_ids_portable = Some(true);
+        let archive = TraceArchive::with_history_and_backend_states(
+            manifest,
+            vec![snapshot],
+            Vec::new(),
+            vec![BackendSnapshotState {
+                step_index: 0,
+                state_type: "fission-emulator.runtime-state".into(),
+                schema_version: 1,
+                payload,
+            }],
+            TraceCompleteness {
+                retained_range: Some((0, 0)),
+                retained_snapshots: Some(1),
+                evicted_snapshots: Some(0),
+                retained_external_inputs: Some(0),
+                evicted_external_inputs: Some(0),
+                retained_backend_states: Some(1),
+            },
+        )
+        .unwrap()
+        .with_recording_id(77);
+        let mut target = fixture_emulator();
+
+        let error = target.ttd_import_trace_archive(&archive).unwrap_err();
+        assert!(
+            error.to_string().contains("has no solver arena payload"),
+            "{error:#}"
+        );
+        assert!(target.solver.nodes().is_empty());
+        assert!(target.ttd.snapshots().is_empty());
+    }
 
     fn fixture_emulator() -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -3990,6 +5984,9 @@ mod tests {
             TimelinePositionKind::InstructionCount
         );
         assert_eq!(capabilities.state_restore, CapabilitySupport::Partial);
+        assert_eq!(capabilities.checkpoint, CapabilitySupport::Available);
+        assert_eq!(capabilities.reverse_step, CapabilitySupport::Partial);
+        assert_eq!(capabilities.reverse_continue, CapabilitySupport::Partial);
         assert_eq!(capabilities.memory_history, CapabilitySupport::Available);
         assert_eq!(capabilities.shadow_history, CapabilitySupport::Available);
         assert_eq!(
@@ -3997,6 +5994,92 @@ mod tests {
             CapabilitySupport::Partial
         );
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Partial);
+    }
+
+    #[test]
+    fn emulator_completeness_reports_retained_runtime_state_coverage() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let complete = emulator.ttd_completeness();
+        assert_eq!(complete.retained_snapshots, Some(1));
+        assert_eq!(complete.retained_backend_states, Some(1));
+        assert_eq!(complete.backend_state_coverage_complete(), Some(true));
+
+        let registers = emulator.register_state();
+        emulator.ttd.record_step(1, registers, 0);
+        let partial = emulator.ttd_completeness();
+        assert_eq!(partial.retained_snapshots, Some(2));
+        assert_eq!(partial.retained_backend_states, Some(1));
+        assert_eq!(partial.backend_state_coverage_complete(), Some(false));
+    }
+
+    #[test]
+    fn ttd_seek_restores_guest_page_map_and_brk_state() {
+        use crate::pcode::page_map::prot;
+
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let original_page_map = emulator.state.page_map.clone();
+        let mapping = original_page_map
+            .mappings()
+            .iter()
+            .find(|mapping| mapping.prot & prot::READ != 0)
+            .expect("fixture has readable guest memory");
+        let address = mapping.start;
+        let len = mapping.len();
+
+        emulator.state.page_map.mprotect(address, len, prot::NONE);
+        emulator.state.page_map.unmap_region(address, len);
+        emulator.state.page_map.mmap_hint = 0x1234_0000;
+        emulator.state.page_map.brk = 0x5678_0000;
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(
+            emulator.state.page_map.mappings(),
+            original_page_map.mappings()
+        );
+        assert_eq!(
+            emulator.state.page_map.mmap_hint,
+            original_page_map.mmap_hint
+        );
+        assert_eq!(emulator.state.page_map.brk, original_page_map.brk);
+        assert_eq!(emulator.state.page_map.brk_base, original_page_map.brk_base);
+        assert_eq!(emulator.state.page_map.is_64bit, original_page_map.is_64bit);
+    }
+
+    #[test]
+    fn ttd_seek_rejects_legacy_runtime_state_before_mutating_machine() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator
+            .ttd_runtime_snapshots
+            .get_mut(&0)
+            .expect("step-zero runtime state")
+            .page_map = None;
+
+        emulator.inst_count = 1;
+        emulator.tick_count = 73;
+        let pc = emulator.pc;
+        let page_map = emulator.state.page_map.clone();
+        let error = emulator
+            .ttd_seek(0)
+            .expect_err("legacy snapshot without a page map is not fully restorable");
+
+        assert!(
+            error
+                .to_string()
+                .contains("does not contain guest page mappings")
+        );
+        assert_eq!(emulator.inst_count, 1);
+        assert_eq!(emulator.tick_count, 73);
+        assert_eq!(emulator.pc, pc);
+        assert_eq!(emulator.state.page_map.mappings(), page_map.mappings());
     }
 
     #[test]
@@ -4015,24 +6098,557 @@ mod tests {
         emulator.seed_stdin(b"first");
         emulator.tick_count = 17;
         emulator.tsc_reads = 9;
-        let checkpoint = emulator.ttd_checkpoint();
+        emulator.win_last_error = 5;
+        emulator.halt_requested = true;
+        emulator.exit_code = Some(3);
+        emulator.exit_signal = Some(11);
+        let checkpoint =
+            EmulatorCheckpoint::from_bytes(&emulator.ttd_checkpoint().unwrap().to_bytes().unwrap())
+                .unwrap();
 
         emulator.state.write_space(ram, address, &[0x22]).unwrap();
         emulator.seed_stdin(b"second");
         emulator.tick_count = 0;
         emulator.tsc_reads = 0;
+        emulator.win_last_error = 0;
+        emulator.halt_requested = false;
+        emulator.exit_code = None;
+        emulator.exit_signal = None;
         emulator.pc = 0xdead;
         emulator.inst_count = 42;
-        emulator.ttd_restore_checkpoint(&checkpoint);
+        emulator.ttd_restore_checkpoint(&checkpoint).unwrap();
 
         assert_eq!(emulator.inst_count, checkpoint.step_index());
         assert_eq!(emulator.pc, checkpoint.pc);
         assert_eq!(emulator.state.read_space(ram, address, 1).unwrap(), [0x11]);
         assert_eq!(emulator.stdin_buffer.as_deref(), Some(&b"first"[..]));
-        assert_eq!(emulator.vfs.files[&0].content, b"first");
+        assert_eq!(emulator.vfs.files[&0].content.as_slice(), b"first");
         assert_eq!(emulator.vfs.files[&0].cursor, 0);
         assert_eq!(emulator.tick_count, 17);
         assert_eq!(emulator.tsc_reads, 9);
+        assert_eq!(emulator.win_last_error, 5);
+        assert!(emulator.halt_requested);
+        assert_eq!(emulator.exit_code, Some(3));
+        assert_eq!(emulator.exit_signal, Some(11));
+    }
+
+    #[test]
+    fn checkpoint_restores_guest_runtime_allocator_tls_thread_signal_and_cortex_state() {
+        let mut emulator = fixture_emulator();
+        emulator.heap_cursor = 0x1234_5000;
+        emulator.scratch = Some((0x8888_0000, 12));
+        emulator.fs_base = 0x1111_0000;
+        emulator.gs_base = 0x2222_0000;
+        emulator.clear_child_tid = 0x3333_0000;
+        emulator.current_tid = 77;
+        emulator.signals.pending = 1 << 9;
+        emulator.signals.blocked = 1 << 3;
+        emulator
+            .signals
+            .frames
+            .push(crate::os::linux::signal::SignalFrame {
+                signo: 10,
+                return_pc: 0x4444,
+                saved_blocked: 0x55,
+                saved_registers: Some(RegisterState::at(0x6666)),
+            });
+        emulator.cortex_m.banked_sp = 0x7777_0000;
+        emulator.cortex_m.process_stack_active = true;
+        emulator.cortex_m.exception_number = 11;
+        let checkpoint =
+            EmulatorCheckpoint::from_bytes(&emulator.ttd_checkpoint().unwrap().to_bytes().unwrap())
+                .unwrap();
+        let expected_os_state = checkpoint.os_state.clone();
+
+        emulator.heap_cursor = 0;
+        emulator.scratch = None;
+        emulator.fs_base = 0;
+        emulator.gs_base = 0;
+        emulator.clear_child_tid = 0;
+        emulator.current_tid = 1;
+        emulator.os = Arc::new(crate::os::linux::LinuxEnv::with_process_identity(
+            crate::os::linux::GuestProcessIdentity {
+                pid: 707,
+                ppid: 7,
+                pgid: 70,
+                sid: 71,
+            },
+        ));
+        emulator.signals = crate::os::linux::signal::SignalState::default();
+        emulator.cortex_m = crate::arch::cortex_m::CortexMState::at_reset();
+        emulator.ttd_restore_checkpoint(&checkpoint).unwrap();
+
+        assert_eq!(emulator.heap_cursor, 0x1234_5000);
+        assert_eq!(emulator.scratch, Some((0x8888_0000, 12)));
+        assert_eq!(emulator.fs_base, 0x1111_0000);
+        assert_eq!(emulator.gs_base, 0x2222_0000);
+        assert_eq!(emulator.clear_child_tid, 0x3333_0000);
+        assert_eq!(emulator.current_tid, 77);
+        assert_eq!(emulator.os.capture_ttd_state().unwrap(), expected_os_state);
+        assert_eq!(emulator.signals.pending, 1 << 9);
+        assert_eq!(emulator.signals.blocked, 1 << 3);
+        assert_eq!(
+            emulator.signals.frames[0]
+                .saved_registers
+                .as_ref()
+                .unwrap()
+                .pc,
+            0x6666
+        );
+        assert_eq!(emulator.cortex_m.banked_sp, 0x7777_0000);
+        assert!(emulator.cortex_m.process_stack_active);
+        assert_eq!(emulator.cortex_m.exception_number, 11);
+    }
+
+    #[test]
+    fn ttd_seek_restores_guest_runtime_allocator_tls_thread_signal_and_cortex_state() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.heap_cursor = 0x1234_5000;
+        emulator.scratch = Some((0x8888_0000, 12));
+        emulator.fs_base = 0x1111_0000;
+        emulator.gs_base = 0x2222_0000;
+        emulator.clear_child_tid = 0x3333_0000;
+        emulator.current_tid = 77;
+        emulator.signals.pending = 1 << 9;
+        emulator.signals.blocked = 1 << 3;
+        emulator.cortex_m.banked_sp = 0x7777_0000;
+        emulator.cortex_m.process_stack_active = true;
+        emulator.cortex_m.exception_number = 11;
+        emulator.record_ttd_snapshot();
+        let archive = emulator
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
+                architecture: Some(emulator.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let mut imported = fixture_emulator();
+        imported.os = Arc::new(crate::os::linux::LinuxEnv::with_process_identity(
+            crate::os::linux::GuestProcessIdentity {
+                pid: 808,
+                ppid: 8,
+                pgid: 80,
+                sid: 81,
+            },
+        ));
+        imported.ttd_import_trace_archive(&archive).unwrap();
+        imported.inst_count = 1;
+        imported.heap_cursor = 0;
+        imported.scratch = None;
+        imported.fs_base = 0;
+        imported.gs_base = 0;
+        imported.clear_child_tid = 0;
+        imported.current_tid = 1;
+        imported.signals = crate::os::linux::signal::SignalState::default();
+        imported.cortex_m = crate::arch::cortex_m::CortexMState::at_reset();
+        imported.ttd_seek(0).unwrap();
+        assert_eq!(imported.heap_cursor, 0x1234_5000);
+        assert_eq!(imported.scratch, Some((0x8888_0000, 12)));
+        assert_eq!(imported.fs_base, 0x1111_0000);
+        assert_eq!(imported.gs_base, 0x2222_0000);
+        assert_eq!(imported.clear_child_tid, 0x3333_0000);
+        assert_eq!(imported.current_tid, 77);
+        assert_eq!(
+            imported.os.capture_ttd_state().unwrap(),
+            emulator.os.capture_ttd_state().unwrap()
+        );
+        assert_eq!(imported.signals.pending, 1 << 9);
+        assert_eq!(imported.signals.blocked, 1 << 3);
+        assert_eq!(imported.cortex_m.banked_sp, 0x7777_0000);
+        assert!(imported.cortex_m.process_stack_active);
+        assert_eq!(imported.cortex_m.exception_number, 11);
+
+        emulator.inst_count = 1;
+
+        emulator.heap_cursor = 0;
+        emulator.scratch = None;
+        emulator.fs_base = 0;
+        emulator.gs_base = 0;
+        emulator.clear_child_tid = 0;
+        emulator.current_tid = 1;
+        emulator.signals = crate::os::linux::signal::SignalState::default();
+        emulator.cortex_m = crate::arch::cortex_m::CortexMState::at_reset();
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(emulator.heap_cursor, 0x1234_5000);
+        assert_eq!(emulator.scratch, Some((0x8888_0000, 12)));
+        assert_eq!(emulator.fs_base, 0x1111_0000);
+        assert_eq!(emulator.gs_base, 0x2222_0000);
+        assert_eq!(emulator.clear_child_tid, 0x3333_0000);
+        assert_eq!(emulator.current_tid, 77);
+        assert_eq!(emulator.signals.pending, 1 << 9);
+        assert_eq!(emulator.signals.blocked, 1 << 3);
+        assert_eq!(emulator.cortex_m.banked_sp, 0x7777_0000);
+        assert!(emulator.cortex_m.process_stack_active);
+        assert_eq!(emulator.cortex_m.exception_number, 11);
+    }
+
+    #[test]
+    fn seek_rejects_an_unknown_archive_register_before_mutating_machine_state() {
+        let mut producer = fixture_emulator();
+        producer.ttd.start_recording();
+        producer.record_ttd_snapshot();
+        let archive = producer
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(producer.binary.hash.clone()),
+                architecture: Some(producer.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let mut snapshots = archive.snapshots().to_vec();
+        snapshots[0]
+            .registers
+            .set("not_a_guest_register", 0xDEAD_BEEF);
+        let archive = TraceArchive::with_history_and_backend_states(
+            archive.manifest().clone(),
+            snapshots,
+            archive.external_inputs().to_vec(),
+            archive.backend_states().to_vec(),
+            archive.completeness(),
+        )
+        .unwrap()
+        .with_recording_id(archive.recording_id().expect("recording identity"));
+
+        let mut emulator = fixture_emulator();
+        emulator
+            .ttd_import_trace_archive(&archive)
+            .expect("archive history imports before target-specific register validation");
+        emulator.inst_count = 1;
+        emulator.tick_count = 99;
+        let expected_pc = emulator.pc.wrapping_add(4);
+        emulator.pc = expected_pc;
+
+        let error = emulator
+            .ttd_seek(0)
+            .expect_err("unknown archive register must reject the seek");
+
+        assert!(error.to_string().contains("not_a_guest_register"));
+        assert_eq!(emulator.inst_count, 1);
+        assert_eq!(emulator.tick_count, 99);
+        assert_eq!(emulator.pc, expected_pc);
+    }
+
+    #[test]
+    fn common_ttd_checkpoint_api_restores_the_backend_owned_checkpoint() {
+        let mut emulator = fixture_emulator();
+        let expected_pc = emulator.pc;
+        let checkpoint = emulator.create_checkpoint().unwrap();
+        assert_eq!(checkpoint.backend_id(), "fission-emulator");
+        assert_eq!(checkpoint.schema_version(), CHECKPOINT_VERSION);
+
+        emulator.pc = expected_pc.wrapping_add(1);
+        emulator
+            .restore_checkpoint(&checkpoint)
+            .expect("common checkpoint restore");
+        assert_eq!(emulator.pc, expected_pc);
+
+        let foreign = BackendCheckpoint::new(
+            "another-backend",
+            checkpoint.schema_version(),
+            checkpoint.payload().to_vec(),
+        )
+        .unwrap();
+        assert!(emulator.restore_checkpoint(&foreign).is_err());
+    }
+
+    #[test]
+    fn common_ttd_backend_contract_records_emulator_external_inputs() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let event = ExternalInputEvent {
+            step_index: 0,
+            source: "test_input".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![0x5a]),
+        };
+
+        TtdBackend::try_record_external_input(&mut emulator, event.clone())
+            .expect("common external-input recording");
+
+        assert_eq!(
+            TtdBackend::ttd_external_inputs(&emulator),
+            Some([event].as_slice())
+        );
+    }
+
+    #[test]
+    fn common_ttd_replay_api_restores_and_replays_a_matching_archive() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let checkpoint = emulator.create_checkpoint().unwrap();
+
+        emulator.ttd_run_forward_to(1).unwrap();
+        emulator.record_ttd_snapshot();
+        let expected_pc = emulator.pc;
+        let archive = emulator
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
+                architecture: Some(emulator.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+
+        emulator.pc = expected_pc.wrapping_add(1);
+        emulator.inst_count = 100;
+        emulator
+            .replay_from_checkpoint(&checkpoint, Some(&archive), 1)
+            .expect("common archive replay");
+        assert_eq!(emulator.pc, expected_pc);
+        assert_eq!(emulator.inst_count, 1);
+    }
+
+    #[test]
+    fn checkpoint_preserves_the_current_external_input_cursor() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        for byte in [b'a', b'b'] {
+            assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+                step_index: 0,
+                source: "host_stdin".to_string(),
+                request_len: 1,
+                result: ExternalInputResult::Bytes(vec![byte]),
+            }));
+        }
+
+        emulator.external_input_cursor = 1;
+        emulator.replaying_external_inputs = true;
+        let replay_checkpoint = emulator.ttd_checkpoint().unwrap();
+        assert_eq!(replay_checkpoint.external_input_cursor, 1);
+        let replay_round_trip =
+            EmulatorCheckpoint::from_bytes(&replay_checkpoint.to_bytes().unwrap()).unwrap();
+        assert_eq!(replay_round_trip.external_input_cursor, 1);
+        emulator.host_stdin = true;
+        emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(Vec::new())));
+        emulator.ttd_restore_checkpoint(&replay_round_trip).unwrap();
+        let mut resumed_byte = [0];
+        assert_eq!(emulator.read_host_stdin(&mut resumed_byte), Ok(1));
+        assert_eq!(resumed_byte, [b'b']);
+
+        emulator.replaying_external_inputs = false;
+        let recording_checkpoint = emulator.ttd_checkpoint().unwrap();
+        assert_eq!(recording_checkpoint.external_input_cursor, 2);
+    }
+
+    #[test]
+    fn durable_checkpoint_round_trips_guest_state_and_rejects_corruption() {
+        let mut emulator = fixture_emulator();
+        let mapping = emulator
+            .state
+            .page_map
+            .mappings()
+            .iter()
+            .find(|mapping| mapping.prot & crate::pcode::page_map::prot::WRITE != 0)
+            .expect("fixture has writable guest memory");
+        let address = mapping.start;
+        let ram = emulator.state.ram_space();
+        emulator.state.write_space(ram, address, &[0x31]).unwrap();
+        emulator.seed_stdin(b"durable");
+        emulator.tick_count = 23;
+        emulator.tsc_reads = 11;
+        emulator.win_last_error = 87;
+        emulator.halt_requested = true;
+        emulator.exit_code = Some(7);
+        emulator.exit_signal = Some(9);
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+        let bytes = checkpoint.to_bytes().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "fission-emulator-checkpoint-{}-{}.fsttdc",
+            std::process::id(),
+            CHECKPOINT_TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        checkpoint.save_atomic(&path).unwrap();
+
+        let restored = EmulatorCheckpoint::load_from_disk(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        emulator.state.write_space(ram, address, &[0x42]).unwrap();
+        emulator.seed_stdin(b"changed");
+        emulator.tick_count = 0;
+        emulator.tsc_reads = 0;
+        emulator.win_last_error = 0;
+        emulator.halt_requested = false;
+        emulator.exit_code = None;
+        emulator.exit_signal = None;
+        emulator.ttd_restore_checkpoint(&restored).unwrap();
+
+        assert_eq!(emulator.state.read_space(ram, address, 1).unwrap(), [0x31]);
+        assert_eq!(emulator.vfs.files[&0].content.as_slice(), b"durable");
+        assert_eq!(emulator.tick_count, 23);
+        assert_eq!(emulator.tsc_reads, 11);
+        assert_eq!(emulator.win_last_error, 87);
+        assert!(emulator.halt_requested);
+        assert_eq!(emulator.exit_code, Some(7));
+        assert_eq!(emulator.exit_signal, Some(9));
+
+        let mut damaged = bytes.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        assert!(EmulatorCheckpoint::from_bytes(&damaged).is_err());
+        assert!(EmulatorCheckpoint::from_bytes(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn durable_checkpoint_v1_defaults_new_runtime_fields() {
+        let emulator = fixture_emulator();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+        let legacy = EmulatorCheckpointV1 {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state.clone(),
+            vfs: checkpoint.vfs.clone(),
+            stdin_buffer: checkpoint.stdin_buffer.clone(),
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata.clone(),
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+        };
+        let payload = checkpoint_bincode_options().serialize(&legacy).unwrap();
+        let mut bytes = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + payload.len());
+        bytes.extend_from_slice(CHECKPOINT_MAGIC);
+        bytes.extend_from_slice(&CHECKPOINT_VERSION_V1.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crate::snapshot::sha256(&payload));
+        bytes.extend_from_slice(&payload);
+
+        let decoded = EmulatorCheckpoint::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.win_last_error, 0);
+        assert!(!decoded.halt_requested);
+        assert_eq!(decoded.exit_code, None);
+        assert_eq!(decoded.exit_signal, None);
+    }
+
+    #[test]
+    fn durable_checkpoint_v2_defaults_new_runtime_fields() {
+        let emulator = fixture_emulator();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+        let legacy = EmulatorCheckpointV2 {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state.clone(),
+            vfs: checkpoint.vfs.clone(),
+            stdin_buffer: checkpoint.stdin_buffer.clone(),
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata.clone(),
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: 23,
+            halt_requested: true,
+            exit_code: Some(4),
+            exit_signal: Some(9),
+        };
+        let payload = checkpoint_bincode_options().serialize(&legacy).unwrap();
+        let mut bytes = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + payload.len());
+        bytes.extend_from_slice(CHECKPOINT_MAGIC);
+        bytes.extend_from_slice(&CHECKPOINT_VERSION_V2.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crate::snapshot::sha256(&payload));
+        bytes.extend_from_slice(&payload);
+
+        let decoded = EmulatorCheckpoint::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.win_last_error, 23);
+        assert!(decoded.halt_requested);
+        assert_eq!(decoded.exit_code, Some(4));
+        assert_eq!(decoded.exit_signal, Some(9));
+        assert_eq!(decoded.heap_cursor, 0);
+        assert_eq!(decoded.current_tid, 1000);
+    }
+
+    #[test]
+    fn durable_checkpoint_v3_defaults_os_runtime_state() {
+        let checkpoint = fixture_emulator().ttd_checkpoint().unwrap();
+        let legacy = EmulatorCheckpointV3 {
+            step_index: checkpoint.step_index,
+            pc: checkpoint.pc,
+            state: checkpoint.state.clone(),
+            vfs: checkpoint.vfs.clone(),
+            stdin_buffer: checkpoint.stdin_buffer.clone(),
+            tick_count: checkpoint.tick_count,
+            tsc_reads: checkpoint.tsc_reads,
+            external_input_cursor: checkpoint.external_input_cursor,
+            recording_id: checkpoint.recording_id,
+            metadata: checkpoint.metadata.clone(),
+            register_shadowed: checkpoint.register_shadowed,
+            unique_shadowed: checkpoint.unique_shadowed,
+            tracing_memory: checkpoint.tracing_memory,
+            win_last_error: checkpoint.win_last_error,
+            halt_requested: checkpoint.halt_requested,
+            exit_code: checkpoint.exit_code,
+            exit_signal: checkpoint.exit_signal,
+            heap_cursor: checkpoint.heap_cursor,
+            scratch: checkpoint.scratch,
+            fs_base: checkpoint.fs_base,
+            gs_base: checkpoint.gs_base,
+            clear_child_tid: checkpoint.clear_child_tid,
+            current_tid: checkpoint.current_tid,
+            signals: checkpoint.signals.clone(),
+            cortex_m: checkpoint.cortex_m,
+        };
+        let payload = checkpoint_bincode_options().serialize(&legacy).unwrap();
+        let mut bytes = Vec::with_capacity(CHECKPOINT_HEADER_BYTES + payload.len());
+        bytes.extend_from_slice(CHECKPOINT_MAGIC);
+        bytes.extend_from_slice(&CHECKPOINT_VERSION_V3.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&crate::snapshot::sha256(&payload));
+        bytes.extend_from_slice(&payload);
+
+        let decoded = EmulatorCheckpoint::from_bytes(&bytes).unwrap();
+        assert_eq!(decoded.heap_cursor, checkpoint.heap_cursor);
+        assert!(decoded.os_state.is_none());
+        let error = fixture_emulator()
+            .ttd_restore_checkpoint_checked(&decoded)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("missing Linux task scheduler state"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn durable_checkpoint_rejects_symbolic_state_without_solver_history() {
+        let mut emulator = fixture_emulator();
+        let ram = emulator.state.ram_space();
+        let address = emulator
+            .state
+            .page_map
+            .mappings()
+            .iter()
+            .find(|mapping| mapping.prot & crate::pcode::page_map::prot::WRITE != 0)
+            .expect("fixture has writable guest memory")
+            .start;
+        emulator
+            .state
+            .spaces
+            .get_mut(&ram)
+            .expect("RAM space exists")
+            .set_shadow(address, 1);
+
+        let error = emulator.ttd_checkpoint().unwrap().to_bytes().unwrap_err();
+        assert!(error.to_string().contains("symbolic solver history"));
     }
 
     #[test]
@@ -4041,11 +6657,15 @@ mod tests {
         emulator.ttd.start_recording();
         emulator.host_stdin = true;
         emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"abc".to_vec())));
-        let checkpoint = emulator.ttd_checkpoint();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
         let mut first = [0; 4];
         assert_eq!(emulator.read_host_stdin(&mut first), Ok(3));
         assert_eq!(&first[..3], b"abc");
         assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            TtdBackend::ttd_external_inputs(&emulator),
+            Some(emulator.ttd.external_inputs())
+        );
         assert_eq!(emulator.ttd.external_inputs()[0].step_index, 0);
         assert_eq!(emulator.ttd.external_inputs()[0].request_len, 4);
         assert_eq!(
@@ -4054,11 +6674,211 @@ mod tests {
         );
 
         emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(Vec::new())));
-        emulator.ttd_restore_checkpoint(&checkpoint);
+        emulator.ttd_restore_checkpoint(&checkpoint).unwrap();
         let mut replayed = [0; 4];
         assert_eq!(emulator.read_host_stdin(&mut replayed), Ok(3));
         assert_eq!(&replayed[..3], b"abc");
         assert_eq!(emulator.ttd.external_inputs().len(), 1);
+    }
+
+    #[test]
+    fn host_stdin_recording_failure_is_reported_instead_of_returning_unrecorded_bytes() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'j']),
+        }));
+        emulator.host_stdin = true;
+        emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"x".to_vec())));
+
+        let mut byte = [0; 1];
+        assert_eq!(
+            emulator.read_host_stdin(&mut byte),
+            Err(HostStdinError::RecordingFailed)
+        );
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+    }
+
+    #[test]
+    fn host_file_open_is_journaled_and_replayed_after_the_host_file_changes() {
+        let path =
+            std::env::temp_dir().join(format!("fission-ttd-host-file-{}.bin", std::process::id()));
+        fs::write(&path, b"recorded file bytes").unwrap();
+        let guest_path = path.to_string_lossy().into_owned();
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+
+        let fd = emulator
+            .open_vfs_file(
+                &guest_path,
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap();
+        assert_eq!(
+            emulator.vfs.file_bytes(fd, 0, 100).unwrap(),
+            b"recorded file bytes"
+        );
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].source,
+            format!("host_file:{guest_path}")
+        );
+
+        fs::write(&path, b"changed host file").unwrap();
+        emulator.ttd_restore_checkpoint(&checkpoint).unwrap();
+        let replayed_fd = emulator
+            .open_vfs_file(
+                &guest_path,
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap();
+        assert_eq!(
+            emulator.vfs.file_bytes(replayed_fd, 0, 100).unwrap(),
+            b"recorded file bytes"
+        );
+
+        emulator.ttd_restore_checkpoint(&checkpoint).unwrap();
+        let error = emulator
+            .open_vfs_file(
+                "missing-different-file.bin",
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("host file replay diverged"));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn host_file_metadata_is_journaled_and_replayed_after_the_host_file_disappears() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-host-metadata-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"old").unwrap();
+        let guest_path = "C:\\inputs\\sample.bin";
+        let mut emulator = fixture_emulator();
+        emulator.vfs.alias_host(guest_path, &path);
+        emulator.ttd.start_recording();
+
+        assert_eq!(emulator.host_file_size(guest_path, &path).unwrap(), Some(3));
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].source,
+            format!("host_file_metadata:{guest_path}")
+        );
+
+        fs::remove_file(&path).unwrap();
+        emulator.external_input_cursor = 0;
+        emulator.replaying_external_inputs = true;
+        emulator.strict_external_input_replay = true;
+        assert_eq!(emulator.host_file_size(guest_path, &path).unwrap(), Some(3));
+        assert_eq!(emulator.external_input_cursor, 1);
+    }
+
+    #[test]
+    fn host_file_metadata_recording_failure_is_reported() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-host-metadata-order-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"file").unwrap();
+        let guest_path = "C:\\inputs\\ordered.bin";
+        let mut emulator = fixture_emulator();
+        emulator.vfs.alias_host(guest_path, &path);
+        emulator.ttd.start_recording();
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        }));
+
+        let error = emulator
+            .host_file_size(guest_path, &path)
+            .expect_err("out-of-order metadata must not be returned unrecorded");
+        assert!(error.to_string().contains("out of order"), "{error:#}");
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn windows_stat_records_host_metadata_for_replay() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-windows-stat-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"old").unwrap();
+        let guest_path = "C:\\inputs\\stat.bin";
+        let mut emulator = fixture_emulator();
+        emulator.vfs.alias_host(guest_path, &path);
+        let globals =
+            crate::os::windows::crt_data::CrtGlobals::build(&mut emulator.state, true).unwrap();
+        let ram = emulator.state.ram_space();
+        let mut path_bytes = guest_path.as_bytes().to_vec();
+        path_bytes.push(0);
+        emulator
+            .state
+            .write_space(ram, globals.program_name, &path_bytes)
+            .unwrap();
+        let stat_buffer = globals.iob + 0x200;
+        emulator
+            .set_call_frame(&[globals.program_name, stat_buffer], 0x1000)
+            .unwrap();
+        emulator.ttd.start_recording();
+
+        crate::os::windows::crt_stdio::stat64(&mut emulator, &globals, true).unwrap();
+        let size = emulator.state.read_space(ram, stat_buffer + 24, 8).unwrap();
+        assert_eq!(u64::from_le_bytes(size.try_into().unwrap()), 3);
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+
+        fs::remove_file(&path).unwrap();
+        emulator.external_input_cursor = 0;
+        emulator.replaying_external_inputs = true;
+        emulator.strict_external_input_replay = true;
+        crate::os::windows::crt_stdio::stat64(&mut emulator, &globals, true).unwrap();
+        let replayed_size = emulator.state.read_space(ram, stat_buffer + 24, 8).unwrap();
+        assert_eq!(u64::from_le_bytes(replayed_size.try_into().unwrap()), 3);
+        assert_eq!(emulator.external_input_cursor, 1);
+    }
+
+    #[test]
+    fn host_file_recording_failure_closes_the_unreturned_vfs_handle() {
+        let path = std::env::temp_dir().join(format!(
+            "fission-ttd-host-file-order-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&path, b"host data").unwrap();
+        let guest_path = path.to_string_lossy().into_owned();
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'j']),
+        }));
+
+        let error = emulator
+            .open_vfs_file(
+                &guest_path,
+                Vec::new(),
+                crate::os::vfs::VfsOpenAccess::ReadOnly,
+            )
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("failed to record host file input")
+        );
+        assert!(emulator.vfs.file_bytes(3, 0, 100).is_err());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -4071,14 +6891,100 @@ mod tests {
         let mut first = [0; 5];
         assert_eq!(emulator.read_host_stdin(&mut first), Ok(5));
         assert_eq!(&first, b"first");
-        let checkpoint = emulator.ttd_checkpoint();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
 
         emulator.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"later".to_vec())));
-        emulator.ttd_restore_checkpoint(&checkpoint);
+        emulator.ttd_restore_checkpoint(&checkpoint).unwrap();
         let mut next = [0; 5];
         assert_eq!(emulator.read_host_stdin(&mut next), Ok(5));
         assert_eq!(&next, b"later");
         assert_eq!(emulator.ttd.external_inputs().len(), 2);
+    }
+
+    #[test]
+    fn replay_rejects_a_checkpoint_without_its_matching_input_journal() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+
+        let mut other_recording = fixture_emulator();
+        other_recording.ttd.start_recording();
+        let foreign_checkpoint = other_recording.ttd_checkpoint().unwrap();
+        let error = emulator
+            .ttd_replay_from_checkpoint(&foreign_checkpoint, 0)
+            .unwrap_err();
+        assert!(error.to_string().contains("same recording"));
+
+        let mut invalid_cursor = checkpoint;
+        invalid_cursor.external_input_cursor = 1;
+        let error = emulator
+            .ttd_replay_from_checkpoint(&invalid_cursor, 0)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("exceeds the retained input journal")
+        );
+    }
+
+    #[test]
+    fn replay_and_backward_seek_reject_evicted_external_input_history() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+        emulator.inst_count = 1;
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_file:large.bin".to_string(),
+            request_len: 16 * 1024 * 1024,
+            result: ExternalInputResult::Bytes(vec![0; 16 * 1024 * 1024]),
+        }));
+        assert!(emulator.ttd.evicted_external_input_count() > 0);
+
+        let replay_error = emulator
+            .ttd_replay_from_checkpoint(&checkpoint, 0)
+            .expect_err("replay must reject an incomplete bounded input journal");
+        assert!(
+            replay_error
+                .to_string()
+                .contains("external input history was evicted")
+        );
+
+        let seek_error = emulator
+            .ttd_seek(0)
+            .expect_err("backward seek must reject an incomplete bounded input journal");
+        assert!(
+            seek_error
+                .to_string()
+                .contains("external input history was evicted")
+        );
+    }
+
+    #[test]
+    fn seek_rejects_an_invalid_input_cursor_before_mutating_machine_state() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator
+            .ttd_runtime_snapshots
+            .get_mut(&0)
+            .expect("step-zero runtime state")
+            .external_input_cursor = 1;
+
+        emulator.inst_count = 1;
+        emulator.tick_count = 99;
+        let expected_pc = emulator.pc.wrapping_add(4);
+        emulator.pc = expected_pc;
+
+        let error = emulator
+            .ttd_seek(0)
+            .expect_err("invalid input cursor must reject the snapshot");
+
+        assert!(error.to_string().contains("runtime input cursor"));
+        assert_eq!(emulator.inst_count, 1);
+        assert_eq!(emulator.tick_count, 99);
+        assert_eq!(emulator.pc, expected_pc);
     }
 
     #[test]
@@ -4103,8 +7009,8 @@ mod tests {
     #[test]
     fn strict_replay_rejects_a_recorded_input_the_execution_skipped() {
         let mut emulator = fixture_emulator();
-        let checkpoint = emulator.ttd_checkpoint();
         emulator.ttd.start_recording();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
         assert!(emulator.ttd.record_external_input(ExternalInputEvent {
             step_index: 0,
             source: "host_stdin".to_string(),
@@ -4119,6 +7025,553 @@ mod tests {
                 .to_string()
                 .contains("without consuming the recorded external input")
         );
+    }
+
+    #[test]
+    fn ttd_forward_seek_propagates_execution_failures() {
+        let mut emulator = fixture_emulator();
+        emulator.pc = u64::MAX;
+
+        let error = emulator
+            .ttd_seek(1)
+            .expect_err("seeking through an invalid PC must report execution failure");
+        assert_eq!(emulator.inst_count, 0);
+        assert!(
+            !error.to_string().contains("before TTD target"),
+            "the underlying execution error should be preserved: {error:#}"
+        );
+    }
+
+    #[test]
+    fn ttd_forward_seek_rejects_a_halt_before_the_requested_position() {
+        let mut emulator = fixture_emulator();
+        emulator.set_allowed_code_pcs(Some(Arc::new(std::collections::BTreeSet::from([0]))));
+
+        let error = emulator
+            .ttd_seek(1)
+            .expect_err("a clean stop before the requested position is not a successful seek");
+        assert!(
+            error
+                .to_string()
+                .contains("stopped at instruction 0 before TTD target 1"),
+            "expected an early-stop diagnostic, got {error:#}"
+        );
+    }
+
+    #[test]
+    fn ttd_backward_seek_recompute_propagates_execution_failures() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.ttd.record_step(2, RegisterState::at(u64::MAX), 0);
+        emulator.inst_count = 2;
+        emulator.record_ttd_runtime_state();
+        emulator.inst_count = 4;
+
+        let error = emulator
+            .ttd_seek(3)
+            .expect_err("backward seek recomputation must report execution failure");
+        assert_eq!(emulator.inst_count, 2);
+        assert!(
+            !error.to_string().contains("before TTD target"),
+            "the recompute's underlying execution error should be preserved: {error:#}"
+        );
+    }
+
+    #[test]
+    fn ttd_retained_byte_stats_include_runtime_sidecars_without_serializing_them() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+
+        let snapshot = emulator.ttd.get_snapshot(0).unwrap();
+        let runtime = emulator.ttd_runtime_snapshots.get(&0).unwrap();
+        assert_eq!(
+            emulator.ttd.stats().memory_bytes,
+            snapshot.memory_usage() + runtime.estimated_memory_bytes()
+        );
+    }
+
+    #[test]
+    fn ttd_backward_seek_rejects_skipped_external_input_events() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator.ttd_snapshot_interval = 5;
+        assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+            step_index: 1,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        }));
+        emulator.inst_count = 3;
+
+        let error = emulator
+            .ttd_seek(2)
+            .expect_err("rewind must not silently skip a retained input event");
+        assert!(
+            error
+                .to_string()
+                .contains("skipped recorded external input")
+        );
+        assert!(!emulator.strict_external_input_replay);
+        assert_eq!(emulator.ttd_snapshot_interval, 5);
+    }
+
+    #[test]
+    fn discarding_ttd_future_truncates_same_step_inputs_at_the_cursor() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        for byte in [b'a', b'b'] {
+            assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+                step_index: 0,
+                source: "host_stdin".to_string(),
+                request_len: 1,
+                result: ExternalInputResult::Bytes(vec![byte]),
+            }));
+        }
+        emulator.external_input_cursor = 1;
+        emulator.replaying_external_inputs = true;
+        emulator.record_ttd_snapshot();
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 0;
+        emulator.ttd_discard_future();
+
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].result,
+            ExternalInputResult::Bytes(vec![b'a'])
+        );
+        assert_eq!(emulator.external_input_cursor, 1);
+        assert!(!emulator.replaying_external_inputs);
+    }
+
+    #[test]
+    fn hand_change_discards_unconsumed_same_step_inputs() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        for byte in [b'a', b'b'] {
+            assert!(emulator.ttd.record_external_input(ExternalInputEvent {
+                step_index: 0,
+                source: "host_stdin".to_string(),
+                request_len: 1,
+                result: ExternalInputResult::Bytes(vec![byte]),
+            }));
+        }
+        emulator.external_input_cursor = 1;
+        emulator.replaying_external_inputs = true;
+        emulator.record_ttd_snapshot();
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 0;
+        emulator.ttd_commit_hand_change();
+
+        assert_eq!(emulator.ttd.external_inputs().len(), 1);
+        assert_eq!(
+            emulator.ttd.external_inputs()[0].result,
+            ExternalInputResult::Bytes(vec![b'a'])
+        );
+        assert_eq!(emulator.external_input_cursor, 1);
+        assert!(!emulator.replaying_external_inputs);
+    }
+
+    #[test]
+    fn ttd_seek_restores_vfs_file_cursor() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        let fd = emulator.vfs.open("input.txt", b"abcdef".to_vec());
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 1;
+        assert_eq!(emulator.vfs.read(fd, 2).unwrap(), b"ab");
+        assert_eq!(emulator.vfs.files[&fd].cursor, 2);
+        emulator.vfs.write(fd, b"XY").unwrap();
+        assert_eq!(emulator.vfs.files[&fd].content.as_slice(), b"abXYef");
+
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(emulator.vfs.files[&fd].cursor, 0);
+        assert_eq!(emulator.vfs.files[&fd].content.as_slice(), b"abcdef");
+        assert_eq!(emulator.vfs.read(fd, 2).unwrap(), b"ab");
+    }
+
+    #[test]
+    fn archive_round_trip_restores_snapshot_runtime_state_for_seek() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        let fd = source.vfs.open("input.txt", b"abcdef".to_vec());
+        assert!(source.ttd.record_external_input(ExternalInputEvent {
+            step_index: 0,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        }));
+        source.external_input_cursor = 1;
+        source.replaying_external_inputs = true;
+        source.record_ttd_snapshot();
+
+        source.inst_count = 1;
+        source.tick_count = 42;
+        source.tsc_reads = 7;
+        assert_eq!(source.vfs.read(fd, 2).unwrap(), b"ab");
+        source.record_ttd_snapshot();
+
+        let v5_runtime_state_bytes: usize = source
+            .ttd_runtime_snapshots
+            .values()
+            .map(|runtime| {
+                checkpoint_bincode_options()
+                    .serialize(runtime)
+                    .unwrap()
+                    .len()
+            })
+            .sum();
+        let manifest = TraceManifest {
+            binary_sha256: Some(source.binary.hash.clone()),
+            architecture: Some(source.arch.name.to_string()),
+            operating_system: Some("linux".to_string()),
+            backend: "fission-emulator".to_string(),
+            position_kind: None,
+            capability_schema_version: None,
+            capabilities: None,
+            shadow_node_ids_portable: None,
+        };
+        let archive = source.ttd_trace_archive(manifest).unwrap();
+        assert_eq!(archive.backend_state_coverage_complete(), Some(true));
+        assert_eq!(archive.backend_states().len(), 2);
+        assert!(
+            archive
+                .backend_states()
+                .iter()
+                .all(|state| state.schema_version == 7)
+        );
+        let v6_runtime_state_bytes: usize = archive
+            .backend_states()
+            .iter()
+            .map(|state| state.payload.len())
+            .sum();
+        assert!(
+            v6_runtime_state_bytes * 4 < v5_runtime_state_bytes * 3,
+            "shared VFS seed encoding did not reduce sidecar bytes enough: v5={v5_runtime_state_bytes}, v6={v6_runtime_state_bytes}"
+        );
+
+        let mut bytes = Vec::new();
+        archive.write_to(&mut bytes).unwrap();
+        let archive = TraceArchive::read_from(bytes.as_slice()).unwrap();
+        let mut restored = fixture_emulator();
+        restored.ttd_import_trace_archive(&archive).unwrap();
+        for step in [0, 1] {
+            assert_eq!(
+                restored.ttd_runtime_snapshots[&step].vfs.path_seeds, source.vfs.path_seeds,
+                "shared VFS seeds were not restored for snapshot {step}"
+            );
+        }
+        restored.inst_count = 2;
+        restored.ttd_seek(0).unwrap();
+
+        // The event and snapshot share instruction position 0. The exact
+        // cursor in the sidecar prevents replay from returning the consumed
+        // byte a second time after seeking to that snapshot.
+        assert_eq!(restored.external_input_cursor, 1);
+        assert_eq!(restored.vfs.files[&fd].cursor, 0);
+        assert_eq!(restored.vfs.files[&fd].content.as_slice(), b"abcdef");
+        assert_eq!(restored.tick_count, 0);
+        restored.ttd_seek(1).unwrap();
+        assert_eq!(restored.vfs.files[&fd].cursor, 2);
+        assert_eq!(restored.tick_count, 42);
+        assert_eq!(restored.tsc_reads, 7);
+    }
+
+    #[test]
+    fn archive_import_applies_decoded_runtime_memory_budget_before_replacing_history() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        source.record_ttd_snapshot();
+        let archive = source
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(source.binary.hash.clone()),
+                architecture: Some(source.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let snapshot_bytes = archive.snapshots()[0].memory_usage();
+        let backend_wire_bytes: usize = archive
+            .backend_states()
+            .iter()
+            .map(|state| state.payload.len())
+            .sum();
+        let decoded_runtime_bytes = source.ttd_runtime_snapshots[&0].estimated_memory_bytes();
+        assert!(
+            decoded_runtime_bytes > backend_wire_bytes,
+            "test fixture should distinguish decoded memory from wire size"
+        );
+
+        let mut target = fixture_emulator();
+        target.ttd = TTDRecorder::with_limits(100, snapshot_bytes + backend_wire_bytes + 1);
+        let error = target
+            .ttd_import_trace_archive(&archive)
+            .expect_err("decoded runtime sidecar must respect the configured retention budget");
+        assert!(error.to_string().contains("byte retention limit"));
+        assert_eq!(target.ttd.snapshot_count(), 0);
+        assert!(target.ttd_runtime_snapshots.is_empty());
+    }
+
+    #[test]
+    fn archive_v7_keeps_per_snapshot_vfs_seeds_and_page_maps() {
+        let mut source = fixture_emulator();
+        source.ttd.start_recording();
+        source.record_ttd_snapshot();
+        let initial_page_map = source.state.page_map.clone();
+
+        source.vfs.seed_path("/late-seed", b"late data".to_vec());
+        let mapping = source.state.page_map.mappings()[0];
+        source
+            .state
+            .page_map
+            .unmap_region(mapping.start, mapping.len());
+        source.inst_count = 1;
+        source.record_ttd_snapshot();
+
+        let archive = source
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(source.binary.hash.clone()),
+                architecture: Some(source.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        let sidecars: Vec<_> = archive
+            .backend_states()
+            .iter()
+            .map(|state| {
+                assert_eq!(state.schema_version, 7);
+                checkpoint_bincode_options()
+                    .deserialize::<TtdRuntimeSnapshotV7>(&state.payload)
+                    .unwrap()
+            })
+            .collect();
+        assert!(sidecars.iter().all(|state| !state.vfs_path_seeds_shared));
+        assert!(
+            sidecars
+                .iter()
+                .all(|state| state.runtime.page_map.is_some())
+        );
+        assert!(
+            sidecars
+                .iter()
+                .all(|state| state.shared_vfs_path_seeds.is_none())
+        );
+        assert!(
+            !sidecars[0]
+                .runtime
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
+        assert!(
+            sidecars[1]
+                .runtime
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
+
+        let mut restored = fixture_emulator();
+        restored.ttd_import_trace_archive(&archive).unwrap();
+        assert!(
+            !restored.ttd_runtime_snapshots[&0]
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
+        assert!(
+            restored.ttd_runtime_snapshots[&1]
+                .vfs
+                .path_seeds
+                .contains_key("/late-seed")
+        );
+        restored.inst_count = 1;
+        restored.ttd_seek(0).unwrap();
+        assert_eq!(
+            restored.state.page_map.mappings(),
+            initial_page_map.mappings()
+        );
+    }
+
+    #[test]
+    fn ttd_seek_restores_runtime_counters_stdin_and_exit_state() {
+        let mut emulator = fixture_emulator();
+        emulator.seed_stdin(b"input");
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+
+        emulator.inst_count = 1;
+        assert_eq!(emulator.guest_stdin(2), b"in");
+        emulator.tick_count = 42;
+        emulator.tsc_reads = 7;
+        emulator.win_last_error = 5;
+        emulator.halt_requested = true;
+        emulator.exit_code = Some(3);
+        emulator.exit_signal = Some(11);
+
+        emulator.ttd_seek(0).unwrap();
+
+        assert_eq!(emulator.tick_count, 0);
+        assert_eq!(emulator.tsc_reads, 0);
+        assert_eq!(emulator.win_last_error, 0);
+        assert!(!emulator.halt_requested);
+        assert_eq!(emulator.exit_code, None);
+        assert_eq!(emulator.exit_signal, None);
+        assert_eq!(emulator.guest_stdin(5), b"input");
+    }
+
+    #[test]
+    fn ttd_reverse_step_moves_one_instruction_and_stops_at_retained_start() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator.ttd_run_forward_to(2).unwrap();
+        assert_eq!(emulator.inst_count, 2);
+
+        assert!(emulator.ttd_reverse_step().unwrap());
+        assert_eq!(emulator.inst_count, 1);
+        assert!(emulator.ttd_reverse_step().unwrap());
+        assert_eq!(emulator.inst_count, 0);
+        assert!(!emulator.ttd_reverse_step().unwrap());
+        assert_eq!(emulator.inst_count, 0);
+    }
+
+    #[test]
+    fn ttd_reverse_continue_stops_at_the_previous_breakpoint() {
+        let mut probe = fixture_emulator();
+        probe.ttd.start_recording();
+        probe.record_ttd_snapshot();
+        probe.ttd_run_forward_to(1).unwrap();
+        let first_breakpoint_pc = probe.pc;
+        probe.ttd_run_forward_to(2).unwrap();
+        let previous_breakpoint_pc = probe.pc;
+        probe.ttd_run_forward_to(3).unwrap();
+        let reverse_hit_pc = probe.pc;
+        probe.ttd_run_forward_to(4).unwrap();
+        let next_breakpoint_pc = probe.pc;
+
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        emulator.ttd_run_forward_to(4).unwrap();
+        emulator.set_breakpoint(first_breakpoint_pc);
+        emulator.set_breakpoint(previous_breakpoint_pc);
+        emulator.set_breakpoint(reverse_hit_pc);
+        emulator.set_breakpoint(next_breakpoint_pc);
+
+        assert_eq!(emulator.ttd_reverse_continue(4).unwrap(), Some(3));
+        assert_eq!(emulator.inst_count, 3);
+        assert_eq!(emulator.pc, reverse_hit_pc);
+        assert!(emulator.has_breakpoint(reverse_hit_pc));
+        emulator.run().unwrap();
+        assert_eq!(emulator.pc, next_breakpoint_pc);
+        assert_eq!(emulator.inst_count, 4);
+    }
+
+    #[test]
+    fn checkpoint_replay_imports_complete_archive_input_history() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let checkpoint =
+            EmulatorCheckpoint::from_bytes(&emulator.ttd_checkpoint().unwrap().to_bytes().unwrap())
+                .unwrap();
+        let event = ExternalInputEvent {
+            step_index: 0,
+            source: "host_stdin".to_string(),
+            request_len: 1,
+            result: ExternalInputResult::Bytes(vec![b'x']),
+        };
+        assert!(emulator.ttd.record_external_input(event));
+        emulator.inst_count = 1;
+        emulator.record_ttd_snapshot();
+        let archive = emulator
+            .ttd_trace_archive(TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
+                architecture: Some(emulator.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            })
+            .unwrap();
+        assert_eq!(archive.backend_state_coverage_complete(), Some(true));
+
+        let mismatched = archive
+            .clone()
+            .with_recording_id(checkpoint.recording_id.unwrap().wrapping_add(1));
+        let identity_error = emulator
+            .ttd_replay_from_checkpoint_with_archive(&checkpoint, &mismatched, 1)
+            .unwrap_err();
+        assert!(identity_error.to_string().contains("same recording"));
+
+        let common_checkpoint = BackendCheckpoint::new(
+            "fission-emulator",
+            CHECKPOINT_VERSION,
+            checkpoint.to_bytes().unwrap(),
+        )
+        .unwrap();
+        let error = emulator
+            .replay_from_checkpoint(&common_checkpoint, Some(&archive), 1)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("without consuming the recorded external input")
+        );
+        assert_eq!(emulator.ttd.external_inputs(), archive.external_inputs());
+        assert_eq!(emulator.ttd_runtime_snapshots.len(), 2);
+    }
+
+    #[test]
+    fn archive_without_runtime_sidecars_clears_prior_runtime_snapshots() {
+        let mut emulator = fixture_emulator();
+        emulator.ttd.start_recording();
+        emulator.record_ttd_snapshot();
+        let checkpoint = emulator.ttd_checkpoint().unwrap();
+        assert_eq!(emulator.ttd_runtime_snapshots.len(), 1);
+
+        let archive = TraceArchive::with_history(
+            TraceManifest {
+                binary_sha256: Some(emulator.binary.hash.clone()),
+                architecture: Some(emulator.arch.name.to_string()),
+                operating_system: Some("linux".to_string()),
+                backend: "fission-emulator".to_string(),
+                position_kind: None,
+                capability_schema_version: None,
+                capabilities: None,
+                shadow_node_ids_portable: None,
+            },
+            vec![emulator.ttd.get_snapshot(0).unwrap().clone()],
+            Vec::new(),
+            emulator.ttd.ttd_completeness(),
+        )
+        .unwrap()
+        .with_recording_id(checkpoint.recording_id.unwrap());
+
+        emulator
+            .ttd_replay_from_checkpoint_with_archive(&checkpoint, &archive, 0)
+            .unwrap();
+        assert!(emulator.ttd_runtime_snapshots.is_empty());
+        assert_eq!(emulator.ttd_completeness().retained_backend_states, Some(0));
     }
 
     /// Counts translation-block entries, so a test can tell how far a run got.

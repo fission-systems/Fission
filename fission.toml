@@ -39,6 +39,7 @@
 
  [debug]
  max_snapshots = 10000
+ max_ttd_memory_bytes = 536870912
  max_process_ids = 4096
 
  [ui]

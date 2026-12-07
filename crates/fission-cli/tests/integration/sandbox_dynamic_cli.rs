@@ -102,9 +102,254 @@ fn ttd_seek_reports_registers_and_memory_at_the_step() {
     assert_eq!(state["step"], 8, "{state}");
     assert_eq!(state["registers"]["RAX"], 1, "{state}");
     assert_eq!(state["memory"][0]["bytes"], "4883ec10", "{state}");
+    let status = &body["ttd_status"];
+    assert_eq!(status["schema_version"], 1, "{status}");
+    assert_eq!(
+        status["capabilities"]["position_kind"], "instruction_count",
+        "{status}"
+    );
+    assert_eq!(
+        status["capabilities"]["checkpoint"], "available",
+        "{status}"
+    );
+    assert_eq!(
+        status["capabilities"]["external_inputs"], "partial",
+        "{status}"
+    );
+    let completeness = &status["completeness"];
+    assert!(completeness["retained_snapshots"].as_u64().unwrap() > 0);
+    assert_eq!(
+        completeness["retained_snapshots"],
+        completeness["retained_backend_states"]
+    );
     // Not asked for, not reported.
     let plain = report(&["sandbox", CONCOLIC, "--stdin-mock", "A", "--json"]);
     assert!(plain.get("ttd_state").is_none());
+    assert!(plain.get("ttd_status").is_none());
+}
+
+#[test]
+fn ttd_reverse_step_reports_the_previous_instruction_state() {
+    let body = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-reverse-step",
+        "--json",
+    ]);
+    let state = &body["ttd_state"];
+    let last = body["ttd_status"]["completeness"]["retained_range"][1]
+        .as_u64()
+        .expect("retained end position");
+    assert_eq!(state["step"].as_u64(), Some(last + 1), "{body}");
+}
+
+/// The CLI can persist one recording's start checkpoint and trace archive,
+/// replay that pair to an instruction position, and reject a checkpoint paired
+/// with another run's archive.
+#[test]
+fn ttd_checkpoint_archive_replay_requires_the_matching_recording() {
+    let checkpoint_a = scratch("run-a.ttdcp");
+    let archive_a = scratch("run-a.ttd");
+    let checkpoint_b = scratch("run-b.ttdcp");
+    let archive_b = scratch("run-b.ttd");
+
+    for (checkpoint, archive) in [(&checkpoint_a, &archive_a), (&checkpoint_b, &archive_b)] {
+        let checkpoint = checkpoint.to_str().unwrap();
+        let archive = archive.to_str().unwrap();
+        let out = run(&[
+            "sandbox",
+            CONCOLIC,
+            "--ttd-record",
+            "1",
+            "--ttd-checkpoint-out",
+            checkpoint,
+            "--ttd-archive-out",
+            archive,
+            "--json",
+        ]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(std::fs::metadata(checkpoint).unwrap().len() > 0);
+        assert!(std::fs::metadata(archive).unwrap().len() > 0);
+    }
+
+    let replay = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint_a.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_a.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+        "--json",
+    ]);
+    assert_eq!(replay["ttd_state"]["step"], 8, "{replay}");
+    assert_eq!(replay["ttd_status"]["schema_version"], 1, "{replay}");
+    assert_eq!(
+        replay["ttd_status"]["completeness"]["retained_backend_states"],
+        replay["ttd_status"]["completeness"]["retained_snapshots"]
+    );
+
+    // Preserve replay compatibility for checkpoint files written before the
+    // backend-neutral envelope was introduced.
+    let legacy_checkpoint = scratch("legacy-run-a.ttdcp");
+    let checkpoint_envelope =
+        fission_emulator::BackendCheckpoint::load_from_disk(&checkpoint_a).unwrap();
+    std::fs::write(&legacy_checkpoint, checkpoint_envelope.payload()).unwrap();
+    let legacy_replay = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        legacy_checkpoint.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_a.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+        "--json",
+    ]);
+    assert_eq!(legacy_replay["ttd_state"]["step"], 8, "{legacy_replay}");
+
+    let beyond_recording = run(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint_a.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_a.to_str().unwrap(),
+        "--ttd-replay-to",
+        "9999",
+    ]);
+    assert!(!beyond_recording.status.success(), "{beyond_recording:?}");
+    let beyond_recording_stderr = String::from_utf8_lossy(&beyond_recording.stderr);
+    assert!(
+        beyond_recording_stderr.contains("exceeds the")
+            && beyond_recording_stderr.contains("last retained trace snapshot"),
+        "{beyond_recording:?}"
+    );
+
+    let mismatched = run(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint_a.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive_b.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+    ]);
+    assert!(!mismatched.status.success(), "{mismatched:?}");
+    assert!(
+        String::from_utf8_lossy(&mismatched.stderr).contains("same recording"),
+        "{mismatched:?}"
+    );
+}
+
+/// Replay reports the same guest registers and memory as an in-memory seek to
+/// that position, including a byte read from initialized stdin state.
+#[test]
+fn ttd_checkpoint_replay_reports_and_matches_guest_memory() {
+    let checkpoint = scratch("memory-replay.ttdcp");
+    let archive = scratch("memory-replay.ttd");
+    let recorded = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-checkpoint-out",
+        checkpoint.to_str().unwrap(),
+        "--ttd-archive-out",
+        archive.to_str().unwrap(),
+        "--ttd-seek",
+        "8",
+        "--json",
+    ]);
+    let stack_pointer = recorded["ttd_state"]["registers"]["rsp"]
+        .as_u64()
+        .expect("replayed position has a stack pointer");
+    let range = format!("0x{stack_pointer:x}:1");
+
+    let seek = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-seek",
+        "8",
+        "--ttd-read",
+        &range,
+        "--json",
+    ]);
+    let replay = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+        "--ttd-read",
+        &range,
+        "--json",
+    ]);
+
+    assert_eq!(replay["ttd_state"], seek["ttd_state"]);
+    assert_eq!(replay["ttd_state"]["memory"][0]["bytes"], "41");
+}
+
+#[test]
+fn ttd_read_requires_a_seek_or_checkpoint_replay_target() {
+    let out = run(&["sandbox", CONCOLIC, "--ttd-read", "0x400078:1"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("--ttd-read requires --ttd-seek or --ttd-replay-checkpoint"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn ttd_archive_replay_restores_solver_local_shadow_history() {
+    let checkpoint = scratch("shadow-run.ttdcp");
+    let archive = scratch("shadow-run.ttd");
+    let recorded = run(&[
+        "sandbox",
+        CONCOLIC,
+        "--stdin-mock",
+        "A",
+        "--ttd-record",
+        "1",
+        "--ttd-checkpoint-out",
+        checkpoint.to_str().unwrap(),
+        "--ttd-archive-out",
+        archive.to_str().unwrap(),
+    ]);
+    assert!(recorded.status.success(), "{recorded:?}");
+
+    let replay = report(&[
+        "sandbox",
+        CONCOLIC,
+        "--ttd-replay-checkpoint",
+        checkpoint.to_str().unwrap(),
+        "--ttd-replay-archive",
+        archive.to_str().unwrap(),
+        "--ttd-replay-to",
+        "8",
+        "--json",
+    ]);
+    assert_eq!(replay["ttd_state"]["step"], 8, "{replay}");
+    assert_eq!(
+        replay["ttd_status"]["capabilities"]["shadow_history"], "available",
+        "{replay}"
+    );
 }
 
 /// A snapshot taken right after the program read `A` carries that byte: a

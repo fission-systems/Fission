@@ -562,6 +562,10 @@ impl FunctionFingerprintHasher {
 
     fn write_call_summary(&mut self, summary: &CallSummary) {
         self.write_call_target(&summary.target);
+        self.write_usize(summary.alias_addresses.len());
+        for &alias in &summary.alias_addresses {
+            self.write_u64(alias);
+        }
         let proto = &summary.prototype;
         self.write_usize(proto.min_arity);
         self.write_usize(proto.max_arity);

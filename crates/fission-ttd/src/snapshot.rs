@@ -122,7 +122,7 @@ impl ExecutionSnapshot {
             + self
                 .memory_deltas
                 .iter()
-                .map(|d| d.old_value.len() + d.new_value.len())
+                .map(|d| d.old_value.capacity() + d.new_value.capacity())
                 .sum::<usize>()
             + self.shadow_deltas.capacity() * std::mem::size_of::<ShadowDelta>()
     }
@@ -133,7 +133,7 @@ impl ExecutionSnapshot {
 pub struct SnapshotStats {
     /// Total number of snapshots
     pub count: u64,
-    /// Total memory usage in bytes
+    /// Estimated retained bytes across snapshots, backend sidecars, and inputs.
     pub memory_bytes: usize,
     /// Average memory deltas per snapshot
     pub avg_deltas_per_snapshot: f64,

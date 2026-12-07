@@ -13,6 +13,7 @@ use crate::os::env::HleResult;
 use crate::os::linux::syscall_conv::SyscallAbi;
 use anyhow::Result;
 use fission_ttd::RegisterState;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 
 const ESRCH: i64 = 3;
@@ -50,7 +51,7 @@ const SUPPORTED_CLONE_FLAGS: u64 = REQUIRED_THREAD_FLAGS
     | CLONE_CHILD_CLEARTID
     | CLONE_CHILD_SETTID;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ThreadSignals {
     pending: u64,
     blocked: u64,
@@ -79,7 +80,7 @@ impl ThreadSignals {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct ThreadContext {
     registers: RegisterState,
     fs_base: u64,
@@ -119,7 +120,7 @@ impl ThreadContext {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum TaskStatus {
     Running,
     Runnable,
@@ -127,7 +128,7 @@ enum TaskStatus {
     Exited(u32),
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct GuestTask {
     context: ThreadContext,
     status: TaskStatus,
@@ -135,7 +136,7 @@ struct GuestTask {
 
 /// Explicit guest-owned process identity tuple. Host PIDs, PPIDs, PGIDs, and
 /// SIDs are never inspected or forwarded into this struct.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GuestProcessIdentity {
     pub pid: i32,
     pub ppid: i32,
@@ -170,7 +171,7 @@ impl GuestProcessIdentity {
 
 /// Coherent single-process lifecycle state transitions tracked by
 /// [`LinuxTaskScheduler`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GuestProcessLifecycle {
     #[default]
     Running,
@@ -219,7 +220,7 @@ impl Default for LinuxProcessCapabilities {
 /// Per-process cooperative thread state. `LinuxEnv` protects this with a
 /// mutex because its HLE interface is shared; guest execution itself remains
 /// single-host-thread and deterministic.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LinuxTaskScheduler {
     process_identity: GuestProcessIdentity,
     lifecycle: GuestProcessLifecycle,
@@ -1046,6 +1047,64 @@ fn timeout_is_zero_or_valid(emu: &mut Emulator, address: u64) -> Result<Option<b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ttd_os_state_round_trips_blocked_tasks_and_futex_queue() {
+        use crate::os::env::OsEnvironment;
+        use crate::os::linux::LinuxEnv;
+
+        let source = LinuxEnv::new();
+        let address = 0x7000_1234;
+        {
+            let mut scheduler = source
+                .task_scheduler
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            scheduler.current_tid = Some(1001);
+            scheduler.root_tid = Some(1000);
+            scheduler.next_tid = 1002;
+            scheduler.tasks.insert(
+                1001,
+                GuestTask {
+                    context: ThreadContext {
+                        registers: RegisterState::at(0x401000),
+                        fs_base: 0x7000_0000,
+                        gs_base: 0,
+                        clear_child_tid: 0x7000_2000,
+                        signals: ThreadSignals {
+                            pending: 1 << 9,
+                            blocked: 1 << 3,
+                            return_pc: Some(0x401010),
+                            current: Some(10),
+                            frames: Vec::new(),
+                        },
+                    },
+                    status: TaskStatus::FutexWait {
+                        address,
+                        timed: true,
+                    },
+                },
+            );
+            scheduler
+                .futex_waiters
+                .insert(address, VecDeque::from([1001]));
+        }
+        let expected = source
+            .task_scheduler
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let state = source.capture_ttd_state().unwrap().unwrap();
+
+        let target = LinuxEnv::new();
+        target.restore_ttd_state(Some(&state)).unwrap();
+        let restored = target
+            .task_scheduler
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        assert_eq!(restored, expected);
+    }
     use crate::arch::ArchInfo;
     use crate::os::env::OsEnvironment;
     use crate::os::linux::LinuxEnv;

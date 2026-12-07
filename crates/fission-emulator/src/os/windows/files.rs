@@ -123,12 +123,22 @@ pub fn create_file(
         return emu.write_return_val(console_output);
     }
 
-    let exists = emu.vfs.path_known(name);
+    if let Some(error) = emu.ttd_replay_host_file_open_error(name)? {
+        return fail(emu, error as u32, INVALID_HANDLE_VALUE);
+    }
+
+    let exists = emu.vfs.path_known(name) || emu.ttd_has_recorded_host_file(name);
     let (truncate, last_error) = match disposition {
-        CREATE_NEW if exists => return fail(emu, ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE),
+        CREATE_NEW if exists => {
+            if !emu.vfs.has_seeded_content(name) && std::path::Path::new(name).is_file() {
+                emu.ttd_record_host_file_open_error(name, ERROR_FILE_EXISTS as i32)?;
+            }
+            return fail(emu, ERROR_FILE_EXISTS, INVALID_HANDLE_VALUE);
+        }
         CREATE_NEW => (true, 0),
         CREATE_ALWAYS => (true, if exists { ERROR_ALREADY_EXISTS } else { 0 }),
         OPEN_EXISTING | TRUNCATE_EXISTING if !exists => {
+            emu.ttd_record_host_file_open_error(name, ERROR_FILE_NOT_FOUND as i32)?;
             return fail(emu, ERROR_FILE_NOT_FOUND, INVALID_HANDLE_VALUE);
         }
         OPEN_EXISTING => (false, 0),
@@ -137,12 +147,10 @@ pub fn create_file(
         _ => return fail(emu, ERROR_INVALID_PARAMETER, INVALID_HANDLE_VALUE),
     };
 
-    let fd = emu
-        .vfs
-        .open_with_access(name, Vec::new(), access_from_mask(access));
+    let fd = emu.open_vfs_file(name, Vec::new(), access_from_mask(access))?;
     if truncate {
         if let Some(file) = emu.vfs.files.get_mut(&fd) {
-            file.content.clear();
+            std::sync::Arc::make_mut(&mut file.content).clear();
         }
     }
     tracing::debug!("CreateFile({name}, access {access:#x}, disposition {disposition}) -> fd {fd}");
