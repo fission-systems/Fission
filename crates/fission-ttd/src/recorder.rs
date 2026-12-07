@@ -96,6 +96,20 @@ impl TTDRecorder {
         }
     }
 
+    /// Drop the oldest retained snapshot, as the snapshot-count bound does
+    /// when it makes room. For a caller that bounds what it keeps *beside*
+    /// the snapshots (the emulator's runtime state, by bytes) and must evict
+    /// both together. Returns whether one was dropped.
+    pub fn evict_oldest(&mut self) -> bool {
+        match self.snapshots.pop_front() {
+            Some(oldest) => {
+                self.snapshot_steps.remove(&oldest.step_index);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Make room for a snapshot at `step_index`, or say there is none to make.
     ///
     /// Recording at a step at or before one already held means the run was
@@ -455,6 +469,20 @@ mod tests {
         assert!(rec.get_snapshot(20).is_none());
         assert_eq!(rec.get_snapshot(5).map(|s| s.pc()), Some(0x5555));
         assert_eq!(rec.get_snapshot(0).map(|s| s.pc()), Some(0x1000));
+    }
+
+    #[test]
+    fn evicting_the_oldest_drops_it_from_every_index() {
+        let mut rec = recording();
+        for step in [0, 10, 20] {
+            record(&mut rec, step);
+        }
+        assert!(rec.evict_oldest());
+        assert!(rec.get_snapshot(0).is_none());
+        assert_eq!(rec.step_range(), Some((10, 20)));
+        assert!(rec.evict_oldest() && rec.evict_oldest());
+        assert!(!rec.evict_oldest(), "nothing left to evict");
+        assert_eq!(rec.step_range(), None);
     }
 
     #[test]

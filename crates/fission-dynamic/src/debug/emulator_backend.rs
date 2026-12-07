@@ -86,7 +86,8 @@ pub struct EmulatorBackend {
     /// What has happened, oldest first, waiting to be polled.
     events: std::collections::VecDeque<crate::debug::types::DebugEvent>,
     /// How much of the guest's standard output has already been reported as
-    /// an `OutputString` event.
+    /// an `OutputString` event: a high-water mark that only a fresh machine
+    /// (launch, detach) resets. A time-travel seek never lowers it.
     stdout_reported: usize,
     /// Execution deadline for bounded emulator runs.
     deadline: Option<std::time::Instant>,
@@ -550,13 +551,13 @@ impl ExecutionBackend for EmulatorBackend {
             .as_mut()
             .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
         let result = emu.ttd_seek(step);
-        // Guest output lives in the VFS, and a seek puts the VFS back as it
-        // was at the step reached. The reported-output cursor follows it: left
-        // pointing into the abandoned future, the replay's output would be
-        // skipped until it outgrew the old one. (A seek forward leaves the
-        // cursor alone, so the output on the way there is still reported.)
-        let restored_stdout = emu.vfs.file_size(1).unwrap_or(0);
-        self.stdout_reported = self.stdout_reported.min(restored_stdout);
+        // `stdout_reported` is a high-water mark and a seek does not move it.
+        // Guest output lives in the VFS, which a seek puts back as it was at
+        // the step reached; a rewind therefore shortens it and the replay
+        // regrows it, but what an event client was already told stays told:
+        // the replay's output is reported only past the furthest point ever
+        // reported, so a rewind then a forward seek never repeats a byte.
+        // (A seek forward past the mark reports the output on the way.)
         match result {
             Ok(outcome) => {
                 self.record_stop(outcome);
@@ -1451,18 +1452,20 @@ mod stdout_cursor_tests {
         out
     }
 
-    /// A seek back puts the guest's stdout back as it was at that step, and
-    /// the reported-output cursor with it. The replay then reports the output
-    /// when it happens again -- once, not skipped for lying behind a cursor
-    /// that still pointed into the abandoned future, and not appended twice
-    /// to a stdout that was never rewound.
+    /// The reported-output cursor is a high-water mark. A seek back puts the
+    /// guest's stdout back as it was at that step, but what an event client
+    /// was already told stays told: the replay writes the same bytes again
+    /// and none of them is reported a second time, whether the machine is
+    /// continued or sought forward.
     #[test]
-    fn a_rewind_moves_the_output_cursor_with_the_restored_stdout() {
+    fn a_rewind_then_forward_never_reports_output_twice() {
         let Some(mut backend) = printf_backend() else {
             return;
         };
         backend.continue_execution().expect("run to exit");
         assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
+        let high_water = backend.stdout_reported;
+        assert_eq!(high_water, "msg=hello n=5\n".len());
 
         backend.seek_step(500).expect("seek back");
         assert_eq!(
@@ -1470,14 +1473,28 @@ mod stdout_cursor_tests {
             "",
             "a rewind reported output that had not been written yet"
         );
-        assert_eq!(backend.stdout_reported, 0);
+        assert_eq!(
+            backend.stdout_reported, high_water,
+            "the rewind lowered the high-water mark"
+        );
 
         backend.continue_execution().expect("replay to exit");
         assert_eq!(
             reported_output(&mut backend),
-            "msg=hello n=5\n",
-            "the replayed output was skipped or duplicated"
+            "",
+            "the replayed output was reported a second time"
         );
+
+        backend.seek_step(500).expect("seek back again");
+        backend
+            .seek_step(5_500)
+            .expect("seek forward past the write");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "a rewind then a forward seek reported output again"
+        );
+        assert_eq!(backend.stdout_reported, high_water);
     }
 
     /// A seek forward leaves the cursor where it was, so the output on the

@@ -128,6 +128,7 @@ enum Status {
     Exited(u32),
 }
 
+#[derive(Clone)]
 struct Thread {
     handle: u64,
     teb: u64,
@@ -142,7 +143,7 @@ enum Object {
     Thread(u64),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct WindowsThreads {
     current: Option<u64>,
     threads: BTreeMap<u64, Thread>,

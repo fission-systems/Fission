@@ -2,6 +2,7 @@ use crate::arch::ArchInfo;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::pcode::state::MachineState;
 use crate::snapshot::EmulatorSnapshot;
+use crate::sym::GuestRuntimeState;
 use crate::trace::{ExecutionTrace, TraceEntry};
 use anyhow::Result;
 use fission_loader::loader::LoadedBinary;
@@ -143,13 +144,22 @@ pub struct Emulator {
     /// purpose, because a real terminal cannot be made to return `EINTR` or
     /// `EIO` on demand.
     pub(crate) host_stdin_reader: Option<Box<dyn std::io::Read + Send>>,
+    /// Bytes the guest has taken from host standard input. A host stream cannot
+    /// be rewound, so a TTD seek that would replay a read that already
+    /// consumed host bytes is refused (see [`Emulator::ttd_seek`]).
+    pub(crate) host_stdin_consumed: u64,
 
     /// TTD (Time-Travel Debugging) recorder.
     pub ttd: TTDRecorder,
     /// Emulator-owned runtime state paired with each retained instruction
     /// snapshot (keyed by step), so a seek restores more than registers and
     /// memory. VFS file buffers are shared copy-on-write with these copies.
-    ttd_runtime_snapshots: BTreeMap<u64, TtdRuntimeSnapshot>,
+    ttd_runtime_snapshots: BTreeMap<u64, TtdRuntimeEntry>,
+    /// Retained heap buffers across `ttd_runtime_snapshots`: identity -> (length, holders).
+    ttd_runtime_buffers: std::collections::HashMap<usize, (usize, usize)>,
+    /// Bytes the retained runtime snapshots hold (distinct buffers + overhead).
+    ttd_runtime_bytes: usize,
+    ttd_runtime_budget: usize,
     /// Interval at which to record full snapshots for TTD (0 = disabled).
     pub ttd_snapshot_interval: u64,
     /// Instruction count at the last snapshot taken or restored, so a block
@@ -245,7 +255,7 @@ pub struct Emulator {
     /// Decoding it in the language's default ARM mode does not fail loudly --
     /// ARM has an encoding for nearly every 32-bit word -- so the emulator
     /// executed plausible nonsense instead.
-    decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
+    pub(crate) decode_context: Option<fission_sleigh::runtime::PackedContextOverride>,
     /// ARMv7-M system registers. See [`crate::arch::cortex_m`]; inert on every
     /// other architecture, because nothing reaches for them.
     pub cortex_m: crate::arch::cortex_m::CortexMState,
@@ -363,29 +373,42 @@ pub struct SymBranch {
     pub alt_addr: Option<u64>,
 }
 
-/// Emulator-owned state that a TTD seek must put back together with the
-/// registers and memory deltas of the snapshot it lands on. Without it a
-/// rewind leaves the simulated files, stdin, virtual clocks, exit state and
-/// guest mappings of the *later* machine in place, and the recomputation that
-/// follows runs from a machine that never existed (a write replayed over its
-/// own earlier output, an exited process still marked exited).
+/// How many bytes of runtime state (simulated file buffers, stdin) the
+/// recorder may retain across all snapshots before the oldest are evicted.
+/// The count bound alone (`max_snapshots`) lets an output-heavy guest recorded
+/// every instruction hold a full copy of its stdout per snapshot.
+pub const DEFAULT_TTD_RUNTIME_BUDGET_BYTES: usize = 256 << 20;
+
+/// Emulator-owned state that a TTD seek puts back together with the
+/// registers and memory deltas of the snapshot it lands on.
 ///
-/// Not captured: OS-environment internals (allocator, cooperative threads,
-/// signal and TLS cursors), the solver's node history, and external-input
-/// provenance. [`Emulator::ttd_capabilities`] keeps `state_restore` Partial
-/// for that reason.
-#[derive(Clone)]
+/// This is [`GuestRuntimeState`] -- the same field list a concolic checkpoint
+/// restores, including the OS layer's private state (Linux task scheduler,
+/// Windows heap/threads/import table) -- plus the guest page map. A seek that
+/// restored only some of it would report success for a machine no straight
+/// run ever had: a rewound `brk` with a later allocator cursor hands a
+/// replayed `malloc` another pointer.
+///
+/// When the OS layer cannot capture (several Linux tasks, active lazy PLT
+/// binding) the entry records why, and a seek to it is refused.
+///
+/// Not captured, because it is analysis state and not guest state: the taint
+/// hit log and control scopes, the solver's node history, metrics, observers.
+/// Host standard input cannot be rewound; a seek that would have to replay a
+/// read of it is refused (`host_stdin_consumed`).
 struct TtdRuntimeSnapshot {
-    vfs: crate::os::vfs::SimVFS,
-    stdin_buffer: Option<Vec<u8>>,
-    tick_count: u64,
-    tsc_reads: u64,
-    win_last_error: u32,
-    halt_requested: bool,
-    exit_code: Option<u32>,
-    exit_signal: Option<i32>,
+    runtime: GuestRuntimeState,
+    /// Shared with the previous snapshot while the guest has not touched it.
+    stdin: Option<Arc<Vec<u8>>>,
     page_map: crate::pcode::page_map::PageMap,
+    /// The heap buffers this snapshot keeps alive, by identity and length. A
+    /// buffer shared copy-on-write with another snapshot is one buffer.
+    buffers: Vec<(usize, usize)>,
+    /// Bytes held that are not shared buffers (page map, tables), estimated.
+    overhead: usize,
 }
+
+type TtdRuntimeEntry = Result<Arc<TtdRuntimeSnapshot>, String>;
 
 /// Taint inputs captured before the interpreter mutates output varnodes.
 #[derive(Debug, Clone)]
@@ -568,9 +591,13 @@ impl Emulator {
             stdin_buffer: None,
             host_stdin: false,
             host_stdin_reader: None,
+            host_stdin_consumed: 0,
             host_stdout: true,
             ttd: TTDRecorder::new(),
             ttd_runtime_snapshots: BTreeMap::new(),
+            ttd_runtime_buffers: std::collections::HashMap::new(),
+            ttd_runtime_bytes: 0,
+            ttd_runtime_budget: DEFAULT_TTD_RUNTIME_BUDGET_BYTES,
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
             tick_count: 0,
@@ -2005,7 +2032,10 @@ impl Emulator {
         let mut interrupted = 0usize;
         loop {
             match self.host_stdin_read_raw(buf) {
-                Ok(n) if n <= buf.len() => return Ok(n),
+                Ok(n) if n <= buf.len() => {
+                    self.host_stdin_consumed = self.host_stdin_consumed.saturating_add(n as u64);
+                    return Ok(n);
+                }
                 Ok(n) => {
                     // `Read` promises `n <= buf.len()`; a reader that breaks it
                     // has not told us which bytes are real.
@@ -2518,6 +2548,18 @@ impl Emulator {
         }
     }
 
+    /// Where the register called `name` lives (space, offset, size), ignoring
+    /// ASCII case: an exact hit first, the linear scan only for a name spelled
+    /// in another case.
+    fn lookup_register(&self, name: &str) -> Option<(u64, u64, u32)> {
+        self.register_map.get(name).copied().or_else(|| {
+            self.register_map
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(name))
+                .map(|(_, slot)| *slot)
+        })
+    }
+
     /// Write one register from a snapshot, whatever its width.
     ///
     /// `write_register_u64` refuses anything wider than eight bytes, which is
@@ -2525,10 +2567,7 @@ impl Emulator {
     /// left in them.
     fn restore_register(&mut self, name: &str, value: &fission_ttd::RegisterValue) -> Result<()> {
         let (space, offset, size) = self
-            .register_map
-            .iter()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-            .map(|(_, v)| *v)
+            .lookup_register(name)
             .ok_or_else(|| anyhow::anyhow!("Register {} not found in register_map", name))?;
         let mut bytes = value.to_bytes();
         bytes.resize(size as usize, 0);
@@ -2674,15 +2713,14 @@ impl Emulator {
     /// changed machine never made.
     ///
     /// A machine that was only sought (not changed) keeps its future: the
-    /// replay is then exact, which re-execution is not -- the OS layer's own
-    /// state (the allocator, thread scheduler) is not in a snapshot and has
-    /// already moved on. The VFS, stdin, clocks, exit state and page map are
-    /// (`TtdRuntimeSnapshot`).
+    /// replay is then exact, which re-execution is not. Every snapshot also
+    /// carries the emulator's runtime state (`TtdRuntimeSnapshot`: files,
+    /// stdin, allocator cursor, OS-layer state, ...), so the replay starts
+    /// from the machine the snapshot was taken of.
     pub fn ttd_discard_future(&mut self) {
         self.ttd.truncate_after(self.inst_count);
         let inst_count = self.inst_count;
-        self.ttd_runtime_snapshots
-            .retain(|step, _| *step <= inst_count);
+        self.prune_ttd_runtime(0, inst_count);
     }
 
     /// Run from the current state until `target_step` instructions have
@@ -2754,6 +2792,15 @@ impl Emulator {
         if !self.ttd.is_recording() {
             return;
         }
+        // A second snapshot at a step that has one would replace it, and the
+        // replacement holds only the writes since the first: the ones the
+        // first recorded would be lost, and a rewind across them would leave
+        // them in memory. The recorder's way to add to a step is the hand-
+        // change path, which keeps the snapshot's deltas.
+        if self.ttd.get_snapshot(self.inst_count).is_some() {
+            self.ttd_commit_hand_change();
+            return;
+        }
         self.ttd_last_snapshot_inst = self.inst_count;
         let regs = self.register_state();
         let (deltas, shadow_deltas) = self.take_traced_writes();
@@ -2770,56 +2817,163 @@ impl Emulator {
     /// Pair the snapshot just recorded at the current step with the
     /// emulator's runtime state, and drop the state of snapshots the
     /// recorder no longer holds (evicted from the front, truncated from the
-    /// back).
+    /// back). Runtime state is also bounded by bytes: past
+    /// [`Self::ttd_runtime_budget_bytes`] the oldest snapshots are evicted
+    /// from the recorder too, so a rewind never lands on a snapshot whose
+    /// state was dropped.
     fn record_ttd_runtime_state(&mut self) {
-        let Some((first, last)) = self.ttd.step_range() else {
-            self.ttd_runtime_snapshots.clear();
+        if self.ttd.step_range().is_none() {
+            self.prune_ttd_runtime(u64::MAX, 0);
             return;
-        };
+        }
         if self.ttd.get_snapshot(self.inst_count).is_some() {
-            self.ttd_runtime_snapshots
-                .insert(self.inst_count, self.capture_ttd_runtime());
+            let previous = self
+                .ttd_runtime_snapshots
+                .range(..self.inst_count)
+                .next_back()
+                .and_then(|(_, entry)| entry.as_ref().ok().cloned());
+            let entry: TtdRuntimeEntry = self
+                .capture_ttd_runtime(previous.as_deref())
+                .map(Arc::new)
+                .map_err(|error| format!("{error:#}"));
+            if let Ok(snapshot) = &entry {
+                self.account_ttd_runtime(snapshot, true);
+            }
+            if let Some(Ok(replaced)) = self.ttd_runtime_snapshots.insert(self.inst_count, entry) {
+                self.account_ttd_runtime(&replaced, false);
+            }
         }
-        while self
-            .ttd_runtime_snapshots
-            .first_key_value()
-            .is_some_and(|(step, _)| *step < first)
-        {
-            self.ttd_runtime_snapshots.pop_first();
+        if let Some((first, last)) = self.ttd.step_range() {
+            self.prune_ttd_runtime(first, last);
         }
-        while self
-            .ttd_runtime_snapshots
-            .last_key_value()
-            .is_some_and(|(step, _)| *step > last)
+        while self.ttd_runtime_bytes > self.ttd_runtime_budget
+            && self.ttd.snapshot_count() > 1
+            && self.ttd.evict_oldest()
         {
-            self.ttd_runtime_snapshots.pop_last();
+            if let Some((first, last)) = self.ttd.step_range() {
+                self.prune_ttd_runtime(first, last);
+            }
         }
     }
 
-    fn capture_ttd_runtime(&self) -> TtdRuntimeSnapshot {
-        TtdRuntimeSnapshot {
-            vfs: self.vfs.clone(),
-            stdin_buffer: self.stdin_buffer.clone(),
-            tick_count: self.tick_count,
-            tsc_reads: self.tsc_reads,
-            win_last_error: self.win_last_error,
-            halt_requested: self.halt_requested,
-            exit_code: self.exit_code,
-            exit_signal: self.exit_signal,
-            page_map: self.state.page_map.clone(),
+    /// Drop runtime state outside `first..=last`, the steps the recorder holds.
+    fn prune_ttd_runtime(&mut self, first: u64, last: u64) {
+        let doomed: Vec<u64> = self
+            .ttd_runtime_snapshots
+            .keys()
+            .copied()
+            .filter(|step| *step < first || *step > last)
+            .collect();
+        for step in doomed {
+            if let Some(Ok(snapshot)) = self.ttd_runtime_snapshots.remove(&step) {
+                self.account_ttd_runtime(&snapshot, false);
+            }
         }
     }
 
-    fn restore_ttd_runtime(&mut self, runtime: &TtdRuntimeSnapshot) {
-        self.vfs.restore_from(&runtime.vfs);
-        self.stdin_buffer.clone_from(&runtime.stdin_buffer);
-        self.tick_count = runtime.tick_count;
-        self.tsc_reads = runtime.tsc_reads;
-        self.win_last_error = runtime.win_last_error;
-        self.halt_requested = runtime.halt_requested;
-        self.exit_code = runtime.exit_code;
-        self.exit_signal = runtime.exit_signal;
-        self.state.page_map = runtime.page_map.clone();
+    /// Count (`add`) or release a snapshot's bytes. A buffer several
+    /// snapshots share counts once, while any of them is retained.
+    fn account_ttd_runtime(&mut self, snapshot: &TtdRuntimeSnapshot, add: bool) {
+        for &(id, len) in &snapshot.buffers {
+            if add {
+                let held = self.ttd_runtime_buffers.entry(id).or_insert((len, 0));
+                if held.1 == 0 {
+                    self.ttd_runtime_bytes = self.ttd_runtime_bytes.saturating_add(len);
+                }
+                held.1 += 1;
+            } else if let Some(held) = self.ttd_runtime_buffers.get_mut(&id) {
+                held.1 -= 1;
+                if held.1 == 0 {
+                    self.ttd_runtime_bytes = self.ttd_runtime_bytes.saturating_sub(held.0);
+                    self.ttd_runtime_buffers.remove(&id);
+                }
+            }
+        }
+        self.ttd_runtime_bytes = if add {
+            self.ttd_runtime_bytes.saturating_add(snapshot.overhead)
+        } else {
+            self.ttd_runtime_bytes.saturating_sub(snapshot.overhead)
+        };
+    }
+
+    /// Bytes of runtime state (file buffers, stdin, tables) the retained TTD
+    /// snapshots hold; buffers shared between snapshots count once.
+    pub fn ttd_runtime_retained_bytes(&self) -> usize {
+        self.ttd_runtime_bytes
+    }
+
+    /// The bound on [`Self::ttd_runtime_retained_bytes`]. Recording past it
+    /// evicts the oldest snapshots, as the snapshot-count bound does.
+    pub fn ttd_runtime_budget_bytes(&self) -> usize {
+        self.ttd_runtime_budget
+    }
+
+    pub fn set_ttd_runtime_budget_bytes(&mut self, bytes: usize) {
+        self.ttd_runtime_budget = bytes;
+    }
+
+    /// The runtime state at this step, or the reason there is none.
+    /// `previous` is the snapshot before, whose stdin buffer is shared when
+    /// the guest has not touched it.
+    fn capture_ttd_runtime(
+        &self,
+        previous: Option<&TtdRuntimeSnapshot>,
+    ) -> Result<TtdRuntimeSnapshot> {
+        let stdin = match self.stdin_buffer.as_ref() {
+            None => None,
+            Some(now) => Some(
+                match previous
+                    .and_then(|p| p.stdin.as_ref())
+                    .filter(|p| ***p == *now)
+                {
+                    Some(shared) => Arc::clone(shared),
+                    None => Arc::new(now.clone()),
+                },
+            ),
+        };
+        let runtime = GuestRuntimeState::capture_with(self, None)?;
+        let page_map = self.state.page_map.clone();
+        let mut buffers: Vec<(usize, usize)> = runtime
+            .vfs
+            .files
+            .values()
+            .map(|file| (Arc::as_ptr(&file.content) as usize, file.content.len()))
+            .chain(
+                runtime
+                    .vfs
+                    .path_seeds
+                    .values()
+                    .map(|seed| (Arc::as_ptr(seed) as usize, seed.len())),
+            )
+            .chain(
+                stdin
+                    .iter()
+                    .map(|buffer| (Arc::as_ptr(buffer) as usize, buffer.len())),
+            )
+            .collect();
+        // A path seed stored under two names is one buffer.
+        buffers.sort_unstable();
+        buffers.dedup();
+        let overhead = 4096
+            + page_map.mappings().len() * 64
+            + runtime.vfs.files.len() * 128
+            + runtime.vfs.path_seeds.len() * 64;
+        Ok(TtdRuntimeSnapshot {
+            runtime,
+            stdin,
+            page_map,
+            buffers,
+            overhead,
+        })
+    }
+
+    /// Put a captured runtime state back. The OS layer goes first and can
+    /// refuse; nothing has moved when it does.
+    fn restore_ttd_runtime(&mut self, snapshot: &TtdRuntimeSnapshot) -> Result<()> {
+        snapshot.runtime.restore(self)?;
+        self.stdin_buffer = snapshot.stdin.as_deref().cloned();
+        self.state.page_map = snapshot.page_map.clone();
+        Ok(())
     }
 
     /// The memory and shadow writes traced since the last snapshot, as the
@@ -2889,6 +3043,12 @@ impl Emulator {
     /// If recomputation stops early, the machine is left at the actual state
     /// it reached. The error is [`TtdSeekIncomplete`] and includes that step,
     /// PC, and stop or execution-error reason; the seek is not rolled back.
+    ///
+    /// A restore that fails after the preflight (a memory write the recorder
+    /// cannot put back) likewise leaves the machine partly restored: the
+    /// registers and runtime state are already the snapshot's and the memory
+    /// is not. The machine is then not a state any run had; seek again, which
+    /// restores from a snapshot afresh.
     pub fn ttd_seek(&mut self, target_step: u64) -> Result<RunOutcome> {
         // Forward with no recorded future to replay -- none was recorded yet,
         // or it was discarded because the machine was changed by hand
@@ -2931,46 +3091,57 @@ impl Emulator {
                 oldest
             );
         };
-        let runtime = self
-            .ttd_runtime_snapshots
-            .get(&snap.step_index)
-            .cloned()
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "TTD snapshot at step {} has no emulator runtime state \
-                     (VFS, stdin, clocks, exit state, page map) to restore",
-                    snap.step_index
-                )
-            })?;
-        for (name, _) in snap.registers.iter_all() {
-            anyhow::ensure!(
-                self.register_map
-                    .keys()
-                    .any(|known| known.eq_ignore_ascii_case(name)),
-                "TTD snapshot at step {} names register `{name}`, which this \
-                 language's register map does not have",
+        let runtime = match self.ttd_runtime_snapshots.get(&snap.step_index) {
+            Some(Ok(runtime)) => Arc::clone(runtime),
+            Some(Err(reason)) => anyhow::bail!(
+                "TTD snapshot at step {} cannot be restored: the emulator's runtime \
+                 state could not be captured there ({reason})",
                 snap.step_index
-            );
+            ),
+            None => anyhow::bail!(
+                "TTD snapshot at step {} has no emulator runtime state \
+                 (VFS, stdin, allocator, OS layer, page map) to restore",
+                snap.step_index
+            ),
+        };
+        // Host standard input is a stream; bytes the guest took from it after
+        // the snapshot are gone, and the replay would read what follows them.
+        anyhow::ensure!(
+            self.host_stdin_consumed == runtime.runtime.host_stdin_consumed,
+            "step {} cannot be restored: the guest has read {} byte(s) of host stdin \
+             since that snapshot and a replay cannot read them again",
+            snap.step_index,
+            self.host_stdin_consumed
+                .saturating_sub(runtime.runtime.host_stdin_consumed)
+        );
+        // Every register the snapshot names, resolved once.
+        let mut registers = Vec::with_capacity(snap.registers.len());
+        for (name, value) in snap.registers.iter_all() {
+            let Some(slot) = self.lookup_register(name) else {
+                anyhow::bail!(
+                    "TTD snapshot at step {} names register `{name}`, which this \
+                     language's register map does not have",
+                    snap.step_index
+                );
+            };
+            registers.push((slot, value));
         }
 
         // Where the machine is now, before the restore moves the counter.
         let came_from = self.inst_count;
         // Bulk restore: drop register cache so restored values are authoritative.
         self.state.invalidate_reg_cache();
-        self.restore_ttd_runtime(&runtime);
+        self.restore_ttd_runtime(&runtime)?;
 
         // Restore registers
         // Whatever the snapshot recorded, and only that. This used to name
         // the sixteen x86-64 general-purpose registers, so on any other
         // architecture the first write failed and the seek returned an error
         // -- the recorder had stored snapshots that could never be restored.
-        let restored: Vec<(String, fission_ttd::RegisterValue)> = snap
-            .registers
-            .iter_all()
-            .map(|(name, value)| (name.to_string(), value.clone()))
-            .collect();
-        for (name, value) in restored {
-            self.restore_register(&name, &value)?;
+        for ((space, offset, size), value) in registers {
+            let mut bytes = value.to_bytes();
+            bytes.resize(size as usize, 0);
+            self.state.write_space(space, offset, &bytes)?;
         }
         self.pc = snap.registers.pc;
         self.inst_count = snap.step_index;
@@ -2982,6 +3153,12 @@ impl Emulator {
         let enforce = std::mem::replace(&mut self.state.enforce_page_faults, false);
         let restored = self.ttd_restore_memory(&snap, came_from);
         self.state.enforce_page_faults = enforce;
+        // The rewind wrote old bytes through `write_space`, which does not
+        // tell the block cache: a block decoded from self-modified code, a
+        // different ISA mode or a mapping the page map no longer has would
+        // run on. Flushed whether or not the memory restore succeeded -- the
+        // machine has moved either way.
+        self.block_cache.flush_all();
         restored?;
 
         tracing::info!(
@@ -3942,6 +4119,10 @@ mod tests {
     use super::*;
 
     fn fixture_emulator() -> Emulator {
+        fixture_emulator_with(Box::new(crate::os::LinuxEnv::new()))
+    }
+
+    fn fixture_emulator_with(os: Box<dyn OsEnvironment>) -> Emulator {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("testdata/x64_static_printf_malloc.elf");
         let binary = LoadedBinary::from_file(&path).expect("load test ELF");
@@ -3961,17 +4142,32 @@ mod tests {
             Some(&binary),
         )
         .expect("arch");
-        let mut emu = Emulator::new(
-            state,
-            binary,
-            sleigh,
-            arch,
-            Box::new(crate::os::LinuxEnv::new()),
-        )
-        .expect("emu")
-        .with_max_inst(Some(1000));
+        let mut emu = Emulator::new(state, binary, sleigh, arch, os)
+            .expect("emu")
+            .with_max_inst(Some(1000));
         emu.apply_linux_image(info).expect("image");
         emu
+    }
+
+    /// An emulator that records on demand only (the interval is never
+    /// reached), with a snapshot at step 0.
+    fn hand_recorded_emulator() -> Emulator {
+        let mut emu = fixture_emulator().with_ttd(u64::MAX);
+        emu.record_ttd_snapshot();
+        emu
+    }
+
+    /// The guest writes `bytes` to stdout, one instruction retires, and a
+    /// snapshot is taken: what `--ttd-record 1` does to an output-heavy guest.
+    fn write_stdout_and_snapshot(emu: &mut Emulator, bytes: usize) {
+        emu.vfs
+            .files
+            .get_mut(&1)
+            .expect("stdout")
+            .write(&vec![7u8; bytes])
+            .expect("write");
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
     }
 
     #[test]
@@ -4093,8 +4289,10 @@ mod tests {
         registers.set("NOT_A_REGISTER_OF_THIS_LANGUAGE", 1);
         emu.ttd
             .record_step_with_memory(step, registers, 0, Vec::new(), Vec::new());
-        let runtime = emu.capture_ttd_runtime();
-        emu.ttd_runtime_snapshots.insert(step, runtime);
+        let runtime = emu.capture_ttd_runtime(None).expect("capture");
+        emu.account_ttd_runtime(&runtime, true);
+        emu.ttd_runtime_snapshots
+            .insert(step, Ok(Arc::new(runtime)));
         (emu, step)
     }
 
@@ -4123,6 +4321,187 @@ mod tests {
             emu.tick_count, 0xfeed,
             "the runtime state was restored before the register was found wanting"
         );
+    }
+
+    /// Runtime state is bounded by bytes, not only by snapshot count. A guest
+    /// that writes stdout between snapshots holds a distinct copy of the
+    /// buffer in each (copy-on-write copies it on the first write after a
+    /// snapshot); recorded every instruction that is the sum of all prefixes.
+    /// Past the budget the oldest snapshots go -- from the recorder too, so a
+    /// seek is refused as "before the retained history" and never lands on a
+    /// snapshot without its state.
+    #[test]
+    fn runtime_state_is_bounded_by_bytes_and_evicts_oldest_first() {
+        let mut emu = hand_recorded_emulator();
+        // The machine's own seeded image is held once by every snapshot;
+        // the bound under test is the room above it.
+        let budget = emu.ttd_runtime_retained_bytes() + (256 << 10);
+        emu.set_ttd_runtime_budget_bytes(budget);
+        for _ in 0..60 {
+            write_stdout_and_snapshot(&mut emu, 1 << 10);
+            assert!(
+                emu.ttd_runtime_retained_bytes() <= budget || emu.ttd.snapshot_count() == 1,
+                "retained {} bytes past a budget of {budget}",
+                emu.ttd_runtime_retained_bytes()
+            );
+        }
+        let retained: Vec<u64> = emu.ttd.snapshots().iter().map(|s| s.step_index).collect();
+        assert!(
+            retained.len() > 1 && retained.len() < 61,
+            "{} snapshots retained",
+            retained.len()
+        );
+        assert!(retained[0] > 0, "nothing was evicted");
+        let held: Vec<u64> = emu.ttd_runtime_snapshots.keys().copied().collect();
+        assert_eq!(held, retained, "runtime state and recorder disagree");
+
+        let (oldest, newest) = (retained[0], *retained.last().unwrap());
+        let error = emu.ttd_seek(oldest - 1).expect_err("before the history");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("oldest retained: {oldest}")),
+            "{error:#}"
+        );
+        emu.ttd_seek(oldest).expect("the oldest retained step");
+        emu.ttd_seek(newest).expect("the newest step");
+    }
+
+    /// A stdin buffer the guest has not touched is shared between snapshots,
+    /// not deep-copied into each.
+    #[test]
+    fn an_untouched_stdin_buffer_is_held_once_across_snapshots() {
+        let mut emu = hand_recorded_emulator();
+        emu.stdin_buffer = Some(vec![1u8; 1 << 20]);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let after_one = emu.ttd_runtime_retained_bytes();
+        for _ in 0..9 {
+            emu.step_instruction().expect("step");
+            emu.record_ttd_snapshot();
+        }
+        let growth = emu.ttd_runtime_retained_bytes() - after_one;
+        assert!(
+            growth < 256 << 10,
+            "nine more snapshots of an unchanged 1 MiB stdin held {growth} more bytes"
+        );
+        // And a buffer the guest drained is a new one, restored as it was.
+        let drained = emu.guest_stdin(1000);
+        assert_eq!(drained.len(), 1000);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let step = emu.inst_count;
+        emu.guest_stdin(1000);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(
+            emu.stdin_buffer.as_ref().map(Vec::len),
+            Some((1 << 20) - 1000)
+        );
+    }
+
+    /// Host standard input is a stream. Bytes the guest took after a snapshot
+    /// are gone, and a replay from that snapshot would read the bytes that
+    /// follow them: not the machine a straight run had.
+    #[test]
+    fn a_seek_over_a_host_stdin_read_is_refused_and_moves_nothing() {
+        let mut emu = hand_recorded_emulator();
+        emu.host_stdin = true;
+        emu.set_host_stdin_reader(Box::new(std::io::Cursor::new(b"abcdefgh".to_vec())));
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let before_read = emu.inst_count;
+        let mut buf = [0u8; 4];
+        assert_eq!(emu.read_host_stdin(&mut buf).expect("read"), 4);
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let after_read = emu.inst_count;
+        let (pc, tick) = (emu.pc, emu.tick_count);
+
+        let error = emu
+            .ttd_seek(before_read)
+            .expect_err("a replay cannot re-read host stdin");
+        assert!(error.to_string().contains("host stdin"), "{error:#}");
+        assert_eq!(
+            (emu.inst_count, emu.pc, emu.tick_count),
+            (after_read, pc, tick)
+        );
+
+        // Positive control: a snapshot taken after the read is restorable.
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(after_read).expect("seek to after the read");
+    }
+
+    /// An OS layer that cannot capture its state (here: lazy PLT binding in
+    /// flight) makes the snapshot unrestorable, and the refusal says why.
+    #[test]
+    fn a_snapshot_whose_os_state_could_not_be_captured_is_refused_with_the_reason() {
+        let linux = crate::os::LinuxEnv::new();
+        *linux.plt_lazy.lock().unwrap() = Some(crate::os::linux::dynlink::PltLazyTable::default());
+        let mut emu = fixture_emulator_with(Box::new(linux)).with_ttd(u64::MAX);
+        emu.record_ttd_snapshot();
+        emu.step_instruction().expect("step");
+        emu.record_ttd_snapshot();
+        let (pc, inst) = (emu.pc, emu.inst_count);
+        let error = emu.ttd_seek(0).expect_err("unrestorable snapshot");
+        let text = format!("{error:#}");
+        assert!(
+            text.contains("could not be captured") && text.contains("lazy PLT"),
+            "{text}"
+        );
+        assert_eq!((emu.pc, emu.inst_count), (pc, inst));
+    }
+
+    /// The ISA mode the decoder lifts in is state the guest changes (an
+    /// interworking branch). A rewind that left it at the later mode would
+    /// replay Thumb code as ARM.
+    #[test]
+    fn a_seek_restores_the_decoders_isa_mode() {
+        use fission_sleigh::runtime::PackedContextOverride;
+        let early = Some(PackedContextOverride::new(0, 1));
+        let late = Some(PackedContextOverride::new(1, 1));
+        let mut emu = hand_recorded_emulator();
+        emu.step_instruction().expect("step");
+        // The modes are labels here, not real x86 context: set around the
+        // snapshots only, so no instruction is decoded under them.
+        let genuine = emu.decode_context;
+        emu.decode_context = early;
+        emu.ttd_commit_hand_change();
+        let step = emu.inst_count;
+        emu.decode_context = genuine;
+        emu.step_instruction().expect("step");
+        emu.decode_context = late;
+        emu.record_ttd_snapshot();
+        emu.ttd_seek(step).expect("seek back");
+        assert_eq!(emu.decode_context, early);
+    }
+
+    /// Measurement, not a gate: bytes retained for a guest that writes
+    /// `total` of stdout in 64 KiB chunks with a snapshot after each, under
+    /// no byte bound (what the count bound alone gave) and the default one.
+    /// `cargo test -p fission-emulator measure_runtime_retention -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn measure_runtime_retention() {
+        for total_mb in [1usize, 4, 10] {
+            for (label, budget) in [
+                ("count bound only", usize::MAX),
+                ("default byte budget", DEFAULT_TTD_RUNTIME_BUDGET_BYTES),
+            ] {
+                let mut emu = hand_recorded_emulator();
+                emu.set_ttd_runtime_budget_bytes(budget);
+                for _ in 0..(total_mb * 16) {
+                    write_stdout_and_snapshot(&mut emu, 64 << 10);
+                }
+                eprintln!(
+                    "stdout {total_mb} MB, {label}: {} snapshots, {:.1} MiB retained",
+                    emu.ttd.snapshot_count(),
+                    emu.ttd_runtime_retained_bytes() as f64 / (1 << 20) as f64
+                );
+            }
+        }
     }
 
     /// The runtime state kept beside the snapshots follows the recorder: it

@@ -45,7 +45,7 @@ pub fn bare_api_name(raw: &str) -> String {
     raw.to_string()
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ImportTable {
     /// Magic trampoline address → bare API name.
     by_magic: HashMap<u64, String>,

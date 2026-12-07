@@ -18,6 +18,7 @@ use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
 use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete};
 use fission_emulator::os::LinuxEnv;
+use fission_emulator::sym::ConcolicPathState;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
 
@@ -951,10 +952,75 @@ struct RuntimeFacts {
     win_last_error: u32,
     stdin: Option<Vec<u8>>,
     mappings: Vec<String>,
+    full: FullState,
 }
 
-fn runtime_facts(emu: &Emulator) -> RuntimeFacts {
+/// The whole machine, not the fields a test happened to think of: every
+/// register of the language, every mapped page of RAM (hashed per mapping)
+/// and every field of [`GuestRuntimeState`] (`fingerprint` destructures it
+/// exhaustively, so a field added there and missed here does not compile).
+/// The oracle of a seek is a machine that never travelled; comparing only
+/// what the implementation restores would agree with it by construction.
+#[derive(Debug, PartialEq, Eq)]
+struct FullState {
+    runtime: String,
+    registers: Vec<(String, Vec<u8>)>,
+    ram: Vec<(String, u64)>,
+}
+
+fn full_state(emu: &mut Emulator) -> FullState {
+    let runtime = ConcolicPathState::capture(emu)
+        .expect("capture runtime state")
+        .fingerprint();
+    let mut names: Vec<(String, (u64, u64, u32))> = emu
+        .register_map
+        .iter()
+        .map(|(name, slot)| (name.clone(), *slot))
+        .collect();
+    names.sort();
+    let registers = names
+        .into_iter()
+        .map(|(name, (space, offset, size))| {
+            let bytes = emu
+                .state
+                .read_space(space, offset, size as usize)
+                .unwrap_or_default();
+            (name, bytes)
+        })
+        .collect();
+    let ram_space = emu.state.ram_space();
+    let enforce = std::mem::replace(&mut emu.state.enforce_page_faults, false);
+    let ram = emu
+        .state
+        .page_map
+        .mappings()
+        .to_vec()
+        .into_iter()
+        .map(|mapping| {
+            let bytes = emu
+                .state
+                .read_space(ram_space, mapping.start, mapping.len() as usize)
+                .unwrap_or_default();
+            // FNV-1a: enough to tell two memories apart, without keeping
+            // megabytes of stack per fingerprint.
+            let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+            (format!("{mapping:?}"), hash)
+        })
+        .collect();
+    emu.state.enforce_page_faults = enforce;
+    FullState {
+        runtime,
+        registers,
+        ram,
+    }
+}
+
+fn runtime_facts(emu: &mut Emulator) -> RuntimeFacts {
+    let full = full_state(emu);
     RuntimeFacts {
+        full,
         stdout: emu.vfs.files[&1].content.to_vec(),
         exit_code: emu.exit_code,
         exit_signal: emu.exit_signal,
@@ -983,7 +1049,7 @@ fn straight_run_facts(steps: u64) -> RuntimeFacts {
     let mut emu = build_at(&printf_fixture(), steps, 0);
     let _ = emu.run();
     assert_eq!(emu.inst_count, steps, "reference stopped early");
-    runtime_facts(&emu)
+    runtime_facts(&mut emu)
 }
 
 fn assert_same_facts(got: &RuntimeFacts, want: &RuntimeFacts, when: &str) {
@@ -1002,6 +1068,40 @@ fn assert_same_facts(got: &RuntimeFacts, want: &RuntimeFacts, when: &str) {
         got.win_last_error, want.win_last_error,
         "{when}: last error"
     );
+    let differing = |a: &str, b: &str| -> Vec<String> {
+        a.split(' ')
+            .zip(b.split(' '))
+            .filter(|(x, y)| x != y)
+            .map(|(x, y)| format!("{x} vs {y}"))
+            .collect()
+    };
+    assert!(
+        got.full.runtime == want.full.runtime,
+        "{when}: runtime fields differ: {:?}",
+        differing(&got.full.runtime, &want.full.runtime)
+    );
+    let registers: Vec<_> = got
+        .full
+        .registers
+        .iter()
+        .zip(&want.full.registers)
+        .filter(|(g, w)| g != w)
+        .map(|(g, w)| format!("{} {:02x?} vs {:02x?}", g.0, g.1, w.1))
+        .collect();
+    assert!(
+        registers.is_empty(),
+        "{when}: registers differ: {registers:?}"
+    );
+    let ram: Vec<_> = got
+        .full
+        .ram
+        .iter()
+        .zip(&want.full.ram)
+        .filter(|(g, w)| g != w)
+        .map(|(g, _)| g.0.clone())
+        .collect();
+    assert!(ram.is_empty(), "{when}: RAM differs in {ram:?}");
+    assert_eq!(got.full.ram.len(), want.full.ram.len(), "{when}: mappings");
 }
 
 /// The emulator's own state travels with the snapshot: seek back from the end
@@ -1016,7 +1116,12 @@ fn a_rewind_and_replay_reproduces_the_straight_run() {
     let _ = traveler.run();
     let end = traveler.inst_count;
     assert!(traveler.halt_requested, "fixture should run to its exit");
-    let at_end = runtime_facts(&traveler);
+    let finished = runtime_facts(&mut traveler);
+    // A run that halts on the exit syscall and a run stopped by the budget at
+    // the same count leave the program counter in different places; the
+    // oracle for a seek is the latter, the straight run to the step.
+    let at_end = straight_run_facts(end);
+    assert_eq!(finished.stdout, at_end.stdout);
     assert_eq!(at_end.stdout, b"msg=hello n=5\n");
     assert_eq!(at_end.exit_code, Some(0));
 
@@ -1029,7 +1134,7 @@ fn a_rewind_and_replay_reproduces_the_straight_run() {
         traveler.ttd_seek(step).expect("seek back");
         assert_eq!(traveler.inst_count, step);
         assert_same_facts(
-            &runtime_facts(&traveler),
+            &runtime_facts(&mut traveler),
             &want,
             &format!("rewound to {step}"),
         );
@@ -1037,7 +1142,7 @@ fn a_rewind_and_replay_reproduces_the_straight_run() {
         traveler.ttd_seek(end).expect("seek forward to the end");
         assert_eq!(traveler.inst_count, end);
         assert_same_facts(
-            &runtime_facts(&traveler),
+            &runtime_facts(&mut traveler),
             &at_end,
             &format!("replayed from {step} to the end"),
         );
@@ -1058,7 +1163,7 @@ fn a_seek_restores_stdin_clocks_last_error_and_exit_signal() {
     emu.win_last_error = 5;
     emu.ttd_commit_hand_change();
     let early = emu.inst_count;
-    let want_early = runtime_facts(&emu);
+    let want_early = runtime_facts(&mut emu);
 
     emu.max_inst = Some(1000);
     let _ = emu.run();
@@ -1069,13 +1174,13 @@ fn a_seek_restores_stdin_clocks_last_error_and_exit_signal() {
     emu.exit_signal = Some(11);
     emu.record_ttd_snapshot();
     let late = emu.inst_count;
-    let want_late = runtime_facts(&emu);
+    let want_late = runtime_facts(&mut emu);
     assert_ne!(want_early, want_late);
 
     emu.ttd_seek(early).expect("seek back");
-    assert_same_facts(&runtime_facts(&emu), &want_early, "rewound");
+    assert_same_facts(&runtime_facts(&mut emu), &want_early, "rewound");
     emu.ttd_seek(late).expect("seek forward");
-    assert_same_facts(&runtime_facts(&emu), &want_late, "replayed");
+    assert_same_facts(&runtime_facts(&mut emu), &want_late, "replayed");
 }
 
 type Fingerprint = (u64, u64, RuntimeFacts, (Vec<(String, u64)>, Vec<u8>));
@@ -1179,5 +1284,101 @@ fn a_failed_recomputation_keeps_the_recording_interval() {
     assert!(
         emu.ttd.snapshot_count() > snapshots_before,
         "recording did not resume after the failed seek"
+    );
+}
+
+/// An allocation after the snapshot is rewound with the rest: the replayed
+/// `malloc` returns the pointer the straight run got. Rewinding `brk` and
+/// leaving the allocator's cursor where the later machine had it handed the
+/// replay another address, and the seek still reported success.
+#[test]
+fn a_replayed_allocation_returns_the_straight_runs_pointer() {
+    let mut traveler = build_at(&printf_fixture(), 300, 50);
+    let _ = traveler.run();
+    assert_eq!(traveler.inst_count, 300);
+    let first = traveler
+        .heap_alloc(64)
+        .expect("allocate after the snapshot");
+    traveler.max_inst = Some(700);
+    traveler.halt_requested = false;
+    let _ = traveler.run();
+    let later = traveler.heap_alloc(64).expect("allocate later");
+    assert_ne!(first, later);
+
+    traveler.ttd_seek(300).expect("seek back");
+    assert_eq!(
+        traveler.heap_alloc(64).expect("allocate again"),
+        first,
+        "the replayed allocation got another pointer than the straight run"
+    );
+}
+
+const SMC_BASE: u64 = 0x6000_0000;
+
+/// `mov eax, 1` / `mov byte [SMC_BASE+1], 2` / `jmp SMC_BASE`: the second
+/// instruction rewrites the first one's immediate, so every later pass
+/// through the loop runs `mov eax, 2` out of freshly decoded bytes.
+const SMC_LOOP: [u8; 15] = [
+    0xb8, 0x01, 0x00, 0x00, 0x00, 0xc6, 0x04, 0x25, 0x01, 0x00, 0x00, 0x60, 0x02, 0xeb, 0xf1,
+];
+
+fn smc_emulator(max_inst: u64, ttd_interval: u64) -> Emulator {
+    use fission_emulator::pcode::page_map::prot;
+    let mut emu = build_at(&printf_fixture(), max_inst, ttd_interval);
+    emu.state
+        .page_map
+        .map_region(SMC_BASE, 0x1000, prot::RWX, true);
+    let ram = emu.state.ram_space();
+    emu.state
+        .write_space(ram, SMC_BASE, &SMC_LOOP)
+        .expect("write the loop");
+    emu.pc = SMC_BASE;
+    emu.block_cache.flush_all();
+    emu
+}
+
+/// Rewind over self-modifying code. The rewind puts the old bytes back with a
+/// plain memory write, which does not tell the block cache; the replay then
+/// ran the block decoded from the *patched* bytes. Seeking to step 1 of a
+/// straight run leaves `eax` at 1.
+#[test]
+fn a_rewind_over_self_modifying_code_replays_the_old_code() {
+    // Only the launch snapshot: the seek restores step 0 and recomputes.
+    let mut traveler = smc_emulator(40, u64::MAX);
+    traveler.record_ttd_snapshot();
+    let _ = traveler.run();
+    assert_eq!(traveler.inst_count, 40);
+    assert_eq!(traveler.read_register_u64("RAX").unwrap(), 2);
+
+    traveler.ttd_seek(1).expect("seek back");
+    let mut reference = smc_emulator(1, 0);
+    let _ = reference.run();
+    assert_eq!(reference.read_register_u64("RAX").unwrap(), 1);
+    assert_eq!(
+        traveler.read_register_u64("RAX").unwrap(),
+        1,
+        "the replay ran a block decoded from the patched bytes"
+    );
+    assert_eq!(full_state(&mut traveler), full_state(&mut reference));
+}
+
+/// Taking a second snapshot at a step that already has one used to replace
+/// it with one holding no memory writes: the writes the first recorded were
+/// lost, and a rewind across them left them in memory.
+#[test]
+fn a_second_snapshot_at_one_step_keeps_the_first_ones_writes() {
+    let mut traveler = build_at(&printf_fixture(), 300, 50);
+    let _ = traveler.run();
+    traveler.record_ttd_snapshot();
+    traveler.max_inst = Some(600);
+    traveler.halt_requested = false;
+    let _ = traveler.run();
+
+    traveler.ttd_seek(200).expect("seek back across step 300");
+    let mut reference = build_at(&printf_fixture(), 200, 0);
+    let _ = reference.run();
+    assert_eq!(
+        full_state(&mut traveler).ram,
+        full_state(&mut reference).ram
     );
 }

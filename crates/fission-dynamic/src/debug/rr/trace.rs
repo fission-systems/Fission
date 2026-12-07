@@ -40,7 +40,13 @@ fn response_ends_read(resp: &MiResponse, token: u32) -> bool {
             class,
             ..
         } => class != "running" && result_token.is_none_or(|t| t == token),
-        MiResponse::ExecAsync { class, .. } => class == "stopped",
+        // A stop that names another command's token is that command's, still
+        // in the pipe: it must not end this read.
+        MiResponse::ExecAsync {
+            token: stop_token,
+            class,
+            ..
+        } => class == "stopped" && stop_token.is_none_or(|t| t == token),
         _ => false,
     }
 }
@@ -1038,6 +1044,19 @@ mod tests {
         assert!(response_ends_read(&result_with_token(None, "done"), 5));
         // An error for this command ends it too.
         assert!(response_ends_read(&result_with_token(Some(5), "error"), 5));
+    }
+
+    #[test]
+    fn a_stop_for_another_token_does_not_end_the_read() {
+        let stop = |token| MiResponse::ExecAsync {
+            token,
+            class: "stopped".to_string(),
+            results: HashMap::new(),
+        };
+        assert!(!response_ends_read(&stop(Some(3)), 5), "stale stop for 3");
+        assert!(response_ends_read(&stop(Some(5)), 5));
+        // gdb usually leaves exec records untokened; those still end the read.
+        assert!(response_ends_read(&stop(None), 5));
     }
 
     fn stopped_at(when: &str) -> MiResponse {
