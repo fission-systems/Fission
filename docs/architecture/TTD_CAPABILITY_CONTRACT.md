@@ -25,13 +25,38 @@ machine-state restoration or deterministic replay.
 | Backend | Position | Navigation and restore | Replay and inputs | Captured data |
 |---|---|---|---|---|
 | `TTDRecorder` | Backend-defined | Snapshot lookup only; no machine restore | No deterministic replay or external-input capture | Stores register snapshots and accepts memory/shadow deltas |
-| Fission `Emulator` | Instruction count | Can seek and restore recorded CPU/memory/shadow state and, per snapshot, the simulated VFS, stdin buffer, virtual clocks, Windows last-error, exit/halt state and guest page map; allocator, thread scheduler, signal/TLS and device state are not included | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, and shadow deltas |
+| Fission `Emulator` | Instruction count | Can seek: restores the nearest snapshot's registers and memory/shadow deltas and, kept per retained snapshot, the guest runtime state (`GuestRuntimeState`, the one field list a concolic checkpoint also uses: simulated files, stdin, allocator cursor, TLS bases, signals, clocks, exit/halt/fault state, ISA mode, interpreter bookkeeping, and the OS layer's private state: Linux task scheduler, Windows heap/imports/threads/CRT globals) plus the guest page map, then recomputes forward. The block cache is flushed. A seek that cannot be exact is refused with an error, never reported Ok: the OS layer cannot capture (several Linux tasks, lazy PLT binding), no runtime state is retained for the snapshot, or the guest has read host stdin since the snapshot. `state_restore` stays Partial: taint hit logs, the solver's node history and metrics are analysis state and are not rewound | Deterministic recomputation is partial; arbitrary external inputs are not recorded | Registers, memory deltas, shadow deltas, and the runtime state above, bounded by a byte budget (default 256 MiB of distinct file/stdin buffers; the oldest snapshots are evicted past it, as past the snapshot-count bound) |
 | Internal `fission-dynamic::Timeline` | Backend-defined | Snapshot cursor navigation only | No process-state restore or deterministic replay | Register snapshots in the current adapter |
 | Linux Mozilla RR adapter | Native trace position | Native reverse-step and reverse-continue; seek and state restore Partial (the adapter now rejects GDB/MI `^error` replies and reports the event rr says it reached, tested against a scripted GDB; no run against a live rr yet) | Deterministic replay Partial for the same reason (no live-rr evidence); external inputs recorded natively | Current Fission adapter exposes register snapshots; memory/shadow delta and provenance queries are unsupported |
 
 The RR adapter's native trace may contain more information than its normalized
 `ExecutionSnapshot` view exposes. Capability reports describe the interface
 available through Fission, not undocumented reach-through to the native trace.
+
+## Debugger output after a seek
+
+The emulator debug adapter reports guest stdout as `OutputString` events from
+the simulated stdout buffer. Its cursor is a **high-water mark**: it is the
+furthest stdout offset ever reported in this session and a seek never lowers
+it. A rewind shortens the restored stdout and the replay regrows it, but bytes
+already reported are never reported again (rewind then forward, or rewind then
+continue). A seek forward past the mark reports the output on the way. The
+mark resets only for a fresh machine (launch, detach). If a hand change makes
+the replay print something different at an offset below the mark, that output
+is not reported; the event stream is a log of what clients were told, not a
+view of the current timeline.
+
+## Seek failure modes
+
+- Refused before anything moves: no retained snapshot reaches back to the
+  target, no runtime state for the snapshot (including a snapshot whose OS
+  state could not be captured; the error gives the reason), a register the
+  language does not name, or host stdin consumed since the snapshot.
+- Fails after the preflight: a memory write the recorder cannot put back
+  (`ttd_restore_memory`), or the forward recomputation stopping early
+  (`TtdSeekIncomplete`). The registers and runtime state are then already the
+  snapshot's and the machine is not a state any run had; the error says so and
+  the next seek restores a snapshot afresh.
 
 ## Evolution rules
 

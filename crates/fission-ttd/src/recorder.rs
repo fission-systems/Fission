@@ -479,6 +479,7 @@ mod tests {
         }
         assert!(rec.evict_oldest());
         assert!(rec.get_snapshot(0).is_none());
+        assert!(rec.get_snapshot(20).is_some(), "the newest must stay");
         assert_eq!(rec.step_range(), Some((10, 20)));
         assert!(rec.evict_oldest() && rec.evict_oldest());
         assert!(!rec.evict_oldest(), "nothing left to evict");

@@ -1315,12 +1315,31 @@ fn a_replayed_allocation_returns_the_straight_runs_pointer() {
 
 const SMC_BASE: u64 = 0x6000_0000;
 
-/// `mov eax, 1` / `mov byte [SMC_BASE+1], 2` / `jmp SMC_BASE`: the second
-/// instruction rewrites the first one's immediate, so every later pass
-/// through the loop runs `mov eax, 2` out of freshly decoded bytes.
-const SMC_LOOP: [u8; 15] = [
-    0xb8, 0x01, 0x00, 0x00, 0x00, 0xc6, 0x04, 0x25, 0x01, 0x00, 0x00, 0x60, 0x02, 0xeb, 0xf1,
+/// ```text
+///         mov  ecx, 3
+/// loop:   mov  eax, 1          ; the immediate is patched to 2 below
+///         add  ebx, eax
+///         dec  ecx
+///         jnz  loop
+///         mov  byte [loop+1], 2
+///         mov  ecx, 3
+///         jmp  loop
+/// ```
+/// The first three passes add 1 to `ebx`, every later pass adds 2. The patch
+/// invalidates the blocks on its page as it is written, so once the program
+/// is running the patched loop, the block cache holds the loop decoded from
+/// the *patched* bytes and nothing invalidates it again.
+const SMC_LOOP: [u8; 31] = [
+    0xb9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
+    0xb8, 0x01, 0x00, 0x00, 0x00, // loop: mov eax, 1
+    0x01, 0xc3, // add ebx, eax
+    0xff, 0xc9, // dec ecx
+    0x75, 0xf5, // jnz loop
+    0xc6, 0x04, 0x25, 0x06, 0x00, 0x00, 0x60, 0x02, // mov byte [loop+1], 2
+    0xb9, 0x03, 0x00, 0x00, 0x00, // mov ecx, 3
+    0xeb, 0xe6, // jmp loop
 ];
+const SMC_LOOP_HEAD: u64 = SMC_BASE + 5;
 
 fn smc_emulator(max_inst: u64, ttd_interval: u64) -> Emulator {
     use fission_emulator::pcode::page_map::prot;
@@ -1333,30 +1352,37 @@ fn smc_emulator(max_inst: u64, ttd_interval: u64) -> Emulator {
         .write_space(ram, SMC_BASE, &SMC_LOOP)
         .expect("write the loop");
     emu.pc = SMC_BASE;
+    emu.write_register_u64("RBX", 0).expect("clear ebx");
     emu.block_cache.flush_all();
     emu
 }
 
 /// Rewind over self-modifying code. The rewind puts the old bytes back with a
 /// plain memory write, which does not tell the block cache; the replay then
-/// ran the block decoded from the *patched* bytes. Seeking to step 1 of a
-/// straight run leaves `eax` at 1.
+/// ran the cached loop, decoded from the *patched* bytes, in the passes that
+/// should run the original (it added 2 where the straight run added 1). A
+/// replay long enough to reach the cache, not the short-budget decode path,
+/// shows it in `ebx`.
 #[test]
 fn a_rewind_over_self_modifying_code_replays_the_old_code() {
     // Only the launch snapshot: the seek restores step 0 and recomputes.
-    let mut traveler = smc_emulator(40, u64::MAX);
+    // Step 100 is mid-way through a pass that follows a patch, with the
+    // patched loop cached (the premise below checks it).
+    let mut traveler = smc_emulator(100, u64::MAX);
     traveler.record_ttd_snapshot();
     let _ = traveler.run();
-    assert_eq!(traveler.inst_count, 40);
-    assert_eq!(traveler.read_register_u64("RAX").unwrap(), 2);
+    assert_eq!(traveler.inst_count, 100);
+    assert!(
+        traveler.block_cache.contains(SMC_LOOP_HEAD),
+        "premise: the patched loop is cached when the rewind happens"
+    );
 
-    traveler.ttd_seek(1).expect("seek back");
-    let mut reference = smc_emulator(1, 0);
+    traveler.ttd_seek(60).expect("seek back");
+    let mut reference = smc_emulator(60, 0);
     let _ = reference.run();
-    assert_eq!(reference.read_register_u64("RAX").unwrap(), 1);
     assert_eq!(
-        traveler.read_register_u64("RAX").unwrap(),
-        1,
+        traveler.read_register_u64("RBX").unwrap(),
+        reference.read_register_u64("RBX").unwrap(),
         "the replay ran a block decoded from the patched bytes"
     );
     assert_eq!(full_state(&mut traveler), full_state(&mut reference));
@@ -1367,18 +1393,19 @@ fn a_rewind_over_self_modifying_code_replays_the_old_code() {
 /// lost, and a rewind across them left them in memory.
 #[test]
 fn a_second_snapshot_at_one_step_keeps_the_first_ones_writes() {
-    let mut traveler = build_at(&printf_fixture(), 300, 50);
+    let mut traveler = build_at(&printf_fixture(), 1000, 50);
     let _ = traveler.run();
+    assert_eq!(traveler.inst_count, 1000);
+    // The run loop recorded step 1000; a debugger records it again.
     traveler.record_ttd_snapshot();
-    traveler.max_inst = Some(600);
-    traveler.halt_requested = false;
-    let _ = traveler.run();
 
-    traveler.ttd_seek(200).expect("seek back across step 300");
-    let mut reference = build_at(&printf_fixture(), 200, 0);
+    traveler.ttd_seek(500).expect("seek back across step 1000");
+    let mut reference = build_at(&printf_fixture(), 500, 0);
     let _ = reference.run();
+    let got = full_state(&mut traveler);
+    let want = full_state(&mut reference);
     assert_eq!(
-        full_state(&mut traveler).ram,
-        full_state(&mut reference).ram
+        got.ram, want.ram,
+        "writes recorded before step 1000 were lost"
     );
 }

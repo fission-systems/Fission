@@ -3159,7 +3159,14 @@ impl Emulator {
         // run on. Flushed whether or not the memory restore succeeded -- the
         // machine has moved either way.
         self.block_cache.flush_all();
-        restored?;
+        restored.map_err(|error| {
+            error.context(format!(
+                "restoring memory for step {} failed after the registers and runtime \
+                 state were restored: the machine is partly restored and is not at \
+                 any recorded step",
+                snap.step_index
+            ))
+        })?;
 
         tracing::info!(
             "TTD: Restored to step {} (PC=0x{:X})",
@@ -4099,6 +4106,10 @@ impl TtdBackend for Emulator {
             seek: CapabilitySupport::Available,
             reverse_step: CapabilitySupport::Partial,
             reverse_continue: CapabilitySupport::Unsupported,
+            // Registers, memory/shadow deltas, the guest runtime state and
+            // the OS layer's state are restored, and a seek that cannot be
+            // exact is refused. Partial because taint hit logs, solver node
+            // history and metrics are analysis state that is not rewound.
             state_restore: CapabilitySupport::Partial,
             // The emulator can recompute deterministic instructions, but it
             // does not record arbitrary host/device inputs for exact replay.
