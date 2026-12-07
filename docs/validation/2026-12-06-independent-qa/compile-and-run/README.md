@@ -23,6 +23,7 @@ Limits:
 - `__sborrow`/`__scarry` are 32-bit only.
 - Undefined C in the printed text (an unassigned variable, a shift by at least the width) gives whatever gcc -O0 makes of it. A failure is a reason to trace the function to the machine code, not a verdict by itself; the report counts a result as wrong code only after that trace.
 - Calibration: the builds that print a function correctly must give `bad=0`. `reverse_inplace` gcc -O0/-O1/-O2 and clang -O0 `rec_init` do.
+- x86-32: the same script with `'-m32'` added after `'gcc'` in the compile command runs the static i386 builds of `../build-and-verify.sh` (`corpus/x/qa*_i386_*`). That was used for #2041: 19 pointer-function builds that `verify` calls `diverged` only on pointer `0xFFFFFFFF` runs, 18 `bad=0`, `qa2` -O0 `rec_init` `bad=4` (#2024).
 
 ## Scalar functions (`scalar.py`)
 
