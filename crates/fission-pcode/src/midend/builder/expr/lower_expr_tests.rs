@@ -4765,6 +4765,897 @@ fn setcc_lane_keeps_the_flag_it_captured() {
     );
 }
 
+/// gcc -O2 `nested`'s `else if (a == 0 && b != c) return 4; return 5;`:
+/// `test edi,edi; jle L; ..; L: sete al; cmp esi,edx; setne dl; movzx edx,dl;
+/// and edx,eax; mov eax,5; sub eax,edx`. AL is the ZF of the `test`; the `cmp`
+/// and the `and` rewrite ZF before the result is read. The value must use the
+/// ZF captured at the `sete`, not whichever ZF is live at the final read.
+#[test]
+fn setcc_lane_read_whole_after_two_flag_rewrites_keeps_the_captured_flag() {
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+
+    let vn = |space_id: u64, offset: u64, size: u32| Varnode {
+        space_id,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let at = |seq: u32, address: u64, opcode, output, inputs| PcodeOp {
+        address,
+        ..op(seq, opcode, output, inputs)
+    };
+    let mut b0 = block_at(
+        0x1140,
+        0,
+        vec![
+            at(
+                0,
+                0x1140,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x200, 1)),
+                vec![constant_sized(0, 1)],
+            ),
+            at(
+                1,
+                0x1140,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x20b, 1)),
+                vec![constant_sized(0, 1)],
+            ),
+            at(
+                2,
+                0x1140,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0xd9200, 4)),
+                vec![vn(4, 0x38, 4), vn(4, 0x38, 4)],
+            ),
+            at(
+                3,
+                0x1140,
+                PcodeOpcode::IntSLess,
+                Some(vn(4, 0x207, 1)),
+                vec![vn(2, 0xd9200, 4), constant_sized(0, 4)],
+            ),
+            at(
+                4,
+                0x1140,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x206, 1)),
+                vec![vn(2, 0xd9200, 4), constant_sized(0, 4)],
+            ),
+            at(
+                5,
+                0x1140,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59300, 4)),
+                vec![vn(2, 0xd9200, 4), constant_sized(255, 4)],
+            ),
+            at(
+                6,
+                0x1140,
+                PcodeOpcode::PopCount,
+                Some(vn(2, 0x59400, 1)),
+                vec![vn(2, 0x59300, 4)],
+            ),
+            at(
+                7,
+                0x1140,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59500, 1)),
+                vec![vn(2, 0x59400, 1), constant_sized(1, 1)],
+            ),
+            at(
+                8,
+                0x1140,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x202, 1)),
+                vec![vn(2, 0x59500, 1), constant_sized(0, 1)],
+            ),
+            at(
+                9,
+                0x1142,
+                PcodeOpcode::IntNotEqual,
+                Some(vn(2, 0x25d00, 1)),
+                vec![vn(4, 0x20b, 1), vn(4, 0x207, 1)],
+            ),
+            at(
+                10,
+                0x1142,
+                PcodeOpcode::BoolOr,
+                Some(vn(2, 0x25f00, 1)),
+                vec![vn(4, 0x206, 1), vn(2, 0x25d00, 1)],
+            ),
+            at(
+                11,
+                0x1142,
+                PcodeOpcode::CBranch,
+                None,
+                vec![vn(3, 0x1160, 8), vn(2, 0x25f00, 1)],
+            ),
+        ],
+    );
+    let b1 = block_at(
+        0x1144,
+        1,
+        vec![
+            at(
+                12,
+                0x1144,
+                PcodeOpcode::Copy,
+                Some(vn(2, 0x7b000, 4)),
+                vec![vn(4, 0x10, 4)],
+            ),
+            at(
+                13,
+                0x1144,
+                PcodeOpcode::IntLess,
+                Some(vn(4, 0x200, 1)),
+                vec![vn(2, 0x7b000, 4), constant_sized(1, 4)],
+            ),
+            at(
+                14,
+                0x1144,
+                PcodeOpcode::IntSBorrow,
+                Some(vn(4, 0x20b, 1)),
+                vec![vn(2, 0x7b000, 4), constant_sized(1, 4)],
+            ),
+            at(
+                15,
+                0x1144,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x5b000, 4)),
+                vec![vn(2, 0x7b000, 4), constant_sized(1, 4)],
+            ),
+            at(
+                16,
+                0x1144,
+                PcodeOpcode::IntSub,
+                Some(vn(2, 0x5b100, 4)),
+                vec![vn(2, 0x7b000, 4), constant_sized(1, 4)],
+            ),
+            at(
+                17,
+                0x1144,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x5b200, 4)),
+                vec![vn(2, 0x5b000, 4), vn(2, 0x5b100, 4)],
+            ),
+            at(
+                18,
+                0x1144,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x5b300, 4)),
+                vec![vn(2, 0x5b200, 4), constant_sized(16, 4)],
+            ),
+            at(
+                19,
+                0x1144,
+                PcodeOpcode::IntNotEqual,
+                Some(vn(4, 0x204, 1)),
+                vec![vn(2, 0x5b300, 4), constant_sized(0, 4)],
+            ),
+            at(
+                20,
+                0x1144,
+                PcodeOpcode::IntSub,
+                Some(vn(2, 0x7b200, 4)),
+                vec![vn(2, 0x7b000, 4), constant_sized(1, 4)],
+            ),
+            at(
+                21,
+                0x1144,
+                PcodeOpcode::IntSLess,
+                Some(vn(4, 0x207, 1)),
+                vec![vn(2, 0x7b200, 4), constant_sized(0, 4)],
+            ),
+            at(
+                22,
+                0x1144,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x206, 1)),
+                vec![vn(2, 0x7b200, 4), constant_sized(0, 4)],
+            ),
+            at(
+                23,
+                0x1144,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59300, 4)),
+                vec![vn(2, 0x7b200, 4), constant_sized(255, 4)],
+            ),
+            at(
+                24,
+                0x1144,
+                PcodeOpcode::PopCount,
+                Some(vn(2, 0x59400, 1)),
+                vec![vn(2, 0x59300, 4)],
+            ),
+            at(
+                25,
+                0x1144,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59500, 1)),
+                vec![vn(2, 0x59400, 1), constant_sized(1, 1)],
+            ),
+            at(
+                26,
+                0x1144,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x202, 1)),
+                vec![vn(2, 0x59500, 1), constant_sized(0, 1)],
+            ),
+            at(
+                27,
+                0x1147,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x0, 8)),
+                vec![constant_sized(1, 8)],
+            ),
+            at(
+                28,
+                0x114c,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x10, 8)),
+                vec![constant_sized(3, 8)],
+            ),
+            at(
+                29,
+                0x1151,
+                PcodeOpcode::IntZExt,
+                Some(vn(2, 0x57200, 4)),
+                vec![vn(4, 0x200, 1)],
+            ),
+            at(
+                30,
+                0x1151,
+                PcodeOpcode::IntCarry,
+                Some(vn(4, 0x200, 1)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                31,
+                0x1151,
+                PcodeOpcode::IntSCarry,
+                Some(vn(4, 0x20b, 1)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                32,
+                0x1151,
+                PcodeOpcode::IntAdd,
+                Some(vn(2, 0x57600, 4)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                33,
+                0x1151,
+                PcodeOpcode::IntCarry,
+                Some(vn(2, 0x57700, 1)),
+                vec![vn(2, 0x57600, 4), vn(2, 0x57200, 4)],
+            ),
+            at(
+                34,
+                0x1151,
+                PcodeOpcode::BoolOr,
+                Some(vn(4, 0x200, 1)),
+                vec![vn(4, 0x200, 1), vn(2, 0x57700, 1)],
+            ),
+            at(
+                35,
+                0x1151,
+                PcodeOpcode::IntSCarry,
+                Some(vn(2, 0x57900, 1)),
+                vec![vn(2, 0x57600, 4), vn(2, 0x57200, 4)],
+            ),
+            at(
+                36,
+                0x1151,
+                PcodeOpcode::BoolXor,
+                Some(vn(4, 0x20b, 1)),
+                vec![vn(4, 0x20b, 1), vn(2, 0x57900, 1)],
+            ),
+            at(
+                37,
+                0x1151,
+                PcodeOpcode::IntAdd,
+                Some(vn(2, 0x57c00, 4)),
+                vec![vn(2, 0x57600, 4), vn(2, 0x57200, 4)],
+            ),
+            at(
+                38,
+                0x1151,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x57d00, 4)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                39,
+                0x1151,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x57e00, 4)),
+                vec![vn(2, 0x57d00, 4), vn(2, 0x57c00, 4)],
+            ),
+            at(
+                40,
+                0x1151,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x57f00, 4)),
+                vec![vn(2, 0x57e00, 4), constant_sized(16, 4)],
+            ),
+            at(
+                41,
+                0x1151,
+                PcodeOpcode::IntNotEqual,
+                Some(vn(4, 0x204, 1)),
+                vec![vn(2, 0x57f00, 4), constant_sized(0, 4)],
+            ),
+            at(
+                42,
+                0x1151,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x0, 4)),
+                vec![vn(2, 0x57c00, 4)],
+            ),
+            at(
+                43,
+                0x1151,
+                PcodeOpcode::IntZExt,
+                Some(vn(4, 0x0, 8)),
+                vec![vn(4, 0x0, 4)],
+            ),
+            at(
+                44,
+                0x1151,
+                PcodeOpcode::IntSLess,
+                Some(vn(4, 0x207, 1)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                45,
+                0x1151,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x206, 1)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                46,
+                0x1151,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59300, 4)),
+                vec![vn(4, 0x0, 4), constant_sized(255, 4)],
+            ),
+            at(
+                47,
+                0x1151,
+                PcodeOpcode::PopCount,
+                Some(vn(2, 0x59400, 1)),
+                vec![vn(2, 0x59300, 4)],
+            ),
+            at(
+                48,
+                0x1151,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59500, 1)),
+                vec![vn(2, 0x59400, 1), constant_sized(1, 1)],
+            ),
+            at(
+                49,
+                0x1151,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x202, 1)),
+                vec![vn(2, 0x59500, 1), constant_sized(0, 1)],
+            ),
+            at(
+                50,
+                0x1154,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x200, 1)),
+                vec![constant_sized(0, 1)],
+            ),
+            at(
+                51,
+                0x1154,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x20b, 1)),
+                vec![constant_sized(0, 1)],
+            ),
+            at(
+                52,
+                0x1154,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0xd9200, 4)),
+                vec![vn(4, 0x30, 4), vn(4, 0x30, 4)],
+            ),
+            at(
+                53,
+                0x1154,
+                PcodeOpcode::IntSLess,
+                Some(vn(4, 0x207, 1)),
+                vec![vn(2, 0xd9200, 4), constant_sized(0, 4)],
+            ),
+            at(
+                54,
+                0x1154,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x206, 1)),
+                vec![vn(2, 0xd9200, 4), constant_sized(0, 4)],
+            ),
+            at(
+                55,
+                0x1154,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59300, 4)),
+                vec![vn(2, 0xd9200, 4), constant_sized(255, 4)],
+            ),
+            at(
+                56,
+                0x1154,
+                PcodeOpcode::PopCount,
+                Some(vn(2, 0x59400, 1)),
+                vec![vn(2, 0x59300, 4)],
+            ),
+            at(
+                57,
+                0x1154,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59500, 1)),
+                vec![vn(2, 0x59400, 1), constant_sized(1, 1)],
+            ),
+            at(
+                58,
+                0x1154,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x202, 1)),
+                vec![vn(2, 0x59500, 1), constant_sized(0, 1)],
+            ),
+            at(
+                59,
+                0x1156,
+                PcodeOpcode::IntNotEqual,
+                Some(vn(2, 0x25d00, 1)),
+                vec![vn(4, 0x20b, 1), vn(4, 0x207, 1)],
+            ),
+            at(
+                60,
+                0x1156,
+                PcodeOpcode::BoolOr,
+                Some(vn(2, 0x25f00, 1)),
+                vec![vn(4, 0x206, 1), vn(2, 0x25d00, 1)],
+            ),
+            at(
+                61,
+                0x1156,
+                PcodeOpcode::Copy,
+                Some(vn(2, 0x79500, 4)),
+                vec![vn(4, 0x10, 4)],
+            ),
+            at(
+                62,
+                0x1156,
+                PcodeOpcode::IntZExt,
+                Some(vn(4, 0x0, 8)),
+                vec![vn(4, 0x0, 4)],
+            ),
+            at(
+                63,
+                0x1156,
+                PcodeOpcode::BoolNegate,
+                Some(vn(2, 0x79600, 1)),
+                vec![vn(2, 0x25f00, 1)],
+            ),
+            at(
+                64,
+                0x1156,
+                PcodeOpcode::CBranch,
+                None,
+                vec![vn(3, 0x1159, 8), vn(2, 0x79600, 1)],
+            ),
+            at(
+                65,
+                0x1156,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x0, 4)),
+                vec![vn(2, 0x79500, 4)],
+            ),
+            at(
+                66,
+                0x1159,
+                PcodeOpcode::Load,
+                Some(vn(4, 0x288, 8)),
+                vec![constant_sized(3, 8), vn(4, 0x20, 8)],
+            ),
+            at(
+                67,
+                0x1159,
+                PcodeOpcode::IntAdd,
+                Some(vn(4, 0x20, 8)),
+                vec![vn(4, 0x20, 8), constant_sized(8, 8)],
+            ),
+            at(68, 0x1159, PcodeOpcode::Return, None, vec![vn(4, 0x288, 8)]),
+        ],
+    );
+    let b2 = block_at(
+        0x1160,
+        2,
+        vec![
+            at(
+                69,
+                0x1160,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x0, 1)),
+                vec![vn(4, 0x206, 1)],
+            ),
+            at(
+                70,
+                0x1163,
+                PcodeOpcode::Copy,
+                Some(vn(2, 0x7bc00, 4)),
+                vec![vn(4, 0x30, 4)],
+            ),
+            at(
+                71,
+                0x1163,
+                PcodeOpcode::IntLess,
+                Some(vn(4, 0x200, 1)),
+                vec![vn(2, 0x7bc00, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                72,
+                0x1163,
+                PcodeOpcode::IntSBorrow,
+                Some(vn(4, 0x20b, 1)),
+                vec![vn(2, 0x7bc00, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                73,
+                0x1163,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x5b000, 4)),
+                vec![vn(2, 0x7bc00, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                74,
+                0x1163,
+                PcodeOpcode::IntSub,
+                Some(vn(2, 0x5b100, 4)),
+                vec![vn(2, 0x7bc00, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                75,
+                0x1163,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x5b200, 4)),
+                vec![vn(2, 0x5b000, 4), vn(2, 0x5b100, 4)],
+            ),
+            at(
+                76,
+                0x1163,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x5b300, 4)),
+                vec![vn(2, 0x5b200, 4), constant_sized(16, 4)],
+            ),
+            at(
+                77,
+                0x1163,
+                PcodeOpcode::IntNotEqual,
+                Some(vn(4, 0x204, 1)),
+                vec![vn(2, 0x5b300, 4), constant_sized(0, 4)],
+            ),
+            at(
+                78,
+                0x1163,
+                PcodeOpcode::IntSub,
+                Some(vn(2, 0x7be00, 4)),
+                vec![vn(2, 0x7bc00, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                79,
+                0x1163,
+                PcodeOpcode::IntSLess,
+                Some(vn(4, 0x207, 1)),
+                vec![vn(2, 0x7be00, 4), constant_sized(0, 4)],
+            ),
+            at(
+                80,
+                0x1163,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x206, 1)),
+                vec![vn(2, 0x7be00, 4), constant_sized(0, 4)],
+            ),
+            at(
+                81,
+                0x1163,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59300, 4)),
+                vec![vn(2, 0x7be00, 4), constant_sized(255, 4)],
+            ),
+            at(
+                82,
+                0x1163,
+                PcodeOpcode::PopCount,
+                Some(vn(2, 0x59400, 1)),
+                vec![vn(2, 0x59300, 4)],
+            ),
+            at(
+                83,
+                0x1163,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59500, 1)),
+                vec![vn(2, 0x59400, 1), constant_sized(1, 1)],
+            ),
+            at(
+                84,
+                0x1163,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x202, 1)),
+                vec![vn(2, 0x59500, 1), constant_sized(0, 1)],
+            ),
+            at(
+                85,
+                0x1165,
+                PcodeOpcode::BoolNegate,
+                Some(vn(2, 0x24f00, 1)),
+                vec![vn(4, 0x206, 1)],
+            ),
+            at(
+                86,
+                0x1165,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x10, 1)),
+                vec![vn(2, 0x24f00, 1)],
+            ),
+            at(
+                87,
+                0x1168,
+                PcodeOpcode::IntZExt,
+                Some(vn(4, 0x10, 4)),
+                vec![vn(4, 0x10, 1)],
+            ),
+            at(
+                88,
+                0x1168,
+                PcodeOpcode::IntZExt,
+                Some(vn(4, 0x10, 8)),
+                vec![vn(4, 0x10, 4)],
+            ),
+            at(
+                89,
+                0x116b,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x200, 1)),
+                vec![constant_sized(0, 1)],
+            ),
+            at(
+                90,
+                0x116b,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x20b, 1)),
+                vec![constant_sized(0, 1)],
+            ),
+            at(
+                91,
+                0x116b,
+                PcodeOpcode::IntAnd,
+                Some(vn(4, 0x10, 4)),
+                vec![vn(4, 0x10, 4), vn(4, 0x0, 4)],
+            ),
+            at(
+                92,
+                0x116b,
+                PcodeOpcode::IntZExt,
+                Some(vn(4, 0x10, 8)),
+                vec![vn(4, 0x10, 4)],
+            ),
+            at(
+                93,
+                0x116b,
+                PcodeOpcode::IntSLess,
+                Some(vn(4, 0x207, 1)),
+                vec![vn(4, 0x10, 4), constant_sized(0, 4)],
+            ),
+            at(
+                94,
+                0x116b,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x206, 1)),
+                vec![vn(4, 0x10, 4), constant_sized(0, 4)],
+            ),
+            at(
+                95,
+                0x116b,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59300, 4)),
+                vec![vn(4, 0x10, 4), constant_sized(255, 4)],
+            ),
+            at(
+                96,
+                0x116b,
+                PcodeOpcode::PopCount,
+                Some(vn(2, 0x59400, 1)),
+                vec![vn(2, 0x59300, 4)],
+            ),
+            at(
+                97,
+                0x116b,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59500, 1)),
+                vec![vn(2, 0x59400, 1), constant_sized(1, 1)],
+            ),
+            at(
+                98,
+                0x116b,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x202, 1)),
+                vec![vn(2, 0x59500, 1), constant_sized(0, 1)],
+            ),
+            at(
+                99,
+                0x116d,
+                PcodeOpcode::Copy,
+                Some(vn(4, 0x0, 8)),
+                vec![constant_sized(5, 8)],
+            ),
+            at(
+                100,
+                0x1172,
+                PcodeOpcode::IntLess,
+                Some(vn(4, 0x200, 1)),
+                vec![vn(4, 0x0, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                101,
+                0x1172,
+                PcodeOpcode::IntSBorrow,
+                Some(vn(4, 0x20b, 1)),
+                vec![vn(4, 0x0, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                102,
+                0x1172,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x5b000, 4)),
+                vec![vn(4, 0x0, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                103,
+                0x1172,
+                PcodeOpcode::IntSub,
+                Some(vn(2, 0x5b100, 4)),
+                vec![vn(4, 0x0, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                104,
+                0x1172,
+                PcodeOpcode::IntXor,
+                Some(vn(2, 0x5b200, 4)),
+                vec![vn(2, 0x5b000, 4), vn(2, 0x5b100, 4)],
+            ),
+            at(
+                105,
+                0x1172,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x5b300, 4)),
+                vec![vn(2, 0x5b200, 4), constant_sized(16, 4)],
+            ),
+            at(
+                106,
+                0x1172,
+                PcodeOpcode::IntNotEqual,
+                Some(vn(4, 0x204, 1)),
+                vec![vn(2, 0x5b300, 4), constant_sized(0, 4)],
+            ),
+            at(
+                107,
+                0x1172,
+                PcodeOpcode::IntSub,
+                Some(vn(4, 0x0, 4)),
+                vec![vn(4, 0x0, 4), vn(4, 0x10, 4)],
+            ),
+            at(
+                108,
+                0x1172,
+                PcodeOpcode::IntZExt,
+                Some(vn(4, 0x0, 8)),
+                vec![vn(4, 0x0, 4)],
+            ),
+            at(
+                109,
+                0x1172,
+                PcodeOpcode::IntSLess,
+                Some(vn(4, 0x207, 1)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                110,
+                0x1172,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x206, 1)),
+                vec![vn(4, 0x0, 4), constant_sized(0, 4)],
+            ),
+            at(
+                111,
+                0x1172,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59300, 4)),
+                vec![vn(4, 0x0, 4), constant_sized(255, 4)],
+            ),
+            at(
+                112,
+                0x1172,
+                PcodeOpcode::PopCount,
+                Some(vn(2, 0x59400, 1)),
+                vec![vn(2, 0x59300, 4)],
+            ),
+            at(
+                113,
+                0x1172,
+                PcodeOpcode::IntAnd,
+                Some(vn(2, 0x59500, 1)),
+                vec![vn(2, 0x59400, 1), constant_sized(1, 1)],
+            ),
+            at(
+                114,
+                0x1172,
+                PcodeOpcode::IntEqual,
+                Some(vn(4, 0x202, 1)),
+                vec![vn(2, 0x59500, 1), constant_sized(0, 1)],
+            ),
+            at(
+                115,
+                0x1174,
+                PcodeOpcode::Load,
+                Some(vn(4, 0x288, 8)),
+                vec![constant_sized(3, 8), vn(4, 0x20, 8)],
+            ),
+            at(
+                116,
+                0x1174,
+                PcodeOpcode::IntAdd,
+                Some(vn(4, 0x20, 8)),
+                vec![vn(4, 0x20, 8), constant_sized(8, 8)],
+            ),
+            at(
+                117,
+                0x1174,
+                PcodeOpcode::Return,
+                None,
+                vec![vn(4, 0x288, 8)],
+            ),
+        ],
+    );
+    b0.successors = vec![1, 2];
+    let pcode = pcode_function(vec![b0, b1, b2]);
+
+    let code = render_nir_with_context_output(&pcode, "two_rewrites", 0x1140, &options, None, None)
+        .expect("render setcc lane after two flag rewrites")
+        .code;
+
+    // The value is `5 - ((b != c) & (a == 0))`. Rebuilding AL from the ZF
+    // live at the return reads the `and`'s own flag: a `== 0` of the combined
+    // value (`... & (uVar == 0)`), always zero where it should be `a == 0`.
+    // The value is `5 - ((b != c) & (a == 0))`, where `a == 0` is the ZF the
+    // `and` captured (`rdi == 0`). Rebuilding AL from the ZF live at the
+    // return reads the `and`'s own flag instead: a `== 0` of the combined
+    // value (`... & (uVar == 0)`). Whether the value is inlined or goes
+    // through a variable, the path that returns it may test zero only on
+    // `rdi`, and must test it.
+    let (_, tail) = code
+        .split_once("} else {")
+        .unwrap_or_else(|| panic!("no else path in:\n{code}"));
+    let zero_tests: Vec<&str> = tail
+        .match_indices("== 0")
+        .map(|(at, _)| &tail[..at])
+        .collect();
+    assert!(
+        !zero_tests.is_empty() && zero_tests.iter().all(|before| before.ends_with("rdi ")),
+        "the returned value must test the flag the `and` captured (`rdi == 0`), \
+         not a flag rebuilt after it:\n{code}"
+    );
+}
+
 /// A SLEIGH-lifted `BSR`: the scan loop is inside one instruction, closed by
 /// a branch back to an earlier op of it.
 fn bit_scan_reverse_pcode() -> (crate::pcode::PcodeFunction, MlilPreviewOptions) {

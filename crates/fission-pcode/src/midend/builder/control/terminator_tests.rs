@@ -2604,3 +2604,505 @@ fn signed_greater_branch_after_destructive_sub_reads_the_input() {
     let code = render_destructive_sub_flag_branch(&pcode);
     assert!(code.contains("if (xVar0 + 3 <= 3)"), "{code}");
 }
+
+/// `while (n-- > 0)` at -O0: the loop header copies the stack slot `n` into
+/// EAX, stores `eax - 1` back to the slot, and tests EAX (`test eax, eax; jg`).
+/// Structuring asks for a block's terminator before it lowers the block's
+/// statements, so the condition used to be rebuilt from the definition's
+/// source -- the slot -- after the store had already overwritten it, and the
+/// loop tested the decremented value.
+fn post_decrement_loop() -> (PcodeFunction, MlilPreviewOptions) {
+    post_decrement_loop_storing(-0x14, false)
+}
+
+/// The same loop, but the decrement is written back as `store_size_wide`
+/// (a qword when true) at `rbp + store_disp`, which may only overlap the
+/// 4-byte slot the header reads at `rbp - 0x14`.
+fn post_decrement_loop_storing(
+    store_disp: i64,
+    store_wide: bool,
+) -> (PcodeFunction, MlilPreviewOptions) {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let unique = |offset: u64, size: u32| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let (rax, eax, edx, rbp, rsp) = (
+        reg(0, 8),
+        reg(0, 4),
+        reg(0x10, 4),
+        reg(0x28, 8),
+        reg(0x20, 8),
+    );
+    let (zf, sf, of) = (reg(518, 1), reg(519, 1), reg(523, 1));
+    let slot_addr = |offset| unique(offset, 8);
+    let ram = Varnode::constant(3, 8);
+    let mut seq = 0;
+    let mut next = |opcode, address: u64, output: Option<Varnode>, inputs: Vec<Varnode>| {
+        seq += 1;
+        PcodeOp {
+            seq_num: seq,
+            opcode,
+            address,
+            output,
+            inputs,
+            asm_mnemonic: None,
+        }
+    };
+    let entry = PcodeBasicBlock {
+        index: 0,
+        start_address: 0x1000,
+        successors: vec![2],
+        ops: vec![
+            next(
+                PcodeOpcode::Copy,
+                0x1000,
+                Some(rbp.clone()),
+                vec![rsp.clone()],
+            ),
+            next(
+                PcodeOpcode::IntAdd,
+                0x1001,
+                Some(slot_addr(0x100)),
+                vec![rbp.clone(), Varnode::constant(-0x14, 8)],
+            ),
+            next(
+                PcodeOpcode::Store,
+                0x1002,
+                None,
+                vec![ram.clone(), slot_addr(0x100), reg(0x38, 4)],
+            ),
+            next(
+                PcodeOpcode::Branch,
+                0x1003,
+                None,
+                vec![Varnode::constant(0x1020, 8)],
+            ),
+        ],
+    };
+    let header = PcodeBasicBlock {
+        index: 2,
+        start_address: 0x1020,
+        successors: vec![1, 3],
+        ops: vec![
+            next(
+                PcodeOpcode::IntAdd,
+                0x1020,
+                Some(slot_addr(0x200)),
+                vec![rbp.clone(), Varnode::constant(-0x14, 8)],
+            ),
+            next(
+                PcodeOpcode::Load,
+                0x1020,
+                Some(eax.clone()),
+                vec![ram.clone(), slot_addr(0x200)],
+            ),
+            next(PcodeOpcode::IntZExt, 0x1020, Some(rax), vec![eax.clone()]),
+            next(
+                PcodeOpcode::IntAdd,
+                0x1023,
+                Some(edx.clone()),
+                vec![eax.clone(), Varnode::constant(-1, 4)],
+            ),
+            next(
+                PcodeOpcode::IntAdd,
+                0x1026,
+                Some(slot_addr(0x210)),
+                vec![rbp.clone(), Varnode::constant(store_disp, 8)],
+            ),
+            next(
+                PcodeOpcode::Store,
+                0x1026,
+                None,
+                vec![
+                    ram.clone(),
+                    slot_addr(0x210),
+                    if store_wide { reg(0x10, 8) } else { edx },
+                ],
+            ),
+            next(
+                PcodeOpcode::IntAnd,
+                0x1029,
+                Some(unique(0x220, 4)),
+                vec![eax.clone(), eax],
+            ),
+            next(
+                PcodeOpcode::IntSLess,
+                0x1029,
+                Some(sf.clone()),
+                vec![unique(0x220, 4), Varnode::constant(0, 4)],
+            ),
+            next(
+                PcodeOpcode::IntEqual,
+                0x1029,
+                Some(zf.clone()),
+                vec![unique(0x220, 4), Varnode::constant(0, 4)],
+            ),
+            next(
+                PcodeOpcode::Copy,
+                0x1029,
+                Some(of.clone()),
+                vec![Varnode::constant(0, 1)],
+            ),
+            next(
+                PcodeOpcode::BoolNegate,
+                0x102b,
+                Some(unique(0x230, 1)),
+                vec![zf],
+            ),
+            next(
+                PcodeOpcode::IntEqual,
+                0x102b,
+                Some(unique(0x240, 1)),
+                vec![of, sf],
+            ),
+            next(
+                PcodeOpcode::BoolAnd,
+                0x102b,
+                Some(unique(0x250, 1)),
+                vec![unique(0x230, 1), unique(0x240, 1)],
+            ),
+            next(
+                PcodeOpcode::CBranch,
+                0x102b,
+                None,
+                vec![Varnode::constant(0x1010, 8), unique(0x250, 1)],
+            ),
+        ],
+    };
+    let body = PcodeBasicBlock {
+        index: 1,
+        start_address: 0x1010,
+        successors: vec![2],
+        ops: vec![
+            next(
+                PcodeOpcode::IntAdd,
+                0x1010,
+                Some(slot_addr(0x300)),
+                vec![rbp.clone(), Varnode::constant(-0x8, 8)],
+            ),
+            next(
+                PcodeOpcode::Store,
+                0x1010,
+                None,
+                vec![ram.clone(), slot_addr(0x300), Varnode::constant(1, 4)],
+            ),
+        ],
+    };
+    let exit = PcodeBasicBlock {
+        index: 3,
+        start_address: 0x1030,
+        successors: Vec::new(),
+        ops: vec![next(
+            PcodeOpcode::Return,
+            0x1030,
+            None,
+            vec![Varnode::constant(0, 8)],
+        )],
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![entry, body, header, exit],
+    };
+    let options = preview_options_with_cspec(MlilPreviewOptions {
+        pe_x64_only: false,
+        is_64bit: true,
+        is_big_endian: false,
+        pointer_size: 8,
+        format: "ELF".to_string(),
+        image_base: 0,
+        sections: vec![(0x1000, 0x6000)],
+        region_linearize_structuring: false,
+        force_linear_structuring: false,
+        conservative_irreducible_fallback: false,
+        structuring_engine: StructuringEngineKind::GraphCollapseV1,
+        global_names: Default::default(),
+        global_sizes: Default::default(),
+        relocation_names: Default::default(),
+        calling_convention: CallingConvention::SystemVAmd64,
+        ..Default::default()
+    });
+    (pcode, options)
+}
+
+#[test]
+fn a_terminator_lowered_before_its_block_tests_the_value_the_machine_tested() {
+    let (pcode, options) = post_decrement_loop();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let terminator = builder.lower_block_terminator(2).expect("lower terminator");
+    let header_stmts = builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("lower header statements");
+    let fission_midend_structuring::LoweredTerminator::Cond { cond, .. } = terminator else {
+        panic!("expected a conditional terminator, got {terminator:?}");
+    };
+    // The slot is the variable the store writes; the test must not read it.
+    let slot = header_stmts
+        .iter()
+        .find_map(|stmt| match stmt {
+            fission_midend_prehir::PreHirStmt::Assign {
+                lhs: fission_midend_prehir::PreHirLValue::Var(name),
+                ..
+            } if name.starts_with("local_") => Some(name.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no store to the stack slot in {header_stmts:?}"));
+    assert!(
+        !format!("{cond:?}").contains(&format!("Var({slot:?})")),
+        "the loop test reads `{slot}` after the block overwrote it: {cond:?}\n{header_stmts:?}"
+    );
+}
+
+/// The same loop end to end: the condition of the printed loop reads the copy
+/// of `n` taken before the decrement.
+#[test]
+fn a_post_decrement_loop_prints_the_test_of_the_value_before_the_decrement() {
+    let (pcode, options) = post_decrement_loop();
+    let code = render_mlil_preview(&pcode, "post_decrement", 0x1000, &options).expect("render");
+    let copy = code
+        .lines()
+        .position(|line| line.contains("= local_"))
+        .unwrap_or_else(|| panic!("no copy of the slot before the decrement:\n{code}"));
+    let lines: Vec<&str> = code.lines().collect();
+    let snapshot = lines[copy].split('=').next().unwrap().trim().to_string();
+    assert!(
+        code.contains(&format!("{snapshot} <= 0")) || code.contains(&format!("0 < {snapshot}")),
+        "the loop must test `{snapshot}`, the value read before the store:\n{code}"
+    );
+}
+
+/// When the statements cannot be lowered first (here: the block is already
+/// being retried by an enclosing call), a condition that reads storage its
+/// block rewrote is not returned as it was lowered, and it does not fail the
+/// function either: the branch keeps its targets and tests a value printed as
+/// unrecovered. Nothing stale is cached while the retry is in progress.
+#[test]
+fn a_terminator_that_cannot_be_retried_keeps_its_branch_and_loses_its_value() {
+    let (pcode, options) = post_decrement_loop();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder.terminator_retry_blocks.insert(2);
+
+    let terminator = builder
+        .lower_block_terminator(2)
+        .expect("a stale terminator still produces a branch");
+    let fission_midend_structuring::LoweredTerminator::Cond {
+        cond, true_target, ..
+    } = terminator
+    else {
+        panic!("expected a conditional terminator, got {terminator:?}");
+    };
+    assert_eq!(true_target, 0x1010);
+    assert!(
+        matches!(
+            &cond,
+            PreHirExpr::Call { target, .. }
+                if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT
+        ),
+        "the stale condition must be printed as unrecovered: {cond:?}"
+    );
+    assert!(builder.terminator_cache.get(&2).is_none());
+    assert!(builder.lower_cbranch_condition_for_block(2).is_none());
+}
+
+/// The same block with its statements already lowered: the terminator is read
+/// after them and tests the copy taken before the decrement, not the
+/// placeholder.
+#[test]
+fn a_terminator_after_its_cached_statements_still_produces_the_real_condition() {
+    let (pcode, options) = post_decrement_loop();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("lower statements");
+    let terminator = builder.lower_block_terminator(2).expect("lower terminator");
+    let fission_midend_structuring::LoweredTerminator::Cond { cond, .. } = terminator else {
+        panic!("expected a conditional terminator, got {terminator:?}");
+    };
+    assert!(
+        !matches!(&cond, PreHirExpr::Call { .. }),
+        "a terminator lowered after its statements is not stale: {cond:?}"
+    );
+    assert!(!format!("{cond:?}").contains("local_14"), "{cond:?}");
+}
+
+/// A qword store at `rbp - 0x18` covers bytes `rbp - 0x14 .. rbp - 0x10`, so it
+/// rewrites the 4-byte slot at `rbp - 0x14` without starting at it. The
+/// terminator must still be re-read after the block's statements: matching
+/// stores by start offset only would miss it.
+#[test]
+fn a_wider_store_that_starts_before_the_slot_still_makes_the_terminator_stale() {
+    let (pcode, options) = post_decrement_loop_storing(-0x18, true);
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let terminator = builder.lower_block_terminator(2).expect("lower terminator");
+    let fission_midend_structuring::LoweredTerminator::Cond { cond, .. } = terminator else {
+        panic!("expected a conditional terminator, got {terminator:?}");
+    };
+    // The slot held the incoming argument when the header read it into EAX;
+    // reading it again at the branch would forward `param_1` past the store.
+    // The test is of EAX, the register the machine tested.
+    let text = format!("{cond:?}");
+    assert!(
+        text.contains("Var(\"rax\")") && !text.contains("param_1"),
+        "the loop test must read the register copy, not the slot the qword store overwrote: {text}"
+    );
+}
+
+/// The retry costs what lowering the block's statements and then its
+/// terminator once costs: it spends no extra unit of the branch-recovery
+/// budget.
+#[test]
+fn a_retried_terminator_costs_what_a_straight_lowering_costs() {
+    let (pcode, options) = post_decrement_loop();
+    let mut retried = PreviewBuilder::new(&pcode, &options, None);
+    retried.lower_block_terminator(2).expect("lower terminator");
+
+    let mut straight = PreviewBuilder::new(&pcode, &options, None);
+    straight
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("lower statements");
+    straight
+        .lower_block_terminator(2)
+        .expect("lower terminator");
+
+    assert_eq!(straight.x86_branch_recovery_attempts, 1);
+    assert_eq!(
+        retried.x86_branch_recovery_attempts,
+        straight.x86_branch_recovery_attempts
+    );
+}
+
+/// `subs x9, x9, 1` writes x9 in the instruction that computes its flags from
+/// x9: that write is the instruction's own result, not a rewrite after the
+/// flag was defined. A write to the same register by a later instruction is.
+#[test]
+fn the_defining_instruction_s_own_destination_is_not_a_later_rewrite() {
+    let rax = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0,
+        size: 8,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let zf = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 518,
+        size: 1,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq, address, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let flags_then_write = |write_address| PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                op(
+                    1,
+                    0x1000,
+                    PcodeOpcode::IntEqual,
+                    Some(zf.clone()),
+                    vec![rax.clone(), Varnode::constant(1, 8)],
+                ),
+                op(
+                    2,
+                    write_address,
+                    PcodeOpcode::IntSub,
+                    Some(rax.clone()),
+                    vec![rax.clone(), Varnode::constant(1, 8)],
+                ),
+                op(3, 0x1008, PcodeOpcode::Return, None, vec![]),
+            ],
+        }],
+    };
+    let (_, options) = post_decrement_loop();
+    let expr = fission_midend_prehir::PreHirExpr::Var("rax".to_string());
+    let site = |op_idx| super::LoweringSite {
+        block_idx: 0,
+        op_idx,
+    };
+
+    let same_instruction = flags_then_write(0x1000);
+    let mut builder = PreviewBuilder::new(&same_instruction, &options, None);
+    assert!(!builder.expr_reads_storage_rewritten_between(&expr, None, site(0), site(2)));
+
+    let later_instruction = flags_then_write(0x1004);
+    let mut builder = PreviewBuilder::new(&later_instruction, &options, None);
+    assert!(builder.expr_reads_storage_rewritten_between(&expr, None, site(0), site(2)));
+}
+
+/// `mov eax, [..]; xor ah, 0x20; test eax, 0x12000; jne` (a musl `fmt_fp`
+/// block): the test reads EAX after the `ah` write, so a value built on the
+/// register `rax` is the value the machine tested; lane reassembly folds the
+/// write in. Declining it failed the whole function. A read through another
+/// register (EDX) of the same `rax` expression is stale after that write.
+#[test]
+fn a_write_to_a_lane_of_the_register_the_use_reads_is_not_a_rewrite_of_it() {
+    let reg = |offset: u64, size: u32| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq, address, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address,
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let pcode = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x1000,
+            successors: Vec::new(),
+            ops: vec![
+                op(
+                    1,
+                    0x1000,
+                    PcodeOpcode::IntZExt,
+                    Some(reg(0, 8)),
+                    vec![reg(0, 4)],
+                ),
+                op(
+                    2,
+                    0x1004,
+                    PcodeOpcode::IntXor,
+                    Some(reg(1, 1)),
+                    vec![reg(1, 1), Varnode::constant(0x20, 1)],
+                ),
+                op(3, 0x1007, PcodeOpcode::Return, None, vec![]),
+            ],
+        }],
+    };
+    let (_, options) = post_decrement_loop();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    let expr = fission_midend_prehir::PreHirExpr::Var("rax".to_string());
+    let site = |op_idx| super::LoweringSite {
+        block_idx: 0,
+        op_idx,
+    };
+    let eax = reg(0, 4);
+    let edx = reg(0x10, 4);
+    assert!(!builder.expr_reads_storage_rewritten_between(&expr, Some(&eax), site(0), site(2)));
+    assert!(builder.expr_reads_storage_rewritten_between(&expr, Some(&edx), site(0), site(2)));
+    assert!(builder.expr_reads_storage_rewritten_between(&expr, None, site(0), site(2)));
+}

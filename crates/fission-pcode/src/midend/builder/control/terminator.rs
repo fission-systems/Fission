@@ -1906,7 +1906,124 @@ impl<'a> PreviewBuilder<'a> {
             .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address))
     }
 
+    /// Lower a block's terminator.
+    ///
+    /// Structuring asks for a terminator before it lowers the block's
+    /// statements. A condition that was rebuilt from a definition's source
+    /// then reads whatever that source holds at the terminator, not at the
+    /// definition: `eax = [n]; [n] = eax - 1; test eax, eax; jg` tested the
+    /// decremented `n`. Which definitions are named variables is settled
+    /// while the statements are lowered, so when the condition was built from
+    /// a stack slot, register or flag the block rewrites first
+    /// (`stale_storage_read_in_terminator`), the statements are lowered and the terminator is lowered again, now
+    /// reading the definition's name.
     pub(in crate::midend) fn lower_block_terminator(
+        &mut self,
+        idx: usize,
+    ) -> Result<LoweredTerminator, MlilPreviewError> {
+        if let Some(cached) = self.terminator_cache.get(&idx) {
+            return Ok(cached.clone());
+        }
+        let enclosing = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
+        let enclosing_scope = std::mem::replace(&mut self.lowering_terminator, true);
+        let mut lowered = self.lower_block_terminator_once(idx);
+        let mut stale = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
+        if stale {
+            let pcode_idx = self.pcode_block_idx(idx);
+            let pcode = self.pcode;
+            // One retry per block at a time: lowering this block's statements
+            // may ask for another block's terminator, which may ask for this
+            // one again.
+            if !self.lowered_block_stmts_cache.contains_key(&pcode_idx)
+                && self.terminator_retry_blocks.insert(pcode_idx)
+            {
+                // Lowering the statements may read this block's own condition
+                // (`synthesize_explicit_merge_select` ->
+                // `lower_cbranch_condition_for_block`, which returns a cached
+                // terminator before any binding exists): drop the stale one.
+                self.terminator_cache.remove(&idx);
+                self.lowering_terminator = false;
+                let body = self.lower_block_stmts(&pcode.blocks[pcode_idx]);
+                self.terminator_retry_blocks.remove(&pcode_idx);
+                if body.is_ok() {
+                    // The retry spends at most one unit of the branch-recovery
+                    // budget: it is one lowering per block (a block's
+                    // statements are lowered once), and the statements reset
+                    // the count whenever they mint a binding
+                    // (`invalidate_materialization_dependent_caches`).
+                    self.terminator_cache.remove(&idx);
+                    self.lowering_terminator = true;
+                    lowered = self.lower_block_terminator_once(idx);
+                    stale = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
+                }
+            }
+        }
+        if stale {
+            // Still a read of storage the block rewrote before the terminator
+            // (the statements were already lowered, could not be lowered, or
+            // the second lowering reads it again). Do not hand structuring a
+            // condition that tests the wrong value, and do not fail the whole
+            // function over one branch: keep the control flow and print the
+            // value as visibly unrecovered.
+            self.terminator_cache.remove(&idx);
+            lowered = lowered.map(Self::with_unrecovered_value);
+            if !self
+                .terminator_retry_blocks
+                .contains(&self.pcode_block_idx(idx))
+                && let Ok(terminator) = &lowered
+            {
+                self.terminator_cache.insert(idx, terminator.clone());
+            }
+        }
+        self.lowering_terminator = enclosing_scope;
+        self.stale_storage_read_in_terminator = enclosing;
+        lowered
+    }
+
+    /// The terminator with the value it tests or returns replaced by the
+    /// unrecovered-value placeholder; its control flow is unchanged.
+    fn with_unrecovered_value(terminator: LoweredTerminator) -> LoweredTerminator {
+        let unrecovered = |expr: &PreHirExpr| PreHirExpr::Call {
+            origin: None,
+            target: fission_midend_core::labels::UNRECOVERED_ARGUMENT.to_string(),
+            args: Vec::new(),
+            ty: fission_midend_prehir::util::expr::expr_type(expr),
+        };
+        match terminator {
+            LoweredTerminator::Cond {
+                cond,
+                true_target,
+                false_target,
+                origin,
+            } => LoweredTerminator::Cond {
+                cond: unrecovered(&cond),
+                true_target,
+                false_target,
+                origin,
+            },
+            LoweredTerminator::Switch {
+                expr,
+                targets,
+                default_target,
+                min_val,
+                proof,
+                origin,
+            } => LoweredTerminator::Switch {
+                expr: unrecovered(&expr),
+                targets,
+                default_target,
+                min_val,
+                proof,
+                origin,
+            },
+            LoweredTerminator::Return(Some(value), origin) => {
+                LoweredTerminator::Return(Some(unrecovered(&value)), origin)
+            }
+            other => other,
+        }
+    }
+
+    fn lower_block_terminator_once(
         &mut self,
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
@@ -2647,6 +2764,11 @@ impl<'a> PreviewBuilder<'a> {
             .map(|target_idx| self.block_target_key(target_idx))
             .or_else(|| self.infer_cbranch_true_target_from_successors(idx))?;
         let cond_input = op.inputs[1].clone();
+        // Callers lower other blocks' conditions while lowering a block's own
+        // statements, so there is no retry here: a condition that reads
+        // storage its block rewrote is declined rather than returned.
+        let enclosing = std::mem::replace(&mut self.stale_storage_read_in_terminator, false);
+        let enclosing_scope = std::mem::replace(&mut self.lowering_terminator, true);
         let cond = self
             .with_lowering_site(
                 LoweringSite {
@@ -2662,8 +2784,13 @@ impl<'a> PreviewBuilder<'a> {
                     })
                 },
             )
-            .ok()?;
-        Some((true_target, cond))
+            .ok();
+        self.lowering_terminator = enclosing_scope;
+        let stale = std::mem::replace(&mut self.stale_storage_read_in_terminator, enclosing);
+        if stale {
+            return None;
+        }
+        Some((true_target, cond?))
     }
 
     fn try_recover_branch_condition(
@@ -2869,10 +2996,119 @@ impl<'a> PreviewBuilder<'a> {
                 }
             }
             let src = op.inputs[0].clone();
-            return self
-                .with_lowering_site(site, |this| this.lower_wrapped_varnode(&src, visiting));
+            let use_site = self.current_lowering_site;
+            let lowered =
+                self.with_lowering_site(site, |this| this.lower_wrapped_varnode(&src, visiting));
+            // The source was lowered where the copy reads it, and the result
+            // is used here, after the block may have rewritten what it names.
+            if self.lowering_terminator
+                && let (Ok(expr), Some(use_site)) = (&lowered, use_site)
+                && self.expr_reads_storage_rewritten_between(expr, Some(vn), site, use_site)
+            {
+                self.stale_storage_read_in_terminator = true;
+            }
+            return lowered;
         }
         self.lower_wrapped_varnode(vn, visiting)
+    }
+
+    /// Whether `expr`, the value of a definition at `from` used at `to`, names
+    /// storage that an operation of the same block redefines strictly between
+    /// them. `read` is the varnode the use reads, when it is the use's own
+    /// input (a write to that register is part of what the read observes).
+    /// Storage that may be redefined: a stack slot a `Store`
+    /// overlaps, or a register or flag an operation writes. Definitions from
+    /// another block are not examined. Nothing here creates a binding.
+    pub(in crate::midend::builder) fn expr_reads_storage_rewritten_between(
+        &mut self,
+        expr: &PreHirExpr,
+        read: Option<&Varnode>,
+        from: LoweringSite,
+        to: LoweringSite,
+    ) -> bool {
+        if from.block_idx != to.block_idx || from.op_idx + 1 >= to.op_idx {
+            return false;
+        }
+        let mut names = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut names);
+        if names.is_empty() {
+            return false;
+        }
+        let pcode = self.pcode;
+        let Some(block) = pcode.blocks.get(self.pcode_block_idx(from.block_idx)) else {
+            return false;
+        };
+        // Exempt the defining instruction's own destination: `subs x9, x9, 1`
+        // writes x9 in the instruction whose flags read it, and declining that
+        // fails the AArch64 `subs`/`b.ne` loops of the verify-gate fixtures.
+        // This is not a proof that the expression reads the right value:
+        // some flags are computed from the old operand (AArch64 `subs` C,
+        // x86 SUB's CF, XADD writing the old destination to the source). The
+        // correct output there is owed to flag snapshots and distinct names
+        // made elsewhere, and no wrong output was found; the exemption only
+        // keeps this detector from declining them.
+        let def_op = block.ops.get(from.op_idx);
+        for op_idx in from.op_idx + 1..to.op_idx.min(block.ops.len()) {
+            let op = &block.ops[op_idx];
+            if let (Some(def_op), Some(output)) = (def_op, op.output.as_ref())
+                && op.address == def_op.address
+                && is_register_varnode(output)
+                && def_op
+                    .inputs
+                    .iter()
+                    .any(|input| is_register_varnode(input) && input.offset == output.offset)
+            {
+                continue;
+            }
+            if let Some(output) = op.output.as_ref()
+                && is_register_varnode(output)
+                // A write to (a lane of) the register the use itself reads is
+                // part of what that read observes: `xor ah, 0x20; test eax, m`
+                // reads EAX after the write, and lane reassembly folds the
+                // write in. Only a read taken through another storage (a copy
+                // or a flag) that the write overlaps is stale.
+                && !read.is_some_and(|read| {
+                    is_register_varnode(read)
+                        && read.offset < output.offset + u64::from(output.size)
+                        && output.offset < read.offset + u64::from(read.size)
+                })
+            {
+                // Any register that shares a byte with the written range, at
+                // any width (`ah` against `eax`, `eax` against `rax`), by the
+                // name a read of it would take.
+                let end = output.offset + u64::from(output.size);
+                for offset in output.offset.saturating_sub(15)..end {
+                    for size in [1u32, 2, 4, 8, 16] {
+                        if offset + u64::from(size) > output.offset
+                            && let Some(name) = self.sla_hw_name(offset, size)
+                            && names.contains(&name)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
+                continue;
+            }
+            let site = LoweringSite {
+                block_idx: from.block_idx,
+                op_idx,
+            };
+            let address = self.with_lowering_site(site, |this| {
+                this.resolve_stack_address_from_memory_op(op)
+                    .or_else(|| this.resolve_stack_address(&op.inputs[1]))
+            });
+            let Some((base, offset)) = address else {
+                continue;
+            };
+            let overlaps =
+                self.stack_write_overlaps_named_slot(base, offset, op.inputs[2].size, &names);
+            if overlaps {
+                return true;
+            }
+        }
+        false
     }
 
     fn lower_x86_branch_predicate(

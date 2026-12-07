@@ -2048,6 +2048,26 @@ impl<'a> PreviewBuilder<'a> {
             .map(|(start, slot)| (*start, slot))
     }
 
+    /// Whether a write of `size` bytes at `base + offset` overlaps a recovered
+    /// stack slot whose name is in `names`. Read-only: no slot is created and
+    /// no type is refined.
+    pub(in crate::midend::builder) fn stack_write_overlaps_named_slot(
+        &self,
+        base: StackBase,
+        offset: i64,
+        size: u32,
+        names: &HashSet<String>,
+    ) -> bool {
+        let end = offset.saturating_add(i64::from(size));
+        self.locals.iter().any(|(slot_offset, slot)| {
+            let width = i64::from(stack_slot_byte_size(&slot.ty).unwrap_or(1));
+            slot.base == base
+                && *slot_offset < end
+                && offset < slot_offset.saturating_add(width)
+                && names.contains(&slot.name)
+        })
+    }
+
     pub(in crate::midend::builder) fn ensure_stack_slot_binding(
         &mut self,
         base: StackBase,
