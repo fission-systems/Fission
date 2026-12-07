@@ -696,11 +696,15 @@ impl TtdBackend for RRDebugger {
             // rr creates traces through its external record command; this
             // debugger instance is used to replay an already-created trace.
             recording: CapabilitySupport::Partial,
-            seek: CapabilitySupport::Available,
+            // seek, state_restore and deterministic_replay stay Partial until
+            // the adapter's false-success paths are fixed: it ignores GDB/MI
+            // `^error` replies, and it labels the requested event instead of
+            // the event actually reached. They move to Available only then.
+            seek: CapabilitySupport::Partial,
             reverse_step: CapabilitySupport::Available,
             reverse_continue: CapabilitySupport::Available,
-            state_restore: CapabilitySupport::Available,
-            deterministic_replay: CapabilitySupport::Available,
+            state_restore: CapabilitySupport::Partial,
+            deterministic_replay: CapabilitySupport::Partial,
             // The current adapter exposes register snapshots, not indexed
             // memory/shadow deltas or provenance queries.
             memory_history: CapabilitySupport::Unsupported,
@@ -740,16 +744,27 @@ mod tests {
             capabilities.position_kind,
             TimelinePositionKind::NativeTrace
         );
-        assert_eq!(
-            capabilities.deterministic_replay,
-            CapabilitySupport::Available
-        );
         assert_eq!(capabilities.external_inputs, CapabilitySupport::Available);
         assert_eq!(capabilities.memory_history, CapabilitySupport::Unsupported);
 
         let completeness = rr.ttd_completeness();
         assert_eq!(completeness.evicted_snapshots, None);
         assert_eq!(completeness.emitted_snapshot_history_retained(), None);
+    }
+
+    /// The adapter ignores GDB/MI `^error` replies and labels the requested
+    /// event rather than the one actually reached, so a seek can report
+    /// success without having landed. Until that is fixed it must not claim
+    /// Available for these three; update this test together with the fix.
+    #[test]
+    fn rr_reports_seek_restore_replay_as_partial() {
+        let capabilities = RRDebugger::new().ttd_capabilities();
+        assert_eq!(capabilities.seek, CapabilitySupport::Partial);
+        assert_eq!(capabilities.state_restore, CapabilitySupport::Partial);
+        assert_eq!(
+            capabilities.deterministic_replay,
+            CapabilitySupport::Partial
+        );
     }
 
     #[test]
