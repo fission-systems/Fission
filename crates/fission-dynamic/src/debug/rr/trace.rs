@@ -378,6 +378,11 @@ impl RRDebugger {
             return Err(format!("Trace directory does not exist: {:?}", trace_path));
         }
 
+        // A debugger may be reused for a different trace. Retire the previous
+        // replay process and its position/register state before attaching the
+        // new native timeline.
+        self.disconnect();
+
         // Start rr replay with GDB in MI mode
         let mut child = Command::new("rr")
             .arg("replay")
@@ -595,6 +600,12 @@ impl RRDebugger {
         }
         self.state = RRState::Disconnected;
         self.trace_dir = None;
+        self.current_position = 0;
+        self.max_position = 0;
+        self.last_registers = RegisterState::default();
+        self.token_counter = 0;
+        self.pending_responses.clear();
+        self.mi_parser = GdbMiParser::new();
     }
 }
 
@@ -1131,6 +1142,24 @@ mod tests {
         rr.process_response_state(&stopped_at("7"));
         assert_eq!(rr.current_position(), Some(7));
         assert_eq!(rr.timeline_range(), Some((0, 42)));
+    }
+
+    #[test]
+    fn rr_disconnect_clears_position_state_before_reusing_the_backend() {
+        let mut rr = RRDebugger::new();
+        rr.state = RRState::Replaying;
+        rr.process_response_state(&stopped_at("42"));
+        assert_eq!(rr.timeline_range(), Some((0, 42)));
+        assert_eq!(rr.step_count(), 42);
+
+        rr.disconnect();
+        rr.state = RRState::Replaying;
+        assert_eq!(rr.timeline_range(), None);
+        assert_eq!(rr.step_count(), 0);
+
+        rr.process_response_state(&stopped_at("7"));
+        assert_eq!(rr.timeline_range(), Some((0, 7)));
+        assert_eq!(rr.step_count(), 7);
     }
 
     #[test]
