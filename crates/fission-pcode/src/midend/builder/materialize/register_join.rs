@@ -317,16 +317,23 @@ impl<'a> PreviewBuilder<'a> {
     /// previous value of `output`'s own storage: the new value contains
     /// old-value bits that this write did not overwrite.
     ///
-    /// A partial-register update lifts as `t = reg & MASK; ...; reg = u | t`
-    /// (`movt rd, #imm` keeps the low half of `rd`; a write to `ah` keeps `al`
-    /// and the upper bits). The final op names no register input, yet the old
-    /// bits survive in it. The invariant is checked structurally at full
-    /// register width: the final op is an or/piece combining a unique temp
-    /// that is `old & <non-zero constant mask>`, `old` being the register
-    /// itself at the same size, with no narrowing between the old value and
-    /// the result. A write whose result is `zext(subpiece(old) & m)` (an
-    /// AArch64 `w` write) replaces the whole register: the upper bits are
-    /// zeroed, not kept, so it is not an update and is excluded by shape.
+    /// The shape recognised is exactly the one ARM `movt` lifts to
+    /// (`movt rd, #imm` keeps the low half of `rd`):
+    /// `t = reg & <non-zero constant mask>; ...; reg = u | t`. The final op
+    /// names no register input, yet the old bits survive in it. It is checked
+    /// at full register width: the final op is an `IntOr` combining a unique
+    /// temp of the register's size that is `old & mask`, `old` being the
+    /// register itself at the same size, with no narrowing between the old
+    /// value and the result.
+    ///
+    /// Deliberately narrower than "keeps old bits": a write whose result is
+    /// `zext(subpiece(old) & m)` (an AArch64 `w` write) replaces the whole
+    /// register, so it is excluded. Real inserts whose lift differs are not
+    /// recognised either, and keep their own names: ARM/Thumb `bfi` with a
+    /// mask computed in uniques (`IntNegate`), and AArch64 64-bit `bfm`/`bfxil`
+    /// where the destination is first copied to a unique. Those are not
+    /// regressions; they were never shared. x86 sub-register writes (`mov ah,..`)
+    /// are direct writes of a narrower register, not this shape.
     fn definition_keeps_unwritten_bits_of_prior_value(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -334,7 +341,7 @@ impl<'a> PreviewBuilder<'a> {
         output: &Varnode,
     ) -> bool {
         let op = &block.ops[op_idx];
-        if !matches!(op.opcode, PcodeOpcode::IntOr | PcodeOpcode::Piece) {
+        if op.opcode != PcodeOpcode::IntOr {
             return false;
         }
         for input in &op.inputs {
@@ -395,6 +402,16 @@ impl<'a> PreviewBuilder<'a> {
                     output,
                 )
                 .is_some()
+                // Cross-block lowering can materialize this definition before
+                // its own block is lowered, when the reader in the other
+                // block asks for it. That reader has then already been given
+                // this definition's name; renaming it to the prior
+                // definition's name now would leave the reader naming a
+                // variable nothing assigns. A definition that already carries
+                // a name keeps it.
+                && !self
+                    .materialized_vns
+                    .contains_key(&MaterializedVarnodeKey::new(output, &block.ops[op_idx]))
                 && self.definition_keeps_unwritten_bits_of_prior_value(block, op_idx, output));
         // A plain same-block register rewrite is not a value join. In
         // particular, call argument registers are consumed by the ABI even

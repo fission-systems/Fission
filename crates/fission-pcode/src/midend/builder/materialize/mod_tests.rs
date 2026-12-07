@@ -7885,3 +7885,138 @@ fn zero_extending_narrow_write_is_not_a_bit_field_update() {
         "a zero-extending narrow write is a new value and keeps its own name: {assigned:?}"
     );
 }
+
+/// A reader in another block can ask for a definition before the definition's
+/// own block is lowered (cross-block lowering). The reader is then bound to
+/// that definition's name. When the block is lowered afterwards, the movt
+/// half of a movw/movt pair must keep the name its reader already holds, not
+/// be renamed to the movw half's name: that left the reader naming a register
+/// no statement assigns (mg `0x19a88`: `r9 = *(r10)` with no `r10 = ...`).
+/// The harness cannot drive the function-level lowering order, so this checks
+/// the naming rule directly: a definition that already carries a name is not
+/// renamed by the bit-field-update join.
+#[test]
+fn movt_definition_that_already_has_a_name_is_not_renamed_by_the_join() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+
+    let reg32 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x48,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (hi, shifted, lo, addr) = (tmp(0x100), tmp(0x108), tmp(0x110), tmp(0x118));
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg32.clone()),
+                        vec![Varnode::constant(0x3e8, 2)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::IntZExt,
+                        Some(hi.clone()),
+                        vec![Varnode::constant(6, 2)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntLeft,
+                        Some(shifted.clone()),
+                        vec![hi, Varnode::constant(16, 4)],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntAnd,
+                        Some(lo.clone()),
+                        vec![reg32.clone(), Varnode::constant(0xffff, 4)],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntOr,
+                        Some(reg32.clone()),
+                        vec![shifted, lo],
+                    ),
+                    op(
+                        5,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        6,
+                        PcodeOpcode::IntAdd,
+                        Some(addr.clone()),
+                        vec![reg32.clone(), Varnode::constant(0x10, 4)],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), addr],
+                    ),
+                ],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower movw/movt pair");
+    let movt_idx = 4;
+    // Control: lowered in order, the movt definition shares the movw name.
+    let key =
+        crate::midend::builder::MaterializedVarnodeKey::new(&reg32, &pcode.blocks[0].ops[movt_idx]);
+    let named = builder.materialized_vns.remove(&key);
+    assert!(
+        named.is_some(),
+        "the movt definition is bound after lowering"
+    );
+    assert!(
+        builder
+            .same_block_prior_register_binding_name(&pcode.blocks[0], movt_idx, &reg32)
+            .is_some(),
+        "an unnamed movt definition read from another block shares the movw name"
+    );
+    // A definition a cross-block reader has already been given a name for
+    // keeps it.
+    builder.materialized_vns.insert(key, named.unwrap());
+    assert_eq!(
+        builder.same_block_prior_register_binding_name(&pcode.blocks[0], movt_idx, &reg32),
+        None,
+        "a definition that already carries a name must not be renamed"
+    );
+}

@@ -108,7 +108,8 @@ fn movw_movt_value_reaches_a_reader_in_a_later_block() {
     let code = render_mlil_preview(&func, "movw_movt", 0x1000, &preview_options())
         .expect("preview render");
     // 0x6835c + 0x10 = 0x6836c = 426860. The movw half alone is 33628 + 16.
-    // Mechanical guard only: the hand-built p-code renders correctly on the
+    // Mechanical guard only (accepts the folded or the unfolded, still
+    // value-correct form): the hand-built p-code renders correctly on the
     // base too (the failing rows are real binaries, see the PR), so this
     // is not the regression test for the name sharing. That is the
     // `partial_update_through_temps_*` test in materialize/mod_tests.rs.
