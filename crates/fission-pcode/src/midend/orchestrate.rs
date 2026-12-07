@@ -701,10 +701,11 @@ fn render_mlil_preview_with_binary_and_context_output(
     // them: a function's same-sized layouts that cannot share a definition
     // are named by the printed tree.
     let recovered_variables =
-        crate::render::with_printed_aggregate_names(&printed_hir, options, || {
+        crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
             let mut variables = crate::render::recovered_variables_with_instruction_addresses(
                 &hir,
                 &variable_instruction_addresses,
+                names,
             );
             attach_definition_type_evidence(&hir, &mut variables);
             variables
@@ -754,8 +755,8 @@ fn render_mlil_preview_with_binary_and_context_output(
         hir_function: Some(hir_function),
         printed_globals: {
             let mut globals =
-                crate::render::with_printed_aggregate_names(&printed_hir, options, || {
-                    crate::render::printed_globals(&printed_hir, options)
+                crate::render::with_printed_aggregate_names(&printed_hir, options, |names| {
+                    crate::render::printed_globals(&printed_hir, options, names)
                 });
             // A literal normalize re-spelled for its callee's character width
             // names the bytes its first spelling was read from.

@@ -13,7 +13,7 @@ use super::printer::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
     aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name, call_argument_type,
     is_aggregate_type_name, print_inferred_extern, print_unknown_arity_extern,
-    surface_type_definition_source, type_byte_size,
+    surface_type_definition_source,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
@@ -987,11 +987,11 @@ fn prepare_print(hir: &HirFunction, options: &MlilPreviewOptions) -> PreparedPri
 pub(crate) fn with_printed_aggregate_names<R>(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
-    f: impl FnOnce() -> R,
+    f: impl FnOnce(&AggregateVariantScope) -> R,
 ) -> R {
     let prepared = prepare_print(hir, options);
-    let _names = AggregateVariantScope::enter(prepared.aggregate_typedefs.variants);
-    f()
+    let names = AggregateVariantScope::enter(prepared.aggregate_typedefs.variants);
+    f(&names)
 }
 
 pub(crate) fn render_hir_function_with_provenance(
@@ -1677,9 +1677,80 @@ struct AggregateShapes {
     /// The recovered type of each parameter and local, to tell which shape a
     /// member read through a variable belongs to.
     var_types: HashMap<String, NirType>,
+    /// Pairs of shapes the function treats as one value: where C needs the two
+    /// pointer types to be one type (assignment, return, an argument of the
+    /// same callee, the arms of a select), the shapes have to be one layout.
+    flows: Vec<(ShapeNode, ShapeNode)>,
+    return_type: Option<NirType>,
+    call_arguments: HashMap<(String, usize), NirType>,
 }
 
+type ShapeNode = (u32, AggregateShapeKey);
+
 impl AggregateShapes {
+    /// The type `expr` has where it is used.
+    fn flow_type(&self, expr: &HirExpr) -> NirType {
+        match expr {
+            HirExpr::Var(name) => self
+                .var_types
+                .get(name)
+                .cloned()
+                .unwrap_or(NirType::Unknown),
+            other => expr_type(other),
+        }
+    }
+
+    fn lvalue_type(&self, lhs: &HirLValue) -> NirType {
+        match lhs {
+            HirLValue::Var(name) => self
+                .var_types
+                .get(name)
+                .cloned()
+                .unwrap_or(NirType::Unknown),
+            HirLValue::Deref { ty, .. } | HirLValue::FieldAccess { ty, .. } => ty.clone(),
+            HirLValue::Index { elem_ty, .. } => elem_ty.clone(),
+        }
+    }
+
+    /// Record that a value of type `a` is used as a value of type `b`.
+    fn flow(&mut self, a: &NirType, b: &NirType) {
+        match (a, b) {
+            (NirType::Ptr(a), NirType::Ptr(b)) => self.flow(a, b),
+            (
+                NirType::Aggregate {
+                    size: a_size,
+                    fields: a_fields,
+                },
+                NirType::Aggregate {
+                    size: b_size,
+                    fields: b_fields,
+                },
+            ) if a_size == b_size => {
+                self.add_type(*a_size, a_fields);
+                self.add_type(*b_size, b_fields);
+                self.flows.push((
+                    (*a_size, aggregate_shape_key(a_fields)),
+                    (*b_size, aggregate_shape_key(b_fields)),
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    fn flow_argument(&mut self, target: &str, index: usize, ty: &NirType) {
+        match self
+            .call_arguments
+            .get(&(target.to_string(), index))
+            .cloned()
+        {
+            Some(first) => self.flow(&first, ty),
+            None => {
+                self.call_arguments
+                    .insert((target.to_string(), index), ty.clone());
+            }
+        }
+    }
+
     fn add_type(&mut self, size: u32, fields: &[StructField]) -> &mut ShapeContribution {
         let entry = self
             .shapes
@@ -1694,53 +1765,95 @@ impl AggregateShapes {
         entry
     }
 
-    /// Cluster the shapes of each size into layouts. Shapes are visited
-    /// fullest first (most members, then by key) and join the first layout
-    /// they agree with, so the result is a function of the shape set alone and
-    /// the plain `struct sN` is the layout that says the most.
+    /// Cluster the shapes of each size into layouts.
+    ///
+    /// Shapes the function treats as one value (see `flows`) are one
+    /// component and share a layout whatever they say; components are then
+    /// visited fullest first (most members, then by key) and join the first
+    /// layout they agree with. The result is a function of the shape set and
+    /// the flows alone, and the plain `struct sN` is the layout that says the
+    /// most.
     fn resolve(self) -> AggregateLayouts {
-        let mut by_size: BTreeMap<u32, Vec<(AggregateShapeKey, Members, AccessedNames)>> =
-            BTreeMap::new();
+        fn find(parent: &BTreeMap<ShapeNode, ShapeNode>, node: &ShapeNode) -> ShapeNode {
+            let mut current = node.clone();
+            while let Some(next) = parent.get(&current) {
+                current = next.clone();
+            }
+            current
+        }
+        let mut parent: BTreeMap<ShapeNode, ShapeNode> = BTreeMap::new();
+        for (a, b) in &self.flows {
+            let (ra, rb) = (find(&parent, a), find(&parent, b));
+            if ra != rb {
+                let (low, high) = if ra < rb { (ra, rb) } else { (rb, ra) };
+                parent.insert(high, low);
+            }
+        }
+        // size -> component representative -> its shapes.
+        let mut by_size: BTreeMap<u32, BTreeMap<ShapeNode, Vec<ResolvedShape>>> = BTreeMap::new();
         for size in &self.copied {
             by_size.entry(*size).or_default();
         }
-        for ((size, key), shape) in self.shapes {
+        for (node, shape) in self.shapes {
+            let size = node.0;
             let mut effective = shape.fields;
             for (offset, member) in shape.accessed {
                 merge_member(size, &mut effective, offset, member);
             }
+            let component = find(&parent, &node);
             by_size
                 .entry(size)
                 .or_default()
-                .push((key, effective, shape.read));
+                .entry(component)
+                .or_default()
+                .push(ResolvedShape {
+                    key: node.1,
+                    members: effective,
+                    read: shape.read,
+                });
         }
         let mut out = AggregateLayouts::default();
-        for (size, mut shapes) in by_size {
-            shapes.sort_by(|(a_key, a, _), (b_key, b, _)| {
-                b.len().cmp(&a.len()).then_with(|| a_key.cmp(b_key))
+        for (size, components) in by_size {
+            let mut components: Vec<ResolvedComponent> = components
+                .into_values()
+                .map(|shapes| ResolvedComponent::new(size, shapes))
+                .collect();
+            components.sort_by(|a, b| {
+                b.members
+                    .len()
+                    .cmp(&a.members.len())
+                    .then_with(|| a.keys.cmp(&b.keys))
             });
             let mut groups: Vec<AggregateLayout> = Vec::new();
             let mut group_reads: Vec<AccessedNames> = Vec::new();
-            for (key, effective, read) in shapes {
-                if effective.is_empty() {
+            for component in components {
+                if component.members.is_empty() {
                     continue;
                 }
                 let index = groups
                     .iter()
                     .zip(&group_reads)
                     .position(|(group, group_read)| {
-                        members_agree(size, &group.fields, group_read, &effective, &read)
+                        members_agree(
+                            size,
+                            &group.fields,
+                            group_read,
+                            &component.members,
+                            &component.read,
+                        )
                     })
                     .unwrap_or_else(|| {
                         groups.push(AggregateLayout::default());
                         group_reads.push(AccessedNames::new());
                         groups.len() - 1
                     });
-                group_reads[index].extend(read);
-                for (offset, member) in effective {
+                group_reads[index].extend(component.read);
+                for (offset, member) in component.members {
                     merge_member(size, &mut groups[index].fields, offset, member);
                 }
-                out.variants.insert((size, key), index as u32);
+                for key in component.keys {
+                    out.variants.insert((size, key), index as u32);
+                }
             }
             if groups.is_empty() {
                 groups.push(AggregateLayout::default());
@@ -1769,6 +1882,61 @@ impl AggregateShapes {
             }
         }
         out
+    }
+}
+
+/// One shape's members (declared and read) and the names read through it.
+struct ResolvedShape {
+    key: AggregateShapeKey,
+    members: Members,
+    read: AccessedNames,
+}
+
+/// The shapes joined by value flow, with the members they share.
+struct ResolvedComponent {
+    keys: Vec<AggregateShapeKey>,
+    members: Members,
+    read: AccessedNames,
+}
+
+impl ResolvedComponent {
+    /// Shapes of one value must be one layout, so their members are merged
+    /// even where they disagree: fullest shape first, a member that says
+    /// less (a size-only member, which only records a store's width) giving
+    /// way to one that says more, otherwise the first member standing.
+    fn new(size: u32, mut shapes: Vec<ResolvedShape>) -> Self {
+        shapes.sort_by(|a, b| {
+            b.members
+                .len()
+                .cmp(&a.members.len())
+                .then_with(|| a.key.cmp(&b.key))
+        });
+        let mut component = ResolvedComponent {
+            keys: Vec::new(),
+            members: Members::new(),
+            read: AccessedNames::new(),
+        };
+        for shape in shapes {
+            component.keys.push(shape.key);
+            component.read.extend(shape.read);
+            for (offset, member) in shape.members {
+                match component.members.get_mut(&offset) {
+                    None => {
+                        component.members.insert(offset, member);
+                    }
+                    Some(held) if says_less(size, &held.1, &member.1) => {
+                        if !is_placeholder_member_name(&member.0, offset)
+                            || is_placeholder_member_name(&held.0, offset)
+                        {
+                            held.0 = member.0;
+                        }
+                        held.1 = member.1;
+                    }
+                    Some(_) => merge_member(size, &mut component.members, offset, member),
+                }
+            }
+        }
+        component
     }
 }
 
@@ -1801,9 +1969,12 @@ fn names_agree(
 /// Whether two types at one offset are the same member type. The declared type
 /// decides what a read means in C (`a->x >> 1`, `a->x + 1.0f`, `a->inner.y`),
 /// so only these agree: equal types; a type with nothing recovered
-/// (`Unknown`); a size-only aggregate and anything of that exact byte size;
-/// pointers whose pointees agree. A member that would contain its own struct
-/// is never emitted and is not a type to disagree with.
+/// (`Unknown`); a size-only aggregate and any other type; pointers whose
+/// pointees agree. A size-only member (`undefined16`) is what a store wider
+/// than the members it overlaps leaves behind: it says how many bytes were
+/// written, not that a member of that extent exists, so it is not evidence
+/// against a typed member of any extent. A member that would contain its own
+/// struct is never emitted and is not a type to disagree with.
 fn member_types_agree(size: u32, ty: &NirType, other: &NirType) -> bool {
     if ty == other
         || field_would_be_self_referential(size, ty)
@@ -1815,11 +1986,10 @@ fn member_types_agree(size: u32, ty: &NirType, other: &NirType) -> bool {
     }
     match (ty, other) {
         (NirType::Ptr(a), NirType::Ptr(b)) => member_types_agree(size, a, b),
-        (NirType::Aggregate { size: s, fields }, o)
-        | (o, NirType::Aggregate { size: s, fields })
+        (NirType::Aggregate { fields, .. }, _) | (_, NirType::Aggregate { fields, .. })
             if fields.is_empty() =>
         {
-            type_byte_size(o) == Some(*s)
+            true
         }
         _ => false,
     }
@@ -1866,7 +2036,29 @@ fn members_agree(
     b.iter().all(|(offset, member)| {
         a.get(offset)
             .is_none_or(|held| member_agrees(size, *offset, held, a_read, member, b_read))
+    }) && !typed_member_inside_store_extent(a, b)
+        && !typed_member_inside_store_extent(b, a)
+}
+
+/// Whether a size-only member of `stores` covers a typed member of `typed`
+/// that starts strictly inside it. Merging the two would declare the typed
+/// member overlapping the store, so they are not one layout.
+fn typed_member_inside_store_extent(stores: &Members, typed: &Members) -> bool {
+    stores.iter().any(|(offset, member)| {
+        size_only_extent(member).is_some_and(|extent| {
+            typed
+                .range(offset + 1..offset.saturating_add(extent))
+                .any(|(_, other)| size_only_extent(other).is_none())
+        })
     })
+}
+
+/// The extent of a size-only member, when `member` is one.
+fn size_only_extent(member: &(String, NirType)) -> Option<u32> {
+    match &member.1 {
+        NirType::Aggregate { size, fields } if fields.is_empty() => Some(*size),
+        _ => None,
+    }
 }
 
 /// Add `member` to `members`. Where the offset is taken by an agreeing member,
@@ -2091,7 +2283,10 @@ fn collect_referenced_aggregate_typedefs<'a>(
     hir: &'a HirFunction,
     global_decl_types: impl IntoIterator<Item = &'a NirType>,
 ) -> AggregateLayouts {
-    let mut aggs = AggregateShapes::default();
+    let mut aggs = AggregateShapes {
+        return_type: Some(hir.return_type.clone()),
+        ..AggregateShapes::default()
+    };
     collect_aggregate_typedefs_from_type(&hir.return_type, &mut aggs);
     for binding in hir.params.iter().chain(hir.locals.iter()) {
         aggs.var_types
@@ -2105,8 +2300,11 @@ fn collect_referenced_aggregate_typedefs<'a>(
     for initializer in hir
         .locals
         .iter()
-        .filter_map(|local| local.initializer.as_ref())
+        .filter_map(|local| local.initializer.as_ref().map(|init| (local, init)))
     {
+        let (local, initializer) = initializer;
+        let value = aggs.flow_type(initializer);
+        aggs.flow(&value, &local.ty);
         collect_aggregate_typedefs_from_expr(initializer, &mut aggs);
     }
     aggs.resolve()
@@ -2136,12 +2334,19 @@ fn collect_aggregate_typedefs_from_stmts(stmts: &[HirStmt], aggs: &mut Aggregate
 fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateShapes) {
     match stmt {
         HirStmt::Assign { lhs, rhs, .. } => {
+            let (target, value) = (aggs.lvalue_type(lhs), aggs.flow_type(rhs));
+            aggs.flow(&value, &target);
             collect_aggregate_typedefs_from_lvalue(lhs, aggs);
             collect_aggregate_typedefs_from_expr(rhs, aggs);
         }
-        HirStmt::VaStart { va_list, .. }
-        | HirStmt::Expr(va_list, _)
-        | HirStmt::Return(Some(va_list), _) => {
+        HirStmt::Return(Some(value), _) => {
+            let value_ty = aggs.flow_type(value);
+            if let Some(returned) = aggs.return_type.clone() {
+                aggs.flow(&value_ty, &returned);
+            }
+            collect_aggregate_typedefs_from_expr(value, aggs);
+        }
+        HirStmt::VaStart { va_list, .. } | HirStmt::Expr(va_list, _) => {
             collect_aggregate_typedefs_from_expr(va_list, aggs);
         }
         HirStmt::Block(body) => collect_aggregate_typedefs_from_stmts(body, aggs),
@@ -2243,9 +2448,13 @@ fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateShap
             collect_aggregate_typedefs_from_expr(lhs, aggs);
             collect_aggregate_typedefs_from_expr(rhs, aggs);
         }
-        HirExpr::Call { args, ty, .. } => {
+        HirExpr::Call {
+            args, ty, target, ..
+        } => {
             collect_aggregate_typedefs_from_type(ty, aggs);
-            for arg in args {
+            for (index, arg) in args.iter().enumerate() {
+                let arg_ty = aggs.flow_type(arg);
+                aggs.flow_argument(target, index, &arg_ty);
                 collect_aggregate_typedefs_from_expr(arg, aggs);
             }
         }
@@ -2269,6 +2478,10 @@ fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateShap
             else_expr,
             ty,
         } => {
+            for arm in [then_expr, else_expr] {
+                let arm_ty = aggs.flow_type(arm);
+                aggs.flow(&arm_ty, ty);
+            }
             collect_aggregate_typedefs_from_type(ty, aggs);
             collect_aggregate_typedefs_from_expr(cond, aggs);
             collect_aggregate_typedefs_from_expr(then_expr, aggs);
@@ -2302,6 +2515,7 @@ fn collect_field_access_into_aggregate(
         HirExpr::Index { elem_ty, .. } => Some(elem_ty),
         HirExpr::Cast { ty, .. } => Some(ty),
         HirExpr::Var(name) => aggs.var_types.get(name),
+        HirExpr::FieldAccess { ty, .. } => Some(ty),
         _ => None,
     };
     let aggregate = match object {
@@ -2317,8 +2531,10 @@ fn collect_field_access_into_aggregate(
     };
     let shape = aggs.add_type(size, &fields);
     shape.read.insert((offset, field_name.to_string()));
-    if matches!(base, HirExpr::Index { .. }) {
-        // An element read adds the member to the layout.
+    if matches!(base, HirExpr::Index { .. }) || fields.is_empty() {
+        // An element read adds the member to the layout. So does a read
+        // through a reference that recovered no members of its own: the read
+        // is all that says which layout it is.
         shape
             .accessed
             .entry(offset)
@@ -3158,6 +3374,7 @@ impl PrintedGlobal {
 pub(crate) fn printed_globals(
     hir: &HirFunction,
     options: &MlilPreviewOptions,
+    _names: &AggregateVariantScope,
 ) -> Vec<PrintedGlobal> {
     if has_unknown_arity_declaration(hir) {
         return Vec::new();
@@ -3166,8 +3383,16 @@ pub(crate) fn printed_globals(
     for (address, name) in &options.global_names {
         addresses.entry(name.as_str()).or_default().push(*address);
     }
-    printed_global_decls(hir, options)
-        .0
+    // The declarations as the printer finally spells them: a field-less one
+    // adopts the layout its function recovered for that size.
+    let PreparedPrint {
+        mut printable,
+        mut decls,
+        aggregate_typedefs,
+        ..
+    } = prepare_print(hir, options);
+    adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
+    decls
         .into_iter()
         .map(|(name, ty)| {
             let address = match addresses.get(name.as_str()).map(Vec::as_slice) {
@@ -4141,7 +4366,11 @@ mod global_decl_tests {
             )],
             ..HirFunction::default()
         };
-        let globals = printed_globals(&hir, &options);
+        let globals = printed_globals(
+            &hir,
+            &options,
+            &AggregateVariantScope::enter(Default::default()),
+        );
         assert!(
             globals
                 .iter()
@@ -5158,20 +5387,24 @@ mod global_decl_tests {
         }
     }
 
-    /// A size-only member agrees with a member of exactly its size and with
-    /// nothing else: a 16-byte `field_0` is not the 4-byte `uint field_0`.
+    /// A size-only member is what a store wider than its members leaves
+    /// behind (a 16-byte zeroing over `uchar field_0` and what follows): it is
+    /// not evidence of a member of that extent, so it agrees with a typed
+    /// member of any extent, in either order, and the typed member is kept.
     #[test]
-    fn size_only_member_agrees_only_with_its_own_extent() {
+    fn size_only_member_is_not_evidence_of_an_extent() {
         let size_only = |bytes: u32| agg(32, vec![field(0, "field_0", fieldless_aggregate(bytes))]);
         let word = agg(32, vec![field(0, "field_0", uint_ty(32))]);
-        // 4 bytes of unknown type is a `uint`.
-        let rendered = render_reading(size_only(4), word.clone(), None);
-        assert!(!rendered.contains("_variant_"), "{rendered}");
-        assert!(rendered.contains("uint field_0;"), "{rendered}");
-        // 16 bytes is not.
-        for (a, b) in [(size_only(16), word.clone()), (word.clone(), size_only(16))] {
-            let rendered = render_reading(a, b, None);
-            assert!(rendered.contains("_variant_2"), "{rendered}");
+        for bytes in [4, 16] {
+            for (a, b) in [
+                (size_only(bytes), word.clone()),
+                (word.clone(), size_only(bytes)),
+            ] {
+                let rendered = render_reading(a, b, None);
+                assert!(!rendered.contains("_variant_"), "{rendered}");
+                assert!(rendered.contains("uint field_0;"), "{rendered}");
+                assert!(!rendered.contains("undefined16 field_0"), "{rendered}");
+            }
         }
     }
 
@@ -5210,8 +5443,12 @@ mod global_decl_tests {
         let hir = conflicting_layout_function(false);
         let options = preview_options_with_global("unused");
         let code = render_hir_function_with_global_decls(&hir, &options);
-        let variables = with_printed_aggregate_names(&hir, &options, || {
-            crate::render::recovered_variables(&hir)
+        let variables = with_printed_aggregate_names(&hir, &options, |names| {
+            crate::render::recovered_variables_with_instruction_addresses(
+                &hir,
+                &HashMap::default(),
+                names,
+            )
         });
         for variable in &variables {
             assert!(
@@ -5225,6 +5462,355 @@ mod global_decl_tests {
             variables.iter().any(|v| v.type_name.contains("_variant_2")),
             "{variables:?}"
         );
+    }
+
+    /// `params` as parameters of `two`, `locals` as locals; the body is the
+    /// statements.
+    fn render_function(
+        params: Vec<(&str, NirType)>,
+        locals: Vec<(&str, NirType)>,
+        body: Vec<HirStmt>,
+    ) -> String {
+        let binding = |(name, ty): (&str, NirType), origin| {
+            aggregate_test_binding(name, NirType::Ptr(Box::new(ty)), origin)
+        };
+        let hir = HirFunction {
+            name: "two".to_string(),
+            params: params
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| binding(p, NirBindingOrigin::ParamIndex(i)))
+                .collect(),
+            locals: locals
+                .into_iter()
+                .enumerate()
+                .map(|(i, l)| binding(l, NirBindingOrigin::StackOffset(-8 * (i as i64 + 1))))
+                .collect(),
+            return_type: NirType::Unknown,
+            body,
+            ..HirFunction::default()
+        };
+        render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"))
+    }
+
+    fn assign(lhs: &str, rhs: &str) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(lhs.to_string()),
+            rhs: HirExpr::Var(rhs.to_string()),
+        }
+    }
+
+    /// Two layouts of one size that really disagree (`len`/`cap` at 0) and a
+    /// third that only one of them declares `extra` for.
+    fn len_layout() -> NirType {
+        agg(
+            32,
+            vec![
+                field(0, "len", uint_ty(32)),
+                field(8, "tag", uint_ty(64)),
+                field(16, "z", uint_ty(64)),
+            ],
+        )
+    }
+
+    fn cap_layout() -> NirType {
+        agg(
+            32,
+            vec![
+                field(0, "cap", uint_ty(64)),
+                field(8, "tag", uint_ty(64)),
+                field(16, "extra", uint_ty(64)),
+            ],
+        )
+    }
+
+    /// Declares `extra`, and sorts after `len_layout` so that it is not the
+    /// layout a field-less reference would land on by default.
+    fn late_extra_layout() -> NirType {
+        agg(
+            32,
+            vec![
+                field(0, "zzz", uint_ty(64)),
+                field(8, "tag", uint_ty(64)),
+                field(16, "extra", uint_ty(64)),
+            ],
+        )
+    }
+
+    /// The type of `name` in the printed declarations (parameter or local).
+    fn declared_type(rendered: &str, name: &str) -> String {
+        let needle = format!(" * {name}");
+        let line = rendered
+            .lines()
+            .find(|l| l.contains(&needle))
+            .unwrap_or_else(|| panic!("no declaration of {name}: {rendered}"));
+        let before = line.split(&needle).next().unwrap();
+        before
+            .rsplit(['(', ',', ' '])
+            .next()
+            .map(|_| {
+                let start = before.rfind("struct ").unwrap();
+                before[start..].trim().to_string()
+            })
+            .unwrap()
+    }
+
+    /// References connected by value flow are one value, so one layout: a
+    /// local assigned from a parameter has the parameter's type even when the
+    /// layouts around them split.
+    #[test]
+    fn a_fieldless_local_takes_the_layout_of_the_value_it_flows_from() {
+        let rendered = render_function(
+            vec![("q", cap_layout()), ("r", len_layout())],
+            vec![("p", fieldless_aggregate(32))],
+            vec![assign("p", "r"), HirStmt::Return(None, Default::default())],
+        );
+        assert!(rendered.contains("_variant_2"), "{rendered}");
+        assert_eq!(
+            declared_type(&rendered, "p"),
+            declared_type(&rendered, "r"),
+            "{rendered}"
+        );
+        assert_ne!(
+            declared_type(&rendered, "q"),
+            declared_type(&rendered, "r"),
+            "{rendered}"
+        );
+    }
+
+    /// Two references that conflict as layouts but flow into one value (an
+    /// assignment, in either direction) are one layout: the split would make C
+    /// reject the assignment.
+    #[test]
+    fn layouts_joined_by_assignment_stay_one_layout() {
+        for (lhs, rhs) in [("a", "b"), ("b", "a")] {
+            let rendered = render_function(
+                vec![("a", len_layout()), ("b", cap_layout())],
+                vec![],
+                vec![assign(lhs, rhs), HirStmt::Return(None, Default::default())],
+            );
+            assert!(!rendered.contains("_variant_"), "{rendered}");
+            assert_eq!(
+                declared_type(&rendered, "a"),
+                declared_type(&rendered, "b"),
+                "{rendered}"
+            );
+        }
+    }
+
+    /// A field-less reference's own member reads say which layout it is: the
+    /// member has to be declared by the type it ends up with.
+    #[test]
+    fn a_fieldless_reference_reading_a_member_gets_a_layout_declaring_it() {
+        let read_extra = HirStmt::Expr(
+            HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Var("p".to_string())),
+                field_name: "extra".to_string(),
+                offset: 16,
+                ty: uint_ty(64),
+            },
+            Default::default(),
+        );
+        for params in [
+            vec![
+                ("p", fieldless_aggregate(32)),
+                ("q", len_layout()),
+                ("r", late_extra_layout()),
+            ],
+            vec![
+                ("r", late_extra_layout()),
+                ("q", len_layout()),
+                ("p", fieldless_aggregate(32)),
+            ],
+        ] {
+            let rendered = render_function(params, vec![], vec![read_extra.clone()]);
+            let ty = declared_type(&rendered, "p");
+            assert!(
+                definition_of(&rendered, &ty).contains("extra;"),
+                "p's type {ty} must declare `extra`: {rendered}"
+            );
+        }
+    }
+
+    /// A store wider than the members it overlaps (a 16-byte zeroing) is not a
+    /// layout of its own, so it agrees with the typed member at its offset and
+    /// the typed member is kept: bytes `4..16` of a 16-byte store over a `uint`
+    /// become padding. That is sound only while nothing is declared inside the
+    /// extent, which the next test pins from the other side.
+    #[test]
+    fn wide_store_over_a_typed_member_is_one_layout_while_its_extent_is_clear() {
+        let typed = agg(
+            32,
+            vec![
+                field(0, "field_0", uint_ty(32)),
+                field(16, "field_10", uint_ty(64)),
+            ],
+        );
+        let stores = agg(
+            32,
+            vec![
+                field(0, "field_0", fieldless_aggregate(16)),
+                field(16, "field_10", fieldless_aggregate(16)),
+            ],
+        );
+        for params in [
+            vec![("a", typed.clone()), ("b", stores.clone())],
+            vec![("b", stores.clone()), ("a", typed.clone())],
+        ] {
+            let rendered = render_function(params, vec![], vec![]);
+            assert!(!rendered.contains("_variant_"), "{rendered}");
+            assert_eq!(
+                declared_type(&rendered, "a"),
+                declared_type(&rendered, "b"),
+                "{rendered}"
+            );
+            assert!(rendered.contains("uint field_0;"), "{rendered}");
+            assert!(!rendered.contains("undefined16 field_0"), "{rendered}");
+            // The extent the store covered is padding, not another member.
+            assert!(rendered.contains("_pad_4[12]"), "{rendered}");
+        }
+    }
+
+    /// A member of either layout inside a store's extent would overlap it or
+    /// be typed away by it: unless value flow joins them, they are two layouts.
+    /// With the flow (the go `rbx = local_58` shape) they are one value and
+    /// stay one layout, so C accepts the assignment.
+    #[test]
+    fn wide_store_over_a_member_inside_its_extent_is_two_layouts_unless_assigned() {
+        let typed = agg(
+            48,
+            vec![
+                field(0, "field_0", uint_ty(8)),
+                field(24, "field_18", uint_ty(64)),
+            ],
+        );
+        let stores = agg(
+            48,
+            vec![
+                field(0, "field_0", fieldless_aggregate(16)),
+                field(16, "field_10", fieldless_aggregate(16)),
+                field(32, "field_20", fieldless_aggregate(16)),
+            ],
+        );
+        // `typed` declares offset 24, inside the store at 16..32.
+        let split = render_function(
+            vec![("local_58", typed.clone()), ("rbx", stores.clone())],
+            vec![],
+            vec![],
+        );
+        assert!(split.contains("_variant_"), "{split}");
+        assert_ne!(
+            declared_type(&split, "local_58"),
+            declared_type(&split, "rbx"),
+            "{split}"
+        );
+        let joined = render_function(
+            vec![("local_58", typed), ("rbx", stores)],
+            vec![],
+            vec![assign("rbx", "local_58")],
+        );
+        assert!(!joined.contains("_variant_"), "{joined}");
+        assert_eq!(
+            declared_type(&joined, "local_58"),
+            declared_type(&joined, "rbx"),
+            "{joined}"
+        );
+        assert!(joined.contains("uchar field_0;"), "{joined}");
+    }
+
+    /// A placeholder read through a nested member (`a->inner.field_0`) is a
+    /// read of the inner layout's placeholder.
+    #[test]
+    fn placeholder_read_through_a_nested_member_stays_declared() {
+        let inner_placeholder = agg(8, vec![field(0, "field_0", uint_ty(32))]);
+        let inner_named = agg(8, vec![field(0, "len", uint_ty(32))]);
+        let outer = |inner: NirType| agg(16, vec![field(0, "inner", inner)]);
+        let read = HirStmt::Expr(
+            HirExpr::FieldAccess {
+                base: Box::new(HirExpr::FieldAccess {
+                    base: Box::new(HirExpr::Var("a".to_string())),
+                    field_name: "inner".to_string(),
+                    offset: 0,
+                    ty: inner_placeholder.clone(),
+                }),
+                field_name: "field_0".to_string(),
+                offset: 0,
+                ty: uint_ty(32),
+            },
+            Default::default(),
+        );
+        let rendered = render_function(
+            vec![("a", outer(inner_placeholder)), ("b", outer(inner_named))],
+            vec![],
+            vec![read],
+        );
+        assert!(rendered.contains("uint field_0;"), "{rendered}");
+        assert!(rendered.contains("uint len;"), "{rendered}");
+        assert!(rendered.contains("struct s8_variant_2"), "{rendered}");
+    }
+
+    /// A table installed by an enclosing print never applies to a print that
+    /// has no conflict of its own.
+    #[test]
+    fn an_enclosing_variant_table_does_not_leak_into_another_print() {
+        let layout = agg(8, vec![field(0, "len", uint_ty(32))]);
+        let fields = match &layout {
+            NirType::Aggregate { fields, .. } => fields.clone(),
+            _ => unreachable!(),
+        };
+        let mut table = AggregateVariantTable::new();
+        table.insert((8, aggregate_shape_key(&fields)), 1);
+        let _outer = AggregateVariantScope::enter(table);
+        let rendered = render_function(
+            vec![("a", layout)],
+            vec![],
+            vec![HirStmt::Return(None, Default::default())],
+        );
+        assert!(!rendered.contains("_variant_"), "{rendered}");
+        assert!(rendered.contains("struct s8 {"), "{rendered}");
+    }
+
+    /// A global typed by a layout that has a variant in its function prints,
+    /// and reports, the variant's name.
+    #[test]
+    fn printed_global_type_name_is_the_printed_variant() {
+        let mut options = preview_options_with_global("g_desc");
+        options.global_sizes.insert(0x2000, 32);
+        let hir = HirFunction {
+            name: "two".to_string(),
+            params: vec![aggregate_test_binding(
+                "a",
+                NirType::Ptr(Box::new(len_layout())),
+                NirBindingOrigin::ParamIndex(0),
+            )],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Expr(
+                HirExpr::Load {
+                    ptr: Box::new(HirExpr::AddressOfGlobal("g_desc".to_string())),
+                    ty: cap_layout(),
+                },
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        };
+        let code = render_hir_function_with_global_decls(&hir, &options);
+        let globals = with_printed_aggregate_names(&hir, &options, |names| {
+            printed_globals(&hir, &options, names)
+        });
+        let global = globals
+            .iter()
+            .find(|g| g.name == "g_desc")
+            .unwrap_or_else(|| panic!("no g_desc in {globals:?}\n{code}"));
+        assert!(
+            code.contains(&format!("{} g_desc;", global.type_name())),
+            "{} g_desc is not declared in\n{code}",
+            global.type_name()
+        );
+        // The field-less global joins the fullest layout, the plain name; the
+        // layout the parameter took is the variant.
+        assert_eq!(global.type_name(), "struct s32", "{code}");
+        assert!(code.contains("struct s32_variant_2 * a"), "{code}");
     }
 
     /// A whole-object copy carries only its size. When that size is a struct
