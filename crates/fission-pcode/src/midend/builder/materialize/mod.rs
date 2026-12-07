@@ -260,10 +260,8 @@ impl<'a> PreviewBuilder<'a> {
             if let Some(output) = op.output.as_ref()
                 && let Some(name) = self.instruction_loop_var(block_idx, op.address, output)
             {
-                let rhs = self.with_lowering_site(site, |this| {
-                    visiting.clear();
-                    this.lower_def_op(op, &mut visiting)
-                })?;
+                visiting.clear();
+                let rhs = self.lower_def_op_at(site, op, &mut visiting)?;
                 body.push(PreHirStmt::Assign {
                     origin: Default::default(),
                     lhs: PreHirLValue::Var(name),

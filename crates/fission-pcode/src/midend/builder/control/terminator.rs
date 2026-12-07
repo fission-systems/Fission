@@ -1774,19 +1774,21 @@ impl<'a> PreviewBuilder<'a> {
             },
             |this| this.lower_wrapped_varnode(&branch_op.inputs[1], &mut HashSet::default()),
         )?;
-        let default_expr = self.with_lowering_site(
+        let default_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: branch_block_idx,
                 op_idx: default_op_idx,
             },
-            |this| this.lower_def_op(&branch_block.ops[default_op_idx], &mut HashSet::default()),
+            &branch_block.ops[default_op_idx],
+            &mut HashSet::default(),
         )?;
-        let alt_expr = self.with_lowering_site(
+        let alt_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: copy_idx,
                 op_idx: 0,
             },
-            |this| this.lower_def_op(&copy_block.ops[0], &mut HashSet::default()),
+            &copy_block.ops[0],
+            &mut HashSet::default(),
         )?;
 
         Ok(Some(vec![

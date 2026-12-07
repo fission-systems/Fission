@@ -616,24 +616,12 @@ fn a_web_on_the_primary_return_register_is_declined_as_excluded() {
 fn a_web_whose_cfg_differs_between_heritage_and_lowering_is_declined() {
     let mut builder = built(&two_nested_movw_movt_arms());
     let web = builder.join_web.webs[0].clone();
-    let phi_by_output: std::collections::BTreeMap<_, _> = builder
-        .scalar_ssa
-        .phis
-        .values()
-        .flatten()
-        .map(|phi| (phi.output, phi))
-        .collect();
+    let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+    let graph = crate::midend::builder::join_web::JoinWebGraph::new(&ssa);
     let phis: std::collections::BTreeSet<_> = web.phis.iter().copied().collect();
     let leaves: std::collections::BTreeSet<_> = web.leaves.iter().copied().collect();
     let reason = |builder: &PreviewBuilder<'_>| {
-        builder.join_web_decline_reason(
-            web.storage,
-            &phis,
-            &leaves,
-            false,
-            &web.readers,
-            &phi_by_output,
-        )
+        builder.join_web_decline_reason(web.storage, &phis, &leaves, false, &web.readers, &graph)
     };
     assert_eq!(
         reason(&builder),

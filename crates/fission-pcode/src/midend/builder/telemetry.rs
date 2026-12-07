@@ -154,6 +154,7 @@ pub(crate) struct MaterializationTelemetry {
     pub(crate) join_web_declined_validation_count: usize,
     pub(crate) join_web_declined_reevaluation_count: usize,
     pub(crate) join_web_offsite_change_count: usize,
+    pub(crate) join_web_declined_budget_count: usize,
     pub(crate) materialization_stabilized_count: usize,
     pub(crate) join_web_inconsistent_count: usize,
     pub(crate) join_web_inconsistent_function_count: usize,
@@ -186,6 +187,7 @@ impl MaterializationTelemetry {
         stats.join_web_declined_validation_count = self.join_web_declined_validation_count;
         stats.join_web_declined_reevaluation_count = self.join_web_declined_reevaluation_count;
         stats.join_web_offsite_change_count = self.join_web_offsite_change_count;
+        stats.join_web_declined_budget_count = self.join_web_declined_budget_count;
         stats.join_web_inconsistent_count = self.join_web_inconsistent_count;
         stats.join_web_inconsistent_function_count = self.join_web_inconsistent_function_count;
         stats.join_web_declined_cfg_mismatch_count = self.join_web_declined_cfg_mismatch_count;

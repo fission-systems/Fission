@@ -439,9 +439,7 @@ impl<'a> PreviewBuilder<'a> {
                 .get(site.op_idx)?
                 .clone();
             let expr = self
-                .with_lowering_site(site, |this| {
-                    this.lower_def_op(&def_op, &mut HashSet::default())
-                })
+                .lower_def_op_at(site, &def_op, &mut HashSet::default())
                 .ok()?;
             if !path_values.contains(&expr) {
                 path_values.push(expr);
@@ -1026,10 +1024,8 @@ impl<'a> PreviewBuilder<'a> {
                     .ops
                     .get(site.op_idx)?
                     .clone();
-                this.with_lowering_site(site, |this| {
-                    this.lower_def_op(&def_op, &mut HashSet::default())
-                })
-                .ok()
+                this.lower_def_op_at(site, &def_op, &mut HashSet::default())
+                    .ok()
             };
             let branch_value = lower_def(self, branch_def)?;
             let arm_value = lower_def(self, arm_def)?;

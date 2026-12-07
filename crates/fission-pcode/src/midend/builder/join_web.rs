@@ -16,9 +16,10 @@
 //! A web is the connected component of a phi over phi operands in both
 //! directions: the phis feeding it, the last writes under them, and every phi
 //! that consumes any of those. Every decline reason runs on that whole
-//! component. The rebuild is kept only if the validation holds (V1-V6 in
-//! `validate_join_web_repair` and `prepare_join_web_emission`); otherwise the
-//! function keeps its first lowering, byte for byte.
+//! component. The rebuild is kept only if the validation holds: V1-V6 in
+//! `validate_join_web_repair` and `prepare_join_web_emission`, and V7 in
+//! `build_hir`; otherwise the function keeps its first lowering, byte for
+//! byte.
 use super::ssa_emission::ssa_piece_type;
 use super::*;
 use fission_midend_core::ir::SsaStorageKey;
@@ -67,6 +68,34 @@ pub(super) struct JoinWeb {
     pub(super) decline: Option<JoinWebDecline>,
 }
 
+/// The phi graph of one function's scalar SSA, built once per function: the
+/// phi of each output value and, for each value, the phis that consume it.
+pub(in crate::midend::builder) struct JoinWebGraph<'s> {
+    phi_by_output: BTreeMap<SsaValueId, &'s NirPhiNode>,
+    consumers: BTreeMap<SsaValueId, Vec<SsaValueId>>,
+}
+
+impl<'s> JoinWebGraph<'s> {
+    pub(in crate::midend::builder) fn new(ssa: &'s NirScalarSsa) -> Self {
+        let phi_by_output: BTreeMap<SsaValueId, &NirPhiNode> = ssa
+            .phis
+            .values()
+            .flatten()
+            .map(|phi| (phi.output, phi))
+            .collect();
+        let mut consumers: BTreeMap<SsaValueId, Vec<SsaValueId>> = BTreeMap::new();
+        for (&output, phi) in &phi_by_output {
+            for operand in &phi.operands {
+                consumers.entry(operand.value).or_default().push(output);
+            }
+        }
+        Self {
+            phi_by_output,
+            consumers,
+        }
+    }
+}
+
 /// What a rebuild needs to name one web: the repairable web's phis and last
 /// writes keyed by stable facts only (phi block and storage, leaf block and
 /// op), never by `SsaValueId`, and the readers that took the fallback.
@@ -93,7 +122,7 @@ pub(super) struct JoinWebSeed {
 pub(super) struct AppliedWeb {
     pub(super) name: String,
     storage: SsaStorageKey,
-    values: BTreeSet<SsaValueId>,
+    pub(super) values: BTreeSet<SsaValueId>,
     leaves: Vec<SsaOpSite>,
     /// The names the first lowering gave this web's readers (the register's
     /// hardware name): a read of a web value must never produce one of them.
@@ -109,6 +138,9 @@ pub(in crate::midend::builder) enum JoinWebRepairFailure {
     OffSite,
     /// A definition reading the web is re-evaluated past a later write (V5).
     Reevaluation,
+    /// The rebuild did not fit in the work the first lowering left (or ran
+    /// past it): the first lowering is kept and its budget state untouched.
+    Budget,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -124,7 +156,7 @@ pub(super) struct JoinWebState {
     /// First lowering: the seed for a rebuild, when a web is repairable.
     pub(super) repair: Option<JoinWebSeed>,
     /// Rebuild only: the seed this builder was created with.
-    pub(super) seed: Option<JoinWebSeed>,
+    pub(super) seed: Option<std::rc::Rc<JoinWebSeed>>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
     pub(super) applied: Vec<AppliedWeb>,
     /// Rebuild only: `(definition site, use site)` of every definition that
@@ -134,6 +166,11 @@ pub(super) struct JoinWebState {
     /// as the web's name (V6). Recorded at the one entry point every read
     /// goes through, so it does not depend on which fallback produced it.
     pub(super) leaks: Vec<(JoinReadKey, String)>,
+    /// Rebuild only: `(block, op)` of every last write of an applied web.
+    pub(super) leaf_sites: BTreeSet<(usize, usize)>,
+    /// Rebuild only: the register operands of those writes that lowered to a
+    /// plain name, with the SSA value each one reads (V8).
+    pub(super) leaf_reads: Vec<JoinWebLeafRead>,
 }
 
 impl JoinWebState {
@@ -185,14 +222,10 @@ impl<'a> PreviewBuilder<'a> {
     fn join_web_class(
         &self,
         root: SsaValueId,
-        phi_by_output: &BTreeMap<SsaValueId, &NirPhiNode>,
+        graph: &JoinWebGraph<'_>,
     ) -> (BTreeSet<SsaValueId>, BTreeSet<SsaValueId>, bool) {
-        let mut consumers: BTreeMap<SsaValueId, Vec<SsaValueId>> = BTreeMap::new();
-        for (&output, phi) in phi_by_output {
-            for operand in &phi.operands {
-                consumers.entry(operand.value).or_default().push(output);
-            }
-        }
+        let phi_by_output = &graph.phi_by_output;
+        let consumers = &graph.consumers;
         let mut phis = BTreeSet::new();
         let mut leaves = BTreeSet::new();
         let mut has_entry_leaf = false;
@@ -254,6 +287,22 @@ impl<'a> PreviewBuilder<'a> {
         ))
     }
 
+    /// The name `value`'s defining write was materialized under, from either
+    /// table the lowering names definitions in.
+    fn join_web_value_emitted_name(&self, value: SsaValueId) -> Option<&String> {
+        let site = self.join_web_leaf_site(value)?;
+        let op = self
+            .pcode
+            .blocks
+            .get(site.block as usize)?
+            .ops
+            .get(site.op as usize)?;
+        let output = op.output.as_ref()?;
+        self.materialized_vns
+            .get(&MaterializedVarnodeKey::new(output, op))
+            .or_else(|| self.join_web_leaf_emitted_name(value))
+    }
+
     /// Whether heritage and lowering disagree on the CFG around the web: a
     /// block the web touches, or a predecessor of one of its phis, has a
     /// different successor set in lowering's CFG, or an irreducible edge ends
@@ -298,7 +347,7 @@ impl<'a> PreviewBuilder<'a> {
         leaves: &BTreeSet<SsaValueId>,
         has_entry_leaf: bool,
         readers: &[(JoinReadKey, String)],
-        phi_by_output: &BTreeMap<SsaValueId, &NirPhiNode>,
+        graph: &JoinWebGraph<'_>,
     ) -> Option<JoinWebDecline> {
         if !self.virtual_block_map.is_empty() || self.join_web_cfg_differs(phis, leaves, readers) {
             return Some(JoinWebDecline::CfgMismatch);
@@ -378,7 +427,7 @@ impl<'a> PreviewBuilder<'a> {
         // its phi's.
         for &phi in phis {
             let output_high = self.scalar_ssa.value_high_variables[phi.0 as usize];
-            let coalesced = phi_by_output.get(&phi).is_none_or(|node| {
+            let coalesced = graph.phi_by_output.get(&phi).is_none_or(|node| {
                 node.operands.iter().all(|operand| {
                     self.scalar_ssa.value_high_variables[operand.value.0 as usize] == output_high
                 })
@@ -398,13 +447,9 @@ impl<'a> PreviewBuilder<'a> {
         if self.join_web.reads.is_empty() {
             return;
         }
-        let ssa = self.scalar_ssa.clone();
-        let phi_by_output: BTreeMap<SsaValueId, &NirPhiNode> = ssa
-            .phis
-            .values()
-            .flatten()
-            .map(|phi| (phi.output, phi))
-            .collect();
+        // Shared with the builder (an `Rc`), so this is a pointer copy.
+        let ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        let graph = JoinWebGraph::new(&ssa);
         // One web per connected class: classes sharing a phi or a leaf merge.
         struct Class {
             phis: BTreeSet<SsaValueId>,
@@ -424,7 +469,7 @@ impl<'a> PreviewBuilder<'a> {
                 existing.readers.push((*key, read.name.clone()));
                 continue;
             }
-            let (phis, leaves, has_entry_leaf) = self.join_web_class(read.value, &phi_by_output);
+            let (phis, leaves, has_entry_leaf) = self.join_web_class(read.value, &graph);
             let mut merged = Class {
                 phis,
                 leaves,
@@ -474,7 +519,7 @@ impl<'a> PreviewBuilder<'a> {
                 &class.leaves,
                 class.has_entry_leaf,
                 &class.readers,
-                &phi_by_output,
+                &graph,
             );
             let mut readers = class.readers;
             readers.sort();
@@ -605,10 +650,14 @@ impl<'a> PreviewBuilder<'a> {
     /// the repair). A read of a web's storage at a site whose operation does
     /// not read it (a call argument recovered at the call, an implicit read)
     /// has no SSA value to resolve, so it must not come out under one of those
-    /// names either: it may be a web value spelled as the register. The check
-    /// looks at what `lower_varnode` returned, whichever of the fallbacks
-    /// produced it, so it does not depend on the four sites that record
-    /// reads.
+    /// names either: it may be a web value spelled as the register, whatever
+    /// its width. The check looks at what `lower_varnode` returned, whichever
+    /// of the fallbacks produced it, so it does not depend on the sites that
+    /// record reads.
+    ///
+    /// The register operands of a web's own last writes are recorded as well
+    /// (V8): those writes are new output, and nothing else checks what their
+    /// operands read.
     pub(super) fn note_join_web_read_result(
         &mut self,
         vn: &Varnode,
@@ -625,10 +674,34 @@ impl<'a> PreviewBuilder<'a> {
             offset: vn.offset,
             size: vn.size,
         };
+        let block = self.pcode_block_idx(site.block_idx);
+        let at_leaf = self.join_web.leaf_sites.contains(&(block, site.op_idx));
+        // A value of a web belongs to the web's storage, so a read that
+        // overlaps no web's storage is neither a leak nor a leaf operand
+        // unless it is read by a web's own write.
+        if !at_leaf
+            && !self
+                .join_web
+                .applied
+                .iter()
+                .any(|web| storages_overlap(web.storage, storage))
+        {
+            return;
+        }
+        let key = (block, site.op_idx, vn.space_id, vn.offset, vn.size);
         let value = self.scalar_ssa_value_at_use(vn, site);
+        if let (Some(value), PreHirExpr::Var(name)) = (value, expr)
+            && at_leaf
+        {
+            self.join_web.leaf_reads.push(JoinWebLeafRead {
+                key,
+                value,
+                name: name.clone(),
+            });
+        }
         let web = self.join_web.applied.iter().find(|web| match value {
             Some(value) => web.values.contains(&value),
-            None => web.storage == storage,
+            None => storages_overlap(web.storage, storage),
         });
         let Some(web) = web else {
             return;
@@ -643,26 +716,21 @@ impl<'a> PreviewBuilder<'a> {
             (other, _) => mentions_reader_name(other),
         };
         if leaked {
-            let key = (
-                self.pcode_block_idx(site.block_idx),
-                site.op_idx,
-                vn.space_id,
-                vn.offset,
-                vn.size,
-            );
             self.join_web.leaks.push((key, format!("{expr:?}")));
         }
     }
 
-    /// Record a definition re-evaluated at the current site whose expression
-    /// reads a web name (rebuild only).
-    pub(super) fn note_def_reevaluation(&mut self, def_site: LoweringSite, expr: &PreHirExpr) {
+    /// Rebuild only: a definition re-evaluated at `use_site` (`lower_def_op_at`
+    /// reports every one) whose expression reads a web name.
+    pub(super) fn note_def_reevaluation(
+        &mut self,
+        def_site: LoweringSite,
+        use_site: LoweringSite,
+        expr: &PreHirExpr,
+    ) {
         if self.join_web.applied.is_empty() {
             return;
         }
-        let Some(use_site) = self.current_lowering_site else {
-            return;
-        };
         let mut vars = HashSet::default();
         Self::collect_var_names_in_expr(expr, &mut vars);
         if self
@@ -677,19 +745,21 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Rebuild only: name every seeded web with one fresh name through the
     /// scalar-SSA emission plan. Declines (returns false) on anything the
-    /// first lowering did not see: the rebuild is then discarded.
+    /// first lowering did not see; the caller then drops this builder and
+    /// keeps the first lowering, so the builder is mutated in place.
+    ///
+    /// The plan gives each web value its name in `ssa_emission.bindings`.
+    /// `operation_bindings` is not set for the leaves: it names multi-piece
+    /// writes only (`pieces.len() > 1`), and a web leaf is exactly one
+    /// full-width piece (`PartialWidth` declines the rest), so the value's
+    /// binding is its whole naming.
     pub(super) fn prepare_join_web_emission(&mut self) -> bool {
         let Some(seed) = self.join_web.seed.clone() else {
             return true;
         };
-        let ssa = self.scalar_ssa.clone();
-        let phi_by_output: BTreeMap<SsaValueId, &NirPhiNode> = ssa
-            .phis
-            .values()
-            .flatten()
-            .map(|phi| (phi.output, phi))
-            .collect();
-        let mut trial = self.clone();
+        // Shared with the builder (an `Rc`), so this is a pointer copy.
+        let ssa = std::rc::Rc::clone(&self.scalar_ssa);
+        let graph = JoinWebGraph::new(&ssa);
         let mut applied = Vec::new();
         let mut seen = BTreeSet::new();
         for web in &seed.webs {
@@ -716,39 +786,30 @@ impl<'a> PreviewBuilder<'a> {
             let (Some(storage), Some(&root)) = (storage, phis.iter().next()) else {
                 return join_web_decline_note("prepare#3");
             };
-            // The web is the union of its readers' classes, so close over
-            // every phi the seed names, not only the first.
-            let mut class_phis = BTreeSet::new();
-            let mut class_leaves = BTreeSet::new();
-            let mut entry = false;
-            for &phi in &phis {
-                let (more_phis, more_leaves, more_entry) =
-                    trial.join_web_class(phi, &phi_by_output);
-                class_phis.extend(more_phis);
-                class_leaves.extend(more_leaves);
-                entry |= more_entry;
-            }
-            let _ = root;
+            // The class of any one phi is the whole connected component, so
+            // one walk from a phi of the seed is every phi's class.
+            let (class_phis, class_leaves, entry) = self.join_web_class(root, &graph);
             if entry
                 || class_phis != phis
                 || class_leaves != leaves
-                || trial
+                || self
                     .join_web_decline_reason(
                         storage,
                         &class_phis,
                         &class_leaves,
                         entry,
                         &web.readers,
-                        &phi_by_output,
+                        &graph,
                     )
                     .is_some()
             {
                 return join_web_decline_note("prepare#4");
             }
             let values: BTreeSet<SsaValueId> = class_phis.union(&class_leaves).copied().collect();
-            if values.iter().any(|value| {
-                trial.ssa_emission.bindings.contains_key(value) || !seen.insert(*value)
-            }) {
+            if values
+                .iter()
+                .any(|value| self.ssa_emission.bindings.contains_key(value) || !seen.insert(*value))
+            {
                 return join_web_decline_note("prepare#5");
             }
             let preserves_load = web.leaf_sites.iter().any(|site| {
@@ -756,8 +817,8 @@ impl<'a> PreviewBuilder<'a> {
                     == PcodeOpcode::Load
             });
             let ty = ssa_piece_type(storage.size);
-            let name = trial.next_unused_temp_binding_name(&ty);
-            trial.temps.insert(
+            let name = self.next_unused_temp_binding_name(&ty);
+            self.temps.insert(
                 name.clone(),
                 PreHirBinding {
                     name: name.clone(),
@@ -773,7 +834,7 @@ impl<'a> PreviewBuilder<'a> {
             );
             record_register_origin(&name, storage.offset, storage.size);
             for value in &values {
-                trial.ssa_emission.bindings.insert(*value, name.clone());
+                self.ssa_emission.bindings.insert(*value, name.clone());
             }
             applied.push(AppliedWeb {
                 name,
@@ -787,32 +848,61 @@ impl<'a> PreviewBuilder<'a> {
                     .collect(),
             });
         }
-        trial.terminator_cache.clear();
-        trial.lowered_block_stmts_cache.clear();
-        trial.invalidate_materialization_dependent_caches();
-        // V1: no read of a web name is reached without a write on some path.
-        let names: BTreeSet<String> = applied.iter().map(|web| web.name.clone()).collect();
-        let mut probe = trial.clone();
-        let pcode = self.pcode;
-        let initialized = with_discarded_register_origins(|| {
-            let mut bodies = Vec::new();
-            let mut terminators = Vec::new();
-            for block in &pcode.blocks {
-                bodies.push(probe.lower_block_stmts(block)?);
-                terminators.push(probe.lower_block_terminator(block.index as usize)?);
-            }
-            Ok::<_, MlilPreviewError>(probe.ssa_names_are_initialized(
-                &names,
-                &bodies,
-                &terminators,
-            ))
-        });
-        if !matches!(initialized, Ok(true)) {
-            return join_web_decline_note("prepare#6");
-        }
-        trial.join_web.applied = applied;
-        *self = trial;
+        self.terminator_cache.clear();
+        self.lowered_block_stmts_cache.clear();
+        self.invalidate_materialization_dependent_caches();
+        self.join_web.leaf_sites = applied
+            .iter()
+            .flat_map(|web| web.leaves.iter())
+            .map(|site| (site.block as usize, site.op as usize))
+            .collect();
+        self.join_web.applied = applied;
         true
+    }
+
+    /// V1: no read of a web name is reached without a write on some path,
+    /// over the rebuild's own lowered blocks: the statements the lowering
+    /// cached, and the terminators it cached. A terminator the lowering
+    /// dropped from its cache (a materialization change clears them) is
+    /// lowered on a throwaway clone, as is any block body that is missing;
+    /// no block is lowered again otherwise.
+    fn join_web_names_are_initialized(&self) -> bool {
+        let names: BTreeSet<String> = self
+            .join_web
+            .applied
+            .iter()
+            .map(|web| web.name.clone())
+            .collect();
+        let blocks = &self.pcode.blocks;
+        let mut probe = None;
+        let lowered = with_discarded_register_origins(|| {
+            let mut bodies = Vec::with_capacity(blocks.len());
+            let mut terminators = Vec::with_capacity(blocks.len());
+            for block in blocks {
+                let body_key = self.pcode_block_idx(block.index as usize);
+                let index = block.index as usize;
+                let body = match self.lowered_block_stmts_cache.get(&body_key) {
+                    Some(body) => std::rc::Rc::clone(body),
+                    None => {
+                        let probe = probe.get_or_insert_with(|| self.clone());
+                        std::rc::Rc::new(probe.lower_block_stmts(block)?)
+                    }
+                };
+                let terminator = match self.terminator_cache.get(&index) {
+                    Some(terminator) => terminator.clone(),
+                    None => {
+                        let probe = probe.get_or_insert_with(|| self.clone());
+                        probe.lower_block_terminator(index)?
+                    }
+                };
+                bodies.push(body);
+                terminators.push(terminator);
+            }
+            let bodies: Vec<&[PreHirStmt]> = bodies.iter().map(|body| body.as_slice()).collect();
+            let terminators: Vec<&LoweredTerminator> = terminators.iter().collect();
+            Ok::<_, MlilPreviewError>(self.ssa_names_are_initialized(&names, &bodies, &terminators))
+        });
+        matches!(lowered, Ok(true))
     }
 
     /// Whether some write of a web lies on a path from `def` to `usage`
@@ -864,6 +954,14 @@ impl<'a> PreviewBuilder<'a> {
         if applied.len() != seed.webs.len() {
             return Err(join_web_failure_note(Validation, "validate#1"));
         }
+        // Every materialized definition's name, keyed like the seed's.
+        let after: BTreeMap<JoinReadKey, &String> = self
+            .materialized_output_names
+            .iter()
+            .map(|((block, op, key), name)| {
+                ((*block, *op, key.space_id, key.offset, key.size), name)
+            })
+            .collect();
         // V2: every write of a web was emitted under the web's name.
         let mut web_sites = BTreeSet::new();
         for web in applied {
@@ -880,7 +978,7 @@ impl<'a> PreviewBuilder<'a> {
                     output.size,
                 );
                 web_sites.insert(key);
-                if self.join_web_leaf_name_at(key) != Some(&web.name) {
+                if after.get(&key).copied() != Some(&web.name) {
                     return Err(join_web_failure_note(Validation, "validate#3"));
                 }
             }
@@ -898,6 +996,26 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Err(join_web_failure_note(Validation, "validate#4"));
         }
+        // V1: no read of a web name is reached without a write on some path.
+        if !self.join_web_names_are_initialized() {
+            return Err(join_web_failure_note(Validation, "validate#13"));
+        }
+        // V8: a web write's operands read the value their SSA value names. A
+        // register operand that lowered to a plain name must be the name its
+        // defining write was emitted under (or the web's own name): a read
+        // that lowers to another variable would put a wrong value into the
+        // newly emitted write.
+        for read in &self.join_web.leaf_reads {
+            if self.join_web_value_name_differs(read) {
+                if join_web_diag_enabled() {
+                    eprintln!(
+                        "[JOINWEB] leaf operand {:?} reads `{}` for {:?}",
+                        read.key, read.name, read.value
+                    );
+                }
+                return Err(join_web_failure_note(Validation, "validate#14"));
+            }
+        }
         // V6: no read of a web value was lowered under another name.
         if !self.join_web.leaks.is_empty() {
             if join_web_diag_enabled() {
@@ -907,13 +1025,6 @@ impl<'a> PreviewBuilder<'a> {
         }
         // V4: every other name equals the first lowering's, up to renaming of
         // fresh temporaries.
-        let after: BTreeMap<JoinReadKey, &String> = self
-            .materialized_output_names
-            .iter()
-            .map(|((block, op, key), name)| {
-                ((*block, *op, key.space_id, key.offset, key.size), name)
-            })
-            .collect();
         let before_keys: BTreeSet<_> = seed
             .names
             .keys()
@@ -975,13 +1086,37 @@ impl<'a> PreviewBuilder<'a> {
         Ok(())
     }
 
-    fn join_web_leaf_name_at(&self, key: JoinReadKey) -> Option<&String> {
-        self.materialized_output_names
-            .iter()
-            .find_map(|((block, op, vn), name)| {
-                ((*block, *op, vn.space_id, vn.offset, vn.size) == key).then_some(name)
-            })
+    /// Whether `name`, the plain name a read of `value` lowered to, is
+    /// another variable than the one `value`'s defining write was emitted
+    /// under: its SSA binding, or the temporary the write was materialized
+    /// under. Only two builder temporaries are compared. A register's own name
+    /// (`r0` after a call, a parameter) is routinely a second name for a
+    /// materialized value, and a phi reads whatever merge name the join was
+    /// given, so neither is judged: a leaf whose operand resolves through a
+    /// register name to a different value is a known limit of this check (the
+    /// PR body names the function).
+    fn join_web_value_name_differs(&self, read: &JoinWebLeafRead) -> bool {
+        let (value, name) = (read.value, read.name.as_str());
+        if let Some(bound) = self.ssa_emission.bindings.get(&value) {
+            return bound != name;
+        }
+        if !matches!(
+            self.scalar_ssa.value(value).map(|fact| fact.definition),
+            Some(SsaValueDefinition::Operation(_))
+        ) || fresh_temp_prefix(name).is_none()
+        {
+            return false;
+        }
+        self.join_web_value_emitted_name(value)
+            .is_some_and(|emitted| fresh_temp_prefix(emitted).is_some() && emitted != name)
     }
+}
+
+/// Whether two register storages share a byte.
+fn storages_overlap(a: SsaStorageKey, b: SsaStorageKey) -> bool {
+    a.space_id == b.space_id
+        && a.offset < b.offset.saturating_add(u64::from(b.size))
+        && b.offset < a.offset.saturating_add(u64::from(a.size))
 }
 
 fn join_web_decline_note(stage: &str) -> bool {
@@ -1022,10 +1157,34 @@ fn erase_names(text: String) -> String {
 /// or has its address taken. Registers and parameters are not temporaries:
 /// the caller supplies them.
 pub(super) fn unassigned_temp_reads(function: &PreHirFunction) -> BTreeMap<String, usize> {
+    /// A statement head, kept as references: the text it is keyed by is only
+    /// formatted for the few statements that read an unassigned temporary.
+    enum Head<'s> {
+        Assign(&'s PreHirLValue, &'s PreHirExpr),
+        Expr(&'s PreHirExpr),
+        Return(&'s PreHirExpr),
+        If(&'s PreHirExpr),
+        While(&'s PreHirExpr),
+        For(&'s PreHirExpr),
+        Switch(&'s PreHirExpr),
+    }
+    impl Head<'_> {
+        fn text(&self) -> String {
+            erase_names(match self {
+                Head::Assign(lhs, rhs) => format!("{lhs:?} = {rhs:?}"),
+                Head::Expr(expr) => format!("{expr:?}"),
+                Head::Return(expr) => format!("return {expr:?}"),
+                Head::If(cond) => format!("if {cond:?}"),
+                Head::While(cond) => format!("while {cond:?}"),
+                Head::For(cond) => format!("for {cond:?}"),
+                Head::Switch(expr) => format!("switch {expr:?}"),
+            })
+        }
+    }
     fn heads<'s>(
         body: &'s [PreHirStmt],
         assigned: &mut BTreeSet<String>,
-        out: &mut Vec<(String, HashSet<String>)>,
+        out: &mut Vec<(Head<'s>, HashSet<String>)>,
     ) {
         let read = |exprs: &[&PreHirExpr]| {
             let mut vars = HashSet::default();
@@ -1048,13 +1207,13 @@ pub(super) fn unassigned_temp_reads(function: &PreHirFunction) -> BTreeMap<Strin
                         }
                         PreHirLValue::FieldAccess { base, .. } => vars.extend(read(&[base])),
                     }
-                    out.push((erase_names(format!("{lhs:?} = {rhs:?}")), vars));
+                    out.push((Head::Assign(lhs, rhs), vars));
                 }
                 PreHirStmt::Expr(expr, _) => {
-                    out.push((erase_names(format!("{expr:?}")), read(&[expr])));
+                    out.push((Head::Expr(expr), read(&[expr])));
                 }
                 PreHirStmt::Return(Some(expr), _) => {
-                    out.push((erase_names(format!("return {expr:?}")), read(&[expr])));
+                    out.push((Head::Return(expr), read(&[expr])));
                 }
                 PreHirStmt::If {
                     cond,
@@ -1062,12 +1221,12 @@ pub(super) fn unassigned_temp_reads(function: &PreHirFunction) -> BTreeMap<Strin
                     else_body,
                     ..
                 } => {
-                    out.push((erase_names(format!("if {cond:?}")), read(&[cond])));
+                    out.push((Head::If(cond), read(&[cond])));
                     heads(then_body, assigned, out);
                     heads(else_body, assigned, out);
                 }
                 PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
-                    out.push((erase_names(format!("while {cond:?}")), read(&[cond])));
+                    out.push((Head::While(cond), read(&[cond])));
                     heads(body, assigned, out);
                 }
                 PreHirStmt::For {
@@ -1081,7 +1240,7 @@ pub(super) fn unassigned_temp_reads(function: &PreHirFunction) -> BTreeMap<Strin
                         heads(std::slice::from_ref(init), assigned, out);
                     }
                     if let Some(cond) = cond {
-                        out.push((erase_names(format!("for {cond:?}")), read(&[cond])));
+                        out.push((Head::For(cond), read(&[cond])));
                     }
                     if let Some(update) = update {
                         heads(std::slice::from_ref(update), assigned, out);
@@ -1094,7 +1253,7 @@ pub(super) fn unassigned_temp_reads(function: &PreHirFunction) -> BTreeMap<Strin
                     default,
                     ..
                 } => {
-                    out.push((erase_names(format!("switch {expr:?}")), read(&[expr])));
+                    out.push((Head::Switch(expr), read(&[expr])));
                     for case in cases {
                         heads(&case.body, assigned, out);
                     }
@@ -1154,11 +1313,11 @@ pub(super) fn unassigned_temp_reads(function: &PreHirFunction) -> BTreeMap<Strin
     }
     address_taken(&function.body, &mut taken);
     let mut result = BTreeMap::new();
-    for (text, vars) in statements {
+    for (head, vars) in statements {
         if vars.iter().any(|var| {
             fresh_temp_prefix(var).is_some() && !assigned.contains(var) && !taken.contains(var)
         }) {
-            *result.entry(text).or_insert(0) += 1;
+            *result.entry(head.text()).or_insert(0) += 1;
         }
     }
     result
@@ -1198,19 +1357,68 @@ fn join_web_names_correspond<'n>(pairs: impl IntoIterator<Item = (&'n str, &'n s
     true
 }
 
+/// A register operand of a web's last write that lowered to a plain name.
+#[derive(Debug, Clone)]
+pub(super) struct JoinWebLeafRead {
+    key: JoinReadKey,
+    pub(super) value: SsaValueId,
+    name: String,
+}
+
+// Test seam: edits the rebuilt function before the post-build gate (V7)
+// sees it, so a test can prove the gate is wired into `build_hir`.
+#[cfg(test)]
+thread_local! {
+    pub(super) static REBUILD_TAMPER: std::cell::RefCell<Option<Box<dyn Fn(&mut PreHirFunction)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The builder as it stood after the first lowering's prelude (heritage,
+/// call-result priming and the SSA emission plan), and the register origins
+/// recorded up to there. A rebuild resumes from it instead of repeating the
+/// prelude: it is a pure function of the p-code and the options, so the
+/// state is the one a fresh builder reaches.
+pub(super) struct JoinWebCheckpoint<'a> {
+    pub(super) builder: PreviewBuilder<'a>,
+    pub(super) origins: HashMap<String, (u64, u32)>,
+}
+
 impl<'a> PreviewBuilder<'a> {
+    /// Whether the function has a phi of a register the SSA emission plan does
+    /// not own: the precondition of every join web. Cheap, and false for most
+    /// functions, so only a function that can have a web keeps a checkpoint.
+    pub(super) fn join_web_may_apply(&self) -> bool {
+        self.scalar_ssa.phis.values().flatten().any(|phi| {
+            is_register_space_id(phi.storage.space_id)
+                && !self.ssa_emission.bindings.contains_key(&phi.output)
+        })
+    }
+
     /// Build the function body, then rebuild it once when a join web was found
     /// whose last writes were emitted under another name than its readers. The
     /// rebuild names each web with one fresh name and is kept only if every
     /// other name is unchanged (see `validate_join_web_repair`).
+    ///
+    /// The rebuild is optional work: it runs under a scratch work meter sized
+    /// to the budget the first lowering left, and a skipped, failed or
+    /// over-budget rebuild leaves the function's budget exactly as the first
+    /// lowering did.
     pub(in crate::midend) fn build_hir(
         &mut self,
         name: &str,
         address: u64,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         let parent = take_register_origins();
-        let first = self.build_hir_pass(name, address);
+        let meter = fission_core::work_budget::current_work_meter();
+        let used_before = meter.as_ref().map_or(0, |meter| meter.usage().nir_build);
+        let mut checkpoint = None;
+        let first = self.build_hir_pass_with_checkpoint(name, address, &mut checkpoint);
         let first_origins = take_register_origins();
+        // The names seeded from operand metatypes are a per-thread channel the
+        // lowering overwrites; a discarded rebuild must give the first
+        // lowering's back, or normalization types its output from the
+        // rebuild's names.
+        let first_metatype_names = fission_midend_normalize::snapshot_operand_metatype_names();
         let restore = |parent: &HashMap<String, (u64, u32)>, extra: HashMap<String, (u64, u32)>| {
             for (name, origin) in parent.iter() {
                 record_register_origin(name, origin.0, origin.1);
@@ -1227,41 +1435,117 @@ impl<'a> PreviewBuilder<'a> {
             restore(&parent, first_origins);
             return first;
         };
-        let mut fresh = PreviewBuilder::new_with_binary(
-            self.pcode,
-            self.options,
-            self.binary,
-            self.type_context,
-        );
-        fresh.join_web.seed = Some(seed.clone());
-        let second = fresh.build_hir_pass(name, address);
-        let second_origins = take_register_origins();
         let webs = seed.webs.len();
-        let verdict = match (&second, &first) {
-            (Ok(second_hir), Ok(first_hir)) => fresh.validate_join_web_repair(&seed).and_then(|()| {
-                // V7: the rebuilt function reads no builder temporary that
-                // no statement assigns, beyond what the first lowering did.
-                // Independent of how a name was produced: a call-argument
-                // plan, a cached expression or a later pass would all show
-                // here.
-                let before = unassigned_temp_reads(first_hir);
-                let after = unassigned_temp_reads(second_hir);
-                if after
-                    .iter()
-                    .any(|(text, count)| before.get(text).is_none_or(|old| old < count))
-                {
+        // The work the rebuild may use: what the first lowering left. A
+        // rebuild that cannot fit in it is not started.
+        let scratch = match &meter {
+            None => None,
+            Some(meter) => {
+                let limits = meter.limits();
+                let used = meter.usage().nir_build;
+                let headroom = limits.nir_build.saturating_sub(used);
+                if meter.exhausted().is_some() || headroom < used.saturating_sub(used_before) {
+                    restore(&parent, first_origins);
+                    self.telemetry
+                        .materialization
+                        .join_web_declined_budget_count += webs;
                     if join_web_diag_enabled() {
-                        eprintln!("[JOINWEB] unassigned temporary read in rebuild: {after:?} vs {before:?}");
+                        eprintln!("[JOINWEB] join-web-skipped fn=0x{address:x} budget");
                     }
-                    Err(join_web_failure_note(JoinWebRepairFailure::Validation, "validate#12"))
-                } else {
-                    Ok(())
+                    return first;
                 }
-            }),
-            _ => Err(JoinWebRepairFailure::Validation),
+                Some(fission_core::work_budget::WorkMeter::new(
+                    fission_core::work_budget::StageWorkLimits {
+                        nir_build: headroom,
+                        normalize: u64::MAX,
+                        render: u64::MAX,
+                    },
+                ))
+            }
+        };
+        let seed = std::rc::Rc::new(seed);
+        let mut rebuild = || {
+            let (mut fresh, resumed) = match checkpoint.take() {
+                Some(checkpoint) => {
+                    take_register_origins();
+                    for (name, origin) in &checkpoint.origins {
+                        record_register_origin(name, origin.0, origin.1);
+                    }
+                    let mut fresh = checkpoint.builder;
+                    fresh.join_web.seed = Some(seed.clone());
+                    (fresh, true)
+                }
+                None => {
+                    let mut fresh = PreviewBuilder::new_with_binary(
+                        self.pcode,
+                        self.options,
+                        self.binary,
+                        self.type_context,
+                    );
+                    fresh.join_web.seed = Some(seed.clone());
+                    (fresh, false)
+                }
+            };
+            #[allow(unused_mut)]
+            let mut second = if resumed {
+                fresh.build_hir_after_prelude(name, address)
+            } else {
+                fresh.build_hir_pass(name, address)
+            };
+            #[cfg(test)]
+            if let Ok(hir) = &mut second {
+                REBUILD_TAMPER.with(|tamper| {
+                    if let Some(tamper) = tamper.borrow().as_ref() {
+                        tamper(hir);
+                    }
+                });
+            }
+            let second_origins = take_register_origins();
+            let verdict = match (&second, &first) {
+                (Ok(second_hir), Ok(first_hir)) => {
+                    fresh.validate_join_web_repair(&seed).and_then(|()| {
+                        // V7: the rebuilt function reads no builder temporary
+                        // that no statement assigns, beyond what the first
+                        // lowering did. Independent of how a name was
+                        // produced: a call-argument plan, a cached expression
+                        // or a later pass would all show here.
+                        let before = unassigned_temp_reads(first_hir);
+                        let after = unassigned_temp_reads(second_hir);
+                        if after
+                            .iter()
+                            .any(|(text, count)| before.get(text).is_none_or(|old| old < count))
+                        {
+                            if join_web_diag_enabled() {
+                                eprintln!("[JOINWEB] unassigned temporary read in rebuild: {after:?} vs {before:?}");
+                            }
+                            Err(join_web_failure_note(
+                                JoinWebRepairFailure::Validation,
+                                "validate#12",
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    })
+                }
+                _ => Err(JoinWebRepairFailure::Validation),
+            };
+            (fresh, second, second_origins, verdict)
+        };
+        let (fresh, second, second_origins, verdict) = match &scratch {
+            Some(scratch) => fission_core::work_budget::with_work_scope(scratch.clone(), rebuild),
+            None => rebuild(),
+        };
+        // A rebuild that ran past its scratch budget failed for that reason,
+        // whichever check noticed.
+        let verdict = match (&scratch, verdict) {
+            (Some(scratch), Err(_)) if scratch.exhausted().is_some() => {
+                Err(JoinWebRepairFailure::Budget)
+            }
+            (_, verdict) => verdict,
         };
         match (verdict, second) {
             (Ok(()), Ok(hir)) => {
+                let mut fresh = fresh;
                 restore(&parent, second_origins);
                 let carried = self.telemetry.materialization.clone();
                 let join = &mut fresh.telemetry.materialization;
@@ -1290,6 +1574,7 @@ impl<'a> PreviewBuilder<'a> {
             }
             (verdict, _) => {
                 restore(&parent, first_origins);
+                fission_midend_normalize::set_operand_metatype_names(first_metatype_names);
                 let join = &mut self.telemetry.materialization;
                 let reason = verdict.err().unwrap_or(JoinWebRepairFailure::Validation);
                 match reason {
@@ -1300,6 +1585,7 @@ impl<'a> PreviewBuilder<'a> {
                     JoinWebRepairFailure::Reevaluation => {
                         join.join_web_declined_reevaluation_count += webs
                     }
+                    JoinWebRepairFailure::Budget => join.join_web_declined_budget_count += webs,
                 }
                 if join_web_diag_enabled() {
                     eprintln!(

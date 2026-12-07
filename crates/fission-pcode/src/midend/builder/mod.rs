@@ -69,6 +69,10 @@ pub(super) fn record_register_origin(name: &str, offset: u64, size: u32) {
     });
 }
 
+pub(super) fn snapshot_register_origins() -> HashMap<String, (u64, u32)> {
+    REGISTER_ORIGINS.with(|slot| slot.borrow().clone())
+}
+
 pub(super) fn take_register_origins() -> HashMap<String, (u64, u32)> {
     REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
 }
@@ -880,6 +884,18 @@ impl<'a> PreviewBuilder<'a> {
         name: &str,
         address: u64,
     ) -> Result<PreHirFunction, MlilPreviewError> {
+        self.build_hir_pass_with_checkpoint(name, address, &mut None)
+    }
+
+    /// One full lowering of the function. When the function can have a join
+    /// web, `checkpoint` receives the builder as it stands once the prelude is
+    /// done, so a rebuild can resume there.
+    fn build_hir_pass_with_checkpoint(
+        &mut self,
+        name: &str,
+        address: u64,
+        checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
         self.current_function_name = Some(name.to_string());
         let _build = trace_span!(
             "preview_build_hir",
@@ -907,6 +923,31 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
+        if self.join_web.seed.is_none() && self.join_web_may_apply() {
+            let mut builder = self.clone();
+            // A clone shares these two with its original. The rebuild
+            // resumes from here as a fresh builder would, so it gets its own
+            // counters at the values the prelude left.
+            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
+                self.structuring_total_work_units.get(),
+            ));
+            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+            *checkpoint = Some(join_web::JoinWebCheckpoint {
+                builder,
+                origins: snapshot_register_origins(),
+            });
+        }
+        self.build_hir_after_prelude(name, address)
+    }
+
+    /// The part of a lowering that follows the prelude (heritage, call-result
+    /// priming, SSA emission plan): the join-web plan, the body and the
+    /// function surface.
+    fn build_hir_after_prelude(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
         if !self.prepare_join_web_emission() {
             return Err(MlilPreviewError::UnsupportedPattern(
                 "join web repair declined",

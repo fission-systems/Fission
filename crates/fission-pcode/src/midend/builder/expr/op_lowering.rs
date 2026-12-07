@@ -68,7 +68,11 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
-    pub(in crate::midend) fn lower_def_op(
+    /// Lower `op` at the current lowering site. A caller that lowers a
+    /// definition at the site of a different use goes through
+    /// `lower_def_op_at`, which is the only way to reach this from outside
+    /// the builder.
+    pub(in crate::midend::builder) fn lower_def_op(
         &mut self,
         op: &PcodeOp,
         visiting: &mut HashSet<VarnodeKey>,
@@ -84,6 +88,27 @@ impl<'a> PreviewBuilder<'a> {
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;
+        }
+        result
+    }
+
+    /// Lower `op` as the definition at `site`, for a use at the enclosing
+    /// lowering site. The one entry for re-evaluating a definition away from
+    /// its own site: when the use site differs, the join-web repair (V5)
+    /// records the pair, so no caller can re-lower a definition at a later
+    /// use without the check seeing it.
+    pub(in crate::midend) fn lower_def_op_at(
+        &mut self,
+        site: LoweringSite,
+        op: &PcodeOp,
+        visiting: &mut HashSet<VarnodeKey>,
+    ) -> Result<PreHirExpr, MlilPreviewError> {
+        let use_site = self.current_lowering_site;
+        let result = self.with_lowering_site(site, |this| this.lower_def_op(op, visiting));
+        if let (Ok(expr), Some(use_site)) = (&result, use_site)
+            && use_site != site
+        {
+            self.note_def_reevaluation(site, use_site, expr);
         }
         result
     }

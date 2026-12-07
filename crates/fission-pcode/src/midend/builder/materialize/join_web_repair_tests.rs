@@ -593,24 +593,12 @@ fn declined_edge_copy_a_phi_operand_is_not_coalesced_with_its_output() {
     let other = fission_midend_core::ir::SsaHighVariableId(u32::MAX);
     let leaf = web.leaves[0];
     ssa.value_high_variables[leaf.0 as usize] = other;
-    let phi_by_output: std::collections::BTreeMap<_, _> = builder
-        .scalar_ssa
-        .phis
-        .values()
-        .flatten()
-        .map(|phi| (phi.output, phi))
-        .collect();
+    let ssa = std::rc::Rc::clone(&builder.scalar_ssa);
+    let graph = crate::midend::builder::join_web::JoinWebGraph::new(&ssa);
     let phis: std::collections::BTreeSet<_> = web.phis.iter().copied().collect();
     let leaves: std::collections::BTreeSet<_> = web.leaves.iter().copied().collect();
     assert_eq!(
-        builder.join_web_decline_reason(
-            web.storage,
-            &phis,
-            &leaves,
-            false,
-            &web.readers,
-            &phi_by_output
-        ),
+        builder.join_web_decline_reason(web.storage, &phis, &leaves, false, &web.readers, &graph),
         Some(JoinWebDecline::EdgeCopy)
     );
 }
@@ -703,7 +691,7 @@ fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
         .expect("first pass");
     let seed = first.join_web.repair.take().expect("a repairable web");
     let mut fresh = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
-    fresh.join_web.seed = Some(seed.clone());
+    fresh.join_web.seed = Some(std::rc::Rc::new(seed.clone()));
     fresh.build_hir_pass("join_web", 0x1000).expect("rebuild");
     assert_eq!(
         fresh.validate_join_web_repair(&seed),
@@ -871,7 +859,7 @@ fn rebuilt_builder(pcode: &PcodeFunction) -> (PreviewBuilder<'static>, JoinWebSe
         .expect("first pass");
     let seed = first.join_web.repair.take().expect("a repairable web");
     let mut fresh = PreviewBuilder::new_with_binary(pcode, options, None, None);
-    fresh.join_web.seed = Some(seed.clone());
+    fresh.join_web.seed = Some(std::rc::Rc::new(seed.clone()));
     fresh.build_hir_pass("join_web", 0x1000).expect("rebuild");
     (fresh, seed)
 }
@@ -944,6 +932,41 @@ fn a_synthetic_read_of_the_web_register_under_a_reader_name_is_a_leak() {
 }
 
 #[test]
+fn a_narrower_synthetic_read_of_the_web_register_is_a_leak() {
+    // The same read taken at one byte: it has no SSA value either, and it
+    // overlaps the web's register without matching its width.
+    let (mut fresh, seed) = rebuilt_builder(&two_nested_movw_movt_arms());
+    let reader = fresh.join_web.applied[0].clone();
+    fresh.current_lowering_site = Some(LoweringSite {
+        block_idx: 5,
+        op_idx: 1,
+    });
+    let hardware = Ok(PreHirExpr::Var(
+        reader
+            .reader_names
+            .iter()
+            .next()
+            .cloned()
+            .expect("a reader name"),
+    ));
+    let narrow = Varnode { size: 1, ..reg(LR) };
+    fresh.note_join_web_read_result(&narrow, &hardware);
+    assert_eq!(fresh.join_web.leaks.len(), 1, "a narrower read is a leak");
+    assert_eq!(
+        fresh.validate_join_web_repair(&seed),
+        Err(JoinWebRepairFailure::Validation)
+    );
+    // The next register does not overlap: no leak.
+    fresh.join_web.leaks.clear();
+    let next = Varnode {
+        offset: LR + 4,
+        ..reg(LR)
+    };
+    fresh.note_join_web_read_result(&next, &hardware);
+    assert!(fresh.join_web.leaks.is_empty());
+}
+
+#[test]
 fn a_temporary_read_that_no_statement_assigns_is_reported() {
     // The rebuild is discarded when it reads a builder temporary nothing
     // assigns that the first lowering did not.
@@ -980,4 +1003,277 @@ fn a_temporary_read_that_no_statement_assigns_is_reported() {
         unassigned_temp_reads(&broken).is_empty(),
         "an assignment initializes it"
     );
+}
+
+/// The two-arm join of `two_nested_movw_movt_arms`, with arm A's last write
+/// reading another register that the arm wrote twice:
+/// `r1 = movw; r1 = movt; lr = movw; lr = r1 + 4`.
+fn leaf_reads_a_register() -> PcodeFunction {
+    let mut arm_a = movw_movt(0x3000, reg(0x24), 0x10, 1);
+    arm_a.extend([
+        mk(
+            0x71,
+            0x3008,
+            PcodeOpcode::IntZExt,
+            Some(reg(LR)),
+            vec![Varnode::constant(0x4530, 2)],
+        ),
+        mk(
+            0x72,
+            0x300c,
+            PcodeOpcode::IntAdd,
+            Some(reg(LR)),
+            vec![reg(0x24), Varnode::constant(4, 4)],
+        ),
+        branch(0x73, 0x3010, 0x6000),
+    ]);
+    nested_arms(arm_a, movw_movt_then_join(0x4000, 0x1111, 7))
+}
+
+#[test]
+fn a_web_write_whose_operand_reads_another_variable_discards_the_rebuild() {
+    // V8, through the real lowering: the operand `r1` of arm A's last write is
+    // recorded when the rebuild lowers it, and the recorded name must be the
+    // name `r1`'s defining write was emitted under.
+    let (mut fresh, seed) = rebuilt_builder(&leaf_reads_a_register());
+    assert!(
+        !fresh.join_web.leaf_reads.is_empty(),
+        "the rebuild's lowering records the operand reads of a web's writes"
+    );
+    assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
+    let value = fresh.join_web.leaf_reads[0].value;
+    let site = fresh
+        .join_web_leaf_site(value)
+        .expect("the operand is an operation's value");
+    let op = fresh.pcode.blocks[site.block as usize].ops[site.op as usize].clone();
+    let output = op.output.clone().expect("an output");
+    let key = MaterializedVarnodeKey::new(&output, &op);
+    assert!(
+        fresh.materialized_vns.contains_key(&key),
+        "the operand's definition is emitted under a name"
+    );
+    // The same read now disagrees with the name its definition was emitted
+    // under: the new write would take its operand from another variable.
+    fresh.materialized_vns.insert(key, "uVar8888".to_string());
+    assert_eq!(
+        fresh.validate_join_web_repair(&seed),
+        Err(JoinWebRepairFailure::Validation)
+    );
+}
+
+#[test]
+fn a_definition_lowered_at_a_later_use_is_recorded_and_declines_the_rebuild() {
+    // V5 through the real lowering entry, no injected pair: the definition at
+    // the first join (`uniq = lr + 4`, block 3 op 0) is lowered again for a
+    // use at the second join (block 6 op 1), with a later write of the web in
+    // block 4 between them.
+    let (mut fresh, seed) = rebuilt_builder(&reevaluated_across_a_later_write());
+    assert!(fresh.join_web.reevaluations.is_empty());
+    let def = LoweringSite {
+        block_idx: 3,
+        op_idx: 0,
+    };
+    let usage = LoweringSite {
+        block_idx: 6,
+        op_idx: 1,
+    };
+    let op = fresh.pcode.blocks[3].ops[0].clone();
+    fresh.current_lowering_site = Some(usage);
+    let expr = fresh
+        .lower_def_op_at(def, &op, &mut HashSet::default())
+        .expect("the definition lowers");
+    assert_eq!(
+        fresh.join_web.reevaluations,
+        vec![(def, usage)],
+        "re-evaluation at another site is recorded by the one entry, for {expr:?}"
+    );
+    assert_eq!(
+        fresh.validate_join_web_repair(&seed),
+        Err(JoinWebRepairFailure::Reevaluation)
+    );
+    // Control: lowered at its own site, nothing is recorded.
+    fresh.join_web.reevaluations.clear();
+    fresh.current_lowering_site = Some(def);
+    fresh
+        .lower_def_op_at(def, &op, &mut HashSet::default())
+        .expect("the definition lowers");
+    assert!(fresh.join_web.reevaluations.is_empty());
+}
+
+#[test]
+fn only_the_recording_entry_lowers_a_definition_at_another_site() {
+    // The audit that makes V5 complete: every call of `lower_def_op` in the
+    // crate is either the recording entry itself or lowers a definition at
+    // the site that owns it. A new caller fails here.
+    fn scan(dir: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("source dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                scan(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "rs")
+                && !path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().contains("test"))
+            {
+                let text = std::fs::read_to_string(&path).expect("source");
+                if text.contains(".lower_def_op(") {
+                    found.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let mut found = Vec::new();
+    scan(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/midend"),
+        &mut found,
+    );
+    found.sort();
+    assert_eq!(
+        found,
+        vec![
+            "op_lowering.rs".to_string(),
+            "replacement_plan.rs".to_string()
+        ],
+        "a definition lowered away from its own site must go through lower_def_op_at"
+    );
+}
+
+#[test]
+fn a_real_lowered_read_that_misses_the_web_name_discards_the_rebuild() {
+    // V6, through the wiring in `lower_varnode`: unbind one value of the web
+    // so the real lowering of the join's read falls back to the hardware name.
+    let (mut fresh, seed) = rebuilt_builder(&two_nested_movw_movt_arms());
+    assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
+    assert!(fresh.join_web.leaks.is_empty());
+    let phi = *fresh.join_web.applied[0]
+        .values
+        .iter()
+        .find(|value| {
+            matches!(
+                fresh.scalar_ssa.value(**value).map(|fact| fact.definition),
+                Some(fission_midend_core::ir::SsaValueDefinition::Phi { block: 5 })
+            )
+        })
+        .expect("the join's phi");
+    fresh.ssa_emission.bindings.remove(&phi);
+    fresh.current_lowering_site = Some(LoweringSite {
+        block_idx: 5,
+        op_idx: 0,
+    });
+    let expr = fresh
+        .lower_varnode(&reg(LR), &mut HashSet::default())
+        .expect("the read lowers");
+    assert_eq!(
+        fresh.join_web.leaks.len(),
+        1,
+        "the real read of the join came out as {expr:?} and must be a leak"
+    );
+    assert_eq!(
+        fresh.validate_join_web_repair(&seed),
+        Err(JoinWebRepairFailure::Validation)
+    );
+}
+
+#[test]
+fn the_post_build_gate_discards_a_rebuild_that_reads_an_unassigned_temporary() {
+    // V7, through `build_hir`: the rebuilt function is tampered with after its
+    // pass, as a later stage would, and the gate in `build_hir` must see it.
+    let pcode = two_nested_movw_movt_arms();
+    let untampered = runs(&pcode);
+    assert_eq!(untampered.stats.join_web_repaired_count, 1);
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|hir| {
+            hir.body.push(PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    target: "sink".to_string(),
+                    args: vec![PreHirExpr::Var("uVar9999".to_string())],
+                    ty: NirType::Unknown,
+                    origin: Default::default(),
+                },
+                Default::default(),
+            ));
+        }));
+    });
+    let tampered = runs(&pcode);
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(tampered.stats.join_web_repaired_count, 0);
+    assert_eq!(tampered.stats.join_web_declined_validation_count, 1);
+    assert_eq!(
+        tampered.first, tampered.last,
+        "the first lowering is kept byte for byte"
+    );
+}
+
+/// `build_hir` of `pcode` under a NirBuild budget of `limit`, and the meter.
+fn build_under_budget(
+    pcode: &PcodeFunction,
+    limit: Option<u64>,
+) -> (
+    Result<PreHirFunction, MlilPreviewError>,
+    fission_core::work_budget::WorkMeter,
+    crate::midend::builder::telemetry::MaterializationTelemetry,
+) {
+    use fission_core::work_budget::{StageWorkLimits, WorkMeter, with_work_scope};
+    let options = options();
+    let meter = WorkMeter::new(StageWorkLimits {
+        nir_build: limit.unwrap_or(u64::MAX),
+        normalize: u64::MAX,
+        render: u64::MAX,
+    });
+    let mut builder = PreviewBuilder::new_with_binary(pcode, &options, None, None);
+    let result = with_work_scope(meter.clone(), || builder.build_hir("join_web", 0x1000));
+    (result, meter, builder.telemetry.materialization.clone())
+}
+
+#[test]
+fn a_rebuild_does_not_spend_the_budget_the_first_lowering_left() {
+    let pcode = two_nested_movw_movt_arms();
+    let (repaired, meter, stats) = build_under_budget(&pcode, None);
+    let repaired = repaired.expect("an unlimited budget repairs");
+    assert_eq!(stats.join_web_repaired_count, 1);
+    let first_lowering = meter.usage().nir_build;
+    assert!(first_lowering > 0);
+    // Only a few units more than the first lowering used: the rebuild cannot
+    // fit, so it must not run, and the function must not become exhausted.
+    let (tight, meter, stats) = build_under_budget(&pcode, Some(first_lowering + 1));
+    let tight = tight.expect("the function the first lowering built stays built");
+    assert_eq!(
+        meter.exhausted(),
+        None,
+        "a skipped rebuild leaves the budget alone"
+    );
+    assert_eq!(
+        meter.usage().nir_build,
+        first_lowering,
+        "the budget state is exactly the first lowering's"
+    );
+    assert_eq!(stats.join_web_declined_budget_count, 1);
+    assert_eq!(stats.join_web_repaired_count, 0);
+    assert_ne!(
+        tight, repaired,
+        "the skipped rebuild keeps the first lowering"
+    );
+    // Control: the same function with room for the rebuild is repaired, and
+    // the rebuild's work is still not charged to the function's meter.
+    let (roomy, meter, stats) = build_under_budget(&pcode, Some(first_lowering * 4));
+    assert_eq!(roomy.expect("repaired"), repaired);
+    assert_eq!(stats.join_web_repaired_count, 1);
+    assert_eq!(meter.usage().nir_build, first_lowering);
+    assert_eq!(meter.exhausted(), None);
+}
+
+#[test]
+fn a_rebuild_that_outruns_its_scratch_budget_leaves_the_function_built() {
+    // Headroom exactly the first lowering's use: the rebuild starts, and the
+    // scratch meter cuts it off wherever it runs out; whatever happens, the
+    // function's own meter is the first lowering's.
+    let pcode = two_nested_movw_movt_arms();
+    let (_, meter, _) = build_under_budget(&pcode, None);
+    let first_lowering = meter.usage().nir_build;
+    for headroom in [first_lowering / 8, first_lowering / 2, first_lowering] {
+        let (result, meter, _) = build_under_budget(&pcode, Some(first_lowering + headroom));
+        result.expect("the function stays built");
+        assert_eq!(meter.exhausted(), None);
+        assert_eq!(meter.usage().nir_build, first_lowering);
+    }
 }

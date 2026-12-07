@@ -426,6 +426,7 @@ fn merge_materialization_stats(target: &mut NirBuildStats, other: &NirBuildStats
             join_web_declined_validation_count,
             join_web_declined_reevaluation_count,
             join_web_offsite_change_count,
+            join_web_declined_budget_count,
             join_web_inconsistent_count,
             join_web_inconsistent_function_count,
             join_web_declined_cfg_mismatch_count,

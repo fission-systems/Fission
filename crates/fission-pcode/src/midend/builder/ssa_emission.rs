@@ -464,10 +464,12 @@ impl<'a> PreviewBuilder<'a> {
         bodies: &[Vec<PreHirStmt>],
         terminators: &[LoweredTerminator],
     ) -> bool {
+        let bodies: Vec<&[PreHirStmt]> = bodies.iter().map(Vec::as_slice).collect();
+        let terminators: Vec<&LoweredTerminator> = terminators.iter().collect();
         self.ssa_names_are_initialized(
             &self.ssa_initialization_tracked_names(),
-            bodies,
-            terminators,
+            &bodies,
+            &terminators,
         )
     }
 
@@ -476,8 +478,8 @@ impl<'a> PreviewBuilder<'a> {
     pub(super) fn ssa_names_are_initialized(
         &self,
         names: &BTreeSet<String>,
-        bodies: &[Vec<PreHirStmt>],
-        terminators: &[LoweredTerminator],
+        bodies: &[&[PreHirStmt]],
+        terminators: &[&LoweredTerminator],
     ) -> bool {
         let tracked = SsaTrackedNames::new(names);
         // Defined on entry: the parameters, temps with an initializer, and
