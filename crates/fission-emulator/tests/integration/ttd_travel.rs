@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
-use fission_emulator::core::Emulator;
+use fission_emulator::core::{Emulator, RunOutcome, TtdSeekIncomplete};
 use fission_emulator::os::LinuxEnv;
 use fission_loader::loader::LoadedBinary;
 use fission_sleigh::runtime::RuntimeSleighFrontend;
@@ -61,6 +61,149 @@ fn build_at(path: &std::path::Path, max_inst: u64, ttd_interval: u64) -> Emulato
     }
     emu.apply_linux_image(info).expect("image");
     emu
+}
+
+#[test]
+fn seeking_past_an_expired_deadline_does_not_report_success() {
+    let reached = 200;
+    let target = 300;
+    let mut emu = build(reached, 4);
+    let _ = emu.run();
+    assert_eq!(
+        emu.inst_count, reached,
+        "fixture did not reach its start step"
+    );
+
+    emu.deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    let result = emu.ttd_seek(target);
+
+    let error = result.expect_err("seek reported success before reaching its target");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .expect("early stop should be a typed incomplete seek");
+    assert_eq!(incomplete.requested_step, target);
+    assert_eq!(incomplete.reached_step, reached);
+    assert_eq!(incomplete.pc, emu.pc);
+    assert_eq!(incomplete.outcome, Some(RunOutcome::Interrupted));
+    assert!(incomplete.reason.contains("Interrupted"));
+    assert_eq!(
+        emu.inst_count, reached,
+        "expired deadline should leave the machine at the actual reached step"
+    );
+    assert_eq!(
+        emu.max_inst,
+        Some(reached),
+        "temporary budget was not restored"
+    );
+    assert_eq!(
+        emu.ttd_snapshot_interval, 4,
+        "TTD recording was not restored"
+    );
+}
+
+#[test]
+fn seeking_between_sparse_snapshots_rejects_an_early_stop() {
+    let mut emu = build(600, 100);
+    let _ = emu.run();
+    let target = 250;
+    let expected_reached = emu
+        .ttd
+        .snapshots()
+        .iter()
+        .map(|snapshot| snapshot.step_index)
+        .filter(|step| *step <= target)
+        .max()
+        .expect("fixture should record a snapshot before the target");
+    assert!(expected_reached < target);
+    emu.deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+
+    let error = emu
+        .ttd_seek(target)
+        .expect_err("sparse-snapshot recomputation reported success early");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .expect("early stop should be a typed incomplete seek");
+    assert_eq!(incomplete.requested_step, target);
+    assert_eq!(incomplete.reached_step, expected_reached);
+    assert_eq!(incomplete.outcome, Some(RunOutcome::Interrupted));
+    assert_eq!(emu.inst_count, incomplete.reached_step);
+    assert_eq!(emu.max_inst, Some(600), "temporary budget was not restored");
+    assert_eq!(
+        emu.ttd_snapshot_interval, 100,
+        "TTD recording was not restored after sparse replay"
+    );
+}
+
+#[test]
+fn seeking_stops_at_a_breakpoint_and_reports_its_position() {
+    let mut probe = build(201, 0);
+    let _ = probe.run();
+    assert_eq!(probe.inst_count, 201);
+    let breakpoint_pc = probe.pc;
+
+    let mut emu = build(200, 4);
+    let _ = emu.run();
+    emu.set_breakpoint(breakpoint_pc);
+
+    let error = emu
+        .ttd_seek(300)
+        .expect_err("seek passed a breakpoint before the requested step");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .expect("early stop should be a typed incomplete seek");
+    assert_eq!(incomplete.reached_step, 201);
+    assert_eq!(incomplete.pc, breakpoint_pc);
+    assert_eq!(
+        incomplete.outcome,
+        Some(RunOutcome::HitBreakpoint(breakpoint_pc))
+    );
+}
+
+#[test]
+fn seeking_after_an_execution_error_reports_the_error_and_position() {
+    let mut emu = build(200, 4);
+    let _ = emu.run();
+    emu.pc = 0xdead_beef;
+
+    let error = emu
+        .ttd_seek(300)
+        .expect_err("seek reported success after decode failed");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .expect("execution error should be a typed incomplete seek");
+    assert_eq!(incomplete.requested_step, 300);
+    assert_eq!(incomplete.reached_step, 200);
+    assert_eq!(incomplete.pc, 0xdead_beef);
+    assert_eq!(incomplete.outcome, None);
+    assert!(incomplete.reason.starts_with("execution failed:"));
+}
+
+#[test]
+fn seeking_past_a_finite_guest_exit_reports_process_exit() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/linux_x64_hello_sys.elf");
+    let target = 10_000;
+    let mut emu = build_at(&path, target, 4);
+
+    let error = emu
+        .ttd_seek(target)
+        .expect_err("seek beyond finite guest exit reported success");
+    let incomplete = error
+        .downcast_ref::<TtdSeekIncomplete>()
+        .expect("guest exit should be a typed incomplete seek");
+    assert_eq!(incomplete.requested_step, target);
+    assert!(incomplete.reached_step < target);
+    assert_eq!(incomplete.outcome, Some(RunOutcome::ProcessExited));
+    assert!(emu.halt_requested);
+    assert_eq!(emu.exit_code, Some(0));
+}
+
+#[test]
+fn seeking_to_an_exact_step_reports_success() {
+    let mut emu = build(300, 100);
+    let _ = emu.run();
+    let outcome = emu.ttd_seek(250).expect("exact seek");
+    assert_eq!(emu.inst_count, 250);
+    assert_eq!(outcome, RunOutcome::Stepped);
 }
 
 /// Registers, plus the stack either side of the pointer.
