@@ -1010,7 +1010,9 @@ pub(super) fn narrow_zero_extended_return_width(
     // Rewrite join-temp constants only for signed narrow (signum/INT_MIN paths).
     // Unsigned zext narrow must not rewrite body temps (breaks loop-carried casts).
     if candidate_signed {
-        rewrite_i32_compatible_constants_in_body(&mut func.body, &candidate);
+        let mut returned = HashSet::default();
+        collect_returned_var_names(&func.body, &mut returned);
+        rewrite_i32_compatible_constants_in_body(&mut func.body, &candidate, &returned);
         narrow_returned_temp_bindings(func, &candidate);
     }
     true
@@ -1252,19 +1254,33 @@ fn collect_returned_var_names(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
 fn rewrite_i32_compatible_constants_in_body(
     stmts: &mut [PreHirStmt],
     narrowed_ty: &NirType,
+    returned: &HashSet<String>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
-        changed |= rewrite_i32_compatible_constants_in_stmt(stmt, narrowed_ty);
+        changed |= rewrite_i32_compatible_constants_in_stmt(stmt, narrowed_ty, returned);
     }
     changed
 }
 
-fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: &NirType) -> bool {
+fn rewrite_i32_compatible_constants_in_stmt(
+    stmt: &mut PreHirStmt,
+    narrowed_ty: &NirType,
+    returned: &HashSet<String>,
+) -> bool {
     match stmt {
-        PreHirStmt::Assign { rhs, .. } => {
-            rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty)
-        }
+        // Only a returned temporary is narrowed to the return width, so only its
+        // definitions may read as 32-bit values. Any other variable keeps its
+        // width: retyping `x = (ulong)y` or `x = 0xaaaaaaabUL` there turns a
+        // zero-extension into a truncation (or a sign-extending constant) that
+        // a later 64-bit use then reads. Constants both types read the same
+        // are still retyped, so conditions built beside the join stay equal.
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var(name),
+            rhs,
+            ..
+        } if returned.contains(name) => rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty),
+        PreHirStmt::Assign { rhs, .. } => retype_domain_neutral_constants(rhs, narrowed_ty),
         PreHirStmt::Return(Some(expr), _) => {
             rewrite_i32_compatible_constants_in_expr(expr, narrowed_ty)
         }
@@ -1274,6 +1290,7 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
         | PreHirStmt::DoWhile { body, .. } => rewrite_i32_compatible_constants_in_body(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             narrowed_ty,
+            returned,
         ),
         PreHirStmt::If {
             then_body,
@@ -1285,10 +1302,12 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     narrowed_ty,
+                    returned,
                 )
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     narrowed_ty,
+                    returned,
                 )
         }
         PreHirStmt::Switch {
@@ -1302,12 +1321,14 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
                 changed |= rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                     narrowed_ty,
+                    returned,
                 );
             }
             changed
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     narrowed_ty,
+                    returned,
                 )
         }
         PreHirStmt::For {
@@ -1315,15 +1336,16 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
         } => {
             let mut changed = false;
             if let Some(i) = init {
-                changed |= rewrite_i32_compatible_constants_in_stmt(i, narrowed_ty);
+                changed |= rewrite_i32_compatible_constants_in_stmt(i, narrowed_ty, returned);
             }
             if let Some(u) = update {
-                changed |= rewrite_i32_compatible_constants_in_stmt(u, narrowed_ty);
+                changed |= rewrite_i32_compatible_constants_in_stmt(u, narrowed_ty, returned);
             }
             changed
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     narrowed_ty,
+                    returned,
                 )
         }
         _ => false,

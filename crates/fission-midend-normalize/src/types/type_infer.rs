@@ -1982,6 +1982,65 @@ mod tests {
         }
     }
 
+    /// Narrowing the return to `int` rewrites only the definitions of the
+    /// returned temporary. A zero-extension or a wide constant assigned to any
+    /// other variable keeps its width: `xVar2 = (ulong)rdi` read as `(int)rdi`
+    /// sign-extends into a later 64-bit multiply (a magic-number unsigned
+    /// division after `dec edi`), and `0xaaaaaaabUL` read as `int` is negative.
+    #[test]
+    fn signed_return_narrowing_keeps_widths_of_non_returned_assignments() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let zext = PreHirExpr::Cast {
+            ty: u64_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("param_1".into())),
+        };
+        let magic = PreHirExpr::Const(0xaaaa_aaab, u64_ty.clone());
+        let mut func = PreHirFunction {
+            name: "wide_non_returned".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![
+                make_binding("xVar2"),
+                make_binding("xVar7"),
+                make_binding("xVar8"),
+            ],
+            return_type: u64_ty.clone(),
+            surface_return_type_name: None,
+            body: vec![
+                make_assign("xVar2", zext.clone()),
+                make_assign("xVar7", magic.clone()),
+                // signum-shaped join: the -1 arm is the signed evidence that
+                // narrows the return to `int`.
+                make_assign(
+                    "xVar8",
+                    PreHirExpr::Select {
+                        cond: Box::new(PreHirExpr::Var("c1".into())),
+                        then_expr: Box::new(PreHirExpr::Const(1, u64_ty.clone())),
+                        else_expr: Box::new(PreHirExpr::Const(4294967295, u64_ty.clone())),
+                        ty: u64_ty.clone(),
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("xVar8".into())), Default::default()),
+            ],
+            ..Default::default()
+        };
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_ty, "narrowing must still run");
+        let rhs_of = |idx: usize| match &func.body[idx] {
+            PreHirStmt::Assign { rhs, .. } => rhs.clone(),
+            other => panic!("expected assign, got {other:?}"),
+        };
+        assert_eq!(rhs_of(0), zext, "zero-extension of a non-returned var");
+        assert_eq!(rhs_of(1), magic, "wide constant of a non-returned var");
+    }
+
     /// A small unsigned constant operand of a comparison reads the same as
     /// `int`, so the narrowing still retypes it (the flag-condition fold
     /// relies on that); a constant outside `0..=i32::MAX` keeps its type.
