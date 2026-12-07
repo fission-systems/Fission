@@ -2007,7 +2007,7 @@ change, and only <code>release-tag.yml</code> attaches the results to a release.
 <td>winget (Windows)</td>
 <td><code>FissionSystems.FissionCli*.yaml</code></td>
 <td><code>cd.yml</code> windows-manifests: <code>winget validate</code> + portable layout</td>
-<td><code>microsoft/winget-pkgs</code> (not submitted yet)</td>
+<td><code>microsoft/winget-pkgs</code> (0.8.0 submitted as microsoft/winget-pkgs#499421)</td>
 <td>maintainer opens a PR</td>
 </tr>
 <tr>
@@ -2076,6 +2076,13 @@ token, exactly like the Homebrew tap's <code>update-formula.yml</code>:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>scoop<span class="w"> </span>bucket<span class="w"> </span>add<span class="w"> </span>fission<span class="w"> </span>https://github.com/fission-systems/scoop-bucket
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>scoop<span class="w"> </span>install<span class="w"> </span>fission/fission-cli
 </span></code></pre></div>
+<p><code>fission_cli.exe</code> links the Visual C++ runtime dynamically (it imports
+<code>VCRUNTIME140.dll</code>, <code>VCRUNTIME140_1.dll</code> and the <code>api-ms-win-crt-*</code> sets), so
+it does not start on a machine without the VC++ 2015+ redistributable. The
+manifest names it the way the Main and Extras buckets do,
+<code>"suggest": {"vcredist": "extras/vcredist2022"}</code>: Scoop prints the
+suggestion at install time and leaves the admin-only redistributable to the
+user.</p>
 <p>The rehearsal installs Scoop from a digest-pinned <code>install.ps1</code>, installs the
 manifest from a local server, runs the install smoke through the shim and
 uninstalls.</p>
@@ -2083,11 +2090,17 @@ uninstalls.</p>
 <p>The same script writes the three winget manifests (schema 1.6.0): a zip
 installer with a portable nested installer, so winget unpacks the whole
 archive into its package directory and links <code>fission_cli.exe</code> into its
-Links directory. winget-pkgs accepts only pull requests from a fork; the
+Links directory. The installer manifest declares
+<code>Dependencies: PackageDependencies: Microsoft.VCRedist.2015+.x64</code> at root
+level, so winget installs the VC++ runtime the binary imports (see Scoop
+above) before the package. winget-pkgs accepts only pull requests from a fork; the
 first submission is reviewed by hand, and an automated update would need a
 token with access to that fork, which Fission does not hold. The rehearsal
 runs <code>winget validate</code> when the runner image has winget and smokes the
-portable layout through a symlink.</p>
+portable layout through a symlink. The runner image already has the
+redistributable, so neither install can notice a missing dependency; a
+separate step checks that both manifests name it whenever the archived
+binary imports <code>VCRUNTIME140.dll</code>.</p>
 <h3 id="container-image">Container image<a class="headerlink" href="#container-image" title="Permanent link">&para;</a></h3>
 <p><code>packaging/container/Dockerfile</code> copies an archive's binary (and its
 licence and notices, under <code>share/doc</code>) into <code>/usr/local</code> on <code>debian:trixie-slim</code> (pinned by digest), runs as uid 65532
