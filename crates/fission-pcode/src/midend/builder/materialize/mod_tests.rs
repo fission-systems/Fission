@@ -971,6 +971,67 @@ fn status_flag_materialization_keeps_canonical_reaching_definition_name() {
 }
 
 #[test]
+fn bind_materialized_output_to_existing_name_widens_narrow_temp_except_wide_zext() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let al = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 1);
+    let edx = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+
+    let set_al = op(1, PcodeOpcode::Copy, Some(al.clone()), vec![edx]);
+    let add_eax = op(
+        2,
+        PcodeOpcode::IntAdd,
+        Some(eax.clone()),
+        vec![eax.clone(), constant(1)],
+    );
+    let zext_rax = op(
+        3,
+        PcodeOpcode::IntZExt,
+        Some(rax.clone()),
+        vec![eax.clone()],
+    );
+    let pcode = pcode_function(vec![block(vec![
+        set_al.clone(),
+        add_eax.clone(),
+        zext_rax.clone(),
+    ])]);
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+
+    let initial = builder.ensure_temp_binding_for_output(&set_al, &al, true);
+    let name = initial.name.clone();
+    assert_eq!(
+        initial.ty,
+        NirType::Int {
+            bits: 8,
+            signed: false
+        }
+    );
+
+    // Reusing `AL`'s binding for a 32-bit `IntAdd` on `EAX` widens the local
+    // type to 32-bit instead of keeping an 8-bit/bool slot that truncates `add`.
+    builder.bind_materialized_output_to_existing_name(&add_eax, &eax, &name, true);
+    assert_eq!(
+        builder.temps.get(&name).map(|b| b.ty.clone()),
+        Some(NirType::Int {
+            bits: 32,
+            signed: true
+        })
+    );
+
+    // An implicit 32-to-64 zero-extension on `rax <- eax` must NOT widen the
+    // 32-bit temp to 64 bits.
+    builder.bind_materialized_output_to_existing_name(&zext_rax, &rax, &name, true);
+    assert_eq!(
+        builder.temps.get(&name).map(|b| b.ty.clone()),
+        Some(NirType::Int {
+            bits: 32,
+            signed: true
+        })
+    );
+}
+
+#[test]
 fn predecessor_assignment_accepts_predicate_merge_consumers() {
     let pcode = pcode_function(vec![block(Vec::new())]);
     let options = crate::midend::builder::materialize::test_support::test_options();

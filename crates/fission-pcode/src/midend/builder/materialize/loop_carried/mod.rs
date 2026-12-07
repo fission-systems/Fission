@@ -679,12 +679,36 @@ impl<'a> PreviewBuilder<'a> {
         self.materialized_vns
             .insert(MaterializedVarnodeKey::new(output, op), name.to_string());
         self.invalidate_materialization_dependent_caches();
-        if preserve_materialization
-            && let Some(binding) = self.temps.get_mut(name)
-            && !binding.preserves_materialization()
+        let is_implicit_wide_zext = op.opcode == PcodeOpcode::IntZExt
+            && op.inputs.len() == 1
+            && is_register_space_id(output.space_id)
+            && output.size == 8
+            && !op.inputs[0].is_constant
+            && op.inputs[0].space_id == output.space_id
+            && op.inputs[0].offset == output.offset
+            && op.inputs[0].size == 4;
+        let output_ty = pcode_output_type_from_size(op.opcode, output.size);
+        let mut stabilized = false;
+        if let Some(binding) = self.temps.get_mut(name)
             && binding.is_temp_like()
         {
-            binding.origin = Some(NirBindingOrigin::TempPreserved);
+            if preserve_materialization && !binding.preserves_materialization() {
+                binding.origin = Some(NirBindingOrigin::TempPreserved);
+                stabilized = true;
+            }
+            // Widen a narrow/bool temp carrier when a wider real write (such as
+            // `add eax, 1` after `sete al`) reuses its binding; skip implicit
+            // 32-to-64 zero-extensions (`rax = zext(eax)`) so 32-bit carriers
+            // stay 32-bit.
+            if !is_implicit_wide_zext
+                && let NirType::Int { bits: new_bits, .. } = output_ty
+                && (matches!(binding.ty, NirType::Bool)
+                    || matches!(binding.ty, NirType::Int { bits: cur_bits, .. } if cur_bits < new_bits))
+            {
+                binding.ty = output_ty;
+            }
+        }
+        if stabilized {
             self.telemetry
                 .materialization
                 .materialization_stabilized_count += 1;

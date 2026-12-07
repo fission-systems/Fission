@@ -200,50 +200,8 @@ pub fn lower_linear_body_with_depth_detailed(
             ));
         }
 
-        let terminator = host.lower_block_terminator(idx)?;
-        if region_recovery
-            && let LoweredTerminator::Cond {
-                cond,
-                true_target,
-                false_target,
-                origin,
-            } = terminator
-        {
-            let tail_lowering = lower_conditional_tail(
-                host,
-                idx,
-                cond,
-                origin,
-                true_target,
-                false_target,
-                exit,
-                depth + 1,
-                budget.as_deref_mut(),
-                region_recovery,
-            )?;
-            let (tail_stmt, skip_to) = match tail_lowering {
-                ConditionalTailLoweringResult::Lowered(lowered) => lowered,
-                ConditionalTailLoweringResult::Mismatch(subtype) => {
-                    host.record_conditional_tail_mismatch_subtype(subtype);
-                    host.record_conditional_tail_mismatch_sample(
-                        idx,
-                        host.find_block_index_by_address(true_target),
-                        false_target.and_then(|target| host.find_block_index_by_address(target)),
-                        exit,
-                        subtype,
-                        "lower_linear_body_with_depth_detailed",
-                    );
-                    return Ok(LinearBodyLoweringOutcome::Rejected(
-                        LinearBodyRejectReason::ConditionalTailExitMismatch,
-                    ));
-                }
-            };
-            body.extend(host.lower_block_stmts(idx)?);
-            body.push(tail_stmt);
-            return Ok(LinearBodyLoweringOutcome::Lowered((Rc::new(body), skip_to)));
-        }
-
         body.extend(host.lower_block_stmts(idx)?);
+        let terminator = host.lower_block_terminator(idx)?;
         match terminator {
             LoweredTerminator::Return(expr, origin) => {
                 body.push(PreHirStmt::Return(expr, origin));
@@ -1404,6 +1362,11 @@ mod tests {
         stmts: Vec<Vec<PreHirStmt>>,
         /// `(idx, next_idx)` pairs `is_trivial_forwarding_block` accepts.
         trivial_forwards: HashSet<(usize, usize)>,
+        /// Tracks which blocks have already run `lower_block_stmts`.
+        stmts_lowered: Vec<bool>,
+        /// Optional replacement terminators returned only once `lower_block_stmts`
+        /// has run on that block.
+        after_stmts_terminators: HashMap<usize, LoweredTerminator>,
     }
 
     impl MockDiamondExitHost {
@@ -1437,6 +1400,8 @@ mod tests {
                 resource_usage: std::rc::Rc::new(Default::default()),
                 stmts: vec![Vec::new(); n],
                 trivial_forwards: HashSet::default(),
+                stmts_lowered: vec![false; n],
+                after_stmts_terminators: HashMap::default(),
                 start_addrs,
                 terminators,
             }
@@ -1548,12 +1513,18 @@ mod tests {
             idx
         }
         fn lower_block_stmts(&mut self, idx: usize) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+            self.stmts_lowered[idx] = true;
             Ok(self.stmts[idx].clone())
         }
         fn lower_block_terminator(
             &mut self,
             block_idx: usize,
         ) -> Result<LoweredTerminator, MlilPreviewError> {
+            if self.stmts_lowered[block_idx]
+                && let Some(term) = self.after_stmts_terminators.get(&block_idx)
+            {
+                return Ok(term.clone());
+            }
             Ok(self.terminators[block_idx].clone())
         }
         fn lower_isolated<T, F>(&mut self, lower: F) -> Result<Option<T>, MlilPreviewError>
@@ -2013,5 +1984,102 @@ mod tests {
             .expect("the arm lowers to the join");
         assert!(body.is_empty());
         assert_eq!(skip_to, 2);
+    }
+
+    #[test]
+    fn lower_linear_body_lowers_stmts_before_return_terminator() {
+        let mut host = MockDiamondExitHost::new(
+            vec![0x1000],
+            vec![vec![]],
+            vec![LoweredTerminator::Return(
+                Some(PreHirExpr::Var("stale_before_stmts".to_string())),
+                Default::default(),
+            )],
+        );
+        host.stmts[0] = vec![assign("result", 5)];
+        host.after_stmts_terminators.insert(
+            0,
+            LoweredTerminator::Return(
+                Some(PreHirExpr::Var("materialized_after_stmts".to_string())),
+                Default::default(),
+            ),
+        );
+
+        let (body, _) = lower_linear_body(&mut host, 0, LinearExit::Return)
+            .expect("lowering succeeds")
+            .expect("single return block lowers");
+        assert!(host.stmts_lowered[0]);
+        assert!(matches!(
+            body.last(),
+            Some(PreHirStmt::Return(Some(PreHirExpr::Var(name)), _))
+                if name == "materialized_after_stmts"
+        ));
+    }
+
+    #[test]
+    fn lower_linear_body_lowers_stmts_before_cond_terminator() {
+        let mut host = MockDiamondExitHost::new(
+            vec![0x1000, 0x1010, 0x1020],
+            vec![vec![1, 2], vec![], vec![]],
+            vec![
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("stale_before_stmts".to_string()),
+                    true_target: 0x1010,
+                    false_target: Some(0x1020),
+                },
+                LoweredTerminator::Return(
+                    Some(PreHirExpr::Const(
+                        1,
+                        fission_midend_core::ir::NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    Default::default(),
+                ),
+                LoweredTerminator::Return(
+                    Some(PreHirExpr::Const(
+                        2,
+                        fission_midend_core::ir::NirType::Int {
+                            bits: 32,
+                            signed: false,
+                        },
+                    )),
+                    Default::default(),
+                ),
+            ],
+        );
+        host.stmts[0] = vec![assign("cond_materialized", 1)];
+        host.after_stmts_terminators.insert(
+            0,
+            LoweredTerminator::Cond {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("materialized_after_stmts".to_string()),
+                true_target: 0x1010,
+                false_target: Some(0x1020),
+            },
+        );
+
+        let outcome =
+            lower_linear_body_for_region_recovery_detailed(&mut host, 0, LinearExit::Return, None)
+                .expect("region lowering succeeds");
+        let LinearBodyLoweringOutcome::Lowered((body, _)) = outcome else {
+            panic!("expected Lowered outcome, got {outcome:?}");
+        };
+        assert!(host.stmts_lowered[0]);
+        let has_materialized_if = body.iter().any(|stmt| {
+            matches!(
+                stmt,
+                PreHirStmt::If {
+                    cond: PreHirExpr::Var(name),
+                    ..
+                } if name == "materialized_after_stmts"
+            )
+        });
+        assert!(
+            has_materialized_if,
+            "expected conditional to use post-statement terminator:\n{body:#?}"
+        );
     }
 }

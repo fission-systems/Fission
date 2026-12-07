@@ -4637,6 +4637,219 @@ fn setcc_lane_keeps_the_flag_it_captured() {
     );
 }
 
+/// Regression test for #1969: `sete al` captures ZF from `test edi, edi` in
+/// the predecessor block, then `cmp esi, edx` / `setne dl` / `movzx edx, dl` /
+/// `and edx, eax` rewrites ZF before `sub eax, edx; ret`. Structuring lowered
+/// the return terminator before `lower_block_stmts` materialized `sete al` and
+/// `sub eax, edx`, so rebuilding `sete al` at `return` read the later `zf`.
+#[test]
+fn sete_al_read_whole_after_later_cmp_keeps_earlier_zf() {
+    let mut options = test_options();
+    options.calling_convention = CallingConvention::SystemVAmd64;
+    options.format = "ELF64".to_string();
+    options.pe_x64_only = false;
+
+    let rax = register(0x0, 8);
+    let eax = register(0x0, 4);
+    let al = register(0x0, 1);
+    let rdx = register(0x10, 8);
+    let edx = register(0x10, 4);
+    let dl = register(0x10, 1);
+    let edi = register(0x38, 4);
+    let esi = register(0x30, 4);
+    let zf = register(0x206, 1);
+    let sf = register(0x207, 1);
+    let of = register(0x20b, 1);
+
+    let test_val = Varnode {
+        size: 4,
+        ..varnode(0x9000)
+    };
+    let cmp_diff = Varnode {
+        size: 4,
+        ..varnode(0x9100)
+    };
+    let not_zf = Varnode {
+        size: 1,
+        ..varnode(0x9200)
+    };
+    let le_cond = Varnode {
+        size: 1,
+        ..varnode(0x9300)
+    };
+    let sf_xor_of = Varnode {
+        size: 1,
+        ..varnode(0x9400)
+    };
+
+    let pcode = pcode_function(vec![
+        block_at(
+            0x1000,
+            0,
+            vec![
+                // test edi, edi ; jle 0x1020
+                op(
+                    0,
+                    PcodeOpcode::Copy,
+                    Some(of.clone()),
+                    vec![constant_sized(0, 1)],
+                ),
+                op(
+                    1,
+                    PcodeOpcode::IntAnd,
+                    Some(test_val.clone()),
+                    vec![edi.clone(), edi],
+                ),
+                op(
+                    2,
+                    PcodeOpcode::IntSLess,
+                    Some(sf.clone()),
+                    vec![test_val.clone(), constant_sized(0, 4)],
+                ),
+                op(
+                    3,
+                    PcodeOpcode::IntEqual,
+                    Some(zf.clone()),
+                    vec![test_val, constant_sized(0, 4)],
+                ),
+                op(
+                    4,
+                    PcodeOpcode::BoolXor,
+                    Some(sf_xor_of.clone()),
+                    vec![sf, of],
+                ),
+                op(
+                    5,
+                    PcodeOpcode::BoolOr,
+                    Some(le_cond.clone()),
+                    vec![zf.clone(), sf_xor_of],
+                ),
+                op(
+                    6,
+                    PcodeOpcode::CBranch,
+                    None,
+                    vec![constant(0x1020), le_cond],
+                ),
+            ],
+        ),
+        block_at(
+            0x1010,
+            1,
+            vec![
+                // then: return 3
+                op(
+                    7,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![constant_sized(3, 4)],
+                ),
+                op(
+                    8,
+                    PcodeOpcode::IntZExt,
+                    Some(rax.clone()),
+                    vec![eax.clone()],
+                ),
+                op(9, PcodeOpcode::Return, None, vec![rax.clone()]),
+            ],
+        ),
+        block_at(
+            0x1020,
+            2,
+            vec![
+                // else: sete al; cmp esi, edx; setne dl; movzx edx, dl; and edx, eax; mov eax, 5; sub eax, edx; ret
+                op(10, PcodeOpcode::Copy, Some(al), vec![zf.clone()]),
+                op(
+                    11,
+                    PcodeOpcode::IntSub,
+                    Some(cmp_diff.clone()),
+                    vec![esi, edx.clone()],
+                ),
+                op(
+                    12,
+                    PcodeOpcode::IntEqual,
+                    Some(zf.clone()),
+                    vec![cmp_diff, constant_sized(0, 4)],
+                ),
+                op(
+                    13,
+                    PcodeOpcode::BoolNegate,
+                    Some(not_zf.clone()),
+                    vec![zf.clone()],
+                ),
+                op(14, PcodeOpcode::Copy, Some(dl.clone()), vec![not_zf]),
+                op(15, PcodeOpcode::IntZExt, Some(edx.clone()), vec![dl]),
+                op(
+                    16,
+                    PcodeOpcode::IntZExt,
+                    Some(rdx.clone()),
+                    vec![edx.clone()],
+                ),
+                op(
+                    17,
+                    PcodeOpcode::IntAnd,
+                    Some(edx.clone()),
+                    vec![edx.clone(), eax.clone()],
+                ),
+                op(
+                    18,
+                    PcodeOpcode::IntZExt,
+                    Some(rdx.clone()),
+                    vec![edx.clone()],
+                ),
+                op(
+                    19,
+                    PcodeOpcode::IntEqual,
+                    Some(zf),
+                    vec![edx.clone(), constant_sized(0, 4)],
+                ),
+                op(
+                    20,
+                    PcodeOpcode::Copy,
+                    Some(eax.clone()),
+                    vec![constant_sized(5, 4)],
+                ),
+                op(
+                    21,
+                    PcodeOpcode::IntZExt,
+                    Some(rax.clone()),
+                    vec![eax.clone()],
+                ),
+                op(
+                    22,
+                    PcodeOpcode::IntSub,
+                    Some(eax.clone()),
+                    vec![eax.clone(), edx],
+                ),
+                op(23, PcodeOpcode::IntZExt, Some(rax.clone()), vec![eax]),
+                op(
+                    24,
+                    PcodeOpcode::Return,
+                    None,
+                    vec![Varnode {
+                        size: 8,
+                        ..varnode(0x9500)
+                    }],
+                ),
+            ],
+        ),
+    ]);
+
+    let code = render_nir_with_context_output(&pcode, "nested_else", 0x1000, &options, None, None)
+        .expect("render else block with sete al read whole after cmp")
+        .code;
+
+    // Must test `rdi == 0` (the earlier test edi, edi ZF), NOT rebuild sete al
+    // from the later cmp/and ZF (`(rsi - rdx != 0 & ...) == 0`).
+    assert!(
+        code.contains("rdi == 0") && code.contains("rsi != rdx"),
+        "expected else return to preserve rdi == 0 alongside rsi != rdx:\n{code}"
+    );
+    assert!(
+        !code.contains("rsi - rdx != 0"),
+        "expected return not to rebuild sete al from the later cmp/and ZF:\n{code}"
+    );
+}
+
 /// A SLEIGH-lifted `BSR`: the scan loop is inside one instruction, closed by
 /// a branch back to an earlier op of it.
 fn bit_scan_reverse_pcode() -> (crate::pcode::PcodeFunction, MlilPreviewOptions) {
