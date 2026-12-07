@@ -402,7 +402,8 @@ fn walk_stmts(stmts: &mut Vec<HirStmt>, ctx: &Ctx<'_>, cursor: &mut Cursor) {
 }
 
 /// `WidenStore` at `stmt`: a store through a pointer, or to a named global
-/// (whose width is its value's), of fewer than 64 bits is rewritten to store
+/// (whose width is taken from its value's type: a mutant sees only the tree,
+/// and the global's declared type lives in the grounding), of fewer than 64 bits is rewritten to store
 /// twice as many (at most 64), the value converted to that unsigned type.
 /// Returns true only when it edited the statement.
 fn widen_store(stmt: &mut HirStmt, ctx: &Ctx<'_>, cursor: &mut Cursor) -> bool {

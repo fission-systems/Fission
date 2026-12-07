@@ -2273,6 +2273,95 @@ fn an_over_wide_store_into_bss_is_not_hidden_by_its_zeros() {
     );
 }
 
+/// Run `code` (over a `.bss` at 0x600000) against a tree whose body is
+/// `return <ret>;`, 64 synthetic runs.
+fn bss_probe(tag: &str, code: &[u8], ret: HirExpr) -> fission_dir::GroundTruthReport {
+    let elf = build_x86_64_elf_with_bss(tag, code, Some((0x60_0000, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir = make_hir(
+        tag,
+        vec![binding("param_1", int_ty(32, false))],
+        Vec::new(),
+        int_ty(32, false),
+        vec![HirStmt::Return(Some(ret), Default::default())],
+    );
+    check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 64,
+            ..RunPlan::default()
+        },
+        &grounding,
+    )
+}
+
+fn assert_seeded_divergence_is_synthetic(report: &fission_dir::GroundTruthReport) {
+    assert!(
+        matches!(report.outcome, VerifyOutcome::Diverged(_)),
+        "{:?}",
+        report.outcome
+    );
+    assert!(
+        report.native_admissible_divergences().is_empty(),
+        "a divergence that exists only under seeded .bss is labelled native-admissible: {:?}",
+        report.denominators
+    );
+    assert!(!report.synthetic_divergences().is_empty());
+}
+
+/// A vector read names its RAM operand directly, wider than eight bytes; the
+/// emulator's memory observer used to drop it.
+#[test]
+fn a_wide_machine_read_of_seeded_bss_is_synthetic() {
+    let zero = || HirExpr::Const(0, int_ty(32, false));
+    // movdqu xmm0,[0x600000]; movq rax,xmm0; ret
+    let sse_abs = [
+        0xf3, 0x0f, 0x6f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_sse_abs", &sse_abs, zero()));
+    // movdqu xmm0,[rip+0x1feff8] (= 0x600000); movq rax,xmm0; ret
+    let sse_rip = [
+        0xf3, 0x0f, 0x6f, 0x05, 0xf8, 0xef, 0x1f, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_sse_rip", &sse_rip, zero()));
+    // vmovdqu ymm0,[0x600000]; movq rax,xmm0; ret
+    let avx = [
+        0xc5, 0xfe, 0x6f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x66, 0x48, 0x0f, 0x7e, 0xc0, 0xc3,
+    ];
+    assert_seeded_divergence_is_synthetic(&bss_probe("wide_avx_abs", &avx, zero()));
+}
+
+/// The same observer filter hid a machine write wider than eight bytes: the
+/// machine zeroes 16 bytes of `.bss` and the tree writes nothing, which only
+/// differs where the bytes were seeded.
+#[test]
+fn a_wide_machine_write_to_seeded_bss_is_seen() {
+    // pxor xmm0,xmm0; movdqu [0x600000],xmm0; xor eax,eax; ret
+    let code = [
+        0x66, 0x0f, 0xef, 0xc0, 0xf3, 0x0f, 0x7f, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0x31, 0xc0,
+        0xc3,
+    ];
+    let report = bss_probe("wide_write", &code, HirExpr::Const(0, int_ty(32, false)));
+    assert_seeded_divergence_is_synthetic(&report);
+}
+
+/// Only the tree reads seeded `.bss` (the machine returns 0): the divergence
+/// is again an artifact of the seeding.
+#[test]
+fn a_tree_only_read_of_seeded_bss_is_synthetic() {
+    // xor eax,eax; ret
+    let code = [0x31, 0xc0, 0xc3];
+    let load = HirExpr::Load {
+        ptr: Box::new(HirExpr::Const(0x60_0000, ptr_ty())),
+        ty: int_ty(32, false),
+    };
+    assert_seeded_divergence_is_synthetic(&bss_probe("tree_only_read", &code, load));
+}
+
 /// The machine alone reads seeded `.bss` (the tree returns a constant): the
 /// divergence exists only because the bytes were seeded, so it must be a
 /// synthetic-model divergence, never a native-admissible one.
