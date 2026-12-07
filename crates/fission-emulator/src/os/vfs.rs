@@ -468,6 +468,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// The host-file policy belongs to the live VFS: restoring from a saved
+    /// VFS that was captured under `Allow` must not re-open host files.
+    #[test]
+    fn restore_from_keeps_the_live_host_file_policy() {
+        let dir = std::env::temp_dir().join(format!("fission_vfs_restore_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("secret.txt");
+        std::fs::write(&host, b"TOPSECRET").unwrap();
+        let name = host.to_str().unwrap();
+
+        let allow_source = SimVFS::new();
+        assert_eq!(allow_source.host_files, HostFiles::Allow);
+        let mut vfs = SimVFS::new();
+        vfs.host_files = HostFiles::Deny;
+        vfs.restore_from(&allow_source);
+        assert_eq!(vfs.host_files, HostFiles::Deny);
+        assert!(!vfs.path_known(name));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// `lseek` may leave the cursor anywhere a `usize` reaches. A write there
     /// computed `cursor + len` unchecked: an overflow panic in a debug build,
     /// and in a release one a wrapped end that the slice then rejected.

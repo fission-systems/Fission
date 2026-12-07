@@ -928,6 +928,12 @@ impl EmulatorHarness {
 
         emu.add_observer(Box::new(HarnessObserver { run: None }));
 
+        // Ground truth never needs a host file the caller did not seed: a
+        // harness starts with no host-file access (image load above has
+        // already done any dynlink reads it was configured for). A caller
+        // that wants them back says so through `set_host_files`.
+        emu.vfs.host_files = fission_emulator::os::vfs::HostFiles::Deny;
+
         let baseline_state = emu.state.clone();
         let baseline_pc = emu.pc;
         let baseline_process = ProcessBaseline::capture(&emu);
@@ -946,9 +952,29 @@ impl EmulatorHarness {
     }
 
     /// Set whether guest code may open host files it was not explicitly
-    /// given. Survives the per-call baseline restore.
+    /// given. The harness starts at `Deny`. The policy is applied to the live
+    /// VFS and to the stored baseline VFS, so it holds structurally across
+    /// the per-call restore rather than relying on `restore_from` ignoring it.
     pub fn set_host_files(&mut self, policy: fission_emulator::os::vfs::HostFiles) {
         self.emu.vfs.host_files = policy;
+        self.baseline_process.vfs.host_files = policy;
+    }
+
+    /// The live VFS's host-file policy.
+    pub fn host_files(&self) -> fission_emulator::os::vfs::HostFiles {
+        self.emu.vfs.host_files
+    }
+
+    /// Whether the guest's file system currently knows `path`. For tests of
+    /// the host-file policy.
+    pub fn guest_path_known(&self, path: &str) -> bool {
+        self.emu.vfs.path_known(path)
+    }
+
+    /// Run the per-call process restore without a call (tests of what
+    /// survives it).
+    pub fn restore_process_baseline_for_test(&mut self) {
+        self.baseline_process.restore(&mut self.emu);
     }
 
     /// Map a readable/writable scratch buffer and fill it, returning its
@@ -1877,6 +1903,7 @@ mod tests {
         link_reg_call_frame_sp, read_pointer, read_written_spans,
     };
     use fission_emulator::arch::Endianness;
+    use fission_emulator::os::vfs::HostFiles;
     use std::collections::BTreeMap;
 
     /// Where the callee finds stack argument `n`, as `call` writes it:
@@ -2222,6 +2249,75 @@ mod tests {
             "expected exit to stop immediately without stray execution, executed {} instructions",
             harness.emu.inst_count
         );
+    }
+
+    fn tiny_elf_harness() -> EmulatorHarness {
+        let mut elf32 = vec![0u8; 84 + 20];
+        elf32[0..16].copy_from_slice(&[0x7f, b'E', b'L', b'F', 1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        elf32[16..18].copy_from_slice(&2u16.to_be_bytes());
+        elf32[18..20].copy_from_slice(&189u16.to_be_bytes());
+        elf32[20..24].copy_from_slice(&1u32.to_be_bytes());
+        elf32[24..28].copy_from_slice(&0x0040_0054u32.to_be_bytes());
+        elf32[28..32].copy_from_slice(&52u32.to_be_bytes());
+        elf32[40..42].copy_from_slice(&52u16.to_be_bytes());
+        elf32[42..44].copy_from_slice(&32u16.to_be_bytes());
+        elf32[44..46].copy_from_slice(&1u16.to_be_bytes());
+        elf32[52..56].copy_from_slice(&1u32.to_be_bytes());
+        elf32[60..64].copy_from_slice(&0x0040_0000u32.to_be_bytes());
+        elf32[64..68].copy_from_slice(&0x0040_0000u32.to_be_bytes());
+        elf32[68..72].copy_from_slice(&(84u32 + 20).to_be_bytes());
+        elf32[72..76].copy_from_slice(&(84u32 + 20).to_be_bytes());
+        elf32[76..80].copy_from_slice(&7u32.to_be_bytes());
+        elf32[80..84].copy_from_slice(&0x1000u32.to_be_bytes());
+        elf32[84..].copy_from_slice(&[
+            0x30, 0x60, 0x12, 0x34, 0x30, 0x80, 0xff, 0xf9, 0x00, 0xa3, 0x20, 0x00, 0xb6, 0x0f,
+            0x00, 0x08, 0x80, 0x00, 0x00, 0x00,
+        ]);
+        let binary =
+            fission_loader::loader::LoadedBinary::from_bytes(elf32, "microblaze_be.elf".into())
+                .expect("load ELF32");
+        EmulatorHarness::from_binary(binary, Some(128)).expect("from_binary ELF32")
+    }
+
+    fn host_secret(tag: &str) -> (std::path::PathBuf, String) {
+        let dir =
+            std::env::temp_dir().join(format!("fission_harness_{tag}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secret.txt");
+        std::fs::write(&file, b"TOPSECRET").unwrap();
+        let name = file.to_str().unwrap().to_string();
+        (dir, name)
+    }
+
+    /// A harness (what `verify`'s ground-truth tier runs on) starts with no
+    /// host-file access, and keeps none across the per-call restore.
+    #[test]
+    fn a_fresh_harness_denies_host_files_across_the_call_restore() {
+        let (dir, name) = host_secret("fresh");
+        let mut harness = tiny_elf_harness();
+        assert_eq!(harness.host_files(), HostFiles::Deny);
+        assert!(!harness.guest_path_known(&name));
+        harness.restore_process_baseline_for_test();
+        assert_eq!(harness.host_files(), HostFiles::Deny);
+        assert!(!harness.guest_path_known(&name));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `set_host_files` reaches the stored baseline too, so the policy holds
+    /// through the restore `call` does, in both directions.
+    #[test]
+    fn set_host_files_survives_the_baseline_restore_both_ways() {
+        let (dir, name) = host_secret("both");
+        let mut harness = tiny_elf_harness();
+        harness.set_host_files(HostFiles::Allow);
+        harness.restore_process_baseline_for_test();
+        assert!(harness.guest_path_known(&name));
+        harness.set_host_files(HostFiles::Deny);
+        // Dirty the live policy as a hostile restore would, then restore.
+        harness.restore_process_baseline_for_test();
+        assert_eq!(harness.baseline_process.vfs.host_files, HostFiles::Deny);
+        assert!(!harness.guest_path_known(&name));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
