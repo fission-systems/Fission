@@ -6,7 +6,7 @@
 # it is expected `equivalent` (a false pass) until that issue is fixed.
 #
 # Usage: negative-controls.sh <fission_cli> <workdir>
-# Needs gcc 13, clang/ld.lld/lld-link 18 (the versions in the report). The
+# Needs gcc 13, aarch64-linux-gnu-gcc 13, clang/ld.lld/lld-link 18 (the versions in the report). The
 # sources are in repro/ next to this script, plus qa1.c and qa2.c.
 # Functions are found by symbol name, so a different toolchain still finds them
 # (its code may differ, and then so may the verdict: say which toolchain you used).
@@ -26,6 +26,9 @@ a64() { # out opt src
   clang --target=aarch64-linux-gnu -$2 -ffreestanding -fno-inline -fno-stack-protector -c "$3" -o "$1.o"
   ld.lld -m aarch64linux -e main -o "$1" "$1.o"
   rm -f "$1.o"
+}
+a64gcc() { # out opt src
+  aarch64-linux-gnu-gcc -$2 -fno-inline -o "$1" "$3"
 }
 i386() { # out opt src
   clang --target=i386-linux-gnu -$2 -ffreestanding -fno-inline -fno-stack-protector -c "$3" -o "$1.o"
@@ -56,6 +59,7 @@ i386 qa1_i386_O2 O2 "$here/qa1.c"
 i386 qa2_i386_O2 O2 "$here/qa2.c"
 x64 fm_gcc_O2 gcc O2 "$src/fm.c"
 a64 fm_a64_O2 O2 "$src/fm.c"
+a64gcc qa1_gccA64_Os Os "$here/qa1.c"
 x64 acc_gcc_O0 gcc O0 "$src/acc.c"
 x64 acc_gcc_Os gcc Os "$src/acc.c"
 x64 qa2_gcc_Os gcc Os "$here/qa2.c"
@@ -100,6 +104,7 @@ CTL = [
     ('qa1_i386_O0', 'bswap16', '#1985 (x86-32)', 'diverged'),
     ('fm_gcc_O2', 'find_max', '#2012', 'diverged'),
     ('fm_a64_O2', 'find_max', '#2012 (AArch64 NEON)', 'diverged'),
+    ('qa1_gccA64_Os', 'fib_iter', '#2034 (AArch64 lost copy)', 'diverged'),
     ('acc_gcc_Os', 'gcd', '#2015', 'diverged'),
     ('qa2_gcc_Os', 'hash_str', '#2015', 'diverged'),
     ('acc_gcc_O0', 'overflow_add', '#2016', 'diverged'),

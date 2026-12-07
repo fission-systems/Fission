@@ -153,7 +153,14 @@ Most failures fall in classes already filed:
 - unsigned compares printed signed: `sat_sub`, `umax` and `cmp_u_s` on both ISAs (#2029, commented);
 - `sign` (#1962), `sw` (#2030, #1835) and `tail_call` (#2025).
 
-Not traced individually: x86-32 `gcd`, `cont_loop`, `fib_iter` and `char_sign`; AArch64 `do_while`, `sext8`, `mixed_args`, `nested`, `popc`, `sum_to` and `nested_loop`. AArch64 `ctz` does not link, because the printer calls `__lzcnt` without defining it.
+Traced afterwards (on `main` 50900773):
+
+- x86-32 `gcd` (6 builds) and `cont_loop` (gcc -Os, clang -O0) take the `idiv` remainder of the quotient, which is #2005. gcc -O0 `cont_loop` drops the one-operand `imul` high half (`edx` read unassigned), the `imul` member of #2005. clang -Os `cont_loop` is the `cmov` default being dropped (#1968).
+- x86-32 `char_sign` is #2004.
+- x86-32 `fib_iter`: -O0 is a harsher form of #1976 (the loop tests the PC thunk's `eax`, and `n--` on the stack argument is dropped). clang -O2/-Os is #1986.
+- AArch64 gcc -Os `fib_iter` is a lost copy in the rotation `t = a + b; a = b; b = t`, filed as **#2034**. AArch64 clang -O2/-Os `do_while` is `umull` printed as a 32-bit `int` multiply (#1982).
+
+Comments with the measurements are on #2005 and #1976. Still not traced: x86-32 clang -O2 `cont_loop`; AArch64 `sext8`, `mixed_args`, `nested`, `popc`, `sum_to` and `nested_loop`. AArch64 `ctz` does not link, because the printer calls `__lzcnt` without defining it.
 
 ## Filed issues (all with minimal repro, machine code, verdict and acceptance criteria)
 
@@ -194,6 +201,7 @@ Not traced individually: x86-32 `gcd`, `cont_loop`, `fib_iter` and `char_sign`; 
 | #2030 | P0 | render (data references) | clang -O1+ `switch` lookup table `int[10]` prints as the string literal `"\n"` |
 | #2031 | P1 | NIR naming / frame lowering | The `%fs` stack-protector base prints as an unassigned local `fs_offset` (gcc, 6 functions), and an address-taken slot as undeclared `rsp` arithmetic (clang -Os) |
 | #2032 | P0 | verify | `equivalent` (256/256 native runs) on 38 builds whose printed C is wrong: the printed C's operator signedness, `%`, `int` width, pointer scaling, string literals and `void` returns are not evaluated |
+| #2034 | P1 (AArch64 label; P0-class) | NIR build, out-of-SSA coalescing | AArch64 gcc -Os `fib_iter`: the rotation `t = a + b; a = b; b = t` coalesces `t` with `b` while the old `b` is live, so `a` gets the new `b` (416 of 428 inputs wrong; `verify` diverged; v0.8.0 the same) |
 | #2022 | P0 | NIR build | gcc -O2/-O3: an accumulator zeroed above the loop guard (`xor %eax,%eax ; test ; je`, two separate `ret`s) is kept only as the skip path's `return 0`; the loop reads it uninitialized (`popc`, `list_len`, `list_sum`, `sum_rec`). clang's single shared `ret` prints correctly |
 | #2004 | P0 | NIR build (x86-32) | `movsbl` of a `char` stack argument prints as zero-extension (`c < 0` never true) |
 | #2005 | P0 | NIR build (x86-32) | `edx:eax` results: `idiv` remainder printed as `quotient % n`; `int64` return truncated to `int` |
@@ -311,4 +319,4 @@ docs/validation/2026-12-06-independent-qa/build-and-verify.sh "$PWD/target/quick
 docs/validation/2026-12-06-independent-qa/negative-controls.sh "$PWD/target/quick-release/fission_cli" /tmp/fission-negctl
 ```
 
-Each issue also carries its own minimal source file, build line and `verify` command. `negative-controls.sh` builds the 39 known-wrong functions in the tables above from `repro/` (plus `qa1.c`, `qa2.c`). It finds each one by symbol name and checks its `verify` verdict: `diverged`, or `equivalent` for the #1981 blind spot. It exits 1 if any verdict moved. A PR that fixes one of these issues should move its control and say so. A verifier PR should move none. On `main` 58e8fbe5 it gives 39/39 from a fresh build (31/31 before the #2020–#2023 and #2027 controls were added). #2024, #2025, #2026 and #2028 have no control: `verify` does not report them as `diverged` (see the compile-and-run sweep), and their repro sources are in `repro/` (`ctc.c`, `ret.c`) and `qa2.c`. On PR #1995 at ae3cf083 it gives 30/31 and exits 1, the #2012 AArch64 control being the one that moves (gcc 13.3.0, clang/lld 18.1.3). `compile-and-run/` holds the compile-and-run oracle used for the synthetic-only triage (its README gives usage and limits).
+Each issue also carries its own minimal source file, build line and `verify` command. `negative-controls.sh` builds the 40 known-wrong functions in the tables above from `repro/` (plus `qa1.c`, `qa2.c`). It finds each one by symbol name and checks its `verify` verdict: `diverged`, or `equivalent` for the #1981 blind spot. It exits 1 if any verdict moved. A PR that fixes one of these issues should move its control and say so. A verifier PR should move none. On `main` 58e8fbe5 it gives 39/39 from a fresh build (31/31 before the #2020–#2023 and #2027 controls were added). #2024, #2025, #2026 and #2028 have no control: `verify` does not report them as `diverged` (see the compile-and-run sweep), and their repro sources are in `repro/` (`ctc.c`, `ret.c`) and `qa2.c`. On PR #1995 at ae3cf083 it gives 30/31 and exits 1, the #2012 AArch64 control being the one that moves (gcc 13.3.0, clang/lld 18.1.3). `compile-and-run/` holds the compile-and-run oracle used for the synthetic-only triage (its README gives usage and limits).
