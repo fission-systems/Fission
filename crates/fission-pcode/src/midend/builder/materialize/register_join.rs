@@ -426,8 +426,14 @@ impl<'a> PreviewBuilder<'a> {
         {
             return None;
         }
+        // A write inside a cmov body is conditional: it is one half of a
+        // select with the reaching prior definition, whether or not its value
+        // is consumed and the register redefined later in the block (a chain
+        // of cmovs, or `cmov` then `dec`). The consumed-interval refusal is
+        // for independent rewrites, which a guarded write never is.
         if Self::output_has_consumed_interval_before_redefinition(block, op_idx, output)
             && !current_definition_reads_prior_value
+            && !self.op_is_inside_same_block_forward_cmov_body(block, op_idx)
         {
             return None;
         }

@@ -137,3 +137,20 @@ fn adrp_offset_global_store_matches_the_machine() {
         );
     }
 }
+
+/// `clamp` (`mov eax, edx; cmp; cmovl eax, edi; cmp; cmovl eax, esi`) and
+/// `scale_selected` (`mov eax, 2; cmp; cmovge eax, ecx; imul eax, esi`), #1968.
+/// The default value of the register was dropped when the guarded value was
+/// consumed and the register redefined later in the block (a second cmov, an
+/// `imul`): the HIR read an unassigned local on the path where the condition
+/// was false. Both functions are `Diverged` on the unfixed builder.
+#[test]
+fn cmov_default_value_reaches_the_join() {
+    for (name, address) in [("clamp", 0x2011e0), ("scale_selected", 0x2011f0)] {
+        let (outcome, checked, planned) = ground_truth_at("cmov_default_fixture.elf", address);
+        assert!(
+            matches!(outcome, VerifyOutcome::Equivalent { checked } if checked > 0),
+            "{name}: expected Equivalent, got {outcome:?} ({checked}/{planned} runs)"
+        );
+    }
+}
