@@ -10,8 +10,10 @@ use super::layer::{PrintProfile, RecoveredLineMapping};
 use super::presentation::apply_hir_presentation_with_globals;
 use super::printer::has_unknown_arity_declaration;
 use super::printer::{
-    aggregate_type_name, call_argument_type, is_aggregate_type_name, print_inferred_extern,
-    print_unknown_arity_extern, surface_type_definition_source,
+    AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
+    aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name, call_argument_type,
+    is_aggregate_type_name, print_inferred_extern, print_unknown_arity_extern,
+    surface_type_definition_source,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
@@ -969,6 +971,11 @@ pub(crate) fn render_hir_function_with_provenance(
         .retain(|binding| !decls.contains_key(&binding.name));
     let aggregate_typedefs = collect_referenced_aggregate_typedefs(&printable, decls.values());
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
+    // Layouts of one size that disagree about a member print under distinct
+    // names for as long as this function is being printed.
+    let _variant_names = aggregate_typedefs
+        .has_conflicting_layouts()
+        .then(|| AggregateVariantScope::enter(aggregate_typedefs.variants.clone()));
     // A call to a name this unit does not define needs a declaration for the
     // result to compile as a project rather than as one loose function.
     let undefined_types = collect_undefined_surface_types(&printable, options);
@@ -983,7 +990,7 @@ pub(crate) fn render_hir_function_with_provenance(
     });
     let include_stdio = function_uses_file_surface(&printable) || calls_stdio;
     if decls.is_empty()
-        && aggregate_typedefs.is_empty()
+        && aggregate_typedefs.layouts.is_empty()
         && called_externs.is_empty()
         && undefined_types.is_empty()
         && !include_stdio
@@ -1002,19 +1009,20 @@ pub(crate) fn render_hir_function_with_provenance(
         rendered.push_str("#include <stdio.h>\n");
     }
     let abi = TargetCLayout::from_options(options);
-    let mut emitted_agg_layouts: HashMap<u32, EmittedAggregate> = HashMap::new();
+    let mut emitted_agg_layouts: HashMap<(u32, u32), EmittedAggregate> = HashMap::new();
     let mut defined_undefined: HashSet<u32> = HashSet::new();
-    for (size, layout) in &aggregate_typedefs {
-        let (typedef_src, emitted) = render_aggregate_typedef_with_layout(
-            *size,
+    for (&(size, variant), layout) in &aggregate_typedefs.layouts {
+        let (typedef_src, emitted) = render_aggregate_typedef_with_variant(
+            size,
+            variant,
             &layout.fields,
             abi,
             &emitted_agg_layouts,
             &mut defined_undefined,
         );
         rendered.push_str(&typedef_src);
-        rendered.push_str(&render_copied_aggregate_alias(*size, layout));
-        emitted_agg_layouts.insert(*size, emitted);
+        rendered.push_str(&render_copied_aggregate_alias(size, layout));
+        emitted_agg_layouts.insert((size, variant), emitted);
     }
     for (name, ty) in decls {
         rendered.push_str(&format!(
@@ -1579,9 +1587,142 @@ struct AggregateLayout {
     copied: bool,
 }
 
-/// size -> layout. A function has one layout per aggregate size: every
-/// reference of that size contributes its fields to it.
-type AggregateLayouts = BTreeMap<u32, AggregateLayout>;
+/// The aggregate definitions of one function.
+///
+/// Layouts are keyed by byte size and a variant number. Almost always a size
+/// has one layout (variant 0, `struct sN`) and every reference of that size
+/// contributes its fields to it. Two references of one size whose members
+/// disagree (same offset, different name or type) cannot share a definition:
+/// merging them would keep one member and silently drop the other, leaving
+/// the output to reference a member its own typedef does not declare. Such
+/// references get their own variant (`struct sN_variant_2`, ...).
+#[derive(Debug, Default)]
+struct AggregateLayouts {
+    layouts: BTreeMap<(u32, u32), AggregateLayout>,
+    /// (size, exact field set of a reference) -> the variant it prints as.
+    variants: AggregateVariantTable,
+}
+
+impl AggregateLayouts {
+    fn has_conflicting_layouts(&self) -> bool {
+        self.layouts.keys().any(|&(_, variant)| variant > 0)
+    }
+
+    /// The layout a reference that recovered no fields of its own prints as.
+    fn field_less_layout(&self, size: u32) -> Option<&AggregateLayout> {
+        let variant = self
+            .variants
+            .get(&(size, AggregateShapeKey::new()))
+            .copied()
+            .unwrap_or(0);
+        self.layouts.get(&(size, variant))
+    }
+}
+
+type Members = BTreeMap<u32, (String, NirType)>;
+
+/// What the references of one exact field set contributed.
+#[derive(Debug, Default)]
+struct ShapeContribution {
+    fields: Members,
+    /// Members recovered by field accesses through an element of this shape.
+    accessed: Members,
+}
+
+/// Every aggregate reference of a function, grouped by exact field set and
+/// not yet merged: merging is decided afterwards, over the whole function, so
+/// it cannot depend on the order the references were met in.
+#[derive(Debug, Default)]
+struct AggregateShapes {
+    shapes: BTreeMap<(u32, AggregateShapeKey), ShapeContribution>,
+    copied: BTreeSet<u32>,
+}
+
+impl AggregateShapes {
+    fn add_type(&mut self, size: u32, fields: &[StructField]) -> &mut ShapeContribution {
+        let entry = self
+            .shapes
+            .entry((size, aggregate_shape_key(fields)))
+            .or_default();
+        for f in fields {
+            entry
+                .fields
+                .entry(f.offset)
+                .or_insert_with(|| (f.name.clone(), f.ty.clone()));
+        }
+        entry
+    }
+
+    /// Cluster the shapes of each size into layouts. Shapes are visited in key
+    /// order and join the first layout they agree with, so the result is a
+    /// function of the shape set alone.
+    fn resolve(self) -> AggregateLayouts {
+        let mut by_size: BTreeMap<u32, Vec<(AggregateShapeKey, Members)>> = BTreeMap::new();
+        for size in &self.copied {
+            by_size.entry(*size).or_default();
+        }
+        for ((size, key), shape) in self.shapes {
+            let mut effective = shape.fields;
+            for (offset, member) in shape.accessed {
+                effective.entry(offset).or_insert(member);
+            }
+            by_size.entry(size).or_default().push((key, effective));
+        }
+        let mut out = AggregateLayouts::default();
+        for (size, shapes) in by_size {
+            let mut groups: Vec<AggregateLayout> = Vec::new();
+            for (key, effective) in shapes {
+                if effective.is_empty() {
+                    continue;
+                }
+                let index = groups
+                    .iter()
+                    .position(|group| members_agree(&group.fields, &effective))
+                    .unwrap_or_else(|| {
+                        groups.push(AggregateLayout::default());
+                        groups.len() - 1
+                    });
+                for (offset, member) in effective {
+                    groups[index].fields.entry(offset).or_insert(member);
+                }
+                out.variants.insert((size, key), index as u32);
+            }
+            if groups.is_empty() {
+                groups.push(AggregateLayout::default());
+            }
+            if self.copied.contains(&size) {
+                groups[0].copied = true;
+            }
+            for (index, group) in groups.into_iter().enumerate() {
+                // A field-less reference adopts the layout's merged fields; it
+                // then has to print as that layout.
+                let adopted: Vec<StructField> = group
+                    .fields
+                    .iter()
+                    .map(|(offset, (name, ty))| StructField {
+                        offset: *offset,
+                        ty: ty.clone(),
+                        name: name.clone(),
+                    })
+                    .collect();
+                if !adopted.is_empty() {
+                    out.variants
+                        .entry((size, aggregate_shape_key(&adopted)))
+                        .or_insert(index as u32);
+                }
+                out.layouts.insert((size, index as u32), group);
+            }
+        }
+        out
+    }
+}
+
+/// Whether two sets of members can be one definition: wherever both have a
+/// member at an offset, it is the same member.
+fn members_agree(a: &Members, b: &Members) -> bool {
+    b.iter()
+        .all(|(offset, member)| a.get(offset).is_none_or(|existing| existing == member))
+}
 
 /// Give every field-less aggregate the function's merged layout of its size.
 ///
@@ -1596,7 +1737,11 @@ fn adopt_function_aggregate_layouts(
     global_decls: &mut BTreeMap<String, NirType>,
     layouts: &AggregateLayouts,
 ) {
-    if !layouts.values().any(|layout| !layout.fields.is_empty()) {
+    if !layouts
+        .layouts
+        .values()
+        .any(|layout| !layout.fields.is_empty())
+    {
         return;
     }
     adopt_aggregate_layout_in_type(&mut hir.return_type, layouts);
@@ -1616,7 +1761,7 @@ fn adopt_aggregate_layout_in_type(ty: &mut NirType, layouts: &AggregateLayouts) 
     match ty {
         NirType::Ptr(inner) => adopt_aggregate_layout_in_type(inner, layouts),
         NirType::Aggregate { size, fields } if fields.is_empty() => {
-            if let Some(layout) = layouts.get(size) {
+            if let Some(layout) = layouts.field_less_layout(*size) {
                 fields.extend(
                     layout
                         .fields
@@ -1785,7 +1930,7 @@ fn collect_referenced_aggregate_typedefs<'a>(
     hir: &'a HirFunction,
     global_decl_types: impl IntoIterator<Item = &'a NirType>,
 ) -> AggregateLayouts {
-    let mut aggs: AggregateLayouts = BTreeMap::new();
+    let mut aggs = AggregateShapes::default();
     collect_aggregate_typedefs_from_type(&hir.return_type, &mut aggs);
     for binding in hir.params.iter().chain(hir.locals.iter()) {
         collect_aggregate_typedefs_from_type(&binding.ty, &mut aggs);
@@ -1801,32 +1946,14 @@ fn collect_referenced_aggregate_typedefs<'a>(
     {
         collect_aggregate_typedefs_from_expr(initializer, &mut aggs);
     }
-    aggs
+    aggs.resolve()
 }
 
-fn merge_aggregate_fields(
-    aggs: &mut AggregateLayouts,
-    size: u32,
-    fields: &[(u32, String, NirType)],
-) {
-    let entry = aggs.entry(size).or_default();
-    for (offset, name, ty) in fields {
-        entry
-            .fields
-            .entry(*offset)
-            .or_insert_with(|| (name.clone(), ty.clone()));
-    }
-}
-
-fn collect_aggregate_typedefs_from_type(ty: &NirType, aggs: &mut AggregateLayouts) {
+fn collect_aggregate_typedefs_from_type(ty: &NirType, aggs: &mut AggregateShapes) {
     match ty {
         NirType::Ptr(inner) => collect_aggregate_typedefs_from_type(inner, aggs),
         NirType::Aggregate { size, fields } => {
-            let mapped: Vec<(u32, String, NirType)> = fields
-                .iter()
-                .map(|f| (f.offset, f.name.clone(), f.ty.clone()))
-                .collect();
-            merge_aggregate_fields(aggs, *size, &mapped);
+            aggs.add_type(*size, fields);
             for f in fields {
                 if !field_would_be_self_referential(*size, &f.ty) {
                     collect_aggregate_typedefs_from_type(&f.ty, aggs);
@@ -1837,13 +1964,13 @@ fn collect_aggregate_typedefs_from_type(ty: &NirType, aggs: &mut AggregateLayout
     }
 }
 
-fn collect_aggregate_typedefs_from_stmts(stmts: &[HirStmt], aggs: &mut AggregateLayouts) {
+fn collect_aggregate_typedefs_from_stmts(stmts: &[HirStmt], aggs: &mut AggregateShapes) {
     for stmt in stmts {
         collect_aggregate_typedefs_from_stmt(stmt, aggs);
     }
 }
 
-fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayouts) {
+fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateShapes) {
     match stmt {
         HirStmt::Assign { lhs, rhs, .. } => {
             collect_aggregate_typedefs_from_lvalue(lhs, aggs);
@@ -1907,7 +2034,7 @@ fn collect_aggregate_typedefs_from_stmt(stmt: &HirStmt, aggs: &mut AggregateLayo
     }
 }
 
-fn collect_aggregate_typedefs_from_lvalue(lhs: &HirLValue, aggs: &mut AggregateLayouts) {
+fn collect_aggregate_typedefs_from_lvalue(lhs: &HirLValue, aggs: &mut AggregateShapes) {
     match lhs {
         HirLValue::Var(_) => {}
         HirLValue::Deref { ptr, ty } => {
@@ -1936,7 +2063,7 @@ fn collect_aggregate_typedefs_from_lvalue(lhs: &HirLValue, aggs: &mut AggregateL
     }
 }
 
-fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateLayouts) {
+fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateShapes) {
     match expr {
         HirExpr::Var(_)
         | HirExpr::AddressOfGlobal(_)
@@ -1970,7 +2097,7 @@ fn collect_aggregate_typedefs_from_expr(expr: &HirExpr, aggs: &mut AggregateLayo
             collect_aggregate_typedefs_from_expr(index, aggs);
         }
         HirExpr::AggregateCopy { src, size } => {
-            aggs.entry(*size).or_default().copied = true;
+            aggs.copied.insert(*size);
             collect_aggregate_typedefs_from_expr(src, aggs);
         }
         HirExpr::Select {
@@ -2004,32 +2131,19 @@ fn collect_field_access_into_aggregate(
     field_name: &str,
     offset: u32,
     field_ty: &NirType,
-    aggs: &mut AggregateLayouts,
+    aggs: &mut AggregateShapes,
 ) {
-    let size = match base {
-        HirExpr::Index {
-            elem_ty: NirType::Aggregate { size, fields },
-            ..
-        } => {
-            let mapped: Vec<(u32, String, NirType)> = fields
-                .iter()
-                .map(|f| (f.offset, f.name.clone(), f.ty.clone()))
-                .collect();
-            merge_aggregate_fields(aggs, *size, &mapped);
-            Some(*size)
-        }
-        HirExpr::Var(_) | HirExpr::AddressOfGlobal(_) | HirExpr::AddressOfLocal(_) => {
-            // Size unknown from var alone; skip (binding type collection covers it).
-            None
-        }
-        _ => None,
-    };
-    if let Some(size) = size {
-        merge_aggregate_fields(
-            aggs,
-            size,
-            &[(offset, field_name.to_string(), field_ty.clone())],
-        );
+    // Only an element of a known aggregate says which layout the member
+    // belongs to; a bare variable's own type is collected from its binding.
+    if let HirExpr::Index {
+        elem_ty: NirType::Aggregate { size, fields },
+        ..
+    } = base
+    {
+        aggs.add_type(*size, fields)
+            .accessed
+            .entry(offset)
+            .or_insert_with(|| (field_name.to_string(), field_ty.clone()));
     }
 }
 
@@ -2098,7 +2212,7 @@ fn c_member_type_and_layout(
     ty: &NirType,
     inferred_unknown_width: u32,
     abi: TargetCLayout,
-    known_agg_layouts: &HashMap<u32, EmittedAggregate>,
+    known_agg_layouts: &HashMap<(u32, u32), EmittedAggregate>,
 ) -> Option<(String, CTypeLayout, bool)> {
     match ty {
         NirType::Bool => Some(("bool".to_string(), CTypeLayout { size: 1, align: 1 }, false)),
@@ -2210,7 +2324,8 @@ fn c_member_type_and_layout(
             size,
             fields: agg_fields,
         } if *size > 0 => {
-            let known = known_agg_layouts.get(size).copied();
+            let variant = aggregate_variant_of(*size, agg_fields);
+            let known = known_agg_layouts.get(&(*size, variant)).copied();
             let layout = known.map_or(
                 CTypeLayout {
                     size: *size,
@@ -2219,7 +2334,12 @@ fn c_member_type_and_layout(
                 |emitted| emitted.layout,
             );
             let named = known.map_or_else(|| !agg_fields.is_empty(), |emitted| emitted.named);
-            Some((aggregate_type_name(*size, named), layout, false))
+            let name = if named {
+                aggregate_variant_type_name(*size, variant)
+            } else {
+                aggregate_type_name(*size, false)
+            };
+            Some((name, layout, false))
         }
         NirType::Unknown => match inferred_unknown_width {
             1 => Some((
@@ -2454,21 +2574,40 @@ fn render_aggregate_typedef_with_layout(
     size: u32,
     fields: &BTreeMap<u32, (String, NirType)>,
     abi: TargetCLayout,
-    known_agg_layouts: &HashMap<u32, EmittedAggregate>,
+    known_agg_layouts: &HashMap<(u32, u32), EmittedAggregate>,
+    defined: &mut HashSet<u32>,
+) -> (String, EmittedAggregate) {
+    render_aggregate_typedef_with_variant(size, 0, fields, abi, known_agg_layouts, defined)
+}
+
+fn render_aggregate_typedef_with_variant(
+    size: u32,
+    variant: u32,
+    fields: &BTreeMap<u32, (String, NirType)>,
+    abi: TargetCLayout,
+    known_agg_layouts: &HashMap<(u32, u32), EmittedAggregate>,
     defined: &mut HashSet<u32>,
 ) -> (String, EmittedAggregate) {
     let mut defs = String::new();
-    let (src, emitted) =
-        render_aggregate_body_with_layout(size, fields, abi, known_agg_layouts, defined, &mut defs);
+    let (src, emitted) = render_aggregate_body_with_layout(
+        size,
+        variant,
+        fields,
+        abi,
+        known_agg_layouts,
+        defined,
+        &mut defs,
+    );
     defs.push_str(&src);
     (defs, emitted)
 }
 
 fn render_aggregate_body_with_layout(
     size: u32,
+    variant: u32,
     fields: &BTreeMap<u32, (String, NirType)>,
     abi: TargetCLayout,
-    known_agg_layouts: &HashMap<u32, EmittedAggregate>,
+    known_agg_layouts: &HashMap<(u32, u32), EmittedAggregate>,
     defined: &mut HashSet<u32>,
     defs: &mut String,
 ) -> (String, EmittedAggregate) {
@@ -2564,7 +2703,7 @@ fn render_aggregate_body_with_layout(
             return (
                 format!(
                     "{} {{\n{omitted_comment}{members}}};\n",
-                    aggregate_type_name(size, true)
+                    aggregate_variant_type_name(size, variant)
                 ),
                 EmittedAggregate {
                     layout,
@@ -2575,7 +2714,10 @@ fn render_aggregate_body_with_layout(
         let mut pads = PadNamer::new(&used_names, "_pad_");
         let members = render_packed_struct_body(&refs, Some(size), "    ", &mut pads);
         return (
-            format!("struct __attribute__((packed)) s{size} {{\n{omitted_comment}{members}}};\n"),
+            format!(
+                "struct __attribute__((packed)) {} {{\n{omitted_comment}{members}}};\n",
+                aggregate_variant_type_name(size, variant).trim_start_matches("struct ")
+            ),
             EmittedAggregate {
                 layout: CTypeLayout { size, align: 1 },
                 named: true,
@@ -2634,7 +2776,7 @@ fn render_aggregate_body_with_layout(
     (
         format!(
             "{} {{\n{omitted_comment}    union {{\n{union_members}    }};\n}};\n",
-            aggregate_type_name(size, true)
+            aggregate_variant_type_name(size, variant)
         ),
         EmittedAggregate {
             layout: CTypeLayout {
@@ -4408,6 +4550,180 @@ mod global_decl_tests {
         assert!(!rendered.contains("fission_agg"), "{rendered}");
     }
 
+    fn member(offset: u32, name: &str, bits: u32) -> crate::midend::StructField {
+        crate::midend::StructField {
+            offset,
+            name: name.to_string(),
+            ty: uint_ty(bits),
+        }
+    }
+
+    /// Two 16-byte layouts of one function that disagree about offset 0:
+    /// a header (`len`, 32 bits) and a descriptor (`cap`, 64 bits).
+    fn conflicting_layout_function(descriptor_first: bool) -> HirFunction {
+        let header = NirType::Aggregate {
+            size: 16,
+            fields: vec![member(0, "len", 32), member(8, "tag", 64)],
+        };
+        let descriptor = NirType::Aggregate {
+            size: 16,
+            fields: vec![member(0, "cap", 64), member(8, "tag", 64)],
+        };
+        let mut params = vec![
+            ("header", header.clone(), "len", 32),
+            ("descriptor", descriptor.clone(), "cap", 64),
+        ];
+        if descriptor_first {
+            params.reverse();
+        }
+        let read = |param: &str, field: &str, bits: u32| HirExpr::Cast {
+            ty: uint_ty(32),
+            expr: Box::new(HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Var(param.to_string())),
+                field_name: field.to_string(),
+                offset: 0,
+                ty: uint_ty(bits),
+            }),
+        };
+        HirFunction {
+            name: "sum_two_layouts".to_string(),
+            params: params
+                .iter()
+                .enumerate()
+                .map(|(index, (name, ty, _, _))| {
+                    aggregate_test_binding(
+                        name,
+                        NirType::Ptr(Box::new(ty.clone())),
+                        NirBindingOrigin::ParamIndex(index),
+                    )
+                })
+                .collect(),
+            return_type: uint_ty(32),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: super::super::HirBinaryOp::Add,
+                    lhs: Box::new(read("header", "len", 32)),
+                    rhs: Box::new(read("descriptor", "cap", 64)),
+                    ty: uint_ty(32),
+                }),
+                Default::default(),
+            )],
+            ..HirFunction::default()
+        }
+    }
+
+    /// #1502: aggregates are named by byte size, so two layouts of one size in
+    /// one function were merged into a single typedef that kept whichever
+    /// member the first parameter had at an offset and dropped the other, and
+    /// the body then referenced a member the typedef did not declare. Each
+    /// layout keeps its own definition, whatever order the parameters come in.
+    #[test]
+    fn conflicting_same_size_layouts_in_one_function_keep_their_members() {
+        let mut typedefs = Vec::new();
+        for descriptor_first in [false, true] {
+            let rendered = render_hir_function_with_global_decls(
+                &conflicting_layout_function(descriptor_first),
+                &preview_options_with_global("unused"),
+            );
+            assert!(
+                rendered.contains("uint field_0") || rendered.contains("uint len;"),
+                "the header layout declares its 32-bit `len`: {rendered}"
+            );
+            assert!(
+                rendered.contains("unsigned long long cap;"),
+                "the descriptor layout declares its 64-bit `cap`: {rendered}"
+            );
+            assert_eq!(rendered.matches("uint len;").count(), 1, "{rendered}");
+            assert_eq!(rendered.matches("long long cap;").count(), 1, "{rendered}");
+            assert!(
+                rendered.contains("struct s16_variant_2"),
+                "the second layout is a type of its own: {rendered}"
+            );
+            // Each parameter has the type whose typedef declares the member
+            // its body reads.
+            let define = |tag: &str| {
+                let start = rendered
+                    .find(&format!("{tag} {{"))
+                    .unwrap_or_else(|| panic!("no definition of {tag}: {rendered}"));
+                rendered[start..].split("};").next().unwrap().to_string()
+            };
+            let header_type = if define("struct s16").contains("len;") {
+                "struct s16"
+            } else {
+                "struct s16_variant_2"
+            };
+            let descriptor_type = if header_type == "struct s16" {
+                "struct s16_variant_2"
+            } else {
+                "struct s16"
+            };
+            assert!(
+                define(descriptor_type).contains("unsigned long long cap;"),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains(&format!("{header_type} * header")),
+                "{rendered}"
+            );
+            assert!(
+                rendered.contains(&format!("{descriptor_type} * descriptor")),
+                "{rendered}"
+            );
+            assert!(rendered.contains("header->len"), "{rendered}");
+            assert!(rendered.contains("descriptor->cap"), "{rendered}");
+            if let Some(result) =
+                c11_diagnostics("conflicting_layouts", &format!("{C_PRELUDE}{rendered}\n"))
+            {
+                assert!(result.is_ok(), "{}\n{rendered}", result.unwrap_err());
+            }
+            let end = rendered.find("sum_two_layouts").unwrap();
+            typedefs.push(rendered[..end].to_string());
+        }
+        // The definitions do not depend on the order the parameters arrive in.
+        assert_eq!(typedefs[0].lines().next(), typedefs[1].lines().next());
+        assert_eq!(
+            typedefs[0].lines().collect::<BTreeSet<_>>(),
+            typedefs[1].lines().collect::<BTreeSet<_>>()
+        );
+    }
+
+    /// Layouts that never disagree stay one definition, spelled as before.
+    #[test]
+    fn compatible_same_size_layouts_still_merge_into_one_struct() {
+        let a = NirType::Aggregate {
+            size: 16,
+            fields: vec![member(0, "len", 32)],
+        };
+        let b = NirType::Aggregate {
+            size: 16,
+            fields: vec![member(8, "tag", 64)],
+        };
+        let hir = HirFunction {
+            name: "merge".to_string(),
+            params: vec![
+                aggregate_test_binding(
+                    "a",
+                    NirType::Ptr(Box::new(a)),
+                    NirBindingOrigin::ParamIndex(0),
+                ),
+                aggregate_test_binding(
+                    "b",
+                    NirType::Ptr(Box::new(b)),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Return(None, Default::default())],
+            ..HirFunction::default()
+        };
+        let rendered =
+            render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"));
+        assert!(!rendered.contains("_variant_"), "{rendered}");
+        assert!(rendered.contains("uint len;"), "{rendered}");
+        assert!(rendered.contains("unsigned long long tag;"), "{rendered}");
+        assert_eq!(rendered.matches("struct s16 {").count(), 1, "{rendered}");
+    }
+
     /// A whole-object copy carries only its size. When that size is a struct
     /// the function recovered, the copy's spelling is made the same type.
     #[test]
@@ -5326,7 +5642,7 @@ mod global_decl_tests {
                 &mut defined,
             );
             out.push_str(&src);
-            emitted.insert(*size, e);
+            emitted.insert((*size, 0), e);
         }
         for width in [3u32, 5, 6, 7, 12] {
             let def = format!("typedef struct undefined{width} {{");
@@ -5404,7 +5720,7 @@ mod global_decl_tests {
         f5.insert(1, ("field_1".into(), u32_ty.clone()));
         let (c_agg5, l5) =
             render_aggregate_typedef_with_layout(5, &f5, host_abi, &known_layouts, &mut defined);
-        known_layouts.insert(5, l5);
+        known_layouts.insert((5, 0), l5);
 
         // 2. Naturally aligned size=6
         let mut f6 = BTreeMap::new();
@@ -5422,7 +5738,7 @@ mod global_decl_tests {
         f6.insert(5, ("c".into(), u8_ty.clone()));
         let (c_agg6, l6) =
             render_aggregate_typedef_with_layout(6, &f6, host_abi, &known_layouts, &mut defined);
-        known_layouts.insert(6, l6);
+        known_layouts.insert((6, 0), l6);
 
         // 3. Tail-padded size=9 (uint@0 + uchar@4 + size=9 -> packed)
         let mut f9 = BTreeMap::new();
@@ -5430,7 +5746,7 @@ mod global_decl_tests {
         f9.insert(4, ("flag".into(), u8_ty.clone()));
         let (c_agg9, l9) =
             render_aggregate_typedef_with_layout(9, &f9, host_abi, &known_layouts, &mut defined);
-        known_layouts.insert(9, l9);
+        known_layouts.insert((9, 0), l9);
 
         // 4. Overlapping size=8 (#1507 witness 2)
         let mut f8 = BTreeMap::new();
@@ -5438,7 +5754,7 @@ mod global_decl_tests {
         f8.insert(2, ("field_2".into(), u32_ty.clone()));
         let (c_agg8, l8) =
             render_aggregate_typedef_with_layout(8, &f8, host_abi, &known_layouts, &mut defined);
-        known_layouts.insert(8, l8);
+        known_layouts.insert((8, 0), l8);
 
         // 5. Odd-sized overlap size=7
         let mut f7 = BTreeMap::new();
@@ -5446,7 +5762,7 @@ mod global_decl_tests {
         f7.insert(1, ("b".into(), u32_ty.clone()));
         let (c_agg7, l7) =
             render_aggregate_typedef_with_layout(7, &f7, host_abi, &known_layouts, &mut defined);
-        known_layouts.insert(7, l7);
+        known_layouts.insert((7, 0), l7);
 
         // 6. Nested aggregate size=16 containing packed struct s5@1 + overlapping struct s8@8
         let mut f16 = BTreeMap::new();
@@ -5494,7 +5810,7 @@ mod global_decl_tests {
         );
         let (c_agg16, l16) =
             render_aggregate_typedef_with_layout(16, &f16, host_abi, &known_layouts, &mut defined);
-        known_layouts.insert(16, l16);
+        known_layouts.insert((16, 0), l16);
 
         // 7. Pointer-width layout matching host C ABI (size distinct from 5, 6, 7, 8, 9, 16)
         let ptr_agg_size = host_ptr_bytes + 16;
