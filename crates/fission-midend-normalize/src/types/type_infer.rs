@@ -1432,6 +1432,82 @@ mod tests {
         assert_eq!(func.return_type, u64_ty);
     }
 
+    /// Issue #2076: `cmov %rdi, %rax` over a 32-bit computation joins a 64-bit
+    /// argument and a 32-bit value in one register. The register's first write
+    /// is the 32-bit one, but the second write can pass the whole argument
+    /// through, so the return must not be typed by the first write alone.
+    fn join_return_func(arm_ty: NirType) -> PreHirFunction {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let shift = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Div,
+            lhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(128, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        let mix = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Xor,
+            lhs: Box::new(PreHirExpr::Var("param_2".to_owned())),
+            rhs: Box::new(PreHirExpr::Const(7, u32_ty.clone())),
+            ty: u32_ty.clone(),
+        };
+        PreHirFunction {
+            name: "test".to_owned(),
+            int_param_offsets: Vec::new(),
+            params: vec![
+                make_param("param_1", arm_ty),
+                make_param("param_2", u32_ty.clone()),
+            ],
+            locals: vec![make_typed_binding("rax", u64_ty, NirBindingOrigin::Temp)],
+            return_type: NirType::Unknown,
+            surface_return_type_name: None,
+            body: vec![
+                make_assign("rax", shift),
+                make_assign(
+                    "rax",
+                    PreHirExpr::Select {
+                        cond: Box::new(PreHirExpr::Var("param_2".to_owned())),
+                        then_expr: Box::new(PreHirExpr::Var("param_1".to_owned())),
+                        else_expr: Box::new(mix),
+                        ty: u32_ty,
+                    },
+                ),
+                PreHirStmt::Return(Some(PreHirExpr::Var("rax".to_owned())), Default::default()),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn return_join_register_is_as_wide_as_any_value_that_reaches_it() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let mut func = join_return_func(u64_ty.clone());
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, u64_ty);
+    }
+
+    /// Negative control: when every write to the joined register is 32 bits the
+    /// return stays 32 bits.
+    #[test]
+    fn return_join_register_of_only_narrow_writes_stays_narrow() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut func = join_return_func(u32_ty.clone());
+        super::apply_type_inference_pass(&mut func);
+        assert_eq!(func.return_type, u32_ty);
+    }
+
     #[test]
     fn narrows_mixed_zero_extended_return_candidates_to_signed_width() {
         let i32_ty = NirType::Int {

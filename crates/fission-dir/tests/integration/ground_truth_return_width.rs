@@ -96,14 +96,18 @@ fn a_wrongly_narrowed_pass_through_is_not_equivalent() {
     }
 }
 
-/// The same function decompiled correctly: 64 bits in, 64 bits out. (The
-/// x86-64 decompilation of this fixture narrows the return to `uint`, which is
-/// the defect this check now reports as unresolved.)
+/// The same function decompiled correctly: 64 bits in, 64 bits out. The
+/// x86-64 decompilation used to narrow the return to `uint`: the join
+/// register's first write was 32 bits and its `cmov` write passes the 64-bit
+/// argument through (#2076). The machine returns all of it, so the tree as
+/// recovered, untouched, must agree on every run.
 #[test]
 fn the_correct_wide_pass_through_is_equivalent() {
-    match check("return_width_a64_o2.elf", "wide_pass", |_| {}).outcome {
-        VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS),
-        other => panic!("expected agreement, got {other:?}"),
+    for fixture in FIXTURES {
+        match check(fixture, "wide_pass", |_| {}).outcome {
+            VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS, "{fixture}"),
+            other => panic!("{fixture}: expected agreement, got {other:?}"),
+        }
     }
 }
 

@@ -42,7 +42,8 @@ pub(super) fn rederive_return_type(
 
     // Consensus: if all agree, use that type.
     if candidates.iter().all(|t| t == &candidates[0]) {
-        *return_type = candidates[0].clone();
+        *return_type =
+            widen_to_reaching_assignments(&candidates[0], body, defs, known_binding_types);
         return;
     }
 
@@ -73,6 +74,90 @@ pub(super) fn rederive_return_type(
 
     // Fall back: use the first non-Unknown candidate.
     *return_type = candidates[0].clone();
+}
+
+/// A returned variable's type comes from its first definition (`defs` keeps one
+/// entry per name), but every assignment to it can reach the return. A join
+/// register written by a 32-bit computation on one path and a 64-bit value on
+/// another (`cmov` of an argument over a 32-bit result) would otherwise be
+/// typed by whichever write came first, and the return would be narrower than
+/// a value that reaches it. Raise an integer return to the widest integer type
+/// any assignment to a returned variable produces; the later narrowing passes
+/// still lower it when every arm carries zero-extension evidence.
+fn widen_to_reaching_assignments(
+    chosen: &NirType,
+    body: &[PreHirStmt],
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> NirType {
+    let NirType::Int { bits, .. } = chosen else {
+        return chosen.clone();
+    };
+    let mut returned = HashSet::default();
+    collect_returned_var_names(body, &mut returned);
+    let mut names: Vec<_> = returned.into_iter().collect();
+    names.sort();
+    let mut widest = chosen.clone();
+    let mut widest_bits = *bits;
+    for name in names {
+        let mut rhss = Vec::new();
+        collect_var_assign_rhs(body, &name, &mut rhss);
+        for rhs in rhss {
+            if let Some(ty @ NirType::Int { bits, .. }) =
+                reaching_int_type(rhs, defs, known_binding_types)
+                && bits > widest_bits
+            {
+                widest_bits = bits;
+                widest = ty;
+            }
+        }
+    }
+    widest
+}
+
+/// Widest integer type among the values `expr` can evaluate to, looking through
+/// a `Select`'s arms and resolving a bare variable through its definition.
+fn reaching_int_type(
+    expr: &PreHirExpr,
+    defs: &HashMap<String, DefEntry>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> Option<NirType> {
+    match expr {
+        PreHirExpr::Select {
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            let a = reaching_int_type(then_expr, defs, known_binding_types);
+            let b = reaching_int_type(else_expr, defs, known_binding_types);
+            match (a, b) {
+                (Some(NirType::Int { bits: x, .. }), Some(t @ NirType::Int { bits: y, .. }))
+                    if y > x =>
+                {
+                    Some(t)
+                }
+                (a, None) => a,
+                (None, b) => b,
+                (a, _) => a,
+            }
+        }
+        PreHirExpr::Var(name) => {
+            // A declared binding holds its declared width whatever was
+            // assigned into it; only an undeclared name is chased.
+            let ty = known_binding_types.get(name).cloned().unwrap_or_else(|| {
+                let mut visited = HashSet::default();
+                infer_type_for_binding(name, defs, known_binding_types, &mut visited)
+            });
+            match ty {
+                ty @ NirType::Int { .. } => Some(ty),
+                _ => None,
+            }
+        }
+        other => match expr_type(other) {
+            ty @ NirType::Int { .. } => Some(ty),
+            _ => None,
+        },
+    }
 }
 
 /// Preserve a pointer return when the builder's scalar return seed only sees
@@ -568,7 +653,22 @@ fn aggregate_return_temp_candidates_guarded(
     // high-bit (signed) 32-bit constants or Select arms. Plain loop accumulators
     // (x=0; x=x+c) must keep their wide type.
     if !rhss.iter().any(|rhs| rhs_has_i32_sign_bit_evidence(rhs)) {
-        return zero_extended_return_candidate_type_for_binding(name, defs, known_binding_types);
+        let first_def =
+            zero_extended_return_candidate_type_for_binding(name, defs, known_binding_types)?;
+        // The first definition says what one write produces. A later write
+        // that can carry more bits (a `cmov` of a 64-bit argument over a
+        // 32-bit result) reaches the return too, so there is no narrow
+        // evidence for the whole variable.
+        let NirType::Int { bits, .. } = first_def else {
+            return Some(first_def);
+        };
+        let wider_write_reaches = rhss.iter().any(|rhs| {
+            matches!(
+                reaching_int_type(rhs, defs, known_binding_types),
+                Some(NirType::Int { bits: w, .. }) if w > bits
+            )
+        });
+        return (!wider_write_reaches).then_some(first_def);
     }
     let mut best = None;
     for rhs in rhss {
@@ -786,7 +886,14 @@ fn collect_zero_extended_return_candidates_stmt(
                 | PreHirExpr::AddressOfLocal(name) => {
                     aggregate_return_temp_candidates(name, root_body, defs, known_binding_types)
                         .or_else(|| {
-                            zero_extended_return_candidate_type(expr, defs, known_binding_types)
+                            // A variable written in the body was judged over all
+                            // of its writes above; the first-definition fallback
+                            // is only for one that is never assigned.
+                            let mut writes = Vec::new();
+                            collect_var_assign_rhs(root_body, name, &mut writes);
+                            writes.is_empty().then(|| {
+                                zero_extended_return_candidate_type(expr, defs, known_binding_types)
+                            })?
                         })
                 }
                 _ => zero_extended_return_candidate_type(expr, defs, known_binding_types),
