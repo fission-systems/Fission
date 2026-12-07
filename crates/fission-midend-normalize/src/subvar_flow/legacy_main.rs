@@ -602,6 +602,8 @@ struct SubvarFlowSolver {
     multi_defined: HashSet<String>,
     /// Bits each variable may hold nonzero (`compute_nz_masks`).
     nz_masks: HashMap<String, u64>,
+    /// File-scope storage (`global_storage_names`); never renamed (#1979).
+    global_names: std::collections::HashSet<String>,
     varmap: HashMap<String, ReplaceVar>,
     pull_points: HashSet<String>,
     worklist: Vec<(String, u64)>,
@@ -611,6 +613,9 @@ struct SubvarFlowSolver {
 impl SubvarFlowSolver {
     fn solve(&mut self, body: &[PreHirStmt]) -> bool {
         while let Some((var_name, mask)) = self.worklist.pop() {
+            if self.global_names.contains(&var_name) {
+                return false;
+            }
             if let Some(existing) = self.varmap.get(&var_name) {
                 if existing.mask != mask {
                     return false;
@@ -797,6 +802,9 @@ impl SubvarFlowSolver {
             match use_info.context {
                 UseContext::AndMask { mask: m, dest } => {
                     if m == mask {
+                        if self.global_names.contains(&dest) {
+                            return false;
+                        }
                         self.pull_points.insert(dest.clone());
                         self.pull_count += 1;
                         if let Some(rep) = self.varmap.get(var_name).cloned() {
@@ -820,6 +828,9 @@ impl SubvarFlowSolver {
                         None => return false,
                     };
                     if bits == bitsize {
+                        if self.global_names.contains(&dest) {
+                            return false;
+                        }
                         self.pull_points.insert(dest.clone());
                         self.pull_count += 1;
                         if let Some(rep) = self.varmap.get(var_name).cloned() {
@@ -1113,6 +1124,7 @@ pub(super) fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
     }
 
     let nz_masks = crate::global_opt::compute_nz_masks(func);
+    let global_names = crate::pipeline::global_storage_names();
     let mut candidate_set = HashSet::default();
 
     for assign in &assigns {
@@ -1185,6 +1197,7 @@ pub(super) fn apply_subvar_flow_pass(func: &mut PreHirFunction) -> bool {
             type_map: type_map.clone(),
             multi_defined: multi_defined.clone(),
             nz_masks: nz_masks.clone(),
+            global_names: global_names.clone(),
             varmap: HashMap::default(),
             pull_points: HashSet::default(),
             worklist: vec![(var_name.clone(), mask)],
