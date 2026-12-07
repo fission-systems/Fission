@@ -80,6 +80,7 @@ pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> boo
             cond,
             then_body,
             else_body,
+            ..
         } = stmt
         else {
             continue;
@@ -108,6 +109,7 @@ pub(super) fn fold_if_else_pure_same_var_assign(stmts: &mut Vec<HirStmt>) -> boo
         }
         let ty = expr_result_type(then_rhs);
         *stmt = HirStmt::Assign {
+            origin: Default::default(),
             lhs: HirLValue::Var(then_name.to_string()),
             rhs: HirExpr::Select {
                 cond: Box::new(cond.clone()),
@@ -159,6 +161,7 @@ pub(super) fn fold_if_return_fallthrough_return(
             cond,
             then_body,
             else_body,
+            ..
         } = &stmts[i]
         else {
             i += 1;
@@ -195,7 +198,7 @@ pub(super) fn fold_if_return_fallthrough_return(
             i += 1;
             continue;
         }
-        let Some(HirStmt::Return(Some(else_ret))) = stmts.get(j) else {
+        let Some(HirStmt::Return(Some(else_ret), _)) = stmts.get(j) else {
             i += 1;
             continue;
         };
@@ -212,7 +215,7 @@ pub(super) fn fold_if_return_fallthrough_return(
         };
         // Drop labels between if and fallthrough return, then replace both.
         stmts.drain(i..=j);
-        stmts.insert(i, HirStmt::Return(Some(select)));
+        stmts.insert(i, HirStmt::Return(Some(select), Default::default()));
         changed = true;
         // Stay at i to allow chained folds on the new return.
         i += 1;
@@ -222,7 +225,10 @@ pub(super) fn fold_if_return_fallthrough_return(
 
 /// `x = seed; if (c) { x = a; }` → `x = c ? a : seed` (presentation-pure, empty else).
 /// Cond/then may mention `x`; they are rewritten with `seed` substituted.
-pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
+pub(super) fn fold_seed_if_overwrite_assign(
+    stmts: &mut Vec<HirStmt>,
+    globals: &HashSet<String>,
+) -> bool {
     let mut changed = false;
     for stmt in stmts.iter_mut() {
         match stmt {
@@ -230,21 +236,21 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
             | HirStmt::While { body: b, .. }
             | HirStmt::DoWhile { body: b, .. }
             | HirStmt::For { body: b, .. } => {
-                changed |= fold_seed_if_overwrite_assign(b);
+                changed |= fold_seed_if_overwrite_assign(b, globals);
             }
             HirStmt::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                changed |= fold_seed_if_overwrite_assign(then_body);
-                changed |= fold_seed_if_overwrite_assign(else_body);
+                changed |= fold_seed_if_overwrite_assign(then_body, globals);
+                changed |= fold_seed_if_overwrite_assign(else_body, globals);
             }
             HirStmt::Switch { cases, default, .. } => {
                 for case in cases {
-                    changed |= fold_seed_if_overwrite_assign(&mut case.body);
+                    changed |= fold_seed_if_overwrite_assign(&mut case.body, globals);
                 }
-                changed |= fold_seed_if_overwrite_assign(default);
+                changed |= fold_seed_if_overwrite_assign(default, globals);
             }
             _ => {}
         }
@@ -255,23 +261,33 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
         let HirStmt::Assign {
             lhs: HirLValue::Var(seed_name),
             rhs: seed_rhs,
+            origin,
+            ..
         } = &stmts[i]
         else {
             i += 1;
             continue;
         };
-        if !expr_is_presentation_pure(seed_rhs) || expr_mentions_var(seed_rhs, seed_name) {
+        // The seed moves into the select's else arm and is substituted into
+        // the condition: a read of a global would become conditional, and
+        // read twice.
+        if !expr_is_presentation_pure(seed_rhs)
+            || expr_mentions_var(seed_rhs, seed_name)
+            || expr_reads_global(seed_rhs, globals)
+        {
             i += 1;
             continue;
         }
         let seed_name = seed_name.clone();
         let seed_rhs = seed_rhs.clone();
+        let origin = *origin;
 
         let j = i + 1;
         let Some(HirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         }) = stmts.get(j)
         else {
             i += 1;
@@ -322,6 +338,7 @@ pub(super) fn fold_seed_if_overwrite_assign(stmts: &mut Vec<HirStmt>) -> bool {
         stmts.insert(
             i,
             HirStmt::Assign {
+                origin,
                 lhs: HirLValue::Var(seed_name),
                 rhs: select,
             },
@@ -382,6 +399,7 @@ pub(super) fn fold_empty_then_invert_else(stmts: &mut Vec<HirStmt>) -> bool {
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 changed |= fold_empty_then_invert_else(then_body);
                 changed |= fold_empty_then_invert_else(else_body);

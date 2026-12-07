@@ -162,6 +162,7 @@ mod tests {
         let mut func = PreHirFunction {
             name: "test_fn".to_string(),
             body: vec![PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("x".to_string()),
                 rhs: PreHirExpr::Const(1, crate::ir::NirType::Bool),
             }],

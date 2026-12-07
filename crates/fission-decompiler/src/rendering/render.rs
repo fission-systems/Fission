@@ -79,6 +79,19 @@ fn optimize_pcode_with_backup(
     Ok(())
 }
 
+pub(super) fn parse_nir_worker_pcode(pcode_json: &str) -> Result<PcodeFunction, String> {
+    let pcode = match serde_json::from_str::<PcodeFunction>(pcode_json) {
+        Ok(native) => native,
+        Err(native_err) => PcodeFunction::from_json(pcode_json).map_err(|legacy_err| {
+            format!("mlil-preview pcode parse failed: native ({native_err}); legacy ({legacy_err})")
+        })?,
+    };
+    pcode
+        .validate()
+        .map_err(|err| format!("mlil-preview pcode validation failed: {err}"))?;
+    Ok(pcode)
+}
+
 /// Userop implementations this build can vouch for with verification evidence.
 ///
 /// None yet: the emulator models some userops' effects, but nothing here proves a *pure* userop's
@@ -89,9 +102,10 @@ pub(crate) fn production_intrinsic_capabilities() -> BackendIntrinsicCapabilitie
     BackendIntrinsicCapabilities::new()
 }
 
-/// Build the optimizer for one request, attaching the version-scoped userop contracts of the
-/// language the p-code was lifted under (the one real consumer of `fission-pcode-ir`'s
-/// `IntrinsicRegistry`: dead-code elimination of unused, verified-pure `CallOther` ops).
+/// Build the optimizer for one request, seeding ABI return-register live-outs from `options` and
+/// attaching the version-scoped userop contracts of the language the p-code was lifted under (the
+/// one real consumer of `fission-pcode-ir`'s `IntrinsicRegistry`: dead-code elimination of unused,
+/// verified-pure `CallOther` ops).
 ///
 /// The registry is skipped when it cannot change the result -- no language id, no `CallOther` in
 /// the function, or no backend-verified userop -- because building it parses the language's
@@ -99,9 +113,17 @@ pub(crate) fn production_intrinsic_capabilities() -> BackendIntrinsicCapabilitie
 pub(crate) fn optimizer_for_request(
     pcode: &PcodeFunction,
     language_id: Option<&str>,
+    options: &NirRenderOptions,
     capabilities: &BackendIntrinsicCapabilities,
 ) -> PcodeOptimizer {
     let optimizer = PcodeOptimizer::new(PcodeOptimizerConfig::default());
+    let optimizer = if let Some(registers) = &options.cspec_return_live_outs {
+        optimizer.with_register_live_out_ranges(registers)
+    } else {
+        optimizer.with_live_out_varnodes(
+            fission_pcode::RegisterNamer::from_options(options).return_registers(),
+        )
+    };
     let Some(language_id) = language_id else {
         return optimizer;
     };
@@ -303,13 +325,16 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
         let mut request_options = options.clone();
         request_options.function_type_aliases =
             decomp_ctx.type_context().function_type_aliases.clone();
-        let request = make_nir_request(
+        let mut request = make_nir_request(
             &pcode_json,
             address,
             name,
             request_options,
             decomp_ctx.type_context().clone(),
         );
+        request.language_id = binary
+            .load_spec()
+            .map(|spec| spec.pair.language_id.as_str().to_string());
         let remaining_ms = fission_core::cancellation::current_remaining_timeout()
             .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1))
             .or(timeout_ms);
@@ -457,6 +482,15 @@ pub(crate) fn render_nir_from_pcode_with_decomp_context_and_isolation<'bin>(
 pub(crate) fn render_nir_request(
     request: &NirWorkerRequest,
 ) -> Result<(String, Option<NirBuildStats>, Option<NirHintStats>), String> {
+    // In process this charges the caller's meter; in the `fission_nir_worker`
+    // subprocess there is none, so the request's own limits bound the child.
+    let _work_guard = fission_core::work_budget::current_work_meter()
+        .is_none()
+        .then(|| {
+            fission_core::work_budget::enter_work_scope(fission_core::work_budget::WorkMeter::new(
+                request.options.resource_limits.stage_limits(),
+            ))
+        });
     let parse_start = Instant::now();
     if std::env::var_os("FISSION_PREVIEW_DEBUG").is_some() {
         let _ = std::fs::write(
@@ -464,8 +498,7 @@ pub(crate) fn render_nir_request(
             &request.pcode_json,
         );
     }
-    let mut pcode = PcodeFunction::from_json(&request.pcode_json)
-        .map_err(|e| format!("mlil-preview pcode parse failed: {e}"))?;
+    let mut pcode = parse_nir_worker_pcode(&request.pcode_json)?;
     nir_diag_stage(request.address, "parse_pcode_done", parse_start);
     if std::env::var_os("FISSION_PREVIEW_DEBUG").is_some() {
         let mut debug_dump = String::new();
@@ -517,6 +550,7 @@ pub(crate) fn render_nir_request(
     let mut optimizer = optimizer_for_request(
         &pcode,
         request.language_id.as_deref(),
+        &request.options,
         &production_intrinsic_capabilities(),
     );
     let optimize_start = Instant::now();
@@ -638,8 +672,7 @@ pub(crate) fn render_nir_from_json_with_type_context(
 ) -> Result<Option<(String, Option<NirBuildStats>, Option<NirHintStats>)>, String> {
     let _render = trace_span!("nir_render_json", address = address, fn_name = name).entered();
     let parse_start = Instant::now();
-    let pcode = PcodeFunction::from_json(pcode_json)
-        .map_err(|e| format!("mlil-preview pcode parse failed: {e}"))?;
+    let pcode = parse_nir_worker_pcode(pcode_json)?;
     nir_diag_stage(address, "parse_pcode_done", parse_start);
     let auto_gate_eligible = auto_nir_admission_eligible(binary, &pcode);
     if enforce_auto_gate && !auto_gate_eligible {
@@ -695,6 +728,9 @@ pub(crate) fn render_nir_from_json_with_type_context(
         }
     }
 }
+
+#[cfg(test)]
+mod worker_abi_tests;
 
 #[cfg(test)]
 mod tests {
@@ -997,7 +1033,8 @@ mod tests {
         let language = Some("x86:LE:64:default");
         let run = |language: Option<&str>, caps: &BackendIntrinsicCapabilities| {
             let mut pcode = crc32_dead_function(id);
-            let mut optimizer = optimizer_for_request(&pcode, language, caps);
+            let options = NirRenderOptions::default();
+            let mut optimizer = optimizer_for_request(&pcode, language, &options, caps);
             optimizer.optimize(&mut pcode);
             pcode.blocks[0].ops.len()
         };
@@ -1024,5 +1061,287 @@ mod tests {
     #[test]
     fn production_backend_verifies_no_userop() {
         assert!(!production_intrinsic_capabilities().any_verified());
+    }
+
+    fn test_binary_with_code(name: &str, lang: &str, code: Vec<u8>) -> LoadedBinary {
+        use fission_core::architecture::ArchitectureDescriptor;
+        use fission_loader::loader::SectionInfo;
+        let architecture = if lang.starts_with("AARCH64") {
+            ArchitectureDescriptor {
+                processor: "AARCH64".into(),
+                endian: "little".into(),
+                bitness: 64,
+                variant: "v8A".into(),
+                abi: None,
+                raw_machine: "aarch64".into(),
+            }
+        } else {
+            ArchitectureDescriptor {
+                processor: "x86".into(),
+                endian: "little".into(),
+                bitness: 64,
+                variant: "default".into(),
+                abi: None,
+                raw_machine: "x86-64".into(),
+            }
+        };
+        let load_spec = BinaryLoadSpec {
+            format: "ELF".to_string(),
+            image_base: 0x1000,
+            pair: LanguageCompilerSpecPair {
+                language_id: GhidraLanguageId(lang.to_string()),
+                compiler_spec_id: CompilerSpecId("default".to_string()),
+            },
+            preferred: true,
+            source: "test".to_string(),
+        };
+        let code_len = code.len() as u64;
+        LoadedBinaryBuilder::new(name.to_string(), DataBuffer::Heap(code))
+            .format("ELF")
+            .architecture(architecture)
+            .image_base(0x1000)
+            .entry_point(0x1000)
+            .is_64bit(true)
+            .load_spec(load_spec)
+            .add_section(SectionInfo {
+                name: ".text".to_string(),
+                virtual_address: 0x1000,
+                virtual_size: code_len,
+                file_offset: 0,
+                file_size: code_len,
+                is_executable: true,
+                is_readable: true,
+                is_writable: false,
+            })
+            .build()
+            .expect("build test binary")
+    }
+
+    #[test]
+    fn native_worker_round_trip_on_real_x86_64_lift_preserves_return_value() {
+        for (name, machine_code, expected_literal) in [
+            (
+                "ret_5",
+                // mov eax, 5; ret
+                vec![0xb8, 0x05, 0x00, 0x00, 0x00, 0xc3],
+                "return 5;",
+            ),
+            (
+                "ret_neg1",
+                // mov eax, 0xffffffff; ret
+                vec![0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3],
+                "return",
+            ),
+        ] {
+            let binary = test_binary_with_code("ret_x64.elf", "x86:LE:64:default", machine_code);
+            let lifted = crate::lift_function_pcode(&binary, 0x1000).expect("lift x86-64 snippet");
+
+            // Confirm the real lift's RETURN ops do not list the return-value register explicitly.
+            for op in lifted
+                .pcode
+                .blocks
+                .iter()
+                .flat_map(|b| &b.ops)
+                .filter(|o| o.opcode == PcodeOpcode::Return)
+            {
+                assert!(
+                    op.inputs.iter().all(|vn| vn.is_constant || vn.offset != 0),
+                    "real x86-64 lift should not carry RAX as explicit RETURN input: {:?}",
+                    op.inputs
+                );
+            }
+
+            let pcode_json =
+                serde_json::to_string(&lifted.pcode).expect("native PcodeFunction serde JSON");
+            let mut options = nir_options_with_recovery(&binary, false, false);
+            options.pe_x64_only = false;
+            let mut request = make_nir_request(
+                &pcode_json,
+                0x1000,
+                name,
+                options,
+                NirTypeContext::default(),
+            );
+            request.language_id = Some("x86:LE:64:default".to_string());
+
+            let (code, _, _) =
+                render_nir_request(&request).expect("native worker JSON should parse and render");
+            assert!(
+                code.contains(expected_literal),
+                "expected `{expected_literal}` for {name}, got:\n{code}"
+            );
+            assert!(
+                !code.contains("return;"),
+                "return value was dropped for {name}:\n{code}"
+            );
+            if name == "ret_neg1" {
+                assert!(
+                    code.contains("return -1;")
+                        || code.contains("return 0xffffffff;")
+                        || code.contains("return 4294967295;"),
+                    "expected -1/0xffffffff return value for {name}, got:\n{code}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn production_optimizer_keeps_mask_on_lifted_aarch64_call_result() {
+        const LANGUAGE: &str = "AARCH64:LE:64:v8A";
+        const ENTRY: u64 = 0x1000;
+        // Save LR, set x0 to zero, call a leaf, mask its result, and store it.
+        let machine_code = [
+            0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0x00, 0x00, 0x80, 0xd2, 0x05, 0x00,
+            0x00, 0x94, 0x01, 0x1c, 0x40, 0x92, 0x41, 0x00, 0x00, 0xf9, 0xfd, 0x7b, 0xc1, 0xa8,
+            0xc0, 0x03, 0x5f, 0xd6,
+        ];
+        let mut pcode = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language(LANGUAGE)
+            .expect("AArch64 runtime frontend")
+            .lift_raw_pcode_function(&machine_code, ENTRY)
+            .expect("lift AArch64 call");
+        let reads_call_result = |function: &PcodeFunction| {
+            function
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .any(|op| op.address == ENTRY + 16 && op.opcode == PcodeOpcode::IntAnd)
+        };
+        assert!(reads_call_result(&pcode));
+        let binary = test_binary_with_code("call_result_a64.elf", LANGUAGE, machine_code.to_vec());
+        let options = nir_options_with_recovery(&binary, false, false);
+        optimizer_for_request(
+            &pcode,
+            Some(LANGUAGE),
+            &options,
+            &production_intrinsic_capabilities(),
+        )
+        .optimize(&mut pcode);
+        assert!(reads_call_result(&pcode), "{pcode:#?}");
+    }
+
+    #[test]
+    fn native_worker_round_trip_on_real_aarch64_lift_preserves_return_value() {
+        // mov w0, #5; ret
+        let machine_code = vec![0xa0, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
+        let binary = test_binary_with_code("ret_a64.elf", "AARCH64:LE:64:v8A", machine_code);
+        let lifted = crate::lift_function_pcode(&binary, 0x1000).expect("lift AArch64 snippet");
+
+        for op in lifted
+            .pcode
+            .blocks
+            .iter()
+            .flat_map(|b| &b.ops)
+            .filter(|o| o.opcode == PcodeOpcode::Return)
+        {
+            assert!(
+                op.inputs
+                    .iter()
+                    .all(|vn| vn.is_constant || vn.offset != 0x4000),
+                "real AArch64 lift should not carry X0 as explicit RETURN input: {:?}",
+                op.inputs
+            );
+        }
+
+        let pcode_json =
+            serde_json::to_string(&lifted.pcode).expect("native PcodeFunction serde JSON");
+        let mut options = nir_options_with_recovery(&binary, false, false);
+        options.pe_x64_only = false;
+        let mut request = make_nir_request(
+            &pcode_json,
+            0x1000,
+            "ret_a64",
+            options,
+            NirTypeContext::default(),
+        );
+        request.language_id = Some("AARCH64:LE:64:v8A".to_string());
+
+        let (code, _, _) =
+            render_nir_request(&request).expect("native AArch64 worker JSON should render");
+        assert!(
+            code.contains("return 5;"),
+            "expected `return 5;` for AArch64 snippet, got:\n{code}"
+        );
+    }
+
+    #[test]
+    fn render_nir_request_still_accepts_legacy_pcode_json_and_rejects_invalid_native_pcode() {
+        let legacy_json = r#"{
+            "blocks": [{
+                "index": 0,
+                "start_addr": "0x1000",
+                "successors": [],
+                "ops": [
+                    {
+                        "seq": 0,
+                        "opcode": "COPY",
+                        "addr": "0x1000",
+                        "output": {"space": 1, "offset": "0x0", "size": 4, "const_val": null},
+                        "inputs": [{"space": 0, "offset": "0x0", "size": 4, "const_val": 5}],
+                        "asm": "mov eax, 5"
+                    },
+                    {
+                        "seq": 1,
+                        "opcode": "RETURN",
+                        "addr": "0x1005",
+                        "output": null,
+                        "inputs": [],
+                        "asm": "ret"
+                    }
+                ]
+            }]
+        }"#;
+        let binary = test_binary_with_code("legacy_x64.elf", "x86:LE:64:default", vec![0xc3]);
+        let mut options = nir_options_with_recovery(&binary, false, false);
+        options.pe_x64_only = false;
+        let legacy_req = make_nir_request(
+            legacy_json,
+            0x1000,
+            "legacy_ret",
+            options.clone(),
+            NirTypeContext::default(),
+        );
+        let (code, _, _) = render_nir_request(&legacy_req)
+            .expect("legacy worker JSON should continue to parse and render");
+        assert!(
+            code.contains("return 5;"),
+            "legacy route must also keep ABI return register, got:\n{code}"
+        );
+
+        // Structurally invalid native P-code (zero-sized varnode) must fail validation BEFORE optimize_pcode_with_backup.
+        let invalid_native = PcodeFunction {
+            blocks: vec![fission_pcode::PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![],
+                ops: vec![fission_pcode::PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::Copy,
+                    address: 0x1000,
+                    output: Some(fission_pcode::Varnode {
+                        space_id: 4,
+                        offset: 0,
+                        size: 0,
+                        is_constant: false,
+                        constant_val: 0,
+                    }),
+                    inputs: vec![fission_pcode::Varnode::constant(5, 4)],
+                    asm_mnemonic: None,
+                }],
+            }],
+        };
+        let invalid_json = serde_json::to_string(&invalid_native).expect("serialize invalid");
+        let invalid_req = make_nir_request(
+            &invalid_json,
+            0x1000,
+            "invalid_native",
+            options,
+            NirTypeContext::default(),
+        );
+        let err = render_nir_request(&invalid_req)
+            .expect_err("structurally invalid native P-code must be rejected before optimization");
+        assert!(
+            err.contains("pcode validation failed"),
+            "expected pre-optimization validation error, got: {err}"
+        );
     }
 }

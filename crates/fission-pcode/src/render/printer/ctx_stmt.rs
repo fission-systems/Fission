@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) fn print_stmt_ctx(stmt: &HirStmt, ctx: &PrintCtx<'_>) -> String {
     match stmt {
-        HirStmt::Assign { lhs, rhs } => {
+        HirStmt::Assign { lhs, rhs, .. } => {
             if let Some(compound) = try_compound_assignment(lhs, rhs, ctx) {
                 compound
             } else {
@@ -23,9 +23,16 @@ pub(super) fn print_stmt_ctx(stmt: &HirStmt, ctx: &PrintCtx<'_>) -> String {
             print_expr_with_ctx(va_list, ctx),
             last_named_param
         ),
-        HirStmt::Expr(expr) => format!("{};", print_expr_with_ctx(expr, ctx)),
-        HirStmt::Return(Some(expr)) => format!("return {};", print_return_expr(expr, ctx)),
-        HirStmt::Return(None) => "return;".to_string(),
+        HirStmt::Expr(expr, _) => {
+            let printed = print_expr_with_ctx(expr, ctx);
+            if matches!(ctx.profile, PrintProfile::Hir) && is_bare_indirect_jump(expr) {
+                format!("{printed}; /* indirect jump */")
+            } else {
+                format!("{printed};")
+            }
+        }
+        HirStmt::Return(Some(expr), _) => format!("return {};", print_return_expr(expr, ctx)),
+        HirStmt::Return(None, _) => "return;".to_string(),
         HirStmt::Break => "break;".to_string(),
         HirStmt::Continue => "continue;".to_string(),
         HirStmt::Label(label) => format!("{}:", label),
@@ -66,16 +73,51 @@ pub(super) fn print_stmt_with_indent_ctx(
             HirStmt::Assign {
                 lhs: HirLValue::Var(_),
                 rhs,
+                ..
             } => trace.call(rhs, out),
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => trace.call(expr, out),
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => trace.call(expr, out),
             _ => {}
+        }
+    }
+    // The line about to be printed: a statement line, or the header of an
+    // `if`/`while`/`for`/`switch`. A `do`/`while` test prints after its body.
+    if let Some(trace) = ctx.line_trace {
+        match stmt {
+            HirStmt::DoWhile { .. } => {}
+            HirStmt::For { init, update, .. } => {
+                let header: Vec<u64> = [
+                    init.as_deref().map(HirStmt::origin),
+                    Some(stmt.origin()),
+                    update.as_deref().map(HirStmt::origin),
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(|origin| origin.address())
+                .collect();
+                trace.origins(&header, out);
+            }
+            _ => {
+                let mut addresses: Vec<u64> = stmt.origin().address().into_iter().collect();
+                match stmt {
+                    HirStmt::Assign { rhs: expr, .. }
+                    | HirStmt::Expr(expr, _)
+                    | HirStmt::Return(Some(expr), _)
+                    | HirStmt::If { cond: expr, .. }
+                    | HirStmt::While { cond: expr, .. }
+                    | HirStmt::Switch { expr, .. } => {
+                        call_instruction_addresses(expr, &mut addresses, 0)
+                    }
+                    _ => {}
+                }
+                trace.origins(&addresses, out);
+            }
         }
     }
     match stmt {
         HirStmt::Assign { .. }
         | HirStmt::VaStart { .. }
-        | HirStmt::Expr(_)
-        | HirStmt::Return(_)
+        | HirStmt::Expr(_, _)
+        | HirStmt::Return(_, _)
         | HirStmt::Break
         | HirStmt::Continue
         | HirStmt::Goto(_) => {
@@ -93,6 +135,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in stmts {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
@@ -100,6 +143,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             expr,
             cases,
             default,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str(&format!("switch ({}) {{\n", print_expr_with_ctx(expr, ctx)));
@@ -145,7 +189,7 @@ pub(super) fn print_stmt_with_indent_ctx(
                 }
                 if !matches!(
                     case.body.last(),
-                    Some(HirStmt::Break | HirStmt::Return(_) | HirStmt::Goto(_))
+                    Some(HirStmt::Break | HirStmt::Return(_, _) | HirStmt::Goto(_))
                 ) {
                     out.push_str(&pad);
                     out.push_str("        break;\n");
@@ -166,7 +210,7 @@ pub(super) fn print_stmt_with_indent_ctx(
                 }
                 if !matches!(
                     default.last(),
-                    Some(HirStmt::Break | HirStmt::Return(_) | HirStmt::Goto(_))
+                    Some(HirStmt::Break | HirStmt::Return(_, _) | HirStmt::Goto(_))
                 ) {
                     out.push_str(&pad);
                     out.push_str("        break;\n");
@@ -179,6 +223,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             if ctx.inline_guard_goto && else_body.is_empty() {
                 if let [HirStmt::Goto(label)] = then_body.as_slice() {
@@ -198,6 +243,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in then_body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push('}');
             if else_body.is_empty() {
@@ -207,11 +253,12 @@ pub(super) fn print_stmt_with_indent_ctx(
                 for s in else_body {
                     print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
                 }
+                super::terminate_trailing_label(out);
                 out.push_str(&pad);
                 out.push_str("}\n");
             }
         }
-        HirStmt::While { cond, body } => {
+        HirStmt::While { cond, body, .. } => {
             out.push_str(&pad);
             out.push_str(&format!(
                 "while ({}) {{\n",
@@ -220,14 +267,19 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
-        HirStmt::DoWhile { body, cond } => {
+        HirStmt::DoWhile { body, cond, .. } => {
             out.push_str(&pad);
             out.push_str("do {\n");
             for s in body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
+            }
+            super::terminate_trailing_label(out);
+            if let Some(trace) = ctx.line_trace {
+                trace.origins(stmt.origin().address().as_slice(), out);
             }
             out.push_str(&pad);
             out.push_str(&format!(
@@ -240,6 +292,7 @@ pub(super) fn print_stmt_with_indent_ctx(
             cond,
             update,
             body,
+            ..
         } => {
             out.push_str(&pad);
             out.push_str("for (");
@@ -260,8 +313,20 @@ pub(super) fn print_stmt_with_indent_ctx(
             for s in body {
                 print_stmt_with_indent_ctx(s, indent + 1, depth + 1, ctx, out);
             }
+            super::terminate_trailing_label(out);
             out.push_str(&pad);
             out.push_str("}\n");
         }
     }
+}
+
+/// An unresolved indirect jump printed as a statement of its own. It prints
+/// as a call through the target pointer (a computed `goto *` does not compile
+/// without an address-of-label in the function), so the line says it jumps.
+fn is_bare_indirect_jump(expr: &HirExpr) -> bool {
+    matches!(
+        expr,
+        HirExpr::Call { target, args, .. }
+            if fission_midend_core::labels::is_indirect_jump(target) && !args.is_empty()
+    )
 }

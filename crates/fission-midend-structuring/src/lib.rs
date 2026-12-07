@@ -9,6 +9,7 @@
 //! linear / switch / loop lowering still lives partly in pcode; new free-function
 //! work should take `&mut impl StructuringHost` instead of extending methods.
 
+#![forbid(unsafe_code)]
 #![allow(clippy::all)]
 #![allow(dead_code)]
 #![allow(unused_imports)]
@@ -25,7 +26,9 @@ pub(crate) type HashMap<K, V> = std::collections::HashMap<K, V, rustc_hash::FxBu
 pub(crate) type HashSet<K> = std::collections::HashSet<K, rustc_hash::FxBuildHasher>;
 
 pub mod admission;
+pub mod bdd;
 pub mod boolean;
+pub mod candidate_frontier;
 pub mod cfg_analysis;
 pub mod cleanup;
 pub mod collapse_driver;

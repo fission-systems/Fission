@@ -47,6 +47,8 @@
 //! is equal only for byte-identical files, so a stale commit that is accepted
 //! never discards state. See `docs/CLI.md` ("Storage and compatibility").
 
+#![forbid(unsafe_code)]
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -191,10 +193,13 @@ mod hex_scalar {
     }
 }
 
+/// Errors that can occur while reading, writing or editing a project.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
+    /// The project history is invalid.
     #[error("invalid project history: {0}")]
     History(String),
+    /// The project is locked by another writer.
     #[error(
         "project is being edited (lock {0}); if its writer has stopped, remove this stale lock"
     )]
@@ -203,30 +208,42 @@ pub enum ProjectError {
         "project lock {0} was removed or replaced while this writer held it; another writer may \
          be active, so nothing was saved"
     )]
+    /// The project lock was removed or replaced while this writer held it.
     LockLost(PathBuf),
     #[error("could not read project at {path}: {source}")]
+    /// Reading the project file failed.
     Read {
+        /// Path of the project file that could not be read.
         path: PathBuf,
+        /// Underlying I/O error.
         source: std::io::Error,
     },
     #[error("could not write project at {path}: {source}")]
+    /// Writing the project file failed.
     Write {
+        /// Path of the project file that could not be written.
         path: PathBuf,
+        /// Underlying I/O error.
         source: std::io::Error,
     },
     #[error("{path} is not a Fission project: {source}")]
+    /// Parsing the project file failed.
     Parse {
+        /// Path of the project file that could not be parsed.
         path: PathBuf,
+        /// Underlying JSON error.
         source: serde_json::Error,
     },
     #[error(
         "this project was made for a different binary (project {expected}, this file {actual}); \
          applying it would move every decision onto the wrong addresses"
     )]
+    /// The project belongs to a different binary.
     WrongBinary { expected: String, actual: String },
     #[error(
         "this project was written by a newer Fission (schema {found}, this one understands {known})"
     )]
+    /// The project uses a newer schema than this build understands.
     NewerSchema { found: u32, known: u32 },
     #[error(
         "project commit conflict at {path}: expected revision {expected}, persisted state is {current}"
@@ -722,13 +739,23 @@ impl Project {
         else {
             return Ok((None, ProjectRevision::absent()));
         };
-        check_json_nesting_depth(&bytes, limits.max_json_depth, path)?;
-        let project: Self =
-            serde_json::from_slice(&bytes).map_err(|source| ProjectError::Parse {
+        Ok((Some(Self::parse_checked(&bytes, limits, path)?), revision))
+    }
+
+    /// The checks every read makes, on bytes already in memory: nesting
+    /// depth, the schema, legacy normalisation and validation. `path` only
+    /// names the source in an error.
+    fn parse_checked(
+        bytes: &[u8],
+        limits: &ProjectLimits,
+        path: &Path,
+    ) -> Result<Self, ProjectError> {
+        check_json_nesting_depth(bytes, limits.max_json_depth, path)?;
+        let mut project: Self =
+            serde_json::from_slice(bytes).map_err(|source| ProjectError::Parse {
                 path: path.to_path_buf(),
                 source,
             })?;
-        let mut project = project;
         project.normalize_legacy(limits);
         project
             .validate_with_limits(limits)
@@ -739,7 +766,31 @@ impl Project {
                 },
                 other => other,
             })?;
-        Ok((Some(project), revision))
+        Ok(project)
+    }
+
+    /// Read a project from the text of a project file, for a host that has
+    /// the text and no file (the browser build). The same size limit and
+    /// checks as [`Project::read`]; `source` names where the text came from
+    /// in an error.
+    pub fn from_json_bytes(bytes: &[u8], source: &str) -> Result<Self, ProjectError> {
+        let limits = ProjectLimits::default();
+        let path = Path::new(source);
+        if bytes.len() as u64 > limits.max_file_bytes {
+            return Err(ProjectError::TooLarge {
+                path: path.to_path_buf(),
+                max_bytes: limits.max_file_bytes,
+            });
+        }
+        Self::parse_checked(bytes, &limits, path)
+    }
+
+    /// The text a commit writes to the project file: indented JSON and a
+    /// final newline.
+    pub fn to_json_text(&self) -> Result<String, serde_json::Error> {
+        let mut text = serde_json::to_string_pretty(self)?;
+        text.push('\n');
+        Ok(text)
     }
 
     /// Read a project and its opaque persisted [`ProjectRevision`] token, or
@@ -1107,6 +1158,47 @@ mod tests {
         assert_eq!(b.functions[0].name, "parse_header");
         // And the untouched one is untouched.
         assert_eq!(b.functions[1].name, "FUN_00401300");
+    }
+
+    /// Text in memory reads back the way the file does: what a commit
+    /// writes is `to_json_text`, and `from_json_bytes` makes the same checks
+    /// as `read` (a newer schema and a too-deep document are refused).
+    #[test]
+    fn project_text_in_memory_reads_like_the_file() {
+        let b = binary("abc123");
+        let mut project = Project::for_binary(&b);
+        project.set_name(0x401230, "parse_header");
+        project.add_breakpoint(0x401300);
+
+        let dir = fission_util::tempdir::tempdir().expect("temp dir");
+        let path = dir.path().join("sample.bin.fission.json");
+        project.create_if_absent(&path).expect("write");
+        let on_disk = std::fs::read_to_string(&path).expect("read back");
+        assert_eq!(on_disk, project.to_json_text().expect("text"));
+
+        let read = Project::from_json_bytes(on_disk.as_bytes(), "import").expect("parse");
+        assert_eq!(read, project);
+
+        let newer = on_disk.replace(
+            &format!("\"schema_version\": {SCHEMA_VERSION}"),
+            &format!("\"schema_version\": {}", SCHEMA_VERSION + 1),
+        );
+        assert!(matches!(
+            Project::from_json_bytes(newer.as_bytes(), "import"),
+            Err(ProjectError::NewerSchema { .. })
+        ));
+        let deep = "[".repeat(ProjectLimits::default().max_json_depth + 1);
+        assert!(matches!(
+            Project::from_json_bytes(deep.as_bytes(), "import"),
+            Err(ProjectError::Validation { .. })
+        ));
+        let error = Project::from_json_bytes(b"{}", "import").expect_err("not a project");
+        assert!(
+            error
+                .to_string()
+                .starts_with("import is not a Fission project"),
+            "{error}"
+        );
     }
 
     /// The failure that would look like analysis.

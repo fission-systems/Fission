@@ -5,7 +5,7 @@ use crate::ir::{HirExpr, HirLValue, HirStmt, NirType};
 pub fn rename_vars_in_stmts(body: &mut [HirStmt], renames: &[(String, String)]) {
     for stmt in body {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 rename_var_in_lvalue(lhs, renames);
                 rename_var_in_expr(rhs, renames);
             }
@@ -16,13 +16,15 @@ pub fn rename_vars_in_stmts(body: &mut [HirStmt], renames: &[(String, String)]) 
                 rename_var_in_expr(va_list, renames);
                 rename_var_name(last_named_param, renames);
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => rename_var_in_expr(expr, renames),
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
+                rename_var_in_expr(expr, renames)
+            }
             HirStmt::Block(stmts) => rename_vars_in_stmts(stmts, renames),
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 rename_var_in_expr(cond, renames);
                 rename_vars_in_stmts(body, renames);
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 rename_vars_in_stmts(body, renames);
                 rename_var_in_expr(cond, renames);
             }
@@ -31,6 +33,7 @@ pub fn rename_vars_in_stmts(body: &mut [HirStmt], renames: &[(String, String)]) 
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init_stmt) = init {
                     rename_vars_in_stmts(std::slice::from_mut(init_stmt.as_mut()), renames);
@@ -47,6 +50,7 @@ pub fn rename_vars_in_stmts(body: &mut [HirStmt], renames: &[(String, String)]) 
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 rename_var_in_expr(expr, renames);
                 for case in cases {
@@ -58,6 +62,7 @@ pub fn rename_vars_in_stmts(body: &mut [HirStmt], renames: &[(String, String)]) 
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 rename_var_in_expr(cond, renames);
                 rename_vars_in_stmts(then_body, renames);
@@ -65,7 +70,7 @@ pub fn rename_vars_in_stmts(body: &mut [HirStmt], renames: &[(String, String)]) 
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }
@@ -155,22 +160,22 @@ pub fn rewrite_field_access_names_in_stmts(
     }
     for stmt in body {
         match stmt {
-            HirStmt::Assign { lhs, rhs } => {
+            HirStmt::Assign { lhs, rhs, .. } => {
                 rewrite_field_access_names_in_lvalue(lhs, renames);
                 rewrite_field_access_names_in_expr(rhs, renames);
             }
             HirStmt::VaStart { va_list, .. } => {
                 rewrite_field_access_names_in_expr(va_list, renames)
             }
-            HirStmt::Expr(expr) | HirStmt::Return(Some(expr)) => {
+            HirStmt::Expr(expr, _) | HirStmt::Return(Some(expr), _) => {
                 rewrite_field_access_names_in_expr(expr, renames)
             }
             HirStmt::Block(stmts) => rewrite_field_access_names_in_stmts(stmts, renames),
-            HirStmt::While { cond, body } => {
+            HirStmt::While { cond, body, .. } => {
                 rewrite_field_access_names_in_expr(cond, renames);
                 rewrite_field_access_names_in_stmts(body, renames);
             }
-            HirStmt::DoWhile { body, cond } => {
+            HirStmt::DoWhile { body, cond, .. } => {
                 rewrite_field_access_names_in_stmts(body, renames);
                 rewrite_field_access_names_in_expr(cond, renames);
             }
@@ -179,6 +184,7 @@ pub fn rewrite_field_access_names_in_stmts(
                 cond,
                 update,
                 body,
+                ..
             } => {
                 if let Some(init_stmt) = init {
                     rewrite_field_access_names_in_stmts(
@@ -201,6 +207,7 @@ pub fn rewrite_field_access_names_in_stmts(
                 expr,
                 cases,
                 default,
+                ..
             } => {
                 rewrite_field_access_names_in_expr(expr, renames);
                 for case in cases {
@@ -212,6 +219,7 @@ pub fn rewrite_field_access_names_in_stmts(
                 cond,
                 then_body,
                 else_body,
+                ..
             } => {
                 rewrite_field_access_names_in_expr(cond, renames);
                 rewrite_field_access_names_in_stmts(then_body, renames);
@@ -219,7 +227,7 @@ pub fn rewrite_field_access_names_in_stmts(
             }
             HirStmt::Label(_)
             | HirStmt::Goto(_)
-            | HirStmt::Return(None)
+            | HirStmt::Return(None, _)
             | HirStmt::Break
             | HirStmt::Continue => {}
         }

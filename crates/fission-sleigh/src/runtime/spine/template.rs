@@ -31,13 +31,13 @@ mod tests {
         }
     }
 
-    fn empty_trace() -> RuntimeMatchTrace {
-        RuntimeMatchTrace {
+    fn empty_trace() -> Option<RuntimeMatchTrace> {
+        Some(RuntimeMatchTrace {
             root_bucket: "test".into(),
             probes: crate::runtime::spine::RuntimeMatchProbes::default(),
-            leaf_constructor_indexes: Vec::new(),
+            leaf_constructor_indexes: Default::default(),
             matched_leaf_pattern: None,
-        }
+        })
     }
 
     #[test]
@@ -143,6 +143,7 @@ where
             template_source: Some(state.constructor_template.template_source),
             pending_context_commits: Vec::new(),
             userops: std::sync::Arc::new(std::collections::BTreeMap::new()),
+            delay_slot_bytes: 0,
         })
     }
 }

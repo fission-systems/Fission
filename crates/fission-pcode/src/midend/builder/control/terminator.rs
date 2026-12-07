@@ -392,11 +392,13 @@ impl<'a> PreviewBuilder<'a> {
         // The same lookup an ordinary `call` uses: an ELF PLT stub is named by
         // `call_targets` / `iat_target_refs`, not always by `call_target_refs`, so
         // asking only the latter left `jmp puts@plt` as an opaque indirect branch.
-        let resolved_target =
-            sanitize_c_identifier(&super::super::dynamic_guards::resolve_call_target_address(
-                target_addr,
-                self.type_context,
-            )?);
+        let resolved_target = match super::super::dynamic_guards::resolve_call_target_address(
+            target_addr,
+            self.type_context,
+        ) {
+            Some(symbol) => sanitize_c_identifier(&symbol),
+            None => self.unnamed_function_entry_call_target_name(target_addr)?,
+        };
         // The tail call's arguments are set up before the epilogue, in this
         // block or in the single predecessor that falls into it, and
         // `recover_tail_call_args` checks for exactly that. It used to run
@@ -411,6 +413,43 @@ impl<'a> PreviewBuilder<'a> {
             args,
             ty: NirType::Unknown,
         })
+    }
+
+    /// The callee name of a jump to `target_addr` when that address is the
+    /// exact entry of a function the loader knows but no symbol names: the
+    /// name a direct `CALL` to the same address prints under.
+    ///
+    /// Function entries without a name stay out of `call_target_refs`, so a
+    /// stripped binary's `jmp helper` found no identity above and fell back to
+    /// the address lowered as a value. That value is the function's global
+    /// name (`sub_<address>`), which no tail-call recovery reads, so the
+    /// transfer left as an indirect jump through a data global: the target
+    /// printed as a cast function pointer with its arguments dropped, and the
+    /// function gained a bogus `sub_<address>` variable declaration. A direct
+    /// jump to a proven function entry outside this function is a tail call
+    /// to it, on every ISA. Ambiguous identities stay unresolved.
+    fn unnamed_function_entry_call_target_name(&mut self, target_addr: u64) -> Option<String> {
+        if self
+            .type_context
+            .is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&target_addr))
+        {
+            return None;
+        }
+        self.binary?.function_at_exact(target_addr)?;
+        self.telemetry
+            .call_targets
+            .call_target_unresolved_sub_fallback_count += 1;
+        // `global_names` is where a direct call's address operand gets its
+        // name, so both sites print one name; it falls back to
+        // `sub_<address>` the same way.
+        Some(
+            self.options
+                .global_names
+                .get(&target_addr)
+                .filter(|name| sanitize_c_identifier(name) == **name)
+                .cloned()
+                .unwrap_or_else(|| format!("sub_{target_addr:x}")),
+        )
     }
 
     fn recover_tail_call_args(
@@ -1752,11 +1791,12 @@ impl<'a> PreviewBuilder<'a> {
 
         Ok(Some(vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond,
-                then_body: vec![PreHirStmt::Return(Some(default_expr))].into(),
+                then_body: vec![PreHirStmt::Return(Some(default_expr), Default::default())].into(),
                 else_body: Vec::new().into(),
             },
-            PreHirStmt::Return(Some(alt_expr)),
+            PreHirStmt::Return(Some(alt_expr), Default::default()),
         ]))
     }
 
@@ -1770,6 +1810,7 @@ impl<'a> PreviewBuilder<'a> {
             cond,
             true_target,
             false_target: Some(false_target),
+            ..
         } = self.lower_block_terminator(0)?
         else {
             return Ok(None);
@@ -1781,7 +1822,7 @@ impl<'a> PreviewBuilder<'a> {
             (Some(true_idx), Some(false_idx))
                 if matches!(
                     self.lower_block_terminator(true_idx)?,
-                    LoweredTerminator::Return(None)
+                    LoweredTerminator::Return(None, _)
                 ) =>
             {
                 (true, true_idx, false_idx)
@@ -1789,7 +1830,7 @@ impl<'a> PreviewBuilder<'a> {
             (Some(true_idx), Some(false_idx))
                 if matches!(
                     self.lower_block_terminator(false_idx)?,
-                    LoweredTerminator::Return(None)
+                    LoweredTerminator::Return(None, _)
                 ) =>
             {
                 (false, false_idx, true_idx)
@@ -1822,17 +1863,17 @@ impl<'a> PreviewBuilder<'a> {
             LoweredTerminator::Goto(target) if self.address_to_index.get(&target).is_none() => {
                 tail_body.push(PreHirStmt::Goto(block_label(target)));
             }
-            LoweredTerminator::Fallthrough(None) | LoweredTerminator::Return(None) => {}
+            LoweredTerminator::Fallthrough(None) | LoweredTerminator::Return(None, _) => {}
             _ => return Ok(None),
         }
         // The tail-jump surface may already end in its own `return`.
         let ends_in_return = |stmt: &PreHirStmt| match stmt {
-            PreHirStmt::Return(_) => true,
-            PreHirStmt::Block(body) => matches!(body.last(), Some(PreHirStmt::Return(_))),
+            PreHirStmt::Return(_, _) => true,
+            PreHirStmt::Block(body) => matches!(body.last(), Some(PreHirStmt::Return(_, _))),
             _ => false,
         };
         if !tail_body.last().is_some_and(ends_in_return) {
-            tail_body.push(PreHirStmt::Return(None));
+            tail_body.push(PreHirStmt::Return(None, Default::default()));
         }
 
         let return_cond = if return_on_true {
@@ -1846,12 +1887,23 @@ impl<'a> PreviewBuilder<'a> {
         };
         Ok(Some(vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: return_cond,
-                then_body: vec![PreHirStmt::Return(None)].into(),
+                then_body: vec![PreHirStmt::Return(None, Default::default())].into(),
                 else_body: Vec::new().into(),
             },
             PreHirStmt::Block(tail_body.into()),
         ]))
+    }
+
+    /// The instruction ending block `idx` (see `LoweredTerminator::origin`).
+    pub(in crate::midend) fn block_terminator_origin(&self, idx: usize) -> StmtOrigin {
+        let Some(block) = self.pcode.blocks.get(self.pcode_block_idx(idx)) else {
+            return StmtOrigin::NONE;
+        };
+        self.block_terminator_index(block)
+            .and_then(|term_idx| block.ops.get(term_idx))
+            .map_or(StmtOrigin::NONE, |op| StmtOrigin::at(op.address))
     }
 
     pub(in crate::midend) fn lower_block_terminator(
@@ -1869,7 +1921,7 @@ impl<'a> PreviewBuilder<'a> {
             self.options,
             self.type_context,
         ) {
-            LoweredTerminator::Return(None)
+            LoweredTerminator::Return(None, Default::default())
         } else if let Some(term_idx) = self.block_terminator_index(block) {
             let op = &block.ops[term_idx];
             self.with_lowering_site(
@@ -1880,9 +1932,7 @@ impl<'a> PreviewBuilder<'a> {
                 |this| {
                     let mut visiting = HashSet::default();
                     match op.opcode {
-                        PcodeOpcode::Return => Ok(LoweredTerminator::Return(
-                            this.lower_return_terminator(idx, block, term_idx)?,
-                        )),
+                        PcodeOpcode::Return => Ok(LoweredTerminator::Return(this.lower_return_terminator(idx, block, term_idx)?, Default::default())),
                         PcodeOpcode::Branch if op.inputs.len() == 1 => {
                             if let Some(target_vn) = op.inputs.first()
                                 && let Some(tail_call_expr) = this
@@ -2080,7 +2130,7 @@ impl<'a> PreviewBuilder<'a> {
                                 }
                                 f_target
                             };
-                            Ok(LoweredTerminator::Cond {
+                            Ok(LoweredTerminator::Cond { origin: Default::default(),
                                 cond,
                                 true_target,
                                 false_target,
@@ -2229,7 +2279,7 @@ impl<'a> PreviewBuilder<'a> {
                                     true,
                                     "jump_table_targets_missing_return_register_fallback",
                                 );
-                                return Ok(LoweredTerminator::Return(Some(ret_expr)));
+                                return Ok(LoweredTerminator::Return(Some(ret_expr), Default::default()));
                             }
                             if targets.is_empty()
                                 && this.options.calling_convention == CallingConvention::Arm32
@@ -2255,7 +2305,7 @@ impl<'a> PreviewBuilder<'a> {
                                         bits: 32,
                                         signed: false,
                                     },
-                                ))));
+                                )), Default::default()));
                             }
                             if targets.is_empty() {
                                 let tail_call_expr = this
@@ -2543,7 +2593,7 @@ impl<'a> PreviewBuilder<'a> {
                                         target_expr: Some(expr),
                                     });
                                 }
-                                Ok(LoweredTerminator::Switch {
+                                Ok(LoweredTerminator::Switch { origin: Default::default(),
                                     expr,
                                     targets,
                                     default_target,
@@ -2567,6 +2617,9 @@ impl<'a> PreviewBuilder<'a> {
         {
             *cond = PreHirExpr::Var(snapshot.to_owned());
         }
+        // A test, dispatch or return built from this terminator stands for
+        // the block's terminating instruction.
+        lowered.fill_origin(self.block_terminator_origin(idx));
         self.terminator_cache.insert(idx, lowered.clone());
         Ok(lowered)
     }

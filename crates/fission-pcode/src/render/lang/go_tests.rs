@@ -32,6 +32,7 @@ fn call(target: &str, args: Vec<HirExpr>) -> HirExpr {
 
 fn assign(name: &str, rhs: HirExpr) -> HirStmt {
     HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Var(name.into()),
         rhs,
     }
@@ -152,7 +153,7 @@ fn the_go_backend_is_selected_by_the_render_options() {
 
 #[test]
 fn locals_are_declared_at_the_top_and_marked_used() {
-    let text = go(vec![HirStmt::Return(Some(var("x")))]);
+    let text = go(vec![HirStmt::Return(Some(var("x")), Default::default())]);
     let declared = text.find("var x int32").expect(&text);
     assert!(text.contains("_, _ = x, u"), "{text}");
     assert!(declared < text.find("return x").expect(&text));
@@ -185,6 +186,7 @@ fn logical_and_arithmetic_shifts_read_the_operand_unsigned_and_signed() {
 fn pointer_arithmetic_scales_by_the_pointee_like_c() {
     // p + n with p an int*: the C print moves 4*n bytes.
     let text = go(vec![HirStmt::Assign {
+        origin: Default::default(),
         lhs: HirLValue::Deref {
             ptr: Box::new(bin(HirBinaryOp::Add, var("p"), var("n"), int(64, false))),
             ty: int(32, true),
@@ -207,7 +209,7 @@ fn a_ternary_assignment_is_an_if_and_a_nested_one_a_function_literal() {
     };
     let text = go(vec![
         assign("x", select.clone()),
-        HirStmt::Expr(call("g", vec![select])),
+        HirStmt::Expr(call("g", vec![select]), Default::default()),
     ]);
     assert!(
         text.contains("if n != 0 {\n        x = a()\n    } else {\n        x = b()\n    }"),
@@ -223,28 +225,32 @@ fn a_ternary_assignment_is_an_if_and_a_nested_one_a_function_literal() {
 fn while_do_and_for_all_become_for() {
     let text = go(vec![
         HirStmt::While {
+            origin: Default::default(),
             cond: var("n"),
-            body: vec![HirStmt::Expr(call("w", vec![]))],
+            body: vec![HirStmt::Expr(call("w", vec![]), Default::default())],
         },
         HirStmt::DoWhile {
+            origin: Default::default(),
             body: vec![
                 HirStmt::If {
+                    origin: Default::default(),
                     cond: var("x"),
                     then_body: vec![HirStmt::Continue],
                     else_body: vec![],
                 },
-                HirStmt::Expr(call("d", vec![])),
+                HirStmt::Expr(call("d", vec![]), Default::default()),
             ],
             cond: var("u"),
         },
         HirStmt::For {
+            origin: Default::default(),
             init: Some(Box::new(assign("x", c32(0)))),
             cond: Some(bin(HirBinaryOp::SLt, var("x"), var("n"), NirType::Bool)),
             update: Some(Box::new(assign(
                 "x",
                 bin(HirBinaryOp::Add, var("x"), c32(1), int(32, true)),
             ))),
-            body: vec![HirStmt::Expr(call("b", vec![]))],
+            body: vec![HirStmt::Expr(call("b", vec![]), Default::default())],
         },
     ]);
     assert!(text.contains("for n != 0 {"), "{text}");
@@ -264,21 +270,25 @@ fn while_do_and_for_all_become_for() {
 #[test]
 fn a_case_that_falls_into_the_next_says_fallthrough() {
     let text = go(vec![HirStmt::Switch {
+        origin: Default::default(),
         expr: var("n"),
         cases: vec![
             HirSwitchCase {
                 values: vec![1, 2],
                 body: vec![
-                    HirStmt::Expr(call("a", vec![])),
+                    HirStmt::Expr(call("a", vec![]), Default::default()),
                     HirStmt::Goto(crate::render::SWITCH_FALLTHROUGH_SENTINEL.into()),
                 ],
             },
             HirSwitchCase {
                 values: vec![3],
-                body: vec![HirStmt::Expr(call("b", vec![])), HirStmt::Break],
+                body: vec![
+                    HirStmt::Expr(call("b", vec![]), Default::default()),
+                    HirStmt::Break,
+                ],
             },
         ],
-        default: vec![HirStmt::Expr(call("c", vec![]))],
+        default: vec![HirStmt::Expr(call("c", vec![]), Default::default())],
     }]);
     assert!(
         text.contains("case 1, 2:\n        a()\n        fallthrough\n    case 3:"),
@@ -291,13 +301,14 @@ fn a_case_that_falls_into_the_next_says_fallthrough() {
 fn a_goto_that_stays_out_of_blocks_is_kept() {
     let text = go(vec![
         HirStmt::If {
+            origin: Default::default(),
             cond: var("n"),
             then_body: vec![HirStmt::Goto("done".into())],
             else_body: vec![],
         },
-        HirStmt::Expr(call("work", vec![])),
+        HirStmt::Expr(call("work", vec![]), Default::default()),
         HirStmt::Label("done".into()),
-        HirStmt::Return(Some(c32(0))),
+        HirStmt::Return(Some(c32(0)), Default::default()),
     ]);
     assert!(text.contains("goto done"), "{text}");
     assert!(text.contains("\ndone:\n"), "{text}");
@@ -310,14 +321,15 @@ fn a_goto_into_a_block_turns_the_function_into_a_state_machine() {
     let body = vec![
         HirStmt::Goto("inside".into()),
         HirStmt::If {
+            origin: Default::default(),
             cond: var("n"),
             then_body: vec![
                 HirStmt::Label("inside".into()),
-                HirStmt::Expr(call("work", vec![])),
+                HirStmt::Expr(call("work", vec![]), Default::default()),
             ],
             else_body: vec![],
         },
-        HirStmt::Return(Some(c32(1))),
+        HirStmt::Return(Some(c32(1)), Default::default()),
     ];
     let text = go(body.clone());
     assert!(text.contains("var fission_state int"), "{text}");
@@ -334,20 +346,28 @@ fn calls_keep_their_count_and_order_against_the_c_print() {
     let body = vec![
         assign("x", call("first", vec![call("inner", vec![])])),
         HirStmt::If {
+            origin: Default::default(),
             cond: bin(
                 HirBinaryOp::Eq,
                 call("second", vec![]),
                 c32(0),
                 NirType::Bool,
             ),
-            then_body: vec![HirStmt::Expr(call("third", vec![var("x")]))],
-            else_body: vec![HirStmt::Return(Some(call("fourth", vec![])))],
+            then_body: vec![HirStmt::Expr(
+                call("third", vec![var("x")]),
+                Default::default(),
+            )],
+            else_body: vec![HirStmt::Return(
+                Some(call("fourth", vec![])),
+                Default::default(),
+            )],
         },
         HirStmt::While {
+            origin: Default::default(),
             cond: call("fifth", vec![]),
-            body: vec![HirStmt::Expr(call("sixth", vec![]))],
+            body: vec![HirStmt::Expr(call("sixth", vec![]), Default::default())],
         },
-        HirStmt::Return(Some(var("x"))),
+        HirStmt::Return(Some(var("x")), Default::default()),
     ];
     let names = [
         "first", "inner", "second", "third", "fourth", "fifth", "sixth",
@@ -360,12 +380,15 @@ fn calls_keep_their_count_and_order_against_the_c_print() {
 
 #[test]
 fn a_function_whose_end_is_reachable_returns_a_marked_zero() {
-    let text = go(vec![HirStmt::Expr(call("work", vec![]))]);
+    let text = go(vec![HirStmt::Expr(
+        call("work", vec![]),
+        Default::default(),
+    )]);
     assert!(
         text.contains(&format!("return 0 {}", go::SYNTHETIC_RETURN_MARKER)),
         "{text}"
     );
-    let ends = go(vec![HirStmt::Return(Some(c32(2)))]);
+    let ends = go(vec![HirStmt::Return(Some(c32(2)), Default::default())]);
     assert!(!ends.contains(go::SYNTHETIC_RETURN_MARKER), "{ends}");
 }
 
@@ -373,7 +396,7 @@ fn a_function_whose_end_is_reachable_returns_a_marked_zero() {
 fn callees_and_globals_are_listed_for_whoever_builds_the_output() {
     let text = go(vec![
         assign("g_counter", call("helper", vec![var("n"), var("p")])),
-        HirStmt::Return(Some(var("g_counter"))),
+        HirStmt::Return(Some(var("g_counter")), Default::default()),
     ]);
     assert!(
         text.contains("//fission:extern func helper(a0 int32, a1 unsafe.Pointer) int32"),
@@ -387,12 +410,32 @@ fn callees_and_globals_are_listed_for_whoever_builds_the_output() {
 
 #[test]
 fn string_literals_are_nul_terminated_go_strings() {
-    let text = go(vec![HirStmt::Expr(call(
-        "puts",
-        vec![HirExpr::AddressOfGlobal("\"hi\\n\\u{1}\\\"\"".into())],
-    ))]);
+    let text = go(vec![HirStmt::Expr(
+        call(
+            "puts",
+            vec![HirExpr::AddressOfGlobal("\"hi\\n\\u{1}\\\"\"".into())],
+        ),
+        Default::default(),
+    )]);
     assert!(
         text.contains("unsafe.StringData(\"hi\\n\\x01\\\"\\x00\")"),
+        "{text}"
+    );
+}
+
+/// A UTF-16 literal is its code units in memory, two bytes each, with a
+/// zero code unit at the end -- not the narrow bytes of its text.
+#[test]
+fn utf16_string_literals_are_their_code_units() {
+    let text = go(vec![HirStmt::Expr(
+        call(
+            "GetEnvironmentVariableW",
+            vec![HirExpr::AddressOfGlobal("L\"p\u{e9}\"".into())],
+        ),
+        Default::default(),
+    )]);
+    assert!(
+        text.contains("unsafe.StringData(\"p\\x00\\xe9\\x00\\x00\\x00\")"),
         "{text}"
     );
 }

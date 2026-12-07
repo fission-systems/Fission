@@ -11,6 +11,7 @@ members = [
     "crates/fission-analysis-protocol",
     "crates/fission-pcode-ir",
     "crates/fission-util",
+    "crates/fission-resources",
     "crates/fission-cspec",
     "crates/fission-pcode",
     "crates/fission-midend-core",
@@ -24,18 +25,34 @@ members = [
     "crates/fission-ttd",
     "crates/fission-plugin",
     "crates/fission-cli",
+    "crates/fission-mcp",
     "crates/fission-sleigh",
+    "crates/fission-sleigh/specs",
+    "crates/fission-slacomp",
     "crates/fission-emulator",
+    "crates/fission-fuzz",
     "crates/fission-solver",
     "crates/fission-dir",
     "crates/fission-causal",
     "crates/fission-quotient",
+    "crates/fission-wasm",
     "xtask",
 ]
 
+# Every build profile is defined here and only here. `.cargo/config.toml`
+# used to define release, profiling, dev and test as well, and a profile in
+# a config file overrides Cargo.toml key by key: release said `lto = true`
+# here while every release since at least 2026-09-24 was built with thin LTO.
+# docs/BUILD_PERFORMANCE.md has the measurements behind each setting.
+
+# Thin, not fat, LTO. On one hosted runner (2 builds each) fat LTO took 19%
+# longer (316 s vs 266 s wall), 12% less CPU, 1.75x the peak memory, and gave
+# a 4.7% smaller binary; the CLI it built executed the same instructions
+# (+0.007% on scripts/ci/speed_compare.py's sample). codegen-units = 16
+# executed 5.4% more instructions.
 [profile.release]
 opt-level = 3
-lto = true
+lto = "thin"
 strip = true
 codegen-units = 1
 
@@ -44,10 +61,10 @@ codegen-units = 1
 [profile.profiling]
 inherits = "release"
 strip = false
-debug = 1
+debug = true
 
 # Fast local dev-loop rebuild: real -O3 runtime perf (so decomp-speed/output
-# checks stay representative) without release's fat-LTO + codegen-units=1,
+# checks stay representative) without release's LTO + codegen-units=1,
 # which serialize codegen/linking and dominate rebuild wall time. Not for
 # shipping — CI/release builds must keep using [profile.release].
 # `cargo build --profile quick-release -p fission-cli`
@@ -56,6 +73,21 @@ inherits = "release"
 lto = false
 codegen-units = 16
 strip = false
+
+[profile.dev]
+opt-level = 0
+debug = 1
+codegen-units = 16
+
+# Tests: some optimization (the suites decompile and emulate real binaries)
+# with debug assertions and overflow checks kept on.
+[profile.test]
+opt-level = 1
+debug = 1
+debug-assertions = true
+overflow-checks = true
+lto = false
+codegen-units = 16
 
 [profile.dev.package."*"]
 opt-level = 3

@@ -23,6 +23,7 @@ pub(super) fn try_recover_row_stride_fill_inner_loop(
             cond: None,
             update: None,
             body,
+            ..
         } => body.clone(),
         _ => return false,
     };
@@ -56,6 +57,7 @@ pub(super) fn try_recover_row_stride_fill_inner_loop(
         ty: j_ty.clone(),
     };
     let store_stmt = PreHirStmt::Assign {
+        origin: Default::default(),
         lhs: PreHirLValue::Index {
             base: Box::new(matched.base),
             index: Box::new(index_expr),
@@ -64,7 +66,9 @@ pub(super) fn try_recover_row_stride_fill_inner_loop(
         rhs: matched.fill_value,
     };
     let inner_for = PreHirStmt::For {
+        origin: Default::default(),
         init: Some(Box::new(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(j_name.clone()),
             rhs: PreHirExpr::Const(0, j_ty.clone()),
         })),
@@ -75,6 +79,7 @@ pub(super) fn try_recover_row_stride_fill_inner_loop(
             ty: NirType::Bool,
         }),
         update: Some(Box::new(PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(j_name.clone()),
             rhs: PreHirExpr::Binary {
                 op: PreHirBinaryOp::Add,
@@ -89,6 +94,7 @@ pub(super) fn try_recover_row_stride_fill_inner_loop(
     let mut new_body = vec![inner_for];
     new_body.extend_from_slice(&body[matched.tail_start..]);
     stmts[loop_idx] = PreHirStmt::For {
+        origin: stmts[loop_idx].origin(),
         init: None,
         cond: None,
         update: None,
@@ -141,6 +147,7 @@ fn assign_rhs_ptr_base_offset(stmt: &PreHirStmt) -> Option<(String, PreHirExpr, 
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(name),
         rhs,
+        ..
     } = stmt
     else {
         return None;
@@ -156,6 +163,7 @@ fn is_peel_corruption_pair(sub_stmt: &PreHirStmt, mask_stmt: &PreHirStmt) -> boo
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(_),
         rhs,
+        ..
     } = mask_stmt
     else {
         return false;
@@ -174,6 +182,7 @@ fn parse_self_sub_assign(stmt: &PreHirStmt) -> Option<(String, PreHirExpr)> {
     let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(name),
         rhs,
+        ..
     } = stmt
     else {
         return None;
@@ -204,6 +213,7 @@ fn find_fill_value_in_region(stmts: &[PreHirStmt], cursor: &str) -> Option<PreHi
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Deref { ptr, .. },
                 rhs,
+                ..
             } if deref_targets_var(ptr, cursor) => return Some(rhs.clone()),
             PreHirStmt::If {
                 then_body,
@@ -282,6 +292,7 @@ fn try_parse_row_stride_fill(
     if let PreHirStmt::Assign {
         lhs: PreHirLValue::Var(_),
         rhs,
+        ..
     } = meaningful[idx].1
     {
         if let Some(var) = stripped_var_name(strip_casts(rhs)) {

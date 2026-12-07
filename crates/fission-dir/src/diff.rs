@@ -13,10 +13,13 @@
 
 use std::collections::BTreeMap;
 
-use fission_midend_core::ir::HirFunction;
+use fission_midend_core::ir::{HirFunction, NirType};
 use fission_midend_prehir::PreHirFunction;
 
-use crate::eval::{UndefinedRead, interpret_hir, interpret_prehir};
+use crate::eval::{
+    UndefinedRead, interpret_hir, interpret_hir_discarding_return, interpret_prehir,
+    interpret_prehir_discarding_return, normalize,
+};
 use crate::report::{Divergence, UnsupportedReason, VerifyOutcome};
 
 /// Bounded, deterministic category for why a concrete evaluation sample failed.
@@ -193,6 +196,29 @@ fn classify_eval_error(err: &anyhow::Error) -> SampleErrorKind {
     }
 }
 
+/// Whether the function's return register is outside what it promises: the
+/// binary's own debug info declares it `void` (`debug_info_declares_void`)
+/// and the printed code agrees. A `void` from any other source -- the
+/// decompiler's bare-return inference, a runtime signature, a user signature
+/// -- does not count: it is the decompiler's own claim, so a bug that drops a
+/// real return value would switch off the very comparison that finds it.
+pub(crate) fn declared_void(hir: &HirFunction, debug_info_declares_void: bool) -> bool {
+    debug_info_declares_void
+        && hir
+            .surface_return_type_name
+            .as_deref()
+            .is_some_and(|name| name.trim() == "void")
+}
+
+fn normalize_return_value(value: Option<i64>, return_type: &NirType) -> Option<i64> {
+    match (value, return_type) {
+        (Some(v), NirType::Int { .. }) => Some(normalize(v, return_type)),
+        // Bool truth conversion and low-bit truncation disagree for values such as 2.
+        // Preserve the observed result until both tiers model that conversion.
+        (other, _) => other,
+    }
+}
+
 /// Differentially interpret `prehir` and `hir` over `samples`, returning full
 /// reconciled sample accounting, bounded error categories, and explicit
 /// complete/partial/no-comparable-evidence status alongside [`VerifyOutcome`].
@@ -201,6 +227,19 @@ pub fn diff_prehir_hir_detailed(
     hir: &HirFunction,
     samples: &[Vec<i64>],
 ) -> ConcreteDiffReport {
+    diff_prehir_hir_declared(prehir, hir, samples, false)
+}
+
+/// [`diff_prehir_hir_detailed`] for a function whose binary's debug info may
+/// declare it `void` (`debug_info_declares_void`, from
+/// `PreHirHirPair::debug_info_declares_void`): then the return register is
+/// not compared.
+pub fn diff_prehir_hir_declared(
+    prehir: &PreHirFunction,
+    hir: &HirFunction,
+    samples: &[Vec<i64>],
+    debug_info_declares_void: bool,
+) -> ConcreteDiffReport {
     let mut divergences = Vec::new();
     let mut counts = ConcreteSampleCounts {
         requested: samples.len(),
@@ -208,8 +247,28 @@ pub fn diff_prehir_hir_detailed(
     };
 
     for args in samples {
-        let prehir_r = interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args);
-        let hir_r = interpret_hir(&hir.body, &hir.params, &hir.locals, args);
+        // A function the binary's debug info declares `void` has no result
+        // to compare: the machine's return register is whatever the last
+        // instruction left in it, and PreHIR, built before that declaration
+        // applied, still returns it.
+        let (prehir_r, hir_r) = if declared_void(hir, debug_info_declares_void) {
+            (
+                interpret_prehir_discarding_return(
+                    &prehir.body,
+                    &prehir.params,
+                    &prehir.locals,
+                    args,
+                ),
+                interpret_hir_discarding_return(&hir.body, &hir.params, &hir.locals, args),
+            )
+        } else {
+            (
+                interpret_prehir(&prehir.body, &prehir.params, &prehir.locals, args)
+                    .map(|v| normalize_return_value(v, &prehir.return_type)),
+                interpret_hir(&hir.body, &hir.params, &hir.locals, args)
+                    .map(|v| normalize_return_value(v, &hir.return_type)),
+            )
+        };
 
         match (prehir_r, hir_r) {
             (Ok(prehir_result), Ok(hir_result)) => {
@@ -295,8 +354,11 @@ pub fn diff_prehir_hir_detailed(
     } else if counts.symmetric_errors > 0 {
         (
             ConcreteDiffStatus::PartialSampledAgreement,
-            VerifyOutcome::Equivalent {
-                checked: counts.agreed,
+            VerifyOutcome::Inconclusive {
+                reason: format!(
+                    "partial sampled agreement: {} of {} samples agreed; {} failed symmetrically",
+                    counts.agreed, counts.requested, counts.symmetric_errors
+                ),
             },
         )
     } else {
@@ -508,9 +570,10 @@ mod tests {
         HirFunction {
             params: vec![hir_param("a", 0), hir_param("b", 1)],
             body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: hir_a_gt_b(),
-                then_body: vec![HirStmt::Return(Some(hvar("a")))],
-                else_body: vec![HirStmt::Return(Some(hvar("b")))],
+                then_body: vec![HirStmt::Return(Some(hvar("a")), Default::default())],
+                else_body: vec![HirStmt::Return(Some(hvar("b")), Default::default())],
             }],
             ..Default::default()
         }
@@ -524,13 +587,14 @@ mod tests {
     fn max_dir() -> PreHirFunction {
         prehir_func(vec![
             PreHirStmt::If {
+                origin: Default::default(),
                 cond: prehir_a_gt_b(),
                 then_body: vec![PreHirStmt::Goto("L_then".to_string())].into(),
                 else_body: vec![].into(),
             },
-            PreHirStmt::Return(Some(prehir_var("b"))),
+            PreHirStmt::Return(Some(prehir_var("b")), Default::default()),
             PreHirStmt::Label("L_then".to_string()),
-            PreHirStmt::Return(Some(prehir_var("a"))),
+            PreHirStmt::Return(Some(prehir_var("a")), Default::default()),
         ])
     }
 
@@ -551,7 +615,10 @@ mod tests {
     /// trivially reporting everything as equivalent.
     #[test]
     fn diverging_dir_and_hir_are_caught_with_a_concrete_repro() {
-        let buggy_prehir = prehir_func(vec![PreHirStmt::Return(Some(prehir_var("a")))]);
+        let buggy_prehir = prehir_func(vec![PreHirStmt::Return(
+            Some(prehir_var("a")),
+            Default::default(),
+        )]);
         let outcome = diff_prehir_hir(&buggy_prehir, &max_hir(), &default_samples(2));
         match outcome {
             VerifyOutcome::Diverged(divs) => {
@@ -588,6 +655,7 @@ mod tests {
         ];
         let body = vec![
             HirStmt::While {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::SLe,
                     lhs: Box::new(hvar("i")),
@@ -596,6 +664,7 @@ mod tests {
                 },
                 body: vec![
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("acc".to_string()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -605,6 +674,7 @@ mod tests {
                         },
                     },
                     HirStmt::Assign {
+                        origin: Default::default(),
                         lhs: HirLValue::Var("i".to_string()),
                         rhs: HirExpr::Binary {
                             op: HirBinaryOp::Add,
@@ -615,7 +685,7 @@ mod tests {
                     },
                 ],
             },
-            HirStmt::Return(Some(hvar("acc"))),
+            HirStmt::Return(Some(hvar("acc")), Default::default()),
         ];
         let result = interpret_hir(&body, &params, &locals, &[5]).expect("interpret");
         assert_eq!(result, Some(15)); // 0+1+2+3+4+5
@@ -645,6 +715,7 @@ mod tests {
         ];
         let body = vec![
             PreHirStmt::While {
+                origin: Default::default(),
                 cond: PreHirExpr::Binary {
                     op: PreHirBinaryOp::SLe,
                     lhs: Box::new(prehir_var("i")),
@@ -653,6 +724,7 @@ mod tests {
                 },
                 body: vec![
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("acc".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -662,6 +734,7 @@ mod tests {
                         },
                     },
                     PreHirStmt::Assign {
+                        origin: Default::default(),
                         lhs: PreHirLValue::Var("i".to_string()),
                         rhs: PreHirExpr::Binary {
                             op: PreHirBinaryOp::Add,
@@ -673,7 +746,7 @@ mod tests {
                 ]
                 .into(),
             },
-            PreHirStmt::Return(Some(prehir_var("acc"))),
+            PreHirStmt::Return(Some(prehir_var("acc")), Default::default()),
         ];
         let result = interpret_prehir(&body, &params, &locals, &[5]).expect("interpret");
         assert_eq!(result, Some(15)); // 0+1+2+3+4+5
@@ -703,22 +776,28 @@ mod tests {
     fn div_ten_by_x_pair() -> (PreHirFunction, HirFunction) {
         let pre = PreHirFunction {
             params: vec![prehir_param("x", 0)],
-            body: vec![PreHirStmt::Return(Some(PreHirExpr::Binary {
-                op: PreHirBinaryOp::Div,
-                lhs: Box::new(PreHirExpr::Const(10, i32_ty())),
-                rhs: Box::new(prehir_var("x")),
-                ty: i32_ty(),
-            }))],
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Div,
+                    lhs: Box::new(PreHirExpr::Const(10, i32_ty())),
+                    rhs: Box::new(prehir_var("x")),
+                    ty: i32_ty(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         let hir = HirFunction {
             params: vec![hir_param("x", 0)],
-            body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                op: HirBinaryOp::Div,
-                lhs: Box::new(HirExpr::Const(10, i32_ty())),
-                rhs: Box::new(hvar("x")),
-                ty: i32_ty(),
-            }))],
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Binary {
+                    op: HirBinaryOp::Div,
+                    lhs: Box::new(HirExpr::Const(10, i32_ty())),
+                    rhs: Box::new(hvar("x")),
+                    ty: i32_ty(),
+                }),
+                Default::default(),
+            )],
             ..Default::default()
         };
         (pre, hir)
@@ -771,7 +850,7 @@ mod tests {
                 .get(&SampleErrorKind::DivisionOrModuloByZero),
             Some(&2)
         );
-        assert_eq!(partial.outcome, VerifyOutcome::Equivalent { checked: 3 });
+        assert_eq!(partial.outcome.category(), "inconclusive");
 
         // 3. Empty sample list -> NoComparableEvidence and Unsupported.
         let empty = diff_prehir_hir_detailed(&pre_div, &hir_div, &[]);
@@ -807,6 +886,7 @@ mod tests {
         let hir_asym = HirFunction {
             params: vec![hir_param("x", 0)],
             body: vec![HirStmt::If {
+                origin: Default::default(),
                 cond: HirExpr::Binary {
                     op: HirBinaryOp::LogicalOr,
                     lhs: Box::new(HirExpr::Binary {
@@ -823,23 +903,29 @@ mod tests {
                     }),
                     ty: bool_ty(),
                 },
-                then_body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op: HirBinaryOp::Div,
-                    lhs: Box::new(HirExpr::Const(10, i32_ty())),
-                    rhs: Box::new(hvar("x")),
-                    ty: i32_ty(),
-                }))],
-                else_body: vec![HirStmt::Return(Some(HirExpr::Binary {
-                    op: HirBinaryOp::Div,
-                    lhs: Box::new(HirExpr::Const(10, i32_ty())),
-                    rhs: Box::new(HirExpr::Binary {
-                        op: HirBinaryOp::Sub,
-                        lhs: Box::new(hvar("x")),
-                        rhs: Box::new(HirExpr::Const(2, i32_ty())),
+                then_body: vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op: HirBinaryOp::Div,
+                        lhs: Box::new(HirExpr::Const(10, i32_ty())),
+                        rhs: Box::new(hvar("x")),
                         ty: i32_ty(),
                     }),
-                    ty: i32_ty(),
-                }))],
+                    Default::default(),
+                )],
+                else_body: vec![HirStmt::Return(
+                    Some(HirExpr::Binary {
+                        op: HirBinaryOp::Div,
+                        lhs: Box::new(HirExpr::Const(10, i32_ty())),
+                        rhs: Box::new(HirExpr::Binary {
+                            op: HirBinaryOp::Sub,
+                            lhs: Box::new(hvar("x")),
+                            rhs: Box::new(HirExpr::Const(2, i32_ty())),
+                            ty: i32_ty(),
+                        }),
+                        ty: i32_ty(),
+                    }),
+                    Default::default(),
+                )],
             }],
             ..Default::default()
         };
@@ -868,5 +954,140 @@ mod tests {
             Some(&1)
         );
         assert!(matches!(asym_report.outcome, VerifyOutcome::Diverged(ref d) if d.len() == 2));
+    }
+
+    #[test]
+    fn concrete_diff_keeps_noncanonical_boolean_returns_distinct() {
+        let word_type = i32_ty();
+        let prehir = PreHirFunction {
+            return_type: NirType::Bool,
+            body: vec![PreHirStmt::Return(
+                Some(PreHirExpr::Const(2, word_type)),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let hir = HirFunction {
+            return_type: NirType::Bool,
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0, NirType::Bool)),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+
+        let report = diff_prehir_hir_detailed(&prehir, &hir, &[vec![]]);
+        assert!(
+            matches!(
+                report.outcome,
+                VerifyOutcome::Diverged(ref cases)
+                    if cases.len() == 1
+                        && cases[0].prehir_result == Some(2)
+                        && cases[0].hir_result == Some(0)
+            ),
+            "{:?}",
+            report.outcome
+        );
+    }
+
+    /// PreHIR returns `a`; HIR is declared `void` and returns nothing. This is
+    /// what a decompiler that wrongly drops a return value looks like, so the
+    /// `void` only excuses the register when the binary's debug info made it.
+    #[test]
+    fn a_void_the_decompiler_chose_does_not_excuse_a_dropped_return_value() {
+        let pre = prehir_func(vec![PreHirStmt::Return(
+            Some(prehir_var("a")),
+            Default::default(),
+        )]);
+        let hir = HirFunction {
+            params: vec![hir_param("a", 0), hir_param("b", 1)],
+            surface_return_type_name: Some("void".to_string()),
+            body: vec![HirStmt::Return(None, Default::default())],
+            ..Default::default()
+        };
+        let samples = default_samples(2);
+
+        let inferred = diff_prehir_hir_declared(&pre, &hir, &samples, false);
+        assert!(
+            matches!(inferred.outcome, VerifyOutcome::Diverged(_)),
+            "a `void` nothing in the binary declares must still be checked: {:?}",
+            inferred.outcome
+        );
+        assert_eq!(inferred.counts.agreed, 0);
+        assert_eq!(
+            diff_prehir_hir_detailed(&pre, &hir, &samples).outcome,
+            inferred.outcome
+        );
+
+        let declared = diff_prehir_hir_declared(&pre, &hir, &samples, true);
+        assert!(
+            matches!(declared.outcome, VerifyOutcome::Equivalent { .. }),
+            "debug info declares it void: {:?}",
+            declared.outcome
+        );
+
+        // Debug info that says `void` is not enough alone: the printed code
+        // has to carry the same declaration.
+        assert!(!declared_void(
+            &HirFunction {
+                surface_return_type_name: Some("int".into()),
+                ..hir.clone()
+            },
+            true
+        ));
+    }
+
+    #[test]
+    fn concrete_diff_converts_returned_expression_to_each_sides_declared_return_type() {
+        let u32_ty = NirType::Int {
+            bits: 32,
+            signed: false,
+        };
+        let mut pre_ret_local = prehir_param("tmp", 0);
+        pre_ret_local.origin = None;
+
+        // PreHIR stores an unsigned expression into an `int` local before returning it,
+        // while HIR returns the inlined unsigned expression directly from an `int`-returning
+        // function (C11 6.8.6.4p3 conversion on return). Both represent `-1640531579`.
+        let pre = PreHirFunction {
+            return_type: i32_ty(),
+            locals: vec![pre_ret_local],
+            body: vec![
+                PreHirStmt::Assign {
+                    lhs: PreHirLValue::Var("tmp".into()),
+                    rhs: PreHirExpr::Const(0x9e37_7985, u32_ty.clone()),
+                    origin: Default::default(),
+                },
+                PreHirStmt::Return(Some(prehir_var("tmp")), Default::default()),
+            ],
+            ..Default::default()
+        };
+        let hir = HirFunction {
+            return_type: i32_ty(),
+            body: vec![HirStmt::Return(
+                Some(HirExpr::Const(0x9e37_7985, u32_ty.clone())),
+                Default::default(),
+            )],
+            ..Default::default()
+        };
+        let agreed = diff_prehir_hir_detailed(&pre, &hir, &[vec![]]);
+        assert!(
+            matches!(agreed.outcome, VerifyOutcome::Equivalent { .. }),
+            "expected equivalent under matching i32 return types, got {:?}",
+            agreed.outcome
+        );
+
+        // Negative control: genuine return-type signedness mismatch between PreHIR and HIR
+        // still reports Diverged.
+        let mut pre_unsigned_ret = pre;
+        pre_unsigned_ret.return_type = u32_ty;
+        let mismatched = diff_prehir_hir_detailed(&pre_unsigned_ret, &hir, &[vec![]]);
+        assert!(matches!(
+            mismatched.outcome,
+            VerifyOutcome::Diverged(ref d)
+                if d.len() == 1
+                    && d[0].prehir_result == Some(0x9e37_7985)
+                    && d[0].hir_result == Some(-1640531579)
+        ));
     }
 }

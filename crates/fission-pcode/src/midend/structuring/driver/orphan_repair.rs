@@ -34,6 +34,8 @@ mod tests {
             declared_signatures: Default::default(),
             function_type_aliases: Default::default(),
             calling_convention: Default::default(),
+            language_id: None,
+            compiler_spec_id: None,
             userops: Default::default(),
             cspec_param_offsets: None,
             cspec_float_param_offsets: None,
@@ -45,6 +47,7 @@ mod tests {
             sla_register_map: None,
             cspec_return_offset: None,
             cspec_float_return_offset: None,
+            cspec_return_live_outs: None,
             cspec_return_target: None,
             cspec_alloca_probe_targets: Vec::new(),
             pspec_programcounter: None,
@@ -71,7 +74,7 @@ mod tests {
         let mut builder = PreviewBuilder::new(&dummy, &options, None);
         let body = vec![
             PreHirStmt::Label("block_100".to_string()),
-            PreHirStmt::Return(None),
+            PreHirStmt::Return(None, Default::default()),
         ];
         assert!(!has_orphan_goto_labels(&body));
         let repaired = try_repair_orphan_gotos(&mut builder, body.clone()).expect("noop repair");
@@ -123,6 +126,7 @@ mod tests {
         let options = test_options();
         let mut builder = PreviewBuilder::new(&function, &options, None);
         let duplicate = PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var("rax".to_string()),
             rhs: PreHirExpr::Const(
                 0,
@@ -146,7 +150,7 @@ mod tests {
         assert!(
             repaired
                 .iter()
-                .any(|stmt| matches!(stmt, PreHirStmt::Return(Some(PreHirExpr::Var(name))) if name == "rax")),
+                .any(|stmt| matches!(stmt, PreHirStmt::Return(Some(PreHirExpr::Var(name)), _) if name == "rax")),
             "the target terminator must remain attached to the repaired block: {repaired:?}"
         );
     }
@@ -188,6 +192,7 @@ mod tests {
         builder.terminator_cache.insert(
             1,
             LoweredTerminator::Switch {
+                origin: Default::default(),
                 expr: PreHirExpr::Var("sel".to_string()),
                 targets: vec![0x1020],
                 default_target: Some(0x1030),
@@ -250,6 +255,7 @@ mod tests {
         builder.terminator_cache.insert(
             1,
             LoweredTerminator::Cond {
+                origin: Default::default(),
                 cond: PreHirExpr::Var("break_cond".to_string()),
                 true_target: 0x1030,
                 false_target: Some(0x1025),

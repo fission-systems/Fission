@@ -1,0 +1,23 @@
+{
+  "cmd": [
+    "sandbox",
+    "{{BIN}}",
+    "--json",
+    "--",
+    "7.5"
+  ],
+  "contract": false,
+  "expect": [
+    {
+      "exit": 0
+    },
+    {
+      "stderr": "contains",
+      "value": "Executing PC"
+    }
+  ],
+  "repeat": 2,
+  "schema": "fission-repipe/probe/v1",
+  "target": "float_gate.O2.x86_64",
+  "timeout_s": 120
+}

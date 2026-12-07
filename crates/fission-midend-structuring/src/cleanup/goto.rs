@@ -42,6 +42,145 @@ fn goto_elim_pass(stmts: Vec<PreHirStmt>, retain_jump_targets: bool) -> (Vec<Pre
     (stmts, changed)
 }
 
+fn stmts_contain_goto(stmts: &[PreHirStmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        PreHirStmt::Goto(_) => true,
+        PreHirStmt::Block(body)
+        | PreHirStmt::While { body, .. }
+        | PreHirStmt::DoWhile { body, .. }
+        | PreHirStmt::For { body, .. } => stmts_contain_goto(body),
+        PreHirStmt::If {
+            then_body,
+            else_body,
+            ..
+        } => stmts_contain_goto(then_body) || stmts_contain_goto(else_body),
+        PreHirStmt::Switch { cases, default, .. } => {
+            cases.iter().any(|case| stmts_contain_goto(&case.body)) || stmts_contain_goto(default)
+        }
+        PreHirStmt::Assign { .. }
+        | PreHirStmt::VaStart { .. }
+        | PreHirStmt::Expr(_, _)
+        | PreHirStmt::Label(_)
+        | PreHirStmt::Return(_, _)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
+    })
+}
+
+fn nested_fallthrough_removal_in_place(
+    stmts: &mut Vec<PreHirStmt>,
+    enclosing_successor: Option<&str>,
+    changed: &mut bool,
+) {
+    if !stmts_contain_goto(stmts) {
+        return;
+    }
+    let len = stmts.len();
+    let mut keep: Option<Vec<bool>> = None;
+
+    for idx in 0..len {
+        let (left, right) = stmts.split_at_mut(idx + 1);
+        let next_stmt = right.first();
+        match &mut left[idx] {
+            PreHirStmt::Goto(label) => {
+                let matches_successor = match next_stmt {
+                    Some(PreHirStmt::Label(next)) => next == label,
+                    Some(_) => false,
+                    None => enclosing_successor == Some(label.as_str()),
+                };
+                if matches_successor {
+                    *changed = true;
+                    keep.get_or_insert_with(|| vec![true; len])[idx] = false;
+                }
+            }
+            PreHirStmt::Block(body) => {
+                if stmts_contain_goto(body) {
+                    let successor = match next_stmt {
+                        Some(PreHirStmt::Label(next)) => Some(next.as_str()),
+                        Some(_) => None,
+                        None => enclosing_successor,
+                    };
+                    nested_fallthrough_removal_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                        successor,
+                        changed,
+                    );
+                }
+            }
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                let has_then = stmts_contain_goto(then_body);
+                let has_else = stmts_contain_goto(else_body);
+                if has_then || has_else {
+                    let successor = match next_stmt {
+                        Some(PreHirStmt::Label(next)) => Some(next.as_str()),
+                        Some(_) => None,
+                        None => enclosing_successor,
+                    };
+                    if has_then {
+                        nested_fallthrough_removal_in_place(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
+                            successor,
+                            changed,
+                        );
+                    }
+                    if has_else {
+                        nested_fallthrough_removal_in_place(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
+                            successor,
+                            changed,
+                        );
+                    }
+                }
+            }
+            PreHirStmt::While { body, .. }
+            | PreHirStmt::DoWhile { body, .. }
+            | PreHirStmt::For { body, .. } => {
+                if stmts_contain_goto(body) {
+                    nested_fallthrough_removal_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
+                        None,
+                        changed,
+                    );
+                }
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                for case in cases.iter_mut() {
+                    if stmts_contain_goto(&case.body) {
+                        nested_fallthrough_removal_in_place(
+                            std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
+                            None,
+                            changed,
+                        );
+                    }
+                }
+                if stmts_contain_goto(default) {
+                    nested_fallthrough_removal_in_place(
+                        std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
+                        None,
+                        changed,
+                    );
+                }
+            }
+            PreHirStmt::Assign { .. }
+            | PreHirStmt::VaStart { .. }
+            | PreHirStmt::Expr(_, _)
+            | PreHirStmt::Label(_)
+            | PreHirStmt::Return(_, _)
+            | PreHirStmt::Break
+            | PreHirStmt::Continue => {}
+        }
+    }
+
+    if let Some(keep) = keep {
+        let mut iter = keep.into_iter();
+        stmts.retain(|_| iter.next().unwrap_or(true));
+    }
+}
+
 /// Remove a goto whose target is the next label reached by ordinary sequential
 /// fallthrough, including when the goto is nested inside a `Block` or either
 /// arm of an `If`.
@@ -52,122 +191,31 @@ fn goto_elim_pass(stmts: Vec<PreHirStmt>, retain_jump_targets: bool) -> (Vec<Pre
 /// nesting alone. Local same-list adjacency is still cleaned inside those
 /// bodies because it needs no enclosing-flow assumption.
 fn nested_fallthrough_removal(
-    stmts: Vec<PreHirStmt>,
+    mut stmts: Vec<PreHirStmt>,
     enclosing_successor: Option<&str>,
     changed: &mut bool,
 ) -> Vec<PreHirStmt> {
-    let mut out = Vec::with_capacity(stmts.len());
-
-    for idx in 0..stmts.len() {
-        let successor = match stmts.get(idx + 1) {
-            Some(PreHirStmt::Label(label)) => Some(label.clone()),
-            Some(_) => None,
-            None => enclosing_successor.map(str::to_owned),
-        };
-
-        let rewritten = match stmts[idx].clone() {
-            PreHirStmt::Goto(label) if successor.as_deref() == Some(label.as_str()) => {
-                *changed = true;
-                continue;
-            }
-            PreHirStmt::Block(body) => PreHirStmt::Block(std::rc::Rc::new(
-                nested_fallthrough_removal(body.as_ref().clone(), successor.as_deref(), changed),
-            )),
-            PreHirStmt::If {
-                cond,
-                then_body,
-                else_body,
-            } => PreHirStmt::If {
-                cond,
-                then_body: std::rc::Rc::new(nested_fallthrough_removal(
-                    then_body.as_ref().clone(),
-                    successor.as_deref(),
-                    changed,
-                )),
-                else_body: std::rc::Rc::new(nested_fallthrough_removal(
-                    else_body.as_ref().clone(),
-                    successor.as_deref(),
-                    changed,
-                )),
-            },
-            PreHirStmt::While { cond, body } => PreHirStmt::While {
-                cond,
-                body: std::rc::Rc::new(nested_fallthrough_removal(
-                    body.as_ref().clone(),
-                    None,
-                    changed,
-                )),
-            },
-            PreHirStmt::DoWhile { body, cond } => PreHirStmt::DoWhile {
-                body: std::rc::Rc::new(nested_fallthrough_removal(
-                    body.as_ref().clone(),
-                    None,
-                    changed,
-                )),
-                cond,
-            },
-            PreHirStmt::For {
-                init,
-                cond,
-                update,
-                body,
-            } => PreHirStmt::For {
-                init,
-                cond,
-                update,
-                body: std::rc::Rc::new(nested_fallthrough_removal(
-                    body.as_ref().clone(),
-                    None,
-                    changed,
-                )),
-            },
-            PreHirStmt::Switch {
-                expr,
-                cases,
-                default,
-            } => PreHirStmt::Switch {
-                expr,
-                cases: cases
-                    .into_iter()
-                    .map(|case| PreHirSwitchCase {
-                        values: case.values,
-                        body: std::rc::Rc::new(nested_fallthrough_removal(
-                            case.body.as_ref().clone(),
-                            None,
-                            changed,
-                        )),
-                    })
-                    .collect(),
-                default: std::rc::Rc::new(nested_fallthrough_removal(
-                    default.as_ref().clone(),
-                    None,
-                    changed,
-                )),
-            },
-            stmt => stmt,
-        };
-        out.push(rewritten);
-    }
-
-    out
+    nested_fallthrough_removal_in_place(&mut stmts, enclosing_successor, changed);
+    stmts
 }
 
 fn strip_unreachable_after_unconditional_transfer(
-    stmts: Vec<PreHirStmt>,
+    mut stmts: Vec<PreHirStmt>,
     retain_jump_targets: bool,
     changed: &mut bool,
 ) -> Vec<PreHirStmt> {
-    let mut out = Vec::with_capacity(stmts.len());
+    let mut keep: Option<Vec<bool>> = None;
     let mut idx = 0usize;
     while idx < stmts.len() {
-        let stmt = stmts[idx].clone();
-        let skips_forward = match &stmt {
-            PreHirStmt::Goto(label) => stmts[idx + 1..]
-                .iter()
-                .any(|candidate| matches!(candidate, PreHirStmt::Label(next) if next == label)),
-            _ => false,
-        };
-        out.push(stmt);
+        let skips_forward =
+            match &stmts[idx] {
+                PreHirStmt::Goto(label) => idx + 1 < stmts.len()
+                    && !matches!(stmts[idx + 1], PreHirStmt::Label(_))
+                    && stmts[idx + 1..].iter().any(
+                        |candidate| matches!(candidate, PreHirStmt::Label(next) if next == label),
+                    ),
+                _ => false,
+            };
         idx += 1;
         if !skips_forward {
             continue;
@@ -190,13 +238,18 @@ fn strip_unreachable_after_unconditional_transfer(
         };
         if first_live > run_start {
             *changed = true;
+            let mask = keep.get_or_insert_with(|| vec![true; stmts.len()]);
+            for slot in &mut mask[run_start..first_live] {
+                *slot = false;
+            }
         }
-        // From the first statement something can still jump into, control can
-        // fall through to everything after it, so the rest of the run stays.
-        out.extend(stmts[first_live..run_end].iter().cloned());
         idx = run_end;
     }
-    out
+    if let Some(keep) = keep {
+        let mut iter = keep.into_iter();
+        stmts.retain(|_| iter.next().unwrap_or(true));
+    }
+    stmts
 }
 
 /// Index of the first statement in `stmts[start..end]` that must be kept, or
@@ -249,6 +302,12 @@ fn first_live_in_skipped_run(stmts: &[PreHirStmt], start: usize, end: usize) -> 
 /// entry jump to its head is this shape once the head is the body's first
 /// statement.
 fn empty_jump_removal(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHirStmt> {
+    let has_match = stmts.windows(2).any(
+        |w| matches!(&w[0], PreHirStmt::Goto(label) if enters_unconditionally_at(&w[1], label)),
+    );
+    if !has_match {
+        return stmts;
+    }
     let mut out = Vec::with_capacity(stmts.len());
     let mut iter = stmts.into_iter().peekable();
     while let Some(stmt) = iter.next() {
@@ -279,6 +338,7 @@ fn enters_unconditionally_at(stmt: &PreHirStmt, label: &str) -> bool {
         PreHirStmt::While {
             cond: PreHirExpr::Const(value, _),
             body,
+            ..
         } => *value != 0 && body_starts_at(body),
         _ => false,
     }
@@ -287,6 +347,12 @@ fn enters_unconditionally_at(stmt: &PreHirStmt, label: &str) -> bool {
 /// Rule 2: If a `Label(L)` is referenced exactly once (as a `Goto(L)`) in the same list,
 /// and that Goto immediately precedes the Label (after rule 1), remove both.
 fn single_ref_label_inline(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHirStmt> {
+    let has_adjacent_pair = stmts
+        .windows(2)
+        .any(|w| matches!(w, [PreHirStmt::Goto(a), PreHirStmt::Label(b)] if a == b));
+    if !has_adjacent_pair {
+        return stmts;
+    }
     let ref_counts = collect_referenced_label_counts(&stmts);
     let singleton_labels: HashSet<&str> = ref_counts
         .iter()
@@ -353,40 +419,77 @@ fn expr_has_call_or_load(expr: &PreHirExpr) -> bool {
 /// Rule 3: `if (cond) { Goto(L) }` directly followed by single-ref `Label(L)` + rest →
 /// drop the no-op branch and `Label(L)` so `rest` runs unconditionally on both paths.
 fn cond_goto_inversion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHirStmt> {
+    let has_candidate = stmts.windows(2).any(|w| {
+        matches!(
+            w,
+            [
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                },
+                PreHirStmt::Label(label),
+            ] if else_body.is_empty()
+                && matches!(then_body.as_slice(), [PreHirStmt::Goto(goto_label)] if goto_label == label)
+        )
+    });
+    if !has_candidate {
+        return stmts;
+    }
+
     // Removing `Label(L)` is only sound when the guard's goto is the *only*
     // reference to `L`. Any other `goto L` -- in a branch or a loop later in
     // the list -- would be left jumping to a label that no longer exists.
     let ref_counts = collect_referenced_label_counts(&stmts);
+    let has_single_ref = stmts.windows(2).any(|w| {
+        matches!(
+            w,
+            [
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                },
+                PreHirStmt::Label(label),
+            ] if else_body.is_empty()
+                && matches!(then_body.as_slice(), [PreHirStmt::Goto(goto_label)] if goto_label == label)
+                && ref_counts.get(label).copied() == Some(1)
+        )
+    });
+    if !has_single_ref {
+        return stmts;
+    }
+
     let mut out = Vec::with_capacity(stmts.len());
-    let mut i = 0;
-    while i < stmts.len() {
+    let mut iter = stmts.into_iter().peekable();
+    while let Some(stmt) = iter.next() {
         // Pattern: If { cond, then=[Goto(L)], else=[] }  followed by  Label(L)  and rest
-        if let PreHirStmt::If {
-            cond,
-            then_body,
-            else_body,
-        } = &stmts[i]
-        {
-            if else_body.is_empty() {
-                if let [PreHirStmt::Goto(goto_label)] = then_body.as_slice() {
-                    // Find the immediately following Label(L) at the top level.
-                    if i + 1 < stmts.len() {
-                        if let PreHirStmt::Label(label) = &stmts[i + 1] {
-                            if goto_label == label && ref_counts.get(label).copied() == Some(1) {
-                                *changed = true;
-                                if expr_has_call_or_load(cond) {
-                                    out.push(PreHirStmt::Expr(cond.clone()));
-                                }
-                                i += 2;
-                                continue;
-                            }
-                        }
-                    }
-                }
+        let matched = match (&stmt, iter.peek()) {
+            (
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                },
+                Some(PreHirStmt::Label(label)),
+            ) if else_body.is_empty() => matches!(
+                then_body.as_slice(),
+                [PreHirStmt::Goto(goto_label)]
+                    if goto_label == label && ref_counts.get(label).copied() == Some(1)
+            ),
+            _ => false,
+        };
+        if matched {
+            *changed = true;
+            if let PreHirStmt::If { cond, .. } = stmt
+                && expr_has_call_or_load(&cond)
+            {
+                out.push(PreHirStmt::Expr(cond, Default::default()));
             }
+            let _ = iter.next(); // drop Label(L)
+            continue;
         }
-        out.push(stmts[i].clone());
-        i += 1;
+        out.push(stmt);
     }
     out
 }
@@ -410,61 +513,94 @@ fn cond_goto_inversion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHir
 ///   ret
 /// ```
 fn guard_clause_promotion(stmts: Vec<PreHirStmt>, changed: &mut bool) -> Vec<PreHirStmt> {
+    let has_guard_shape = stmts.iter().any(|stmt| {
+        matches!(
+            stmt,
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } if else_body.is_empty() && matches!(then_body.as_slice(), [PreHirStmt::Goto(_)])
+        )
+    });
+    if !has_guard_shape {
+        return stmts;
+    }
+
     let ref_counts = collect_referenced_label_counts(&stmts);
-    let mut out = Vec::with_capacity(stmts.len());
-    let mut i = 0;
-    while i < stmts.len() {
+    let mut match_pos: Option<(usize, usize)> = None;
+    for i in 0..stmts.len() {
         // Look for: if (cond) { Goto(L) } where L is referenced exactly once.
-        if let PreHirStmt::If {
-            cond,
+        let PreHirStmt::If {
             then_body,
             else_body,
+            ..
         } = &stmts[i]
-        {
-            if else_body.is_empty() {
-                if let [PreHirStmt::Goto(goto_label)] = then_body.as_slice() {
-                    if ref_counts.get(goto_label).copied() == Some(1) {
-                        // Scan forward for `Label(L)` at the top level.
-                        if let Some(label_pos) = (i + 1..stmts.len())
-                            .find(|&j| matches!(&stmts[j], PreHirStmt::Label(l) if l == goto_label))
-                        {
-                            // Collect the tail after the label.
-                            let tail: Vec<PreHirStmt> = stmts[label_pos + 1..].to_vec();
-                            // `ref_counts == 1` only proves no *textual* Goto/Label
-                            // reference besides ours reaches `L` -- it can't see an
-                            // *implicit* one: a `while (1) { ... break ... }` inside
-                            // `code` (stmts[i+1..label_pos]) falls through to exactly
-                            // this position on `break`, with no goto/label naming `L`
-                            // anywhere. Promoting anyway would silently delete that
-                            // fallthrough's only remaining route to the tail (see the
-                            // `kv_lookup` "read xVar10 uninitialized" class of bug this
-                            // guards against). Require `code` to be provably unable to
-                            // fall through past its own end before consuming the tail.
-                            let code = &stmts[(i + 1)..label_pos];
-                            // Only promote if the tail is a simple return or
-                            // a short sequence ending with a return (assignments + return).
-                            if !stmts_may_fall_through(code) && is_promotable_guard_tail(&tail) {
-                                *changed = true;
-                                out.push(PreHirStmt::If {
-                                    cond: cond.clone(),
-                                    then_body: std::rc::Rc::new(tail),
-                                    else_body: std::rc::Rc::new(Vec::new()),
-                                });
-                                // Emit the main body between the if and the label,
-                                // skipping the label and tail.
-                                for j in (i + 1)..label_pos {
-                                    out.push(stmts[j].clone());
-                                }
-                                break; // tail was consumed, stop iterating
-                            }
-                        }
-                    }
-                }
-            }
+        else {
+            continue;
+        };
+        if !else_body.is_empty() {
+            continue;
         }
-        out.push(stmts[i].clone());
-        i += 1;
+        let [PreHirStmt::Goto(goto_label)] = then_body.as_slice() else {
+            continue;
+        };
+        if ref_counts.get(goto_label).copied() != Some(1) {
+            continue;
+        }
+        // Scan forward for `Label(L)` at the top level.
+        let Some(label_pos) = (i + 1..stmts.len())
+            .find(|&j| matches!(&stmts[j], PreHirStmt::Label(l) if l == goto_label))
+        else {
+            continue;
+        };
+        let tail = &stmts[label_pos + 1..];
+        // `ref_counts == 1` only proves no *textual* Goto/Label
+        // reference besides ours reaches `L` -- it can't see an
+        // *implicit* one: a `while (1) { ... break ... }` inside
+        // `code` (stmts[i+1..label_pos]) falls through to exactly
+        // this position on `break`, with no goto/label naming `L`
+        // anywhere. Promoting anyway would silently delete that
+        // fallthrough's only remaining route to the tail (see the
+        // `kv_lookup` "read xVar10 uninitialized" class of bug this
+        // guards against). Require `code` to be provably unable to
+        // fall through past its own end before consuming the tail.
+        let code = &stmts[(i + 1)..label_pos];
+        // Only promote if the tail is a simple return or
+        // a short sequence ending with a return (assignments + return).
+        if !stmts_may_fall_through(code) && is_promotable_guard_tail(tail) {
+            match_pos = Some((i, label_pos));
+            break;
+        }
     }
+
+    let Some((guard_idx, label_pos)) = match_pos else {
+        return stmts;
+    };
+
+    *changed = true;
+    let mut out = Vec::with_capacity(stmts.len().saturating_sub(1));
+    let mut iter = stmts.into_iter();
+    for _ in 0..guard_idx {
+        out.extend(iter.next());
+    }
+    let guard = iter.next();
+    let mid_count = label_pos - guard_idx - 1;
+    let mut middle = Vec::with_capacity(mid_count);
+    for _ in 0..mid_count {
+        middle.extend(iter.next());
+    }
+    let _label = iter.next();
+    let tail: Vec<PreHirStmt> = iter.collect();
+    if let Some(PreHirStmt::If { cond, origin, .. }) = guard {
+        out.push(PreHirStmt::If {
+            origin,
+            cond,
+            then_body: std::rc::Rc::new(tail),
+            else_body: std::rc::Rc::new(Vec::new()),
+        });
+    }
+    out.extend(middle);
     out
 }
 
@@ -487,9 +623,10 @@ fn stmts_may_fall_through(stmts: &[PreHirStmt]) -> bool {
 
 fn stmt_may_fall_through(stmt: &PreHirStmt) -> bool {
     match stmt {
-        PreHirStmt::Return(_) | PreHirStmt::Goto(_) | PreHirStmt::Break | PreHirStmt::Continue => {
-            false
-        }
+        PreHirStmt::Return(_, _)
+        | PreHirStmt::Goto(_)
+        | PreHirStmt::Break
+        | PreHirStmt::Continue => false,
         PreHirStmt::Block(body) => stmts_may_fall_through(body),
         PreHirStmt::If {
             then_body,
@@ -503,6 +640,7 @@ fn stmt_may_fall_through(stmt: &PreHirStmt) -> bool {
         PreHirStmt::While {
             cond: PreHirExpr::Const(v, _),
             body,
+            ..
         } if *v != 0 => loop_body_has_reachable_break(body),
         // Anything else (a non-infinite `While`, `DoWhile`, `For`, `Switch`,
         // or a plain statement) is conservatively assumed fall-through.
@@ -539,13 +677,13 @@ fn is_promotable_guard_tail(tail: &[PreHirStmt]) -> bool {
     }
     // Last statement must be a Return.
     let last = &tail[tail.len() - 1];
-    if !matches!(last, PreHirStmt::Return(_)) {
+    if !matches!(last, PreHirStmt::Return(_, _)) {
         return false;
     }
     // All preceding statements must be simple assignments or expressions.
     tail[..tail.len() - 1]
         .iter()
-        .all(|s| matches!(s, PreHirStmt::Assign { .. } | PreHirStmt::Expr(_)))
+        .all(|s| matches!(s, PreHirStmt::Assign { .. } | PreHirStmt::Expr(_, _)))
 }
 
 /// Apply `goto_elim_pass` to fixpoint (convergence when no rule fires).
@@ -577,16 +715,20 @@ mod loop_entry_jump_tests {
     use super::*;
 
     fn effect(n: i64) -> PreHirStmt {
-        PreHirStmt::Expr(PreHirExpr::Call {
-            origin: None,
-            target: format!("effect{n}"),
-            args: Vec::new(),
-            ty: NirType::Unknown,
-        })
+        PreHirStmt::Expr(
+            PreHirExpr::Call {
+                origin: None,
+                target: format!("effect{n}"),
+                args: Vec::new(),
+                ty: NirType::Unknown,
+            },
+            Default::default(),
+        )
     }
 
     fn loop_from(label: &str, cond: PreHirExpr) -> PreHirStmt {
         PreHirStmt::While {
+            origin: Default::default(),
             cond,
             body: std::rc::Rc::new(vec![
                 PreHirStmt::Label(label.to_string()),
@@ -621,5 +763,82 @@ mod loop_entry_jump_tests {
         let out = empty_jump_removal(body, &mut changed);
         assert!(!changed);
         assert!(matches!(out[0], PreHirStmt::Goto(_)));
+    }
+
+    #[test]
+    fn nested_fallthrough_and_guard_rules_match_without_excess_cloning() {
+        let if_nested = vec![
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("c".to_string()),
+                then_body: std::rc::Rc::new(vec![
+                    effect(1),
+                    PreHirStmt::Goto("L_next".to_string()),
+                ]),
+                else_body: std::rc::Rc::new(Vec::new()),
+            },
+            PreHirStmt::Label("L_next".to_string()),
+            PreHirStmt::While {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("w".to_string()),
+                body: std::rc::Rc::new(vec![PreHirStmt::Goto("L_after".to_string())]),
+            },
+            PreHirStmt::Label("L_after".to_string()),
+        ];
+        let mut changed = false;
+        let out = nested_fallthrough_removal(if_nested, None, &mut changed);
+        assert!(changed);
+        let PreHirStmt::If { then_body, .. } = &out[0] else {
+            panic!("expected if");
+        };
+        assert_eq!(then_body.len(), 1);
+        let PreHirStmt::While { body, .. } = &out[2] else {
+            panic!("expected while");
+        };
+        assert!(matches!(body.as_slice(), [PreHirStmt::Goto(l)] if l == "L_after"));
+
+        // cond_goto_inversion drops empty forward guard before singleton label
+        let cond_inv = vec![
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("flag".to_string()),
+                then_body: std::rc::Rc::new(vec![PreHirStmt::Goto("L_target".to_string())]),
+                else_body: std::rc::Rc::new(Vec::new()),
+            },
+            PreHirStmt::Label("L_target".to_string()),
+            effect(2),
+        ];
+        let mut inv_changed = false;
+        let inv_out = cond_goto_inversion(cond_inv, &mut inv_changed);
+        assert!(inv_changed);
+        assert_eq!(inv_out.len(), 1);
+
+        // guard_clause_promotion inlines return tail after non-fallthrough code
+        let promo = vec![
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: PreHirExpr::Var("bad".to_string()),
+                then_body: std::rc::Rc::new(vec![PreHirStmt::Goto("L_err".to_string())]),
+                else_body: std::rc::Rc::new(Vec::new()),
+            },
+            effect(3),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(0, NirType::Bool)),
+                Default::default(),
+            ),
+            PreHirStmt::Label("L_err".to_string()),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Const(1, NirType::Bool)),
+                Default::default(),
+            ),
+        ];
+        let mut promo_changed = false;
+        let promo_out = guard_clause_promotion(promo, &mut promo_changed);
+        assert!(promo_changed);
+        assert!(matches!(
+            &promo_out[0],
+            PreHirStmt::If { then_body, else_body, .. }
+                if else_body.is_empty() && matches!(then_body.as_slice(), [PreHirStmt::Return(_, _)])
+        ));
     }
 }

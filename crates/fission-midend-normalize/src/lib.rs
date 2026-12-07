@@ -3,6 +3,7 @@
 //! HIR normalization passes: arith, idioms, memory, global opts, recovery, typing.
 //! Shared substrate comes from [`fission_midend_core`].
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
 #![allow(clippy::all)]
 #![allow(dead_code)]
 #![allow(unused_imports)]
@@ -71,8 +72,8 @@ pub use rule_normalizer::apply_rule_normalization;
 pub use pipeline::{GlobalSymbolContext, NormalizeContext, NormalizeContextGuard};
 
 pub use types::apply_callsite_type_prop_pass;
-pub use types::is_known_api_signature;
 pub use types::{BindingTypeEvidence, binding_type_evidence};
+pub use types::{api_param_string_literal_width, is_known_api_signature};
 
 pub use analysis::defuse::constant_folding_pass;
 pub use cleanup::canonicalize_extension_binding_casts_over_variables;
@@ -82,6 +83,7 @@ pub use cleanup::propagate_copies_in_runs;
 pub use cleanup::prune_unobservable_scratch;
 /// `c ? a : b` inside an arm that already decided `c` (see the pass docs).
 pub use global_opt::fold_branch_decided_selects;
+pub use recovery::{VariableSplitStats, split_register_named_variable_webs};
 
 #[allow(dead_code)]
 pub fn normalize_function_body(body: &mut Vec<prelude::PreHirStmt>) {

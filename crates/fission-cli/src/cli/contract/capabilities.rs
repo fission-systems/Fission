@@ -127,6 +127,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "leads",
+        category: "analysis",
+        effects: &["read"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "identify",
         category: "analysis",
         effects: &["read"],
@@ -193,6 +199,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "mcp",
+        category: "contract",
+        effects: &["read", "execute"],
+        feature_gate: None,
+    },
+    CommandSemantics {
         name: "languages",
         category: "resources",
         effects: &["read"],
@@ -205,6 +217,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
         feature_gate: None,
     },
     CommandSemantics {
+        name: "fuzz",
+        category: "verification",
+        effects: &["read", "execute", "write"],
+        feature_gate: Some("fuzz"),
+    },
+    CommandSemantics {
         name: "quotient",
         category: "verification",
         effects: &["read", "execute"],
@@ -213,6 +231,12 @@ const COMMAND_SEMANTICS: &[CommandSemantics] = &[
     CommandSemantics {
         name: "evidence",
         category: "project",
+        effects: &["read", "write"],
+        feature_gate: None,
+    },
+    CommandSemantics {
+        name: "fid",
+        category: "resources",
         effects: &["read", "write"],
         feature_gate: None,
     },
@@ -243,10 +267,14 @@ fn find_semantics(name: &str) -> Option<&'static CommandSemantics> {
 fn feature_enabled(name: &str) -> bool {
     match name {
         "debugger" => cfg!(feature = "debugger"),
-        "windows_native_debugger" => cfg!(feature = "windows_native_debugger"),
+        // A default feature, so it is enabled in every default build, but it
+        // compiles the Win32 debugger only on Windows: report whether this
+        // binary has it, not whether Cargo turned the flag on.
+        "windows_native_debugger" => cfg!(all(feature = "windows_native_debugger", windows)),
         "allocator-mimalloc" => cfg!(feature = "allocator-mimalloc"),
         "allocator-jemallocator" => cfg!(feature = "allocator-jemallocator"),
         "sentry" => cfg!(feature = "sentry"),
+        "fuzz" => cfg!(feature = "fuzz"),
         _ => false,
     }
 }
@@ -327,10 +355,11 @@ fn feature_gates_json() -> Value {
             "allocator_mimalloc": feature_enabled("allocator-mimalloc"),
             "allocator_jemallocator": feature_enabled("allocator-jemallocator"),
             "sentry": feature_enabled("sentry"),
+            "fuzz": feature_enabled("fuzz"),
         },
         "debugger_session_support": {
             "emulated": feature_enabled("debugger"),
-            "native_windows": feature_enabled("windows_native_debugger") && cfg!(windows),
+            "native_windows": feature_enabled("windows_native_debugger"),
             "note": "live backend operation support matrix is exposed by `fission_cli debug --emulator capabilities --json`"
         }
     })
@@ -370,6 +399,7 @@ fn resource_status_json() -> Value {
         },
         "workspace_root": res.workspace_root,
         "signatures_base": res.signatures_base,
+        "required_resources": snap.required_resources,
         "availability": {
             "fid": res.fid_present,
             "fidb_java": res.fidb_java_present,
@@ -516,7 +546,7 @@ fn describe_command(cmd: &Command, name: &str) -> Value {
         supports_json = true;
     }
 
-    let in_contract = !matches!(name, "schema" | "skill");
+    let in_contract = !matches!(name, "schema" | "skill" | "mcp");
     let feature_gate = semantics.and_then(|s| s.feature_gate);
     // Clap's own help marks a command experimental; read it from there so the
     // catalog cannot call it supported.
@@ -674,51 +704,42 @@ mod tests {
         );
     }
 
+    /// `decomp` and `inventory` ignore no flag of their own: the compatibility
+    /// flags they used to accept and ignore were removed, not hidden.
     #[test]
-    fn ignored_and_hidden_flags_are_never_in_supported_flags() {
-        let doc = effective_capabilities_json(Some("command_surface"), Some("decomp"))
-            .expect("decomp capabilities should build");
-        let commands = doc["command_surface"]["commands"]
-            .as_array()
-            .expect("commands array");
-        assert_eq!(commands.len(), 1);
-        let decomp = &commands[0];
-        let supported: Vec<&str> = decomp["supported_flags"]
-            .as_array()
-            .expect("supported_flags")
-            .iter()
-            .filter_map(|v| v["flag"].as_str())
-            .collect();
-
-        for forbidden in [
-            "--compiler-id",
-            "--profile",
-            "--format",
-            "--engine",
-            "--layer",
-        ] {
-            assert!(
-                !supported.contains(&forbidden),
-                "decomp supported_flags must not advertise `{forbidden}`"
-            );
+    fn decomp_and_inventory_disclose_no_ignored_flags() {
+        for name in ["decomp", "inventory"] {
+            let doc = effective_capabilities_json(Some("command_surface"), Some(name))
+                .expect("capabilities should build");
+            let commands = doc["command_surface"]["commands"]
+                .as_array()
+                .expect("commands array");
+            assert_eq!(commands.len(), 1);
+            let command = &commands[0];
+            let ignored = command["ignored_or_compatibility_flags"]
+                .as_array()
+                .expect("ignored_or_compatibility_flags");
+            assert!(ignored.is_empty(), "{name}: {ignored:?}");
+            let supported: Vec<&str> = command["supported_flags"]
+                .as_array()
+                .expect("supported_flags")
+                .iter()
+                .filter_map(|v| v["flag"].as_str())
+                .collect();
+            for removed in [
+                "--compiler-id",
+                "--profile",
+                "--format",
+                "--engine",
+                "--layer",
+                "--dir",
+            ] {
+                assert!(
+                    !supported.contains(&removed),
+                    "{name} supported_flags must not advertise `{removed}`"
+                );
+            }
         }
-
-        let ignored: Vec<&str> = decomp["ignored_or_compatibility_flags"]
-            .as_array()
-            .expect("ignored_or_compatibility_flags")
-            .iter()
-            .filter_map(|v| v["flag"].as_str())
-            .collect();
-        for expected in ["--compiler-id", "--profile", "--format", "--engine"] {
-            assert!(
-                ignored.contains(&expected),
-                "decomp ignored_or_compatibility_flags should disclose `{expected}`"
-            );
-        }
-        assert!(
-            !ignored.contains(&"--layer"),
-            "hidden `--layer` stub must stay hidden"
-        );
     }
 
     #[test]
@@ -816,6 +837,8 @@ mod tests {
         use crate::cli::args::runtime_ignored_flags_for_test;
 
         let globals = [
+            "--library-path",
+            "libs",
             "--language",
             "x86:LE:64:default",
             "--arch",
@@ -830,16 +853,6 @@ mod tests {
             "--entry",
             "0x1000",
         ];
-        let local = [
-            "--compiler-id",
-            "gcc",
-            "--profile",
-            "p",
-            "--format",
-            "f",
-            "--engine",
-            "e",
-        ];
         let doc = effective_capabilities_json(Some("ignored_flags"), None).expect("catalog");
         let catalog_for = |name: &str| -> BTreeSet<String> {
             doc["ignored_flags"]
@@ -852,13 +865,7 @@ mod tests {
                 .collect()
         };
         for &name in CANONICAL_SUBCOMMANDS {
-            let own: &[&str] = match name {
-                "decomp" => &local,
-                // `inventory` subcommands parse only `--compiler-id` and `--profile`.
-                "inventory" => &local[..4],
-                _ => &[],
-            };
-            let runtime = runtime_ignored_flags_for_test(name, &globals, own);
+            let runtime = runtime_ignored_flags_for_test(name, &globals);
             assert_eq!(
                 runtime,
                 catalog_for(name),

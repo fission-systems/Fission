@@ -1,15 +1,19 @@
 //! Common CLI argument parsing utilities
 
 mod decomp;
+mod fuzz;
 pub(crate) mod ignored_flags;
 mod inventory;
-mod legacy;
+mod load_flags;
 mod oneshot;
 mod work_limit;
 
 pub use decomp::DecompArgs;
+pub use fuzz::FuzzArgs;
+#[cfg(feature = "fuzz")]
+pub use fuzz::FuzzFeedbackArg;
 pub use inventory::{InventoryArgs, InventoryCommand};
-pub use legacy::{LegacyCliArgs, LegacyInvocationKind, ParsedOneShotArgs, normalize_legacy};
+pub use load_flags::GlobalLoadFlags;
 pub use oneshot::OneShotArgs;
 pub use work_limit::{WorkLimitFlag, overrides_with_flags};
 
@@ -47,14 +51,18 @@ pub fn parse_bool_str(s: &str) -> Result<bool, String> {
     }
 }
 
-/// Parsed top-level CLI invocation (legacy one-shot pipeline vs Rhai script runner).
+/// Parsed top-level CLI invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParsedInvocation {
-    OneShot(ParsedOneShotArgs),
+    OneShot(OneShotArgs),
     Script(ScriptInvocation),
     ResourcesStatus {
         json: bool,
         verbose: bool,
+    },
+    /// Licences and notices of Fission and of the data compiled into it
+    ResourcesNotices {
+        json: bool,
     },
     Debug(DebugArgs),
     /// The analysis database: names, notes and breakpoints that survive runs
@@ -67,6 +75,8 @@ pub enum ParsedInvocation {
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
     Skill,
+    /// A Model Context Protocol server on stdio
+    Mcp,
     /// The SLEIGH language IDs this build can lift
     Languages(LanguagesArgs),
     /// Call one function in the emulator with chosen arguments
@@ -77,6 +87,10 @@ pub enum ParsedInvocation {
     Quotient(QuotientArgs),
     /// Import runtime traces and explain what they say about a function
     Evidence(EvidenceArgs),
+    /// Build FID databases from the user's own libraries
+    Fid(FidArgs),
+    /// Coverage-guided fuzzing in the emulator
+    Fuzz(FuzzArgs),
 }
 
 /// `fission_cli call`: run one function of the binary in the emulator, from
@@ -114,6 +128,11 @@ pub struct CallArgs {
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 /// `fission_cli evidence`: runtime observations kept apart from static
@@ -155,6 +174,46 @@ pub enum EvidenceCommand {
         /// Evidence file to read
         #[arg(long, value_name = "FILE")]
         store: PathBuf,
+    },
+}
+
+/// `fission_cli fid`: FID (Function ID) databases of the user's own.
+#[derive(Args, Debug, Clone, PartialEq, Eq)]
+pub struct FidArgs {
+    #[command(subcommand)]
+    pub command: FidCommand,
+
+    /// Output in JSON format
+    #[arg(short, long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum FidCommand {
+    /// Build a FID database from static libraries, objects or unstripped binaries
+    #[command(
+        long_about = "Build a FID database from static libraries, relocatable objects or unstripped executables and shared objects.\n\nEvery function a symbol table names is hashed the way `identify` hashes a function, and written as `<stem>.fn.fpk`, `.lib.fpk`, `.rel.fpk` and `.dom.fpk` in the output directory. `--signature-path <DIR>` then makes `identify` and `decomp` use it. An `ar` archive (`.a`, `.lib`) contributes each object member. A call between two recorded functions becomes a relation, resolved by symbol name across all inputs as a linker would.\n\nFID matches the code a binary contains, so it names functions of a library that was statically linked into it; a dynamically linked program calls its libraries instead and holds nothing of theirs to match. Build from the same library build the program was linked with: a different compiler, version or optimisation level changes the hashes. Nothing is executed.",
+        after_help = "Examples:\n  fission_cli fid build /usr/lib/x86_64-linux-gnu/libc.a -o sigs --name glibc-2.41 --library glibc --version 2.41\n  fission_cli --signature-path sigs identify ./static_app --json"
+    )]
+    Build {
+        /// Static libraries (`.a`), objects (`.o`) or unstripped binaries
+        #[arg(required = true)]
+        inputs: Vec<PathBuf>,
+        /// Directory to write the database into (created if missing)
+        #[arg(short = 'o', long = "output", value_name = "DIR")]
+        output: PathBuf,
+        /// File stem of the database files; defaults to the first input's
+        #[arg(long, value_name = "STEM")]
+        name: Option<String>,
+        /// Library name a match reports (`library_family`); defaults to the stem
+        #[arg(long, value_name = "NAME")]
+        library: Option<String>,
+        /// Library version recorded in the database
+        #[arg(long, value_name = "VERSION", default_value = "")]
+        version: String,
+        /// Replace database files that already exist under this stem
+        #[arg(long)]
+        force: bool,
     },
 }
 
@@ -419,6 +478,15 @@ struct CliArgs {
     #[arg(long = "signature-path", global = true, value_name = "DIR")]
     signature_path: Vec<PathBuf>,
 
+    /// Directory searched for the DLLs a PE imports from, after the image's own
+    /// directory and in the order given. A PE that imports by ordinal
+    /// (`ISGDI32.DLL!ISGDI32.DLL:Ordinal_102`) carries no name for the import;
+    /// the DLL's export table does, and a name found there is recorded with the
+    /// file it came from. File names match case-insensitively. Repeatable. A
+    /// directory that does not exist is an error, not a silent no-op.
+    #[arg(long = "library-path", global = true, value_name = "DIR")]
+    library_path: Vec<PathBuf>,
+
     /// Force a specific SLEIGH language ID (`processor:endian:size:variant`,
     /// e.g. `PIC:LE:16:default`) instead of auto-detecting one from the
     /// binary's container format. Every language Fission's own lifter can
@@ -537,6 +605,8 @@ enum CliCommand {
     Xrefs(XrefsArgs),
     /// Call graph (caller/callee relationships from xref analysis)
     Callgraph(CallgraphArgs),
+    /// Source-to-sink call leads with per-call-site argument provenance
+    Leads(LeadsArgs),
     /// Identify functions against bundled Ghidra FID (Function ID) signature databases
     Identify(IdentifyArgs),
     /// List the types (classes, structs, enums) the loader recovered from metadata
@@ -557,7 +627,7 @@ enum CliCommand {
     Script(ScriptArgs),
     /// Headless emulation and platform-native debugger operations
     #[command(
-        long_about = "Headless debugger commands for emulated and native targets.\n\nNative debugging uses Linux ptrace on Linux builds; Windows requires `--features windows_native_debugger`; macOS native process control is not implemented. Run `fission_cli debug capabilities --json` to inspect the selected backend and operation support before use. Reported support does not guarantee target availability or operating-system permissions.\n"
+        long_about = "Headless debugger commands for emulated and native targets.\n\nNative debugging uses Linux ptrace on Linux builds; Windows uses the Win32 debug API (the `windows_native_debugger` feature, on by default) for x86-64 and WOW64 x86 processes; macOS native process control is not implemented. Run `fission_cli debug capabilities --json` to inspect the selected backend and operation support before use. Reported support does not guarantee target availability or operating-system permissions.\n"
     )]
     Debug(DebugArgs),
     /// Sandbox (emulator) execution
@@ -595,11 +665,21 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Quotient(QuotientArgs),
     /// Import runtime traces and explain indirect targets with their provenance
     Evidence(EvidenceArgs),
+    /// Build FID (Function ID) databases from your own libraries
+    Fid(FidArgs),
+    /// Fuzz a function or program in the emulator, guided by edge coverage
+    Fuzz(FuzzArgs),
     /// Print the agent usage guide (SKILL.md) built into this binary
     #[command(
         long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
     )]
     Skill,
+    /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
+    #[command(
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers five tools: info, list_functions, decompile, xrefs and verify. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. Every other command is still available from the command line; `fission_cli skill` is the guide to all of them.",
+        after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  fission_cli --resource-root /opt/fission/share/fission mcp"
+    )]
+    Mcp,
 }
 
 // ── Verify subcommand types ────────────────────────────────────────────────
@@ -803,9 +883,35 @@ pub struct VerifyArgs {
     #[arg(long)]
     pub check_reachability: bool,
 
+    /// Measure the verifier instead of the decompiler: for every tier that
+    /// calls a function equivalent, re-run it on deliberately broken copies
+    /// of the printed tree and report how many it catches (`mutation` in the
+    /// JSON; a kill table on stderr for a batch). Costs one tier run per
+    /// mutant.
+    #[arg(long)]
+    pub mutate: bool,
+
+    /// With `--mutate`: mutants per operator per function, spread evenly
+    /// over the body
+    #[arg(long, default_value_t = 2, requires = "mutate")]
+    pub mutate_sites: usize,
+
+    /// Check the oracle, not the decompiler: run each function's lifted
+    /// p-code on the emulator and on an independent small interpreter from
+    /// the same state, and compare the registers and memory each leaves
+    /// (`oracle_cross` in the JSON; a summary on stderr for a batch). Uses
+    /// `--runs` and `--seed`.
+    #[arg(long)]
+    pub cross_check_oracle: bool,
+
     /// Emit the result as JSON instead of human-readable text
     #[arg(long)]
     pub json: bool,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 // ── Sandbox subcommand types ──────────────────────────────────────────────────
@@ -1005,6 +1111,11 @@ pub struct SandboxArgs {
     /// -x password1` gives the guest `argv = ["a.out", "-x", "password1"]`.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
+
+    /// The global load flags, copied in by the canonical parser (never a
+    /// flag of this command's own).
+    #[arg(skip)]
+    pub load: GlobalLoadFlags,
 }
 
 // ── AI subcommand types ───────────────────────────────────────────────────────
@@ -1384,7 +1495,48 @@ struct CallgraphArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Identify functions against bundled Ghidra FID (Function ID) signature databases (`utils/signatures/fid/*.fidbf`).\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
+    long_about = "List calls to dangerous sink imports (system, popen, exec*, strcpy, sprintf, memcpy, ...) with where each relevant argument came from -- a string literal, a constant, the caller's parameter N, a call's return value, a local buffer and the calls that filled it, or an explicit unknown -- and follow parameters to their callers, up to input-source imports (recv, read, fgets, getenv, ...).\n\nThe output is a lead list for manual review, never a vulnerability verdict. Argument slots come from the language's calling convention (cspec); budgets end a flow as `truncated`, never silently.",
+    after_help = "Examples:\n  fission_cli leads httpd --json\n  fission_cli leads httpd --source nvram_get --source websGetVar:ret --json\n  fission_cli leads httpd --no-default-sinks --sink doSystemCmd:0 --max-depth 6"
+)]
+struct LeadsArgs {
+    /// Path to the binary file to analyze
+    binary: PathBuf,
+
+    /// Add a sink: `NAME` (argument slot 0) or `NAME:SLOT[,SLOT...]`
+    #[arg(long = "sink", value_name = "NAME[:SLOTS]")]
+    sinks: Vec<String>,
+
+    /// Add a source: `NAME` / `NAME:ret` (taints the return value) or `NAME:outN` (fills the buffer in slot N)
+    #[arg(long = "source", value_name = "NAME[:ret|:outN]")]
+    sources: Vec<String>,
+
+    /// Do not include the built-in sink table
+    #[arg(long)]
+    no_default_sinks: bool,
+
+    /// Do not include the built-in source table
+    #[arg(long)]
+    no_default_sources: bool,
+
+    /// Caller hops followed from a parameter (and call-graph path length)
+    #[arg(long, default_value_t = 4)]
+    max_depth: usize,
+
+    /// Flows reported per sink call site
+    #[arg(long, default_value_t = 16)]
+    max_flows: usize,
+
+    /// Callers followed per hop
+    #[arg(long, default_value_t = 16)]
+    max_callers: usize,
+
+    #[command(flatten)]
+    common: CommonBinaryOutputArgs,
+}
+
+#[derive(Args, Debug)]
+#[command(
+    long_about = "Identify functions against Ghidra FID (Function ID) signature databases. Install the default packs with scripts/install-resources.sh or use --signature-path to add your own databases.\n\nHashes each function's decoded instructions the same way Ghidra's FID service does (see MessageDigestFidHasher) and looks the hash up. x86-64 only; the specific-hash bonus isn't supported yet, so short functions rarely clear the acceptance threshold on full hash alone -- that's a missed identification, not a wrong one.",
     after_help = "Examples:\n  fission_cli identify app.exe\n  fission_cli identify app.exe --json\n  fission_cli identify app.exe --function 0x140001000"
 )]
 struct IdentifyArgs {
@@ -1488,8 +1640,8 @@ struct SimilarArgs {
 
 #[derive(Args, Debug)]
 #[command(
-    long_about = "Inspect bundled runtime resources (signatures, type corpora, detectors).\n\nUse `resources status` to see candidate bundle roots and paths resolved via `PATHS`.",
-    after_help = "Examples:\n  fission_cli resources status\n  fission_cli resources status --json\n  fission_cli --resource-root /opt/fission-data resources status --json"
+    long_about = "Inspect bundled runtime resources (signatures, type corpora, detectors).\n\nUse `resources status` to see candidate bundle roots and paths resolved via `PATHS`, and `resources notices` for the licences and notices of Fission and of the third-party data compiled into it.",
+    after_help = "Examples:\n  fission_cli resources status\n  fission_cli resources status --json\n  fission_cli --resource-root /opt/fission-data resources status --json\n  fission_cli resources notices"
 )]
 struct ResourcesArgs {
     #[command(subcommand)]
@@ -1500,6 +1652,15 @@ struct ResourcesArgs {
 enum ResourcesCommand {
     /// Show candidate bundle roots and resolved resource paths
     Status(ResourcesStatusArgs),
+    /// Print the licences and notices of Fission and of the third-party data compiled into it
+    Notices(ResourcesNoticesArgs),
+}
+
+#[derive(Args, Debug)]
+struct ResourcesNoticesArgs {
+    /// Output in JSON format
+    #[arg(short, long)]
+    json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1588,6 +1749,7 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "patch",
     "xrefs",
     "callgraph",
+    "leads",
     "identify",
     "similar",
     "inventory",
@@ -1599,10 +1761,13 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
     "db",
     "schema",
     "skill",
+    "mcp",
     "languages",
     "call",
     "quotient",
     "evidence",
+    "fid",
+    "fuzz",
     "types",
     "whatis",
     "api",
@@ -1610,25 +1775,6 @@ pub(crate) const CANONICAL_SUBCOMMANDS: &[&str] = &[
 
 pub(crate) fn canonical_clap_command() -> clap::Command {
     <CliArgs as clap::CommandFactory>::command()
-}
-
-fn should_use_canonical_parser(argv: &[OsString]) -> bool {
-    if argv.len() <= 1 {
-        return true;
-    }
-
-    // Global flags may precede the subcommand (`fission_cli --resource-root DIR resources status`).
-    if argv.iter().any(|arg| {
-        arg.to_str()
-            .is_some_and(|s| CANONICAL_SUBCOMMANDS.contains(&s))
-    }) {
-        return true;
-    }
-
-    match argv[1].to_str() {
-        Some("help" | "--help" | "-h" | "--version" | "-V") => true,
-        _ => false,
-    }
 }
 
 pub fn parse_oneshot_args() -> ParsedInvocation {
@@ -1641,14 +1787,7 @@ where
     T: Into<OsString>,
 {
     let argv: Vec<OsString> = iter.into_iter().map(Into::into).collect();
-    let (invocation, warnings) = if should_use_canonical_parser(&argv) {
-        finish_canonical(CliArgs::parse_from(argv))
-    } else {
-        let invocation =
-            ParsedInvocation::OneShot(normalize_legacy(LegacyCliArgs::parse_from(argv)));
-        let warnings = ignored_flag_warnings(&invocation, &GlobalFlagUse::default());
-        (invocation, warnings)
-    };
+    let (invocation, warnings) = finish_canonical(CliArgs::parse_from(argv));
     for warning in warnings {
         eprintln!("{warning}");
     }
@@ -1656,8 +1795,8 @@ where
 }
 
 /// Which global flags the command line carried.
-#[derive(Default)]
 struct GlobalFlagUse {
+    library_path: bool,
     language: bool,
     arch: bool,
     member: bool,
@@ -1683,7 +1822,9 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
     // just the one-shot ones, so it is set process-wide here.
     let no_unpack = cli.no_unpack;
     crate::cli::unpack::set_no_unpack(no_unpack);
+    let library_paths = cli.library_path.clone();
     let used = GlobalFlagUse {
+        library_path: !library_paths.is_empty(),
         language: language_override.is_some(),
         arch: arch.is_some(),
         member: member.is_some(),
@@ -1692,18 +1833,41 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
         base: raw_base.is_some(),
         entry: raw_entry.is_some(),
     };
+    let load_flags = GlobalLoadFlags {
+        language: language_override.clone(),
+        arch: arch.clone(),
+        member: member.clone(),
+        raw_base,
+        raw_entry,
+        library_paths: library_paths.clone(),
+        analysis_db: analysis_db.clone(),
+        no_analysis_db,
+    };
     let invocation = normalize_canonical(cli);
     let invocation = match invocation {
         ParsedInvocation::OneShot(mut parsed) => {
-            parsed.args.language_override = language_override;
-            parsed.args.arch = arch;
-            parsed.args.member = member;
-            parsed.args.raw_base = raw_base;
-            parsed.args.raw_entry = raw_entry;
-            parsed.args.analysis_db = analysis_db.clone();
-            parsed.args.no_analysis_db = no_analysis_db;
-            parsed.args.no_unpack = no_unpack;
+            parsed.language_override = language_override;
+            parsed.library_paths = library_paths;
+            parsed.arch = arch;
+            parsed.member = member;
+            parsed.raw_base = raw_base;
+            parsed.raw_entry = raw_entry;
+            parsed.analysis_db = analysis_db.clone();
+            parsed.no_analysis_db = no_analysis_db;
+            parsed.no_unpack = no_unpack;
             ParsedInvocation::OneShot(parsed)
+        }
+        ParsedInvocation::Call(mut call) => {
+            call.load = load_flags;
+            ParsedInvocation::Call(call)
+        }
+        ParsedInvocation::Verify(mut verify) => {
+            verify.load = load_flags;
+            ParsedInvocation::Verify(verify)
+        }
+        ParsedInvocation::Sandbox(mut sandbox) => {
+            sandbox.load = load_flags;
+            ParsedInvocation::Sandbox(sandbox)
         }
         ParsedInvocation::Db(mut db) => {
             db.project_path = analysis_db.clone();
@@ -1729,10 +1893,8 @@ fn finish_canonical(cli: CliArgs) -> (ParsedInvocation, Vec<String>) {
 /// `--language`, `--arch`, `--member`, `--db` and `--no-db` are global, so clap
 /// takes them on every subcommand, but only the one-shot analysis commands
 /// (and `db`, for `--db`) act on them; `--base`/`--entry` load a raw image,
-/// which only the one-shot analysis commands do; `--compiler-id`, `--profile`,
-/// `--format` and `--engine` are parsed for `decomp` and `inventory` and read
-/// by nothing. Dropping them without a word makes a command appear to have run
-/// with the setting the caller asked for.
+/// which only the one-shot analysis commands do. Dropping them without a word
+/// makes a command appear to have run with the setting the caller asked for.
 ///
 /// Which flags each command ignores is the table in `ignored_flags`, the same
 /// one `schema --capabilities` publishes; this only decides which were given.
@@ -1740,20 +1902,8 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
     use crate::cli::args::ignored_flags::{ignored_flags_for, ignored_warning};
     // (table key, name shown in the warning)
     let (key, shown) = match invocation {
-        ParsedInvocation::OneShot(parsed) => {
-            let command = if parsed.args.emit_function_facts_inventory
-                || parsed.args.preview_candidate_inventory
-                || parsed.args.preview_candidate_scan_batch
-            {
-                "inventory"
-            } else {
-                "decomp"
-            };
-            // The legacy flat parser takes all four for either, so both look
-            // up the `decomp` row; the canonical `inventory` subcommands only
-            // parse two of them, and only those two can be given there.
-            ("decomp", command)
-        }
+        // The one-shot analysis commands honor every global flag.
+        ParsedInvocation::OneShot(_) => return Vec::new(),
         ParsedInvocation::Debug(debug)
             if matches!(debug.command, crate::cli::args::DebugCommand::Session(_)) =>
         {
@@ -1764,33 +1914,29 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         ParsedInvocation::Sandbox(_) => ("sandbox", "sandbox"),
         ParsedInvocation::Verify(_) => ("verify", "verify"),
         ParsedInvocation::Db(_) => ("db", "db"),
-        ParsedInvocation::ResourcesStatus { .. } => ("resources", "resources"),
+        ParsedInvocation::ResourcesStatus { .. } | ParsedInvocation::ResourcesNotices { .. } => {
+            ("resources", "resources")
+        }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
         ParsedInvocation::Skill => ("skill", "skill"),
+        ParsedInvocation::Mcp => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
         ParsedInvocation::Quotient(_) => ("quotient", "quotient"),
         ParsedInvocation::Evidence(_) => ("evidence", "evidence"),
+        ParsedInvocation::Fid(_) => ("fid", "fid build"),
+        ParsedInvocation::Fuzz(_) => ("fuzz", "fuzz"),
         ParsedInvocation::Api(_) => ("api", "api"),
-    };
-    let local = match invocation {
-        ParsedInvocation::OneShot(parsed) => Some(&parsed.args),
-        _ => None,
     };
     let given = |flag: &str| match flag {
         "--language" => used.language,
+        "--library-path" => used.library_path,
         "--arch" => used.arch,
         "--member" => used.member,
         "--db" => used.db,
         "--no-db" => used.no_db,
         "--base" => used.base,
         "--entry" => used.entry,
-        "--compiler-id" => local.is_some_and(|a| a.compiler_id.is_some()),
-        // Every decompile runs the one configuration the CLI has; the value
-        // is only echoed back into the output's metadata.
-        "--profile" => local.is_some_and(|a| a.profile.is_some()),
-        "--format" => local.is_some_and(|a| a.format.is_some()),
-        "--engine" => local.is_some_and(|a| a.engine.is_some()),
         _ => false,
     };
     ignored_flags_for(key)
@@ -1800,14 +1946,12 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
         .collect()
 }
 
-/// Test seam: parse `command` with the global `flags` before it and the
-/// command's own `local` flags after it, and return the flags the parser warns
-/// are ignored.
+/// Test seam: parse `command` with the global `flags` before it and return the
+/// flags the parser warns are ignored.
 #[cfg(test)]
 pub(crate) fn runtime_ignored_flags_for_test(
     command: &str,
     flags: &[&str],
-    local: &[&str],
 ) -> std::collections::BTreeSet<String> {
     // The smallest valid argument tail per command; the first that parses wins.
     const TAILS: &[&[&str]] = &[
@@ -1827,6 +1971,7 @@ pub(crate) fn runtime_ignored_flags_for_test(
             "/dev/null",
         ],
         &["explain", "bin", "--addr", "0x1000", "--store", "s.json"],
+        &["build", "lib.a", "-o", "out"],
         &["strlen"],
         &["capabilities"],
     ];
@@ -1836,7 +1981,6 @@ pub(crate) fn runtime_ignored_flags_for_test(
             .chain(flags.iter().copied())
             .chain([command])
             .chain(tail.iter().copied())
-            .chain(local.iter().copied())
             .collect();
         if let Ok(cli) = <CliArgs as clap::Parser>::try_parse_from(&argv) {
             let (_, warnings) = finish_canonical(cli);
@@ -1876,6 +2020,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 json: s.common.json,
                 verbose: s.common.verbose,
             },
+            ResourcesCommand::Notices(n) => ParsedInvocation::ResourcesNotices { json: n.json },
         },
         cmd => {
             let args = match cmd {
@@ -1962,14 +2107,10 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.addresses_file = decomp.addresses_file;
                     args.decomp_limit = decomp.limit;
                     args.include_nonuser_functions = decomp.include_nonuser_functions;
-                    args.profile = decomp.profile;
-                    args.layer = decomp.layer;
                     // clap's value_parser admits only the names `parse` knows.
                     args.output_language =
                         fission_decompiler::OutputLanguage::parse(&decomp.lang).unwrap_or_default();
                     args.prehir = decomp.prehir;
-                    args.engine = decomp.engine;
-                    args.compiler_id = decomp.compiler_id;
                     args.timeout_ms = decomp.timeout_ms;
                     args.work_limits = decomp.work_limit;
                     args.json = decomp.json;
@@ -1981,7 +2122,6 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.benchmark = decomp.benchmark;
                     args.debug_decomp = decomp.debug_decomp;
                     args.debug_decomp_bundle = decomp.debug_decomp_bundle;
-                    args.format = decomp.format;
                     args
                 }
                 CliCommand::Patch(patch) => {
@@ -2050,6 +2190,21 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                     args.verbose = callgraph.common.verbose;
                     args
                 }
+                CliCommand::Leads(leads) => {
+                    let mut args = OneShotArgs::with_binary(leads.binary);
+                    args.leads = Some(crate::cli::oneshot::LeadsOptions {
+                        sinks: leads.sinks,
+                        sources: leads.sources,
+                        no_default_sinks: leads.no_default_sinks,
+                        no_default_sources: leads.no_default_sources,
+                        max_depth: leads.max_depth,
+                        max_flows: leads.max_flows,
+                        max_callers: leads.max_callers,
+                    });
+                    args.json = leads.common.json;
+                    args.verbose = leads.common.verbose;
+                    args
+                }
                 CliCommand::Types(types) => {
                     let mut args = OneShotArgs::with_binary(types.binary);
                     args.lookup = Some(crate::cli::oneshot::LookupQuery::Types {
@@ -2109,8 +2264,6 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         args.summary_json = facts.summary_json;
                         args.resume_from = facts.resume_from;
                         args.quiet_batch_errors = facts.quiet_batch_errors;
-                        args.compiler_id = facts.compiler_id;
-                        args.profile = facts.profile;
                         args.timeout_ms = facts.timeout_ms;
                         args.verbose = facts.verbose;
                         args
@@ -2129,8 +2282,6 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                         args.summary_json = preview.summary_json;
                         args.resume_from = preview.resume_from;
                         args.quiet_batch_errors = preview.quiet_batch_errors;
-                        args.compiler_id = preview.compiler_id;
-                        args.profile = preview.profile;
                         args.timeout_ms = preview.timeout_ms;
                         args.verbose = preview.verbose;
                         args
@@ -2143,20 +2294,20 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Verify(verify) => return ParsedInvocation::Verify(verify),
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
                 CliCommand::Skill => return ParsedInvocation::Skill,
+                CliCommand::Mcp => return ParsedInvocation::Mcp,
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
                 }
                 CliCommand::Call(call) => return ParsedInvocation::Call(call),
                 CliCommand::Quotient(quotient) => return ParsedInvocation::Quotient(quotient),
                 CliCommand::Evidence(evidence) => return ParsedInvocation::Evidence(evidence),
+                CliCommand::Fid(fid) => return ParsedInvocation::Fid(fid),
+                CliCommand::Fuzz(fuzz) => return ParsedInvocation::Fuzz(fuzz),
                 CliCommand::Script(_) => unreachable!("script branch handled above"),
                 CliCommand::Resources(_) => unreachable!("resources branch handled above"),
                 CliCommand::Db(_) => unreachable!("db branch handled above"),
             };
-            ParsedInvocation::OneShot(ParsedOneShotArgs {
-                args,
-                legacy_warning: None,
-            })
+            ParsedInvocation::OneShot(args)
         }
     }
 }
@@ -2195,11 +2346,12 @@ mod tests {
         assert_eq!(listed, parser);
     }
 
-    fn parse_canonical(args: &[&str]) -> ParsedOneShotArgs {
+    fn parse_canonical(args: &[&str]) -> OneShotArgs {
         match parse_oneshot_args_from(args.iter().copied()) {
             ParsedInvocation::OneShot(p) => p,
             ParsedInvocation::Script(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::ResourcesStatus { .. } => {
+            ParsedInvocation::ResourcesStatus { .. }
+            | ParsedInvocation::ResourcesNotices { .. } => {
                 panic!("expected one-shot canonical parse")
             }
             ParsedInvocation::Debug(_) => panic!("expected one-shot canonical parse"),
@@ -2208,32 +2360,14 @@ mod tests {
             ParsedInvocation::Verify(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Skill => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Api(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Quotient(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Evidence(_) => panic!("expected one-shot canonical parse"),
-        }
-    }
-
-    fn parse_legacy(args: &[&str]) -> ParsedOneShotArgs {
-        match parse_oneshot_args_from(args.iter().copied()) {
-            ParsedInvocation::OneShot(p) => p,
-            ParsedInvocation::Script(_) => panic!("legacy parser cannot emit script"),
-            ParsedInvocation::ResourcesStatus { .. } => {
-                panic!("legacy parser cannot emit resources status")
-            }
-            ParsedInvocation::Debug(_) => panic!("legacy parser cannot emit debug"),
-            ParsedInvocation::Db(_) => panic!("legacy parser cannot emit db"),
-            ParsedInvocation::Sandbox(_) => panic!("legacy parser cannot emit sandbox"),
-            ParsedInvocation::Verify(_) => panic!("legacy parser cannot emit verify"),
-            ParsedInvocation::Schema(_) => panic!("legacy parser cannot emit schema"),
-            ParsedInvocation::Skill => panic!("legacy parser cannot emit skill"),
-            ParsedInvocation::Languages(_) => panic!("legacy parser cannot emit languages"),
-            ParsedInvocation::Call(_) => panic!("legacy parser cannot emit call"),
-            ParsedInvocation::Api(_) => panic!("legacy parser cannot emit api"),
-            ParsedInvocation::Quotient(_) => panic!("legacy parser cannot emit quotient"),
-            ParsedInvocation::Evidence(_) => panic!("legacy parser cannot emit evidence"),
+            ParsedInvocation::Fid(_) => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Fuzz(_) => panic!("expected one-shot canonical parse"),
         }
     }
 
@@ -2290,9 +2424,9 @@ mod tests {
         ]);
         let overrides = overrides_with_flags(
             fission_core::WorkLimitOverrides::default(),
-            &parsed.args.work_limits,
+            &parsed.work_limits,
         );
-        assert_eq!(parsed.args.work_limits.len(), 2);
+        assert_eq!(parsed.work_limits.len(), 2);
         assert_eq!(overrides.structuring_total_work, Some(10));
         assert_eq!(overrides.sese_region_proof_calls, Some(5));
     }
@@ -2300,7 +2434,7 @@ mod tests {
     #[test]
     fn decomp_without_work_limit_flags_carries_none() {
         let parsed = parse_canonical(&["fission_cli", "decomp", "bin.exe", "--addr", "0x401000"]);
-        assert!(parsed.args.work_limits.is_empty());
+        assert!(parsed.work_limits.is_empty());
     }
 
     #[test]
@@ -2358,11 +2492,8 @@ mod tests {
 
     #[test]
     fn canonical_similar_invocation_dispatches_correctly() {
-        // Regression: same failure mode as the `serve` case above -- adding
-        // a new CliCommand variant without also listing it in
-        // CANONICAL_SUBCOMMANDS silently falls through to the legacy flat
-        // parser, which treats the subcommand name itself as the BINARY
-        // positional argument.
+        // `similar` reaches the one-shot path with its own fields set, not
+        // just the binary.
         let parsed = parse_canonical(&[
             "fission_cli",
             "similar",
@@ -2372,10 +2503,10 @@ mod tests {
             "--top",
             "3",
         ]);
-        assert!(parsed.args.similar_cmd);
-        assert_eq!(parsed.args.similar_function, Some(0x1000));
-        assert_eq!(parsed.args.similar_top_k, 3);
-        assert_eq!(parsed.args.binary.to_str(), Some("bin.exe"));
+        assert!(parsed.similar_cmd);
+        assert_eq!(parsed.similar_function, Some(0x1000));
+        assert_eq!(parsed.similar_top_k, 3);
+        assert_eq!(parsed.binary.to_str(), Some("bin.exe"));
 
         let query = parse_canonical(&[
             "fission_cli",
@@ -2385,7 +2516,7 @@ mod tests {
             "corpus.json",
         ]);
         assert_eq!(
-            query.args.similar_index.as_deref(),
+            query.similar_index.as_deref(),
             Some(std::path::Path::new("corpus.json"))
         );
 
@@ -2397,7 +2528,7 @@ mod tests {
             "corpus.json",
         ]);
         assert_eq!(
-            update.args.similar_update_index.as_deref(),
+            update.similar_update_index.as_deref(),
             Some(std::path::Path::new("corpus.json"))
         );
     }
@@ -2416,7 +2547,7 @@ mod tests {
             "bin.exe",
         ]);
         assert_eq!(
-            parsed.args.language_override.as_deref(),
+            parsed.language_override.as_deref(),
             Some("PIC-24E:LE:24:default")
         );
 
@@ -2430,13 +2561,13 @@ mod tests {
             "6502:LE:16:default",
         ]);
         assert_eq!(
-            parsed2.args.language_override.as_deref(),
+            parsed2.language_override.as_deref(),
             Some("6502:LE:16:default")
         );
 
         // Omitted entirely: no override.
         let parsed3 = parse_canonical(&["fission_cli", "info", "bin.exe"]);
-        assert_eq!(parsed3.args.language_override, None);
+        assert_eq!(parsed3.language_override, None);
     }
 
     #[test]
@@ -2503,6 +2634,18 @@ mod tests {
     }
 
     #[test]
+    fn canonical_resources_notices_parsing() {
+        assert_eq!(
+            parse_oneshot_args_from(["fission_cli", "resources", "notices", "--json"]),
+            ParsedInvocation::ResourcesNotices { json: true }
+        );
+        assert_eq!(
+            parse_oneshot_args_from(["fission_cli", "resources", "notices"]),
+            ParsedInvocation::ResourcesNotices { json: false }
+        );
+    }
+
+    #[test]
     fn global_resource_root_sets_override() {
         let tmp = "/tmp/fission-res-root-test";
         let inv =
@@ -2529,35 +2672,34 @@ mod tests {
     #[test]
     fn canonical_info_parsing_maps_to_info_command() {
         let parsed = parse_canonical(&["fission_cli", "info", "bin.exe"]);
-        assert_eq!(parsed.legacy_warning, None);
-        assert!(parsed.args.info);
-        assert_eq!(parsed.args.binary, PathBuf::from("bin.exe"));
-        assert!(!parsed.args.info_detections);
-        assert!(!parsed.args.info_identity);
+        assert!(parsed.info);
+        assert_eq!(parsed.binary, PathBuf::from("bin.exe"));
+        assert!(!parsed.info_detections);
+        assert!(!parsed.info_identity);
     }
 
     #[test]
     fn canonical_info_identity_flag_sets_info_identity() {
         let parsed = parse_canonical(&["fission_cli", "info", "bin.exe", "--identity", "--json"]);
-        assert!(parsed.args.info);
-        assert!(parsed.args.json);
-        assert!(parsed.args.info_identity);
+        assert!(parsed.info);
+        assert!(parsed.json);
+        assert!(parsed.info_identity);
     }
 
     #[test]
     fn canonical_info_detections_flag_sets_info_detections() {
         let parsed = parse_canonical(&["fission_cli", "info", "bin.exe", "--detections", "--json"]);
-        assert!(parsed.args.info);
-        assert!(parsed.args.json);
-        assert!(parsed.args.info_detections);
+        assert!(parsed.info);
+        assert!(parsed.json);
+        assert!(parsed.info_detections);
     }
 
     #[test]
     fn canonical_info_xrefs_sets_flag() {
         let parsed = parse_canonical(&["fission_cli", "info", "bin.exe", "--xrefs", "--json"]);
-        assert!(parsed.args.info);
-        assert!(parsed.args.info_xrefs);
-        assert!(parsed.args.json);
+        assert!(parsed.info);
+        assert!(parsed.info_xrefs);
+        assert!(parsed.json);
     }
 
     #[test]
@@ -2572,11 +2714,11 @@ mod tests {
             "0x140001000",
             "--json",
         ]);
-        assert!(parsed.args.xrefs_cmd);
-        assert!(parsed.args.xref_no_disassembly);
-        assert!(parsed.args.xref_pcode);
-        assert_eq!(parsed.args.xref_function, Some(0x140001000));
-        assert!(parsed.args.json);
+        assert!(parsed.xrefs_cmd);
+        assert!(parsed.xref_no_disassembly);
+        assert!(parsed.xref_pcode);
+        assert_eq!(parsed.xref_function, Some(0x140001000));
+        assert!(parsed.json);
     }
 
     #[test]
@@ -2588,9 +2730,9 @@ mod tests {
             "--include-nonuser-functions",
             "--json",
         ]);
-        assert!(parsed.args.list);
-        assert!(parsed.args.json);
-        assert!(parsed.args.include_nonuser_functions);
+        assert!(parsed.list);
+        assert!(parsed.json);
+        assert!(parsed.include_nonuser_functions);
     }
 
     #[test]
@@ -2604,9 +2746,9 @@ mod tests {
             "--count",
             "32",
         ]);
-        assert_eq!(parsed.args.disasm, Some(0x1400));
-        assert_eq!(parsed.args.disasm_function, None);
-        assert_eq!(parsed.args.count, 32);
+        assert_eq!(parsed.disasm, Some(0x1400));
+        assert_eq!(parsed.disasm_function, None);
+        assert_eq!(parsed.count, 32);
     }
 
     #[test]
@@ -2624,11 +2766,11 @@ mod tests {
             "--continue-past-indirect",
             "--json",
         ]);
-        assert_eq!(parsed.args.raw_pcode, Some(0x1400));
-        assert_eq!(parsed.args.raw_pcode_max_bytes, 1024);
-        assert_eq!(parsed.args.raw_pcode_instruction_limit, 64);
-        assert!(parsed.args.raw_pcode_continue_past_indirect);
-        assert!(parsed.args.json);
+        assert_eq!(parsed.raw_pcode, Some(0x1400));
+        assert_eq!(parsed.raw_pcode_max_bytes, 1024);
+        assert_eq!(parsed.raw_pcode_instruction_limit, 64);
+        assert!(parsed.raw_pcode_continue_past_indirect);
+        assert!(parsed.json);
     }
 
     #[test]
@@ -2646,11 +2788,11 @@ mod tests {
             "--strict-indirect-stop",
             "--json",
         ]);
-        assert_eq!(parsed.args.pcode_stages, Some(0x1400));
-        assert_eq!(parsed.args.pcode_stages_max_bytes, 1024);
-        assert_eq!(parsed.args.pcode_stages_instruction_limit, 64);
-        assert!(parsed.args.pcode_stages_strict_indirect_stop);
-        assert!(parsed.args.json);
+        assert_eq!(parsed.pcode_stages, Some(0x1400));
+        assert_eq!(parsed.pcode_stages_max_bytes, 1024);
+        assert_eq!(parsed.pcode_stages_instruction_limit, 64);
+        assert!(parsed.pcode_stages_strict_indirect_stop);
+        assert!(parsed.json);
     }
 
     #[test]
@@ -2668,11 +2810,11 @@ mod tests {
             "--strict-indirect-stop",
             "--json",
         ]);
-        assert_eq!(parsed.args.nir_stats, Some(0x1400));
-        assert_eq!(parsed.args.nir_stats_max_bytes, 1024);
-        assert_eq!(parsed.args.nir_stats_instruction_limit, 64);
-        assert!(parsed.args.nir_stats_strict_indirect_stop);
-        assert!(parsed.args.json);
+        assert_eq!(parsed.nir_stats, Some(0x1400));
+        assert_eq!(parsed.nir_stats_max_bytes, 1024);
+        assert_eq!(parsed.nir_stats_instruction_limit, 64);
+        assert!(parsed.nir_stats_strict_indirect_stop);
+        assert!(parsed.json);
     }
 
     #[test]
@@ -2690,11 +2832,11 @@ mod tests {
             "--strict-indirect-stop",
             "--json",
         ]);
-        assert_eq!(parsed.args.pcode_topology, Some(0x1400));
-        assert_eq!(parsed.args.pcode_topology_max_bytes, 2048);
-        assert_eq!(parsed.args.pcode_topology_instruction_limit, 96);
-        assert!(parsed.args.pcode_topology_strict_indirect_stop);
-        assert!(parsed.args.json);
+        assert_eq!(parsed.pcode_topology, Some(0x1400));
+        assert_eq!(parsed.pcode_topology_max_bytes, 2048);
+        assert_eq!(parsed.pcode_topology_instruction_limit, 96);
+        assert!(parsed.pcode_topology_strict_indirect_stop);
+        assert!(parsed.json);
     }
 
     #[test]
@@ -2709,19 +2851,23 @@ mod tests {
             "--benchmark",
             "--json",
         ]);
-        assert_eq!(parsed.args.address, Some(0x1400));
-        assert!(parsed.args.ghidra_compat);
-        assert!(parsed.args.benchmark);
-        assert!(parsed.args.json);
+        assert_eq!(parsed.address, Some(0x1400));
+        assert!(parsed.ghidra_compat);
+        assert!(parsed.benchmark);
+        assert!(parsed.json);
     }
 
     #[test]
-    fn canonical_decomp_accepts_prehir_name_and_legacy_dir_alias() {
-        for flag in ["--prehir", "--dir"] {
-            let parsed =
-                parse_canonical(&["fission_cli", "decomp", "bin.exe", "--addr", "0x1400", flag]);
-            assert!(parsed.args.prehir, "{flag} should request PreHIR output");
-        }
+    fn canonical_decomp_accepts_prehir() {
+        let parsed = parse_canonical(&[
+            "fission_cli",
+            "decomp",
+            "bin.exe",
+            "--addr",
+            "0x1400",
+            "--prehir",
+        ]);
+        assert!(parsed.prehir);
     }
 
     #[test]
@@ -2755,10 +2901,10 @@ mod tests {
             "--debug-decomp-bundle",
             "/tmp/dbg.json",
         ]);
-        assert!(parsed.args.debug_decomp);
-        assert!(parsed.args.json);
+        assert!(parsed.debug_decomp);
+        assert!(parsed.json);
         assert_eq!(
-            parsed.args.debug_decomp_bundle,
+            parsed.debug_decomp_bundle,
             Some(PathBuf::from("/tmp/dbg.json"))
         );
     }
@@ -2767,8 +2913,8 @@ mod tests {
     fn canonical_decomp_all_limit_maps_to_batch_decomp() {
         let parsed =
             parse_canonical(&["fission_cli", "decomp", "bin.exe", "--all", "--limit", "10"]);
-        assert!(parsed.args.decomp_all);
-        assert_eq!(parsed.args.decomp_limit, Some(10));
+        assert!(parsed.decomp_all);
+        assert_eq!(parsed.decomp_limit, Some(10));
     }
 
     #[test]
@@ -2781,12 +2927,9 @@ mod tests {
             "/tmp/addrs.txt",
             "--json",
         ]);
-        assert!(parsed.args.decomp_all);
-        assert_eq!(
-            parsed.args.addresses_file,
-            Some(PathBuf::from("/tmp/addrs.txt"))
-        );
-        assert!(parsed.args.json);
+        assert!(parsed.decomp_all);
+        assert_eq!(parsed.addresses_file, Some(PathBuf::from("/tmp/addrs.txt")));
+        assert!(parsed.json);
     }
 
     #[test]
@@ -2798,8 +2941,8 @@ mod tests {
             "--all",
             "--include-nonuser-functions",
         ]);
-        assert!(parsed.args.decomp_all);
-        assert!(parsed.args.include_nonuser_functions);
+        assert!(parsed.decomp_all);
+        assert!(parsed.include_nonuser_functions);
     }
 
     #[test]
@@ -2814,13 +2957,10 @@ mod tests {
             "--summary-json",
             "summary.json",
         ]);
-        assert!(parsed.args.emit_function_facts_inventory);
-        assert_eq!(parsed.args.output_jsonl, Some(PathBuf::from("rows.jsonl")));
-        assert_eq!(
-            parsed.args.summary_json,
-            Some(PathBuf::from("summary.json"))
-        );
-        assert!(!parsed.args.include_nonuser_functions);
+        assert!(parsed.emit_function_facts_inventory);
+        assert_eq!(parsed.output_jsonl, Some(PathBuf::from("rows.jsonl")));
+        assert_eq!(parsed.summary_json, Some(PathBuf::from("summary.json")));
+        assert!(!parsed.include_nonuser_functions);
     }
 
     #[test]
@@ -2833,9 +2973,9 @@ mod tests {
             "--output",
             "metadata.json",
         ]);
-        assert!(parsed.args.emit_program_metadata);
-        assert!(parsed.args.json);
-        assert_eq!(parsed.args.output, Some(PathBuf::from("metadata.json")));
+        assert!(parsed.emit_program_metadata);
+        assert!(parsed.json);
+        assert_eq!(parsed.output, Some(PathBuf::from("metadata.json")));
     }
 
     #[test]
@@ -2849,9 +2989,9 @@ mod tests {
             "--output-jsonl",
             "rows.jsonl",
         ]);
-        assert!(parsed.args.preview_candidate_scan_batch);
-        assert!(!parsed.args.preview_candidate_inventory);
-        assert_eq!(parsed.args.output_jsonl, Some(PathBuf::from("rows.jsonl")));
+        assert!(parsed.preview_candidate_scan_batch);
+        assert!(!parsed.preview_candidate_inventory);
+        assert_eq!(parsed.output_jsonl, Some(PathBuf::from("rows.jsonl")));
     }
 
     #[test]
@@ -2867,8 +3007,8 @@ mod tests {
             "--summary-json",
             "summary.json",
         ]);
-        assert!(facts.args.emit_function_facts_inventory);
-        assert!(facts.args.include_nonuser_functions);
+        assert!(facts.emit_function_facts_inventory);
+        assert!(facts.include_nonuser_functions);
 
         let preview = parse_canonical(&[
             "fission_cli",
@@ -2880,48 +3020,70 @@ mod tests {
             "--output-jsonl",
             "rows.jsonl",
         ]);
-        assert!(preview.args.preview_candidate_scan_batch);
-        assert!(preview.args.include_nonuser_functions);
+        assert!(preview.preview_candidate_scan_batch);
+        assert!(preview.include_nonuser_functions);
     }
 
+    /// The flat form (`fission_cli BINARY --info`, `--funcs`, `--asm ADDR`,
+    /// `--decomp ADDR`, `--decomp-all`) was removed before 1.0: the binary
+    /// is not a subcommand, so clap rejects it as a usage error.
     #[test]
-    fn legacy_info_invocation_maps_to_same_internal_shape() {
-        let parsed = parse_legacy(&["fission_cli", "bin.exe", "--info"]);
-        assert_eq!(parsed.legacy_warning, Some(LegacyInvocationKind::Info));
-        assert!(parsed.args.info);
+    fn flat_invocations_are_rejected() {
+        for argv in [
+            &["fission_cli", "bin.exe", "--info"][..],
+            &["fission_cli", "bin.exe", "--funcs"],
+            &["fission_cli", "bin.exe", "--list"],
+            &["fission_cli", "bin.exe", "--asm", "0x1400"],
+            &["fission_cli", "bin.exe", "--decomp", "0x1400"],
+            &["fission_cli", "bin.exe", "--decomp-all"],
+            &["fission_cli", "--json", "bin.exe", "--info"],
+        ] {
+            let err = CliArgs::try_parse_from(argv).expect_err("flat syntax was removed");
+            assert!(
+                matches!(
+                    err.kind(),
+                    ErrorKind::InvalidSubcommand | ErrorKind::UnknownArgument
+                ),
+                "{argv:?}: {:?}",
+                err.kind()
+            );
+        }
     }
 
+    /// Flags that were accepted and ignored are gone, so a caller that still
+    /// passes one gets a usage error instead of a run that silently did not
+    /// do what it asked.
     #[test]
-    fn legacy_list_invocation_maps_to_same_internal_shape() {
-        let parsed = parse_legacy(&["fission_cli", "bin.exe", "--funcs"]);
-        assert_eq!(parsed.legacy_warning, Some(LegacyInvocationKind::List));
-        assert!(parsed.args.list);
-    }
-
-    #[test]
-    fn legacy_disasm_invocation_maps_to_same_internal_shape() {
-        let parsed = parse_legacy(&["fission_cli", "bin.exe", "--asm", "0x1400"]);
-        assert_eq!(parsed.legacy_warning, Some(LegacyInvocationKind::Disasm));
-        assert_eq!(parsed.args.disasm, Some(0x1400));
-    }
-
-    #[test]
-    fn legacy_decomp_invocation_maps_to_same_internal_shape() {
-        let parsed = parse_legacy(&["fission_cli", "bin.exe", "--decomp", "0x1400"]);
-        assert_eq!(parsed.legacy_warning, Some(LegacyInvocationKind::Decomp));
-        assert_eq!(parsed.args.address, Some(0x1400));
-    }
-
-    #[test]
-    fn legacy_batch_invocation_can_include_nonuser_functions() {
-        let parsed = parse_legacy(&[
+    fn removed_compatibility_flags_are_rejected() {
+        let decomp = ["fission_cli", "decomp", "bin.exe", "--addr", "0x1400"];
+        for extra in [
+            &["--engine", "nir"][..],
+            &["--engine", "mlil-preview"],
+            &["--compiler-id", "gcc"],
+            &["--format", "elf"],
+            &["--profile", "balanced"],
+            &["--layer", "hir"],
+            &["--dir"],
+        ] {
+            let argv: Vec<&str> = decomp.iter().chain(extra).copied().collect();
+            let err = CliArgs::try_parse_from(&argv).expect_err("flag was removed");
+            assert_eq!(err.kind(), ErrorKind::UnknownArgument, "{extra:?}");
+        }
+        let facts = [
             "fission_cli",
+            "inventory",
+            "function-facts",
             "bin.exe",
-            "--decomp-all",
-            "--include-nonuser-functions",
-        ]);
-        assert!(parsed.args.decomp_all);
-        assert!(parsed.args.include_nonuser_functions);
+            "--output-jsonl",
+            "r.jsonl",
+            "--summary-json",
+            "s.json",
+        ];
+        for extra in [&["--compiler-id", "gcc"][..], &["--profile", "balanced"]] {
+            let argv: Vec<&str> = facts.iter().chain(extra).copied().collect();
+            let err = CliArgs::try_parse_from(&argv).expect_err("flag was removed");
+            assert_eq!(err.kind(), ErrorKind::UnknownArgument, "{extra:?}");
+        }
     }
 
     #[test]
@@ -2960,10 +3122,10 @@ mod tests {
             "hello",
             "--json",
         ]);
-        assert!(parsed.args.strings_context);
-        assert_eq!(parsed.args.strings_contains.as_deref(), Some("hello"));
+        assert!(parsed.strings_context);
+        assert_eq!(parsed.strings_contains.as_deref(), Some("hello"));
         let plain = parse_canonical(&["fission_cli", "strings", "bin.exe"]);
-        assert!(!plain.args.strings_context);
+        assert!(!plain.strings_context);
         let graph = parse_canonical(&[
             "fission_cli",
             "callgraph",
@@ -2971,6 +3133,6 @@ mod tests {
             "--function",
             "0x1234",
         ]);
-        assert_eq!(graph.args.callgraph_function, Some(0x1234));
+        assert_eq!(graph.callgraph_function, Some(0x1234));
     }
 }

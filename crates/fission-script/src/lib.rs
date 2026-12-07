@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(clippy::all)]
 
 //! Rust-native embedded scripting over binary inventory (read-only).

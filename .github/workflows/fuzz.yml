@@ -48,6 +48,16 @@ jobs:
           # Decoder and lifter on arbitrary bytes, four ISAs.
           - target: fuzz_sleigh_decode
             crate_dir: crates/fission-sleigh
+          # The whole decompile pipeline (lift, NIR, normalize, structuring,
+          # HIR) on arbitrary bytes as one raw function, four ISAs. One input
+          # past 60 s is a hang worth reporting, not a slow parser. Inputs
+          # start at full length (-len_control=0): with the default ramp a
+          # 300 s run never got past 4 bytes, one instruction.
+          - target: fuzz_decompile_raw
+            crate_dir: crates/fission-decompiler
+            timeout: 60
+            # a string: the number 0 is falsy in `||` and would fall back
+            len_control: '0'
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -105,12 +115,15 @@ jobs:
       - name: Run fuzzer — ${{ matrix.target }}
         working-directory: ${{ matrix.crate_dir }}
         env:
-          # SLEIGH specs for fuzz_sleigh_decode; the loader targets ignore it.
+          # SLEIGH specs for the sleigh and decompiler targets; the loader
+          # targets ignore it.
           FISSION_RESOURCE_ROOT: ${{ github.workspace }}/utils
         run: |
           cargo fuzz run ${{ matrix.target }} -- \
             -max_total_time=${{ env.FUZZ_DURATION }} \
             -max_len=65536 \
+            -timeout=${{ matrix.timeout || 1200 }} \
+            -len_control=${{ matrix.len_control || 100 }} \
             -print_final_stats=1
         # libfuzzer exits 0 on timeout, non-zero on crash
         continue-on-error: false

@@ -14,6 +14,7 @@ pub fn hoist_param_alias_copies_before_first_use(stmts: &mut Vec<PreHirStmt>) ->
             PreHirStmt::Assign {
                 lhs: PreHirLValue::Var(name),
                 rhs: PreHirExpr::Var(param),
+                ..
             } if param.starts_with("param_") => (name.clone(), param.clone()),
             _ => {
                 i += 1;
@@ -101,16 +102,17 @@ fn first_top_level_use_index_of_var(stmts: &[PreHirStmt], name: &str) -> Option<
 
 fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             lvalue_uses_var(lhs, name) || expr_mentions_var(rhs, name)
         }
-        PreHirStmt::Expr(expr)
-        | PreHirStmt::Return(Some(expr))
+        PreHirStmt::Expr(expr, _)
+        | PreHirStmt::Return(Some(expr), _)
         | PreHirStmt::VaStart { va_list: expr, .. } => expr_mentions_var(expr, name),
         PreHirStmt::If {
             cond,
             then_body,
             else_body,
+            ..
         } => {
             expr_mentions_var(cond, name)
                 || then_body.iter().any(|s| stmt_uses_var(s, name))
@@ -124,6 +126,7 @@ fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
             cond,
             update,
             body,
+            ..
         } => {
             init.as_ref().is_some_and(|s| stmt_uses_var(s, name))
                 || cond.as_ref().is_some_and(|c| expr_mentions_var(c, name))
@@ -134,6 +137,7 @@ fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
             expr,
             cases,
             default,
+            ..
         } => {
             expr_mentions_var(expr, name)
                 || cases
@@ -143,7 +147,7 @@ fn stmt_uses_var(stmt: &PreHirStmt, name: &str) -> bool {
         }
         PreHirStmt::Label(_)
         | PreHirStmt::Goto(_)
-        | PreHirStmt::Return(None)
+        | PreHirStmt::Return(None, _)
         | PreHirStmt::Break
         | PreHirStmt::Continue => false,
     }

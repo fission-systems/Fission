@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub mod analyzers;
+pub mod code_mode;
 pub mod coff;
 pub mod containers;
 pub mod demangle;
@@ -29,16 +30,16 @@ pub use analyzers::{cpp, golang, rust};
 pub use types::*;
 
 impl LoadedBinary {
-    /// Load and parse a binary file using memory mapping
+    /// Load and parse a binary file.
+    ///
+    /// The file is read into memory, not mapped: a mapped file that is
+    /// truncated while loaded raises SIGBUS on the next read past its new end,
+    /// and one rewritten in place changes bytes under a live `&[u8]`. The
+    /// loaded binary keeps working on the copy it read.
     pub fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path_ref = path.as_ref();
         let path_str = path_ref.to_string_lossy().to_string();
-
-        let file = std::fs::File::open(path_ref)?;
-        let mmap = unsafe { memmap2::Mmap::map(&file)? };
-        let data = DataBuffer::Mapped(mmap);
-
-        Self::auto_detect_and_parse(data, path_str)
+        Self::from_bytes(std::fs::read(path_ref)?, path_str)
     }
 
     /// Parse binary from bytes
@@ -54,7 +55,26 @@ impl LoadedBinary {
         path: String,
         language: &pipeline::ExplicitLanguage,
     ) -> Result<Self> {
-        Self::auto_detect_and_parse_inner(DataBuffer::Heap(data), path, true, Some(language))
+        Self::auto_detect_and_parse_inner(
+            DataBuffer::Heap(data),
+            path,
+            true,
+            &pipeline::LoadOptions {
+                language: Some(language),
+                ..pipeline::LoadOptions::default()
+            },
+        )
+    }
+
+    /// Parse binary from bytes with every load option: a language for formats
+    /// that name no processor, and library directories searched for the DLLs a
+    /// PE imports from (see [`pipeline::LoadOptions`]).
+    pub fn from_bytes_with_options(
+        data: Vec<u8>,
+        path: String,
+        options: &pipeline::LoadOptions<'_>,
+    ) -> Result<Self> {
+        Self::auto_detect_and_parse_inner(DataBuffer::Heap(data), path, true, options)
     }
 
     /// Parse binary from bytes (alias for compatibility)
@@ -64,7 +84,7 @@ impl LoadedBinary {
 
     /// Auto-detect binary format and parse
     fn auto_detect_and_parse(data: DataBuffer, path: String) -> Result<Self> {
-        Self::auto_detect_and_parse_inner(data, path, true, None)
+        Self::auto_detect_and_parse_inner(data, path, true, &pipeline::LoadOptions::default())
     }
 
     /// `resolve_external_debug: false` skips `.gnu_debuglink`/
@@ -81,9 +101,9 @@ impl LoadedBinary {
         data: DataBuffer,
         path: String,
         resolve_external_debug: bool,
-        language: Option<&pipeline::ExplicitLanguage>,
+        options: &pipeline::LoadOptions<'_>,
     ) -> Result<Self> {
-        let mut binary = pipeline::LoaderPipeline::load_with_language(data, path, language)?;
+        let mut binary = pipeline::LoaderPipeline::load_with_options(data, path, options)?;
         binary.identity_report = Some(identity::analyze(
             &binary,
             identity::IdentityScanLimits::default(),
@@ -181,12 +201,14 @@ impl LoadedBinary {
                             || {
                                 let dwarf_analyzer = dwarf::DwarfAnalyzer::new(binary_ref);
                                 if dwarf_analyzer.has_debug_info() {
-                                    let types = dwarf_analyzer.analyze_types();
-                                    let function_types = dwarf_analyzer.analyze_function_types();
-                                    let pointer_types = dwarf_analyzer.analyze_pointer_types();
-                                    let funcs = dwarf_analyzer.analyze_functions();
+                                    let dwarf::DwarfAnalysis {
+                                        types,
+                                        function_types,
+                                        pointer_types,
+                                        functions,
+                                    } = dwarf_analyzer.analyze_all();
                                     let lines = dwarf_analyzer.analyze_lines();
-                                    (types, function_types, pointer_types, funcs, lines)
+                                    (types, function_types, pointer_types, functions, lines)
                                 } else {
                                     (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
                                 }

@@ -110,3 +110,25 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// A `[profile.*]` in `.cargo/config.toml` overrides Cargo.toml's profile
+    /// of the same name key by key, without a warning. One did for months:
+    /// Cargo.toml said fat LTO while every release was built with thin.
+    #[test]
+    fn build_profiles_are_defined_only_in_cargo_toml() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let config = std::fs::read_to_string(root.join(".cargo/config.toml"))
+            .expect("read .cargo/config.toml");
+        let profiles: Vec<&str> = config
+            .lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with("[profile"))
+            .collect();
+        assert!(
+            profiles.is_empty(),
+            "move these to Cargo.toml: {profiles:?}"
+        );
+    }
+}

@@ -388,7 +388,7 @@ impl PendingFunction {
         };
         let rva = proc.offset.to_rva(address_map)?;
         let address = image_base + u64::from(rva.0);
-        let (return_type, param_type_names) = resolve_function_signature(
+        let (return_type, param_types) = resolve_function_signature(
             symbol.raw_kind(),
             proc.type_index,
             type_information,
@@ -398,9 +398,10 @@ impl PendingFunction {
         );
 
         let name = demangle(&proc.name.to_string());
-        let params = param_type_names
+        let params = param_types
             .into_iter()
-            .map(|type_name| DwarfParamInfo {
+            .map(|(type_name, byte_size)| DwarfParamInfo {
+                byte_size,
                 name: String::new(),
                 type_name,
                 location: DwarfLocation::Unknown,
@@ -677,7 +678,7 @@ fn resolve_function_signature(
     type_finder: &pdb::TypeFinder<'_>,
     id_information: Option<&pdb::IdInformation<'_>>,
     id_finder: Option<&pdb::IdFinder<'_>>,
-) -> (Option<String>, Vec<String>) {
+) -> (Option<String>, Vec<(String, Option<u64>)>) {
     if let Some(signature) =
         resolve_signature_from_type_index(type_index, type_information, type_finder)
     {
@@ -711,7 +712,7 @@ fn resolve_signature_from_id_index(
     id_finder: &pdb::IdFinder<'_>,
     type_information: &pdb::TypeInformation<'_>,
     type_finder: &pdb::TypeFinder<'_>,
-) -> Option<(Option<String>, Vec<String>)> {
+) -> Option<(Option<String>, Vec<(String, Option<u64>)>)> {
     let item = id_finder.find(id_index).ok()?;
     match item.parse().ok()? {
         pdb::IdData::Function(function) => {
@@ -736,7 +737,7 @@ fn resolve_signature_from_type_index(
     type_index: TypeIndex,
     type_information: &pdb::TypeInformation<'_>,
     type_finder: &pdb::TypeFinder<'_>,
-) -> Option<(Option<String>, Vec<String>)> {
+) -> Option<(Option<String>, Vec<(String, Option<u64>)>)> {
     resolve_signature_at_depth(type_index, type_information, type_finder, 0)
 }
 
@@ -745,7 +746,7 @@ fn resolve_signature_at_depth(
     type_information: &pdb::TypeInformation<'_>,
     type_finder: &pdb::TypeFinder<'_>,
     depth: usize,
-) -> Option<(Option<String>, Vec<String>)> {
+) -> Option<(Option<String>, Vec<(String, Option<u64>)>)> {
     if depth >= MAX_TYPE_DEPTH {
         return None;
     }
@@ -762,10 +763,13 @@ fn resolve_signature_at_depth(
             // function's own symbols list it as the first parameter, and
             // parameter names are matched to these types by position.
             let this = proc.this_pointer_type.map(|index| {
-                resolve_symbol_type_name(index, type_information, type_finder, None, None)
-                    .unwrap_or_default()
+                (
+                    resolve_symbol_type_name(index, type_information, type_finder, None, None)
+                        .unwrap_or_default(),
+                    resolve_type_size_at_depth(index, type_finder, 0),
+                )
             });
-            let mut parameters: Vec<String> = this.into_iter().collect();
+            let mut parameters: Vec<(String, Option<u64>)> = this.into_iter().collect();
             parameters.extend(resolve_argument_list(
                 proc.argument_list,
                 type_information,
@@ -792,11 +796,13 @@ fn resolve_signature_at_depth(
     }
 }
 
+/// Each argument's type name and, when the type records state it, its size
+/// in bytes.
 fn resolve_argument_list(
     argument_list: TypeIndex,
     type_information: &pdb::TypeInformation<'_>,
     type_finder: &pdb::TypeFinder<'_>,
-) -> Vec<String> {
+) -> Vec<(String, Option<u64>)> {
     let Ok(item) = type_finder.find(argument_list) else {
         return Vec::new();
     };
@@ -807,9 +813,96 @@ fn resolve_argument_list(
         .arguments
         .iter()
         .filter_map(|index| {
-            resolve_symbol_type_name(*index, type_information, type_finder, None, None)
+            let name = resolve_symbol_type_name(*index, type_information, type_finder, None, None)?;
+            Some((name, resolve_type_size_at_depth(*index, type_finder, 0)))
         })
         .collect()
+}
+
+/// The size in bytes of a value of the type at `type_index`, as the type
+/// records state it: a primitive's kind, a pointer's own size, a complete
+/// class/union's `size`, an enumeration's underlying type. `None` when the
+/// records do not say (forward references, arrays, functions, `void`).
+fn resolve_type_size_at_depth(
+    type_index: TypeIndex,
+    type_finder: &pdb::TypeFinder<'_>,
+    depth: usize,
+) -> Option<u64> {
+    use pdb::{Indirection, PrimitiveKind};
+    if depth >= MAX_TYPE_DEPTH {
+        return None;
+    }
+    let item = type_finder.find(type_index).ok()?;
+    match item.parse().ok()? {
+        TypeData::Primitive(primitive) => {
+            if let Some(indirection) = primitive.indirection {
+                return match indirection {
+                    Indirection::Near16 => Some(2),
+                    Indirection::Far16 | Indirection::Huge16 | Indirection::Near32 => Some(4),
+                    Indirection::Far32 => Some(6),
+                    Indirection::Near64 => Some(8),
+                    Indirection::Near128 => Some(16),
+                };
+            }
+            match primitive.kind {
+                PrimitiveKind::NoType | PrimitiveKind::Void => None,
+                PrimitiveKind::Char
+                | PrimitiveKind::UChar
+                | PrimitiveKind::RChar
+                | PrimitiveKind::I8
+                | PrimitiveKind::U8
+                | PrimitiveKind::Bool8 => Some(1),
+                PrimitiveKind::WChar
+                | PrimitiveKind::RChar16
+                | PrimitiveKind::Short
+                | PrimitiveKind::UShort
+                | PrimitiveKind::I16
+                | PrimitiveKind::U16
+                | PrimitiveKind::F16
+                | PrimitiveKind::Bool16 => Some(2),
+                PrimitiveKind::RChar32
+                | PrimitiveKind::Long
+                | PrimitiveKind::ULong
+                | PrimitiveKind::I32
+                | PrimitiveKind::U32
+                | PrimitiveKind::F32
+                | PrimitiveKind::F32PP
+                | PrimitiveKind::Bool32
+                | PrimitiveKind::HRESULT => Some(4),
+                PrimitiveKind::F48 => Some(6),
+                PrimitiveKind::Quad
+                | PrimitiveKind::UQuad
+                | PrimitiveKind::I64
+                | PrimitiveKind::U64
+                | PrimitiveKind::F64
+                | PrimitiveKind::Complex32
+                | PrimitiveKind::Bool64 => Some(8),
+                PrimitiveKind::F80 => Some(10),
+                PrimitiveKind::Octa
+                | PrimitiveKind::UOcta
+                | PrimitiveKind::I128
+                | PrimitiveKind::U128
+                | PrimitiveKind::F128
+                | PrimitiveKind::Complex64 => Some(16),
+                PrimitiveKind::Complex80 => Some(20),
+                PrimitiveKind::Complex128 => Some(32),
+                #[allow(unreachable_patterns)]
+                _ => None,
+            }
+        }
+        TypeData::Pointer(pointer) => {
+            Some(u64::from(pointer.attributes.size())).filter(|&size| size > 0)
+        }
+        TypeData::Class(class) if !class.properties.forward_reference() => Some(class.size),
+        TypeData::Union(union) if !union.properties.forward_reference() => Some(union.size),
+        TypeData::Enumeration(enumeration) => {
+            resolve_type_size_at_depth(enumeration.underlying_type, type_finder, depth + 1)
+        }
+        TypeData::Modifier(modifier) => {
+            resolve_type_size_at_depth(modifier.underlying_type, type_finder, depth + 1)
+        }
+        _ => None,
+    }
 }
 
 fn resolve_symbol_type_name(
@@ -1176,6 +1269,44 @@ mod tests {
             .find(|function| function.name == "entry")
             .expect("entry");
         assert!(entry.params.is_empty(), "{:?}", entry.params);
+    }
+
+    /// Parameters carry the size their type records state, so a caller can
+    /// tell a slot-sized argument from a wide one without parsing the
+    /// printed type name (`PrimitiveType { kind: Long, .. }` matches no C
+    /// spelling). `this` and `Point *` are the image's 8-byte pointers;
+    /// `int` and MSVC `long` are 4 bytes.
+    #[test]
+    fn parameters_carry_the_byte_size_their_type_records_state() {
+        let sizes = |exe: &str, function: &str| -> Vec<(String, Option<u64>)> {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("testdata")
+                .join(exe);
+            let binary = LoadedBinary::from_file(&path).expect("load PDB fixture");
+            let info = binary
+                .pdb_functions
+                .values()
+                .find(|info| info.name.contains(function))
+                .unwrap_or_else(|| panic!("no `{function}` in {exe}"));
+            info.params
+                .iter()
+                .map(|param| (param.name.clone(), param.byte_size))
+                .collect()
+        };
+        let named = |pairs: &[(&str, u64)]| -> Vec<(String, Option<u64>)> {
+            pairs
+                .iter()
+                .map(|(name, size)| (name.to_string(), Some(*size)))
+                .collect()
+        };
+        assert_eq!(
+            sizes("x64_pdb_method_test.exe", "scale"),
+            named(&[("this", 8), ("factor", 4), ("bias", 4)])
+        );
+        assert_eq!(
+            sizes("x64_pdb_struct_test.exe", "add"),
+            named(&[("a", 4), ("b", 4), ("p", 8)])
+        );
     }
 
     /// A frame of nearly 4 GiB: `i32::MAX + pointer_size` overflowed, and in

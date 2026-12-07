@@ -1,5 +1,5 @@
 #!/bin/sh
-# Transactional, rollback-safe installer for the Fission CLI and runtime resources.
+# Transactional, rollback-safe installer for the Fission CLI.
 #
 #   curl -fsSL https://raw.githubusercontent.com/fission-systems/Fission/main/install.sh | sh
 #
@@ -12,7 +12,7 @@
 #   --require-checksum    Fail closed if a local archive has no checksum file
 #   --allow-downgrade     Allow installing a lower version than currently active
 #   --keep <N>            Generations to retain when pruning (minimum: 2)
-#   --rollback            Atomically restore the previous generation (bin + resources)
+#   --rollback            Atomically restore the previous generation
 #   --prune               Remove abandoned staging dirs and old releases beyond --keep
 #   --uninstall           Remove Fission-managed files/symlinks (preserves user files)
 #
@@ -30,14 +30,15 @@
 #
 # Layout under $FISSION_PREFIX:
 #   bin/fission_cli           -> ../lib/fission/current/bin/fission_cli
-#   share/fission             -> ../lib/fission/current/share/fission (or per-dir links if user files exist)
 #   lib/fission/releases/<id>/bin/fission_cli
-#   lib/fission/releases/<id>/share/fission/{sleigh-specs,signatures,ghidra-data}
 #   lib/fission/current       -> releases/<active-id>
 #   lib/fission/previous      -> releases/<previous-id>
 #
-# Running processes keep resolving their pinned release/<id>/share/fission
-# while new invocations follow lib/fission/current atomically.
+# fission_cli carries its resources (ADR 0022), so a release is the binary
+# alone. Releases before that shipped share/fission/{ghidra-data,...}; such a
+# generation (an explicit older --version, or a rollback target) still gets
+# share/fission/<item> links into lib/fission/current, and activating a
+# newer release removes them.
 # macOS and Linux only; on Windows, unzip fission-x86_64-pc-windows-msvc.zip
 # and run bin\fission_cli.exe.
 
@@ -54,8 +55,11 @@ REQUIRE_CHECKSUM="${FISSION_REQUIRE_CHECKSUM:-0}"
 KEEP_GENERATIONS="${FISSION_KEEP_GENERATIONS:-2}"
 LOCK_TIMEOUT="${FISSION_LOCK_TIMEOUT:-5}"
 
+# Every share/fission item stays managed so an upgrade retires the links a
+# release before ADR 0022 left; each is copied when an (older) archive has it,
+# never required.
 MANAGED_SHARE_ITEMS="sleigh-specs signatures ghidra-data fission-resources.json"
-REQUIRED_RESOURCE_DIRS="sleigh-specs signatures ghidra-data"
+LEGACY_RESOURCE_DIRS="ghidra-data signatures sleigh-specs"
 
 WORK_DIR=""
 STAGE_DIR=""
@@ -554,13 +558,20 @@ if expected_ver and isinstance(build, dict):
         sys.exit(1)
 
 rman = payload.get("resource_manifest") or {}
-if isinstance(rman, dict):
-    state = rman.get("state")
-    if state in ("mismatch", "invalid"):
-        sys.exit(1)
+state = rman.get("state") if isinstance(rman, dict) else None
+if state in ("mismatch", "invalid"):
+    sys.exit(1)
 
-res = payload.get("resources") or {}
-if isinstance(res, dict) and "signatures_base" in res and not res.get("signatures_base"):
+# Every resource the default pipeline needs resolves (compiled in since ADR
+# 0022; a binary older than the report has no such list).
+required = payload.get("required_resources")
+if isinstance(required, list) and not all(
+    isinstance(r, dict) and r.get("present") for r in required
+):
+    sys.exit(1)
+
+# A binary from before ADR 0022 needs a bundle (its own share/fission).
+if state != "embedded" and isinstance(rman, dict) and "path" in rman and not rman.get("path"):
     sys.exit(1)
 ' "$expected_ver" || return 1
   fi
@@ -627,12 +638,14 @@ snapshot_legacy_install_if_needed() {
   say "captured legacy installation as rollback generation $legacy_id"
 }
 
-# $PREFIX/share/fission is always a real directory that holds one symlink per
-# managed item (sleigh-specs, signatures, ghidra-data, fission-resources.json)
-# into lib/fission/current. Anything else a user keeps there lives in the
-# prefix, not in a release directory, so pruning old generations cannot delete it.
+# For a release before ADR 0022, $PREFIX/share/fission is a real directory
+# that holds one symlink per managed item (ghidra-data, fission-resources.json,
+# signatures, sleigh-specs) into lib/fission/current. Anything else a user
+# keeps there lives in the prefix, not in a release directory, so pruning old
+# generations cannot delete it. A current release has no share items: the
+# links go, and so does the directory once it is empty.
 sync_prefix_entrypoints() {
-  mkdir -p "$PREFIX/bin" "$PREFIX/share"
+  mkdir -p "$PREFIX/bin"
   atomic_symlink_replace "../lib/fission/current/bin/fission_cli" "$PREFIX/bin/fission_cli"
 
   store=$(store_dir)
@@ -663,7 +676,9 @@ sync_prefix_entrypoints() {
     mv "$LEGACY_BACKUP_TMP" "$share"
     LEGACY_BACKUP_TMP=""
   fi
-  mkdir -p "$share"
+  if [ -d "$active_share" ]; then
+    mkdir -p "$share"
+  fi
 
   # Staging area for a legacy flat install's managed items (they are replaced by
   # links; the legacy snapshot already holds a copy for rollback).
@@ -682,6 +697,8 @@ sync_prefix_entrypoints() {
   done
   rm -rf "$LEGACY_BACKUP_TMP"
   LEGACY_BACKUP_TMP=""
+  # Only an empty directory goes: a user's own files keep it.
+  rmdir "$share" 2>/dev/null || true
 }
 
 # Remove the links this installer made in the prefix (never real files).
@@ -808,7 +825,7 @@ do_install() {
   mkdir -p "$store/releases"
 
   STAGE_DIR="$store/.stage.$$.$(date -u +%Y%m%d%H%M%S 2>/dev/null || echo 0)"
-  mkdir -p "$STAGE_DIR/unpack" "$STAGE_DIR/gen/bin" "$STAGE_DIR/gen/share/fission"
+  mkdir -p "$STAGE_DIR/unpack" "$STAGE_DIR/gen/bin"
 
   tar -C "$STAGE_DIR/unpack" -xzf "$archive_path" || die "failed to extract archive"
 
@@ -821,17 +838,17 @@ do_install() {
   [ -n "$root" ] || die "archive has no top-level directory"
   [ -f "$root/bin/fission_cli" ] && [ -s "$root/bin/fission_cli" ] || die "archive has no executable bin/fission_cli"
 
-  for d in $REQUIRED_RESOURCE_DIRS; do
-    [ -d "$root/share/fission/$d" ] || die "archive lacks required resource directory: share/fission/$d"
-  done
-
   cp -p "$root/bin/fission_cli" "$STAGE_DIR/gen/bin/fission_cli" || die "failed to stage bin/fission_cli"
   chmod 755 "$STAGE_DIR/gen/bin/fission_cli" || die "failed to mark staged binary executable"
 
-  for d in $REQUIRED_RESOURCE_DIRS; do
+  # A release before ADR 0022 ships its resources beside the binary.
+  for d in $LEGACY_RESOURCE_DIRS; do
+    [ -d "$root/share/fission/$d" ] || continue
+    mkdir -p "$STAGE_DIR/gen/share/fission"
     cp -R "$root/share/fission/$d" "$STAGE_DIR/gen/share/fission/$d" || die "failed to stage resource dir: $d"
   done
   if [ -f "$root/share/fission/fission-resources.json" ]; then
+    mkdir -p "$STAGE_DIR/gen/share/fission"
     cp -p "$root/share/fission/fission-resources.json" "$STAGE_DIR/gen/share/fission/fission-resources.json" \
       || die "failed to stage fission-resources.json"
   fi

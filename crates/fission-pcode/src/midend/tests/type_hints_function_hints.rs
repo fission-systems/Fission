@@ -31,7 +31,10 @@ fn preview_type_hints_rename_params_from_function_hints() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Var("param_2".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("param_2".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -42,6 +45,7 @@ fn preview_type_hints_rename_params_from_function_hints() {
         ambiguous_call_targets: Default::default(),
         call_effect_summaries: HashMap::default(),
         callee_argument_register_writes: HashMap::default(),
+        callee_stack_frames: Default::default(),
         call_prototype_summaries: HashMap::default(),
         call_result_is_source_value: HashMap::default(),
         call_param_rules: Vec::new(),
@@ -90,6 +94,7 @@ fn preview_type_hints_rename_stack_locals_from_function_hints() {
         surface_return_type_name: None,
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("local_20".to_string()),
                 rhs: HirExpr::Const(
                     0,
@@ -99,7 +104,10 @@ fn preview_type_hints_rename_stack_locals_from_function_hints() {
                     },
                 ),
             },
-            HirStmt::Return(Some(HirExpr::Var("local_20".to_string()))),
+            HirStmt::Return(
+                Some(HirExpr::Var("local_20".to_string())),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -111,6 +119,7 @@ fn preview_type_hints_rename_stack_locals_from_function_hints() {
         ambiguous_call_targets: Default::default(),
         call_effect_summaries: HashMap::default(),
         callee_argument_register_writes: HashMap::default(),
+        callee_stack_frames: Default::default(),
         call_prototype_summaries: HashMap::default(),
         call_result_is_source_value: HashMap::default(),
         call_param_rules: Vec::new(),
@@ -151,7 +160,7 @@ fn preview_type_hints_translate_cfa_relative_debug_stack_locals() {
             origin: Some(NirBindingOrigin::StackOffset(-0x30)),
             initializer: None,
         }],
-        body: vec![HirStmt::Return(None)],
+        body: vec![HirStmt::Return(None, Default::default())],
         ..Default::default()
     };
     let mut context = PreviewTypeContext::default();
@@ -209,10 +218,12 @@ fn pre_hir_debug_array_hints_recover_overlapping_scalar_stack_view() {
         ],
         body: vec![
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_5".to_string()),
                 rhs: PreHirExpr::Const(0x0403_0201, u32_ty.clone()),
             },
             PreHirStmt::Assign {
+                origin: Default::default(),
                 lhs: PreHirLValue::Var("local_1".to_string()),
                 rhs: PreHirExpr::Const(5, u8_ty.clone()),
             },
@@ -281,15 +292,18 @@ fn typed_pointer_call_decays_recovered_array_address() {
             origin: Some(NirBindingOrigin::StackOffset(-5)),
             initializer: None,
         }],
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "checksum".to_string(),
-            args: vec![HirExpr::AddressOfLocal("data".to_string())],
-            ty: NirType::Int {
-                bits: 32,
-                signed: true,
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "checksum".to_string(),
+                args: vec![HirExpr::AddressOfLocal("data".to_string())],
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
             },
-        })],
+            Default::default(),
+        )],
         ..HirFunction::default()
     };
     let mut context = PreviewTypeContext::default();
@@ -306,7 +320,7 @@ fn typed_pointer_call_decays_recovered_array_address() {
 
     apply_preview_type_hints(&mut func, &context, &crate::midend::HashMap::default());
 
-    let HirStmt::Expr(HirExpr::Call { args, .. }) = &func.body[0] else {
+    let HirStmt::Expr(HirExpr::Call { args, .. }, _) = &func.body[0] else {
         panic!("expected checksum call")
     };
     assert!(matches!(&args[0], HirExpr::Var(name) if name == "data"));
@@ -342,7 +356,7 @@ fn preview_type_hints_surface_param_types_from_function_hints() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(None)],
+        body: vec![HirStmt::Return(None, Default::default())],
         ..Default::default()
     };
 
@@ -353,6 +367,7 @@ fn preview_type_hints_surface_param_types_from_function_hints() {
         ambiguous_call_targets: Default::default(),
         call_effect_summaries: HashMap::default(),
         callee_argument_register_writes: HashMap::default(),
+        callee_stack_frames: Default::default(),
         call_prototype_summaries: HashMap::default(),
         call_result_is_source_value: HashMap::default(),
         call_param_rules: Vec::new(),
@@ -403,7 +418,7 @@ fn preview_type_hints_surface_stack_local_types_from_function_hints() {
         }],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(None)],
+        body: vec![HirStmt::Return(None, Default::default())],
         ..Default::default()
     };
 
@@ -414,6 +429,7 @@ fn preview_type_hints_surface_stack_local_types_from_function_hints() {
         ambiguous_call_targets: Default::default(),
         call_effect_summaries: HashMap::default(),
         callee_argument_register_writes: HashMap::default(),
+        callee_stack_frames: Default::default(),
         call_prototype_summaries: HashMap::default(),
         call_result_is_source_value: HashMap::default(),
         call_param_rules: Vec::new(),
@@ -449,7 +465,7 @@ fn preview_type_hints_surface_return_type_from_function_hints() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(None)],
+        body: vec![HirStmt::Return(None, Default::default())],
         ..Default::default()
     };
 
@@ -460,6 +476,7 @@ fn preview_type_hints_surface_return_type_from_function_hints() {
         ambiguous_call_targets: Default::default(),
         call_effect_summaries: HashMap::default(),
         callee_argument_register_writes: HashMap::default(),
+        callee_stack_frames: Default::default(),
         call_prototype_summaries: HashMap::default(),
         call_result_is_source_value: HashMap::default(),
         call_param_rules: Vec::new(),
@@ -510,7 +527,10 @@ fn preview_type_hints_restore_debug_pointer_typedef_shape() {
             signed: false,
         },
         surface_return_type_name: Some(section_alias.to_string()),
-        body: vec![HirStmt::Return(Some(HirExpr::Var("section".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("section".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let mut context = PreviewTypeContext::default();
@@ -581,15 +601,18 @@ fn preview_type_hints_elide_surface_implied_return_cast() {
         locals: vec![],
         return_type: int32.clone(),
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Cast {
-            ty: int32.clone(),
-            expr: Box::new(HirExpr::Binary {
-                op: HirBinaryOp::Add,
-                lhs: Box::new(HirExpr::Var("param_1".to_string())),
-                rhs: Box::new(HirExpr::Var("param_2".to_string())),
-                ty: int64,
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: int32.clone(),
+                expr: Box::new(HirExpr::Binary {
+                    op: HirBinaryOp::Add,
+                    lhs: Box::new(HirExpr::Var("param_1".to_string())),
+                    rhs: Box::new(HirExpr::Var("param_2".to_string())),
+                    ty: int64,
+                }),
             }),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -600,6 +623,7 @@ fn preview_type_hints_elide_surface_implied_return_cast() {
         ambiguous_call_targets: Default::default(),
         call_effect_summaries: HashMap::default(),
         callee_argument_register_writes: HashMap::default(),
+        callee_stack_frames: Default::default(),
         call_prototype_summaries: HashMap::default(),
         call_result_is_source_value: HashMap::default(),
         call_param_rules: Vec::new(),
@@ -646,13 +670,16 @@ fn preview_type_hints_elide_incompatible_pointer_return_cast() {
             initializer: None,
         }],
         return_type: pointer.clone(),
-        body: vec![HirStmt::Return(Some(HirExpr::Cast {
-            ty: pointer.clone(),
-            expr: Box::new(HirExpr::Cast {
-                ty: uint8.clone(),
-                expr: Box::new(HirExpr::Var("integer_temp".to_string())),
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: pointer.clone(),
+                expr: Box::new(HirExpr::Cast {
+                    ty: uint8.clone(),
+                    expr: Box::new(HirExpr::Var("integer_temp".to_string())),
+                }),
             }),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
     let integer_context = PreviewTypeContext {
@@ -670,7 +697,7 @@ fn preview_type_hints_elide_incompatible_pointer_return_cast() {
     );
 
     assert_eq!(integer_func.return_type, int32);
-    let HirStmt::Return(Some(HirExpr::Cast { ty, .. })) = &integer_func.body[0] else {
+    let HirStmt::Return(Some(HirExpr::Cast { ty, .. }), _) = &integer_func.body[0] else {
         panic!("the inner integer cast should remain on the return expression");
     };
     assert_eq!(ty, &uint8);
@@ -691,10 +718,13 @@ fn preview_type_hints_elide_incompatible_pointer_return_cast() {
             initializer: None,
         }],
         return_type: pointer.clone(),
-        body: vec![HirStmt::Return(Some(HirExpr::Cast {
-            ty: pointer,
-            expr: Box::new(HirExpr::Var("pointer_temp".to_string())),
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: pointer,
+                expr: Box::new(HirExpr::Var("pointer_temp".to_string())),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
     let pointer_context = PreviewTypeContext {
@@ -713,10 +743,13 @@ fn preview_type_hints_elide_incompatible_pointer_return_cast() {
 
     assert!(matches!(
         &pointer_func.body[0],
-        HirStmt::Return(Some(HirExpr::Cast {
-            ty: NirType::Ptr(_),
-            ..
-        }))
+        HirStmt::Return(
+            Some(HirExpr::Cast {
+                ty: NirType::Ptr(_),
+                ..
+            }),
+            _
+        )
     ));
     let rendered = print_hir_function(&pointer_func);
     assert!(
@@ -738,7 +771,7 @@ fn preview_type_hints_create_missing_surface_params_from_function_hints() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(None)],
+        body: vec![HirStmt::Return(None, Default::default())],
         ..Default::default()
     };
 
@@ -749,6 +782,7 @@ fn preview_type_hints_create_missing_surface_params_from_function_hints() {
         ambiguous_call_targets: Default::default(),
         call_effect_summaries: HashMap::default(),
         callee_argument_register_writes: HashMap::default(),
+        callee_stack_frames: Default::default(),
         call_prototype_summaries: HashMap::default(),
         call_result_is_source_value: HashMap::default(),
         call_param_rules: Vec::new(),
@@ -807,18 +841,21 @@ fn preview_type_hints_explicit_function_types_override_derived_aliases() {
         locals: vec![],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "GetClientRect".to_string(),
-            args: vec![
-                HirExpr::Var("param_1".to_string()),
-                HirExpr::Var("param_2".to_string()),
-            ],
-            ty: NirType::Int {
-                bits: 32,
-                signed: true,
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "GetClientRect".to_string(),
+                args: vec![
+                    HirExpr::Var("param_1".to_string()),
+                    HirExpr::Var("param_2".to_string()),
+                ],
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
             },
-        })],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -902,18 +939,21 @@ fn preview_type_hints_collect_hint_stats() {
         ],
         return_type: NirType::Unknown,
         surface_return_type_name: None,
-        body: vec![HirStmt::Expr(HirExpr::Call {
-            origin: None,
-            target: "GetClientRect".to_string(),
-            args: vec![
-                HirExpr::Var("param_1".to_string()),
-                HirExpr::Var("param_2".to_string()),
-            ],
-            ty: NirType::Int {
-                bits: 32,
-                signed: true,
+        body: vec![HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "GetClientRect".to_string(),
+                args: vec![
+                    HirExpr::Var("param_1".to_string()),
+                    HirExpr::Var("param_2".to_string()),
+                ],
+                ty: NirType::Int {
+                    bits: 32,
+                    signed: true,
+                },
             },
-        })],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1012,7 +1052,10 @@ fn preview_type_hints_overlay_debug_struct_field_names_onto_recovered_aggregate(
             signed: true,
         },
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Var("param_1".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1056,7 +1099,10 @@ fn preview_type_hints_debug_struct_field_names_reject_multi_level_pointer() {
             signed: true,
         },
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Var("param_1".to_string())))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Var("param_1".to_string())),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1115,12 +1161,15 @@ fn preview_type_hints_overlay_debug_struct_field_names_rewrites_body_field_acces
         locals: vec![],
         return_type: int_ty.clone(),
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Binary {
-            op: HirBinaryOp::Add,
-            lhs: Box::new(field_access(0, "field_0", int_ty.clone())),
-            rhs: Box::new(field_access(4, "field_4", int_ty.clone())),
-            ty: int_ty,
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs: Box::new(field_access(0, "field_0", int_ty.clone())),
+                rhs: Box::new(field_access(4, "field_4", int_ty.clone())),
+                ty: int_ty,
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1142,7 +1191,7 @@ fn preview_type_hints_overlay_debug_struct_field_names_rewrites_body_field_acces
     let stats = apply_preview_type_hints(&mut func, &context, &crate::midend::HashMap::default());
     assert_eq!(stats.debug_struct_field_hits, 2);
 
-    let HirStmt::Return(Some(HirExpr::Binary { lhs, rhs, .. })) = &func.body[0] else {
+    let HirStmt::Return(Some(HirExpr::Binary { lhs, rhs, .. }), _) = &func.body[0] else {
         panic!("expected Return(Binary)");
     };
     let HirExpr::FieldAccess { field_name, .. } = lhs.as_ref() else {
@@ -1175,15 +1224,18 @@ fn preview_type_hints_rewrites_field_access_through_pointer_cast() {
         locals: vec![],
         return_type: int_ty.clone(),
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::FieldAccess {
-            base: Box::new(HirExpr::Cast {
-                expr: Box::new(HirExpr::Var("param_1".to_string())),
-                ty: pointer_ty,
+        body: vec![HirStmt::Return(
+            Some(HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Cast {
+                    expr: Box::new(HirExpr::Var("param_1".to_string())),
+                    ty: pointer_ty,
+                }),
+                field_name: "field_4".to_string(),
+                offset: 4,
+                ty: int_ty,
             }),
-            field_name: "field_4".to_string(),
-            offset: 4,
-            ty: int_ty,
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1205,7 +1257,7 @@ fn preview_type_hints_rewrites_field_access_through_pointer_cast() {
     let stats = apply_preview_type_hints(&mut func, &context, &crate::midend::HashMap::default());
     assert_eq!(stats.debug_struct_field_hits, 2);
 
-    let HirStmt::Return(Some(HirExpr::FieldAccess { field_name, .. })) = &func.body[0] else {
+    let HirStmt::Return(Some(HirExpr::FieldAccess { field_name, .. }), _) = &func.body[0] else {
         panic!("expected Return(FieldAccess)");
     };
     assert_eq!(field_name, "y");
@@ -1234,17 +1286,20 @@ fn preview_type_hints_promotes_scalar_constant_index_to_debug_struct_field() {
         locals: vec![],
         return_type: int_ty.clone(),
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Index {
-            base: Box::new(HirExpr::Var("p".to_string())),
-            index: Box::new(HirExpr::Const(
-                1,
-                NirType::Int {
-                    bits: 64,
-                    signed: false,
-                },
-            )),
-            elem_ty: int_ty,
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Index {
+                base: Box::new(HirExpr::Var("p".to_string())),
+                index: Box::new(HirExpr::Const(
+                    1,
+                    NirType::Int {
+                        bits: 64,
+                        signed: false,
+                    },
+                )),
+                elem_ty: int_ty,
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1266,9 +1321,12 @@ fn preview_type_hints_promotes_scalar_constant_index_to_debug_struct_field() {
     let stats = apply_preview_type_hints(&mut func, &context, &crate::midend::HashMap::default());
     assert_eq!(stats.debug_struct_promotions, 1);
 
-    let HirStmt::Return(Some(HirExpr::FieldAccess {
-        field_name, offset, ..
-    })) = &func.body[0]
+    let HirStmt::Return(
+        Some(HirExpr::FieldAccess {
+            field_name, offset, ..
+        }),
+        _,
+    ) = &func.body[0]
     else {
         panic!(
             "expected constant scalar index to become FieldAccess: {:?}",
@@ -1309,21 +1367,24 @@ fn preview_type_hints_promotes_pointer_to_aggregate_from_debug_struct() {
         locals: vec![],
         return_type: int_ty(),
         surface_return_type_name: None,
-        body: vec![HirStmt::Return(Some(HirExpr::Binary {
-            op: HirBinaryOp::Add,
-            lhs: Box::new(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("p".to_string())),
-                ty: int_ty(),
-            }),
-            rhs: Box::new(HirExpr::Load {
-                ptr: Box::new(HirExpr::PtrOffset {
-                    base: Box::new(HirExpr::Var("p".to_string())),
-                    offset: 4,
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Binary {
+                op: HirBinaryOp::Add,
+                lhs: Box::new(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("p".to_string())),
+                    ty: int_ty(),
+                }),
+                rhs: Box::new(HirExpr::Load {
+                    ptr: Box::new(HirExpr::PtrOffset {
+                        base: Box::new(HirExpr::Var("p".to_string())),
+                        offset: 4,
+                    }),
+                    ty: int_ty(),
                 }),
                 ty: int_ty(),
             }),
-            ty: int_ty(),
-        }))],
+            Default::default(),
+        )],
         ..Default::default()
     };
     // Match `apply_function_name_hints` having already renamed param_1 -> p
@@ -1386,13 +1447,17 @@ fn preview_type_hints_promotes_through_single_assignment_copy_alias() {
         surface_return_type_name: None,
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("local_8".to_string()),
                 rhs: HirExpr::Var("p".to_string()),
             },
-            HirStmt::Return(Some(HirExpr::Load {
-                ptr: Box::new(HirExpr::Var("local_8".to_string())),
-                ty: int_ty(),
-            })),
+            HirStmt::Return(
+                Some(HirExpr::Load {
+                    ptr: Box::new(HirExpr::Var("local_8".to_string())),
+                    ty: int_ty(),
+                }),
+                Default::default(),
+            ),
         ],
         ..Default::default()
     };
@@ -1420,7 +1485,7 @@ fn preview_type_hints_promotes_through_single_assignment_copy_alias() {
     };
     assert!(matches!(inner.as_ref(), NirType::Aggregate { .. }));
 
-    let HirStmt::Return(Some(HirExpr::FieldAccess { field_name, .. })) = &func.body[1] else {
+    let HirStmt::Return(Some(HirExpr::FieldAccess { field_name, .. }), _) = &func.body[1] else {
         panic!("expected Return(FieldAccess), body: {:?}", func.body);
     };
     assert_eq!(field_name, "x");
@@ -1452,6 +1517,7 @@ fn preview_type_hints_apply_register_resident_dwarf_name_and_type_when_unambiguo
         surface_return_type_name: None,
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("EBX".to_string()),
                 rhs: HirExpr::Const(
                     0,
@@ -1461,7 +1527,7 @@ fn preview_type_hints_apply_register_resident_dwarf_name_and_type_when_unambiguo
                     },
                 ),
             },
-            HirStmt::Return(Some(HirExpr::Var("EBX".to_string()))),
+            HirStmt::Return(Some(HirExpr::Var("EBX".to_string())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1511,6 +1577,7 @@ fn preview_type_hints_renames_synthetic_named_register_binding_by_identity() {
         surface_return_type_name: None,
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("uVar0".to_string()),
                 rhs: HirExpr::Const(
                     0,
@@ -1520,7 +1587,7 @@ fn preview_type_hints_renames_synthetic_named_register_binding_by_identity() {
                     },
                 ),
             },
-            HirStmt::Return(Some(HirExpr::Var("uVar0".to_string()))),
+            HirStmt::Return(Some(HirExpr::Var("uVar0".to_string())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1565,6 +1632,7 @@ fn preview_type_hints_renames_register_local_written_more_than_once() {
         surface_return_type_name: None,
         body: vec![
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("EBX".to_string()),
                 rhs: HirExpr::Const(
                     0,
@@ -1575,6 +1643,7 @@ fn preview_type_hints_renames_register_local_written_more_than_once() {
                 ),
             },
             HirStmt::Assign {
+                origin: Default::default(),
                 lhs: HirLValue::Var("EBX".to_string()),
                 rhs: HirExpr::Const(
                     1,
@@ -1584,7 +1653,7 @@ fn preview_type_hints_renames_register_local_written_more_than_once() {
                     },
                 ),
             },
-            HirStmt::Return(Some(HirExpr::Var("EBX".to_string()))),
+            HirStmt::Return(Some(HirExpr::Var("EBX".to_string())), Default::default()),
         ],
         ..Default::default()
     };
@@ -1623,10 +1692,13 @@ fn preview_type_hints_promotes_4byte_pointer_field_when_pointer_size_is_32bit() 
             initializer: None,
         }],
         return_type: NirType::Ptr(Box::new(NirType::Unknown)),
-        body: vec![HirStmt::Return(Some(HirExpr::Load {
-            ptr: Box::new(HirExpr::Var("param_1".to_string())),
-            ty: NirType::Ptr(Box::new(NirType::Unknown)),
-        }))],
+        body: vec![HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(HirExpr::Var("param_1".to_string())),
+                ty: NirType::Ptr(Box::new(NirType::Unknown)),
+            }),
+            Default::default(),
+        )],
         ..Default::default()
     };
 
@@ -1709,14 +1781,15 @@ fn uint32(value: i64) -> HirExpr {
 
 fn guard(op: HirBinaryOp, lhs: HirExpr, rhs: HirExpr) -> Vec<HirStmt> {
     vec![HirStmt::If {
+        origin: Default::default(),
         cond: HirExpr::Binary {
             op,
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
             ty: NirType::Bool,
         },
-        then_body: vec![HirStmt::Return(Some(uint32(1)))],
-        else_body: vec![HirStmt::Return(Some(uint32(0)))],
+        then_body: vec![HirStmt::Return(Some(uint32(1)), Default::default())],
+        else_body: vec![HirStmt::Return(Some(uint32(0)), Default::default())],
     }]
 }
 

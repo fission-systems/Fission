@@ -26,7 +26,6 @@ area:sleigh:
       - any-glob-to-any-file:
           - crates/fission-sleigh/**
           - crates/fission-cspec/**
-          - utils/sleigh-specs/**
 
 area:emulator:
   - changed-files:

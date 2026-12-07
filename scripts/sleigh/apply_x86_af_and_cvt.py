@@ -37,12 +37,15 @@ lift (the native differential, crates/fission-emulator/tests/native_differential
    float lies strictly between -2^(N-1) - 1 and -2^(N-1) there). An invalid result is
    replaced by the indefinite with a mask, so the lift stays branch-free.
    Floats are bit patterns in p-code, so 0.5, 1.0 and the limits are integer constants
-   of the operand's width. The VEX/EVEX forms (VCVT*) and the MMX CVT*PI forms are not
-   changed.
+   of the operand's width. Covers SSE (`ia.sinc`), MMX `CVT*PI` (`ia.sinc`), and VEX
+   `VCVT*` (`avx.sinc`); EVEX forms remain unchanged (aside from VEX packed
+   `VCVTPS2DQ`/`VCVTPD2DQ`, which are userops). In `avx.sinc`, the 32-bit GPR VEX
+   conversions (`VCVTSS2SI`/`VCVTTSD2SI`/`VCVTTSS2SI` `Reg32`) also gain
+   `check_Reg32_dest` to match `VCVTSD2SI Reg32` and zero-extend into 64 bits.
 
-Usage: apply_x86_af_and_cvt.py LANGDIR   (LANGDIR is utils/sleigh-specs/languages/x86;
-edits ia.sinc and lockable.sinc in place). It is idempotent. Recompile x86.slaspec and
-x86-64.slaspec with the Ghidra `support/sleigh` of the same release and refresh
+Usage: apply_x86_af_and_cvt.py LANGDIR   (LANGDIR is crates/fission-sleigh/specs/languages/x86;
+edits ia.sinc, lockable.sinc, and avx.sinc in place). It is idempotent. Then update the
+digests in compiled.sha256 as crates/fission-sleigh/specs/README.md describes and refresh
 MANIFEST.sha256.json.
 """
 import os
@@ -102,11 +105,35 @@ LIMIT = {
 # -2^31 - 1 as a double: the exclusive lower bound of a truncating double -> int32
 DOUBLE_TRUNC_I32_LO = 0xC1E0000000200000
 MARK = "# Fission: MXCSR rounding and the integer indefinite"
-ROUNDING = {"CVTSD2SI", "CVTSS2SI", "CVTPD2DQ", "CVTPS2DQ"}
-TRUNCATING = {"CVTTSD2SI", "CVTTSS2SI", "CVTTPD2DQ", "CVTTPS2DQ"}
-CTOR = re.compile(r"^:(CVTT?(?:SD2SI|SS2SI|PD2DQ|PS2DQ)) [^\n]*\n\{\n(?:[^\n}]*\n)*?\}\n", re.M)
+ROUNDING = {
+    "CVTSD2SI",
+    "CVTSS2SI",
+    "CVTPD2DQ",
+    "CVTPS2DQ",
+    "CVTPD2PI",
+    "CVTPS2PI",
+    "VCVTSD2SI",
+    "VCVTSS2SI",
+}
+TRUNCATING = {
+    "CVTTSD2SI",
+    "CVTTSS2SI",
+    "CVTTPD2DQ",
+    "CVTTPS2DQ",
+    "CVTTPD2PI",
+    "CVTTPS2PI",
+    "VCVTTSD2SI",
+    "VCVTTSS2SI",
+    "VCVTTPD2DQ",
+    "VCVTTPS2DQ",
+}
+CTOR = re.compile(
+    r"^:(VCVTT?(?:SD2SI|SS2SI)|VCVTT(?:PD2DQ|PS2DQ)|CVTT?(?:SD2SI|SS2SI|PD2DQ|PS2DQ|PD2PI|PS2PI)) [^\n]*\n\{\n(?:[^\n}]*\n)*?\}\n",
+    re.M,
+)
 STMT = re.compile(
-    r"^(?P<ind>\s*)(?P<lhs>Reg32|Reg64|XmmReg1?\[\d+,32\]) = trunc\(\s*(?:round\((?P<rarg>[^()]*)\)|(?P<arg>[^()]*?))\s*\);$"
+    r"^(?P<ind>\s*)(?P<lhs>Reg32|Reg64|(?:XmmReg1?|YmmReg1|mmxreg1?)\[\d+,32\])\s*=\s*"
+    r"(?:trunc\(\s*(?:round\((?P<rarg>[^()]*)\)|(?P<targ>[^()]*?))\s*\)|round\(\s*(?P<bround>[^()]*)\s*\));$"
 )
 
 
@@ -163,19 +190,32 @@ def fix_ctor(m):
         if not s:
             out.append(line)
             continue
-        arg = s.group("rarg") if s.group("rarg") is not None else s.group("arg")
-        # the scalar rounding forms are trunc(round(x)); the packed ones a bare trunc
-        assert (s.group("rarg") is not None) == (rounding and "2SI" in m.group(1)), line
+        rarg = s.group("rarg") if s.group("rarg") is not None else s.group("bround")
+        arg = rarg if rarg is not None else s.group("targ")
+        if not rounding:
+            assert rarg is None, line
         out.append(convert(k, s.group("ind"), s.group("lhs"), arg.strip(), rounding))
         k += 1
-    assert k in (1, 2, 4), c
-    return "\n".join(out).replace("{\n", "{\n  " + MARK + "\n", 1)
+    assert k in (1, 2, 4, 8), c
+    patched = "\n".join(out).replace("{\n", "{\n  " + MARK + "\n", 1)
+    # Match VCVTSD2SI Reg32: 32-bit GPR destinations zero-extend into 64 bits.
+    if m.group(1) in ("VCVTSS2SI", "VCVTTSD2SI", "VCVTTSS2SI") and " Reg32, " in patched:
+        patched, n_hdr = re.subn(
+            r"; Reg32 \.\.\. & (XmmReg2_m(?:32|64))\n",
+            r"; (Reg32 & check_Reg32_dest) ... & \1\n",
+            patched,
+        )
+        assert n_hdr == 1, patched
+        if "build check_Reg32_dest;" not in patched:
+            patched = patched.replace("\n}\n", "\n\tbuild check_Reg32_dest;\n}\n", 1)
+    return patched
 
 
 def main():
     langdir = sys.argv[1]
     ia = os.path.join(langdir, "ia.sinc")
     lock = os.path.join(langdir, "lockable.sinc")
+    avx = os.path.join(langdir, "avx.sinc")
     text = open(ia).read()
     for what, old, new in MACRO_EDITS:
         if new in text and old not in text:
@@ -185,13 +225,18 @@ def main():
     text, n_inc, n_dec = af_inc_dec(text)
     assert (n_inc, n_dec) in ((0, 0), (6, 6)), (n_inc, n_dec)
     text, n_cvt = CTOR.subn(fix_ctor, text)
-    assert n_cvt == 24, n_cvt
+    assert n_cvt == 32, n_cvt
     open(ia, "w").write(text)
 
     text = open(lock).read()
     text, n_inc, n_dec = af_inc_dec(text)
     assert (n_inc, n_dec) in ((0, 0), (4, 4)), (n_inc, n_dec)
     open(lock, "w").write(text)
+
+    text = open(avx).read()
+    text, n_vex_cvt = CTOR.subn(fix_ctor, text)
+    assert n_vex_cvt == 12, n_vex_cvt
+    open(avx, "w").write(text)
     print("applied")
 
 

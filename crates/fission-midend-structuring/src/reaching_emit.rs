@@ -111,7 +111,7 @@ pub fn structure_guarded_entries(entries: &[GuardedEntry]) -> Vec<PreHirStmt> {
             i += 1;
             continue;
         }
-        let Some(split) = conjunct_refs(&entry.cond).first().map(|c| (*c).clone()) else {
+        let Some(split) = first_conjunct(&entry.cond).cloned() else {
             i += 1;
             continue;
         };
@@ -173,14 +173,36 @@ fn push_if(
         (cond, then_body, else_body)
     };
     out.push(PreHirStmt::If {
+        origin: Default::default(),
         cond,
         then_body: std::rc::Rc::new(then_body),
         else_body: std::rc::Rc::new(else_body),
     });
 }
 
+fn first_conjunct(e: &PreHirExpr) -> Option<&PreHirExpr> {
+    let mut cur = e;
+    while let PreHirExpr::Binary {
+        op: PreHirBinaryOp::LogicalAnd,
+        lhs,
+        ..
+    } = cur
+    {
+        cur = lhs;
+    }
+    Some(cur)
+}
+
 fn has_conjunct(e: &PreHirExpr, needle: &PreHirExpr) -> bool {
-    conjunct_refs(e).iter().any(|c| *c == needle)
+    match e {
+        PreHirExpr::Binary {
+            op: PreHirBinaryOp::LogicalAnd,
+            lhs,
+            rhs,
+            ..
+        } => has_conjunct(lhs, needle) || has_conjunct(rhs, needle),
+        other => other == needle,
+    }
 }
 
 /// Remove `needle` from a conjunction; `true` once nothing is left.
@@ -194,6 +216,207 @@ fn strip_conjunct(e: &PreHirExpr, needle: &PreHirExpr) -> PreHirExpr {
     )
 }
 
+fn bump_guard_count(
+    name: &str,
+    is_guard: impl Fn(&str) -> bool,
+    counts: &mut HashMap<String, usize>,
+) {
+    if !is_guard(name) {
+        return;
+    }
+    if let Some(slot) = counts.get_mut(name) {
+        *slot += 1;
+    } else {
+        counts.insert(name.to_string(), 1);
+    }
+}
+
+fn count_guard_mentions_in_expr(
+    expr: &PreHirExpr,
+    is_guard: impl Fn(&str) -> bool + Copy,
+    counts: &mut HashMap<String, usize>,
+) {
+    match expr {
+        PreHirExpr::Var(name)
+        | PreHirExpr::AddressOfGlobal(name)
+        | PreHirExpr::AddressOfLocal(name) => {
+            bump_guard_count(name, is_guard, counts);
+        }
+        PreHirExpr::Const(_, _) => {}
+        PreHirExpr::Cast { expr, .. }
+        | PreHirExpr::Unary { expr, .. }
+        | PreHirExpr::Load { ptr: expr, .. }
+        | PreHirExpr::PtrOffset { base: expr, .. }
+        | PreHirExpr::AggregateCopy { src: expr, .. } => {
+            count_guard_mentions_in_expr(expr, is_guard, counts);
+        }
+        PreHirExpr::FieldAccess {
+            base, field_name, ..
+        } => {
+            count_guard_mentions_in_expr(base, is_guard, counts);
+            bump_guard_count(field_name, is_guard, counts);
+        }
+        PreHirExpr::Binary { lhs, rhs, .. }
+        | PreHirExpr::Index {
+            base: lhs,
+            index: rhs,
+            ..
+        } => {
+            count_guard_mentions_in_expr(lhs, is_guard, counts);
+            count_guard_mentions_in_expr(rhs, is_guard, counts);
+        }
+        PreHirExpr::Select {
+            cond,
+            then_expr,
+            else_expr,
+            ..
+        } => {
+            count_guard_mentions_in_expr(cond, is_guard, counts);
+            count_guard_mentions_in_expr(then_expr, is_guard, counts);
+            count_guard_mentions_in_expr(else_expr, is_guard, counts);
+        }
+        PreHirExpr::Call {
+            origin: _,
+            target,
+            args,
+            ty: _,
+        } => {
+            bump_guard_count(target, is_guard, counts);
+            for arg in args {
+                count_guard_mentions_in_expr(arg, is_guard, counts);
+            }
+        }
+    }
+}
+
+fn count_guard_mentions_in_lvalue(
+    lvalue: &PreHirLValue,
+    is_guard: impl Fn(&str) -> bool + Copy,
+    counts: &mut HashMap<String, usize>,
+) {
+    match lvalue {
+        PreHirLValue::Var(name) => bump_guard_count(name, is_guard, counts),
+        PreHirLValue::Deref { ptr, ty: _ } => {
+            count_guard_mentions_in_expr(ptr, is_guard, counts);
+        }
+        PreHirLValue::Index {
+            base,
+            index,
+            elem_ty: _,
+        } => {
+            count_guard_mentions_in_expr(base, is_guard, counts);
+            count_guard_mentions_in_expr(index, is_guard, counts);
+        }
+        PreHirLValue::FieldAccess {
+            base,
+            field_name,
+            offset: _,
+            ty: _,
+        } => {
+            count_guard_mentions_in_expr(base, is_guard, counts);
+            bump_guard_count(field_name, is_guard, counts);
+        }
+    }
+}
+
+fn count_guard_mentions_in_stmt(
+    stmt: &PreHirStmt,
+    is_guard: impl Fn(&str) -> bool + Copy,
+    counts: &mut HashMap<String, usize>,
+) {
+    match stmt {
+        PreHirStmt::Assign {
+            lhs,
+            rhs,
+            origin: _,
+        } => {
+            count_guard_mentions_in_lvalue(lhs, is_guard, counts);
+            count_guard_mentions_in_expr(rhs, is_guard, counts);
+        }
+        PreHirStmt::Expr(expr, _) => count_guard_mentions_in_expr(expr, is_guard, counts),
+        PreHirStmt::VaStart {
+            va_list,
+            last_named_param,
+        } => {
+            count_guard_mentions_in_expr(va_list, is_guard, counts);
+            bump_guard_count(last_named_param, is_guard, counts);
+        }
+        PreHirStmt::Block(body) => count_guard_mentions_in_stmts(body, is_guard, counts),
+        PreHirStmt::Switch {
+            expr,
+            cases,
+            default,
+            origin: _,
+        } => {
+            count_guard_mentions_in_expr(expr, is_guard, counts);
+            for case in cases {
+                count_guard_mentions_in_stmts(&case.body, is_guard, counts);
+            }
+            count_guard_mentions_in_stmts(default, is_guard, counts);
+        }
+        PreHirStmt::If {
+            cond,
+            then_body,
+            else_body,
+            origin: _,
+        } => {
+            count_guard_mentions_in_expr(cond, is_guard, counts);
+            count_guard_mentions_in_stmts(then_body, is_guard, counts);
+            count_guard_mentions_in_stmts(else_body, is_guard, counts);
+        }
+        PreHirStmt::While {
+            cond,
+            body,
+            origin: _,
+        }
+        | PreHirStmt::DoWhile {
+            body,
+            cond,
+            origin: _,
+        } => {
+            count_guard_mentions_in_expr(cond, is_guard, counts);
+            count_guard_mentions_in_stmts(body, is_guard, counts);
+        }
+        PreHirStmt::For {
+            init,
+            cond,
+            update,
+            body,
+            origin: _,
+        } => {
+            if let Some(init) = init.as_deref() {
+                count_guard_mentions_in_stmt(init, is_guard, counts);
+            }
+            if let Some(cond) = cond.as_ref() {
+                count_guard_mentions_in_expr(cond, is_guard, counts);
+            }
+            if let Some(update) = update.as_deref() {
+                count_guard_mentions_in_stmt(update, is_guard, counts);
+            }
+            count_guard_mentions_in_stmts(body, is_guard, counts);
+        }
+        PreHirStmt::Label(name) | PreHirStmt::Goto(name) => {
+            bump_guard_count(name, is_guard, counts);
+        }
+        PreHirStmt::Return(expr, _) => {
+            if let Some(expr) = expr.as_ref() {
+                count_guard_mentions_in_expr(expr, is_guard, counts);
+            }
+        }
+        PreHirStmt::Break | PreHirStmt::Continue => {}
+    }
+}
+
+fn count_guard_mentions_in_stmts(
+    stmts: &[PreHirStmt],
+    is_guard: impl Fn(&str) -> bool + Copy,
+    counts: &mut HashMap<String, usize>,
+) {
+    for stmt in stmts {
+        count_guard_mentions_in_stmt(stmt, is_guard, counts);
+    }
+}
+
 /// Fold a guard binding into the `if` that immediately consumes it.
 ///
 /// [`materialize_branch_conditions`] binds every decision so that a guard is
@@ -204,18 +427,20 @@ fn strip_conjunct(e: &PreHirExpr, needle: &PreHirExpr) -> PreHirExpr {
 /// path writes `if (param_1)` -- and the variable is not even declared, since
 /// nothing registered it with the builder.
 ///
-/// A binding is inlined only when it is read exactly once. That is decided by
-/// counting the name in the debug rendering of the whole body rather than by
-/// a hand-written walk over the expression variants: a variant missed in such
-/// a walk would under-count and inline a guard still read elsewhere, while an
-/// extra mention here can only make this decline.
+/// A binding is inlined only when it is read exactly once, counted by an
+/// exhaustive structural walk over the body AST so no IR variant can be
+/// skipped silently without failing to compile.
 pub fn inline_single_use_guards(
     body: Vec<PreHirStmt>,
     is_guard: impl Fn(&str) -> bool + Copy,
 ) -> Vec<PreHirStmt> {
-    let rendered = format!("{body:?}");
+    let mut counts: HashMap<String, usize> = HashMap::default();
+    count_guard_mentions_in_stmts(&body, is_guard, &mut counts);
+    if counts.is_empty() {
+        return body;
+    }
     // One mention is the binding's own left-hand side, so a single read is two.
-    let single_use = |name: &str| rendered.matches(&format!("{name:?}")).count() == 2;
+    let single_use = |name: &str| counts.get(name).copied() == Some(2);
     inline_in(body, is_guard, &single_use)
 }
 
@@ -233,15 +458,17 @@ fn inline_in(
                 cond,
                 then_body,
                 else_body,
+                origin,
             } => PreHirStmt::If {
+                origin,
                 cond,
                 then_body: std::rc::Rc::new(inline_in(
-                    then_body.as_ref().clone(),
+                    std::rc::Rc::unwrap_or_clone(then_body),
                     is_guard,
                     single_use,
                 )),
                 else_body: std::rc::Rc::new(inline_in(
-                    else_body.as_ref().clone(),
+                    std::rc::Rc::unwrap_or_clone(else_body),
                     is_guard,
                     single_use,
                 )),
@@ -252,6 +479,7 @@ fn inline_in(
         let PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } = &stmt
         else {
             out.push(stmt);
@@ -282,6 +510,7 @@ fn inline_in(
             unreachable!("peeked an if")
         };
         out.push(PreHirStmt::If {
+            origin: Default::default(),
             cond,
             then_body,
             else_body,
@@ -297,32 +526,38 @@ fn inline_in(
 /// registered with the builder, so it would print undeclared. Callers decline
 /// rather than emit that.
 pub fn any_guard_remains(body: &[PreHirStmt], is_guard: impl Fn(&str) -> bool) -> bool {
-    fn names(body: &[PreHirStmt], out: &mut Vec<String>) {
-        for s in body {
-            match s {
-                PreHirStmt::Assign {
-                    lhs: PreHirLValue::Var(n),
-                    ..
-                } => out.push(n.clone()),
-                PreHirStmt::If {
-                    then_body,
-                    else_body,
-                    ..
-                } => {
-                    names(then_body, out);
-                    names(else_body, out);
-                }
-                PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
-                    names(body, out)
-                }
-                PreHirStmt::Block(inner) => names(inner, out),
-                _ => {}
+    fn visit(body: &[PreHirStmt], is_guard: &dyn Fn(&str) -> bool) -> bool {
+        body.iter().any(|s| match s {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(n),
+                ..
+            } => is_guard(n),
+            PreHirStmt::If {
+                then_body,
+                else_body,
+                ..
+            } => visit(then_body, is_guard) || visit(else_body, is_guard),
+            PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
+                visit(body, is_guard)
             }
-        }
+            PreHirStmt::Block(inner) => visit(inner, is_guard),
+            PreHirStmt::For {
+                init, update, body, ..
+            } => {
+                init.as_deref()
+                    .is_some_and(|i| visit(std::slice::from_ref(i), is_guard))
+                    || update
+                        .as_deref()
+                        .is_some_and(|u| visit(std::slice::from_ref(u), is_guard))
+                    || visit(body, is_guard)
+            }
+            PreHirStmt::Switch { cases, default, .. } => {
+                cases.iter().any(|c| visit(&c.body, is_guard)) || visit(default, is_guard)
+            }
+            _ => false,
+        })
     }
-    let mut found = Vec::new();
-    names(body, &mut found);
-    found.iter().any(|n| is_guard(n))
+    visit(body, &is_guard)
 }
 
 /// A branch to bind: the node, its condition, and where each way goes.
@@ -332,6 +567,8 @@ pub struct Branch {
     pub cond: PreHirExpr,
     pub true_target: NodeId,
     pub false_target: NodeId,
+    /// The branch instruction the condition was read from.
+    pub origin: fission_midend_core::ir::StmtOrigin,
 }
 
 /// Branch conditions bound to variables, and the edge guards that refer to
@@ -371,6 +608,7 @@ pub fn materialize_branch_conditions(
         out.bindings.push((
             branch.node,
             PreHirStmt::Assign {
+                origin: branch.origin,
                 lhs: PreHirLValue::Var(name.clone()),
                 rhs: branch.cond.clone(),
             },
@@ -401,6 +639,7 @@ mod tests {
 
     fn stmt(name: &str) -> PreHirStmt {
         PreHirStmt::Assign {
+            origin: Default::default(),
             lhs: PreHirLValue::Var(name.to_string()),
             rhs: PreHirExpr::Const(1, fission_midend_core::ir::NirType::Bool),
         }
@@ -452,6 +691,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &body[0]
         else {
             panic!("expected an if, got {body:#?}");
@@ -464,6 +704,7 @@ mod tests {
             cond: inner,
             then_body: t,
             else_body: e,
+            ..
         } = &then_body[1]
         else {
             panic!("expected a nested if, got {then_body:#?}");
@@ -510,6 +751,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &out[0]
         else {
             panic!("expected an if");
@@ -544,6 +786,7 @@ mod tests {
         // 0 -> {1,2} -> 3, the classic diamond, all the way through.
         let successors = vec![vec![1, 2], vec![3], vec![3], vec![]];
         let branches = [Branch {
+            origin: Default::default(),
             node: 0,
             cond: var("raw"),
             true_target: 1,
@@ -563,6 +806,7 @@ mod tests {
             cond,
             then_body,
             else_body,
+            ..
         } = &body[1]
         else {
             panic!("expected an if between them, got {body:#?}");
@@ -605,5 +849,48 @@ mod tests {
         };
         assert_eq!(first, &var("a"));
         assert_eq!(second, &var("b"));
+    }
+
+    #[test]
+    fn inline_single_use_guards_folds_once_and_keeps_multi_use() {
+        let is_guard = |n: &str| n.starts_with("dream_c");
+        let assign_guard = |name: &str, rhs: PreHirExpr| PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: PreHirLValue::Var(name.to_string()),
+            rhs,
+        };
+
+        let single = vec![
+            assign_guard("dream_c0", negate_expr(var("p1"))),
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: negate_expr(var("dream_c0")),
+                then_body: vec![stmt("T")].into(),
+                else_body: Vec::new().into(),
+            },
+        ];
+        let inlined = inline_single_use_guards(single, is_guard);
+        assert!(!any_guard_remains(&inlined, is_guard));
+        assert!(matches!(
+            &inlined[0],
+            PreHirStmt::If { cond, .. } if *cond == var("p1")
+        ));
+
+        let multi = vec![
+            assign_guard("dream_c1", var("p1")),
+            PreHirStmt::If {
+                origin: Default::default(),
+                cond: var("dream_c1"),
+                then_body: vec![stmt("T")].into(),
+                else_body: Vec::new().into(),
+            },
+            PreHirStmt::Assign {
+                origin: Default::default(),
+                lhs: PreHirLValue::Var("leak".into()),
+                rhs: var("dream_c1"),
+            },
+        ];
+        let preserved = inline_single_use_guards(multi, is_guard);
+        assert!(any_guard_remains(&preserved, is_guard));
     }
 }

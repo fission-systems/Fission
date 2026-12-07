@@ -65,6 +65,7 @@ fn collect_pointer_assignment_types_stmt(
         PreHirStmt::Assign {
             lhs: PreHirLValue::Var(name),
             rhs,
+            ..
         } => record_pointer_assignment(out, name, expr_type(rhs)),
         PreHirStmt::Block(body)
         | PreHirStmt::While { body, .. }
@@ -132,6 +133,7 @@ pub(super) fn infer_pointee_type_from_patterns(
     binding_ty: &NirType,
     inventory: &typed_facts::TypedFactInventory,
     has_dynamic_stride: Option<i64>,
+    pointer_layout: PointerLayout,
 ) -> NirType {
     if let NirType::Ptr(inner) = binding_ty {
         if !matches!(
@@ -202,8 +204,11 @@ pub(super) fn infer_pointee_type_from_patterns(
         }
 
         if offsets.len() >= 2 {
-            let inferred_size =
-                typed_facts::inferred_aggregate_size(&obj_facts.accesses).unwrap_or(0);
+            let inferred_size = typed_facts::inferred_aggregate_size(
+                &obj_facts.accesses,
+                pointer_layout.bytes as u32,
+            )
+            .unwrap_or(0);
             if inferred_size > 0 {
                 return NirType::Aggregate {
                     size: inferred_size,

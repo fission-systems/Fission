@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 #![allow(clippy::all)]
 
 //! Fission Loader - Binary format parsing and loading

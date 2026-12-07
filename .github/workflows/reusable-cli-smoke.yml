@@ -25,8 +25,6 @@ jobs:
     name: Smoke
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    env:
-      FISSION_SLEIGH_SPEC_DIR: ${{ github.workspace }}/utils/sleigh-specs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -46,10 +44,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install MinGW-w64 (PE smoke fixture)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-x86-64
-          command -v x86_64-w64-mingw32-gcc
+        # Backstop for the action's own bounds (4 x 120 s + refreshes).
+        timeout-minutes: 12
+        uses: ./.github/actions/install-mingw
 
       - name: Build PE smoke fixture (MinGW-w64)
         run: |
@@ -92,5 +89,5 @@ jobs:
           CLI="./target/${FISSION_IN_PROFILE}/fission_cli"
           ADDR="$("${CLI}" list "${BIN}" --json | python3 "${{ github.workspace }}/.github/scripts/pick_pe_smoke_decomp_addr.py")"
           echo "decomp addr: ${ADDR}"
-          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --profile speed --timeout-ms 180000 --json)
+          OUT=$("${CLI}" decomp "${BIN}" --addr "${ADDR}" --timeout-ms 180000 --json)
           echo "$OUT" | python3 "${{ github.workspace }}/.github/scripts/check_decomp_output.py"

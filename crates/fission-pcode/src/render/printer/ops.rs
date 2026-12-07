@@ -1,7 +1,10 @@
 //! Operator precedence and spelling, rotate-shift detection, unary-minus
-//! separation and integer-constant formatting.
+//! separation and literal formatting.
 
 use super::*;
+use crate::render::lang::decode_string_literal;
+use std::borrow::Cow;
+use std::fmt::Write;
 
 pub(super) fn binary_precedence(op: HirBinaryOp) -> u8 {
     match op {
@@ -108,13 +111,146 @@ pub(super) fn separate_unary_minus(symbol: &str, inner: String) -> String {
     }
 }
 
-/// Format an integer constant for C pseudocode.
+/// Format an IEEE 754 `f32`/`f64` constant bit pattern as a round-tripping C
+/// floating literal (using C99 hex-float or GCC/Clang `__builtin_*` forms for
+/// non-decimal values such as infinities, `-0.0`, and NaN payloads).
+fn format_hex_f64(bits: u64) -> String {
+    let sign = if (bits >> 63) != 0 { "-" } else { "" };
+    let exp_bits = (bits >> 52) & 0x7ff;
+    let frac = bits & ((1u64 << 52) - 1);
+    if exp_bits == 0 {
+        format!("{sign}0x0.{frac:013x}p-1022")
+    } else {
+        let exp = (exp_bits as i32) - 1023;
+        if frac == 0 {
+            format!("{sign}0x1p{exp:+}")
+        } else {
+            format!("{sign}0x1.{frac:013x}p{exp:+}")
+        }
+    }
+}
+
+fn format_hex_f32(bits: u32) -> String {
+    let sign = if (bits >> 31) != 0 { "-" } else { "" };
+    let exp_bits = (bits >> 23) & 0xff;
+    let frac = (bits & ((1u32 << 23) - 1)) << 1;
+    if exp_bits == 0 {
+        format!("{sign}0x0.{frac:06x}p-126f")
+    } else {
+        let exp = (exp_bits as i32) - 127;
+        if frac == 0 {
+            format!("{sign}0x1p{exp:+}f")
+        } else {
+            format!("{sign}0x1.{frac:06x}p{exp:+}f")
+        }
+    }
+}
+
+fn format_decimal_with_point(s: String) -> String {
+    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
+        format!("{s}.0")
+    } else {
+        s
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn format_ieee_float(
+    is_neg: bool,
+    is_zero: bool,
+    is_inf: bool,
+    is_nan: bool,
+    is_quiet: bool,
+    payload: u64,
+    fn_suffix: &str,
+    lit_suffix: &str,
+    decimal_roundtrip: Option<String>,
+    hex_fallback: impl FnOnce() -> String,
+) -> String {
+    let sign = if is_neg { "-" } else { "" };
+    if is_zero {
+        return format!("{sign}0.0{lit_suffix}");
+    }
+    if is_inf {
+        return format!("{sign}__builtin_inf{fn_suffix}()");
+    }
+    if is_nan {
+        return if is_quiet {
+            if payload == 0 {
+                format!("{sign}__builtin_nan{fn_suffix}(\"\")")
+            } else {
+                format!("{sign}__builtin_nan{fn_suffix}(\"0x{payload:x}\")")
+            }
+        } else {
+            format!("{sign}__builtin_nans{fn_suffix}(\"0x{payload:x}\")")
+        };
+    }
+    if let Some(dec) = decimal_roundtrip {
+        return format!("{dec}{lit_suffix}");
+    }
+    hex_fallback()
+}
+
+fn print_float_const(value: i64, bits: u32) -> Option<String> {
+    match bits {
+        64 => {
+            let raw = value as u64;
+            let val = f64::from_bits(raw);
+            let quiet_bit = 1u64 << 51;
+            let dec = val
+                .is_finite()
+                .then(|| format_decimal_with_point(format!("{val}")))
+                .filter(|s| s.parse::<f64>().is_ok_and(|parsed| parsed.to_bits() == raw));
+            Some(format_ieee_float(
+                (raw >> 63) != 0,
+                (raw & 0x7fff_ffff_ffff_ffff) == 0,
+                val.is_infinite(),
+                val.is_nan(),
+                (raw & quiet_bit) != 0,
+                raw & (quiet_bit - 1),
+                "",
+                "",
+                dec,
+                || format_hex_f64(raw),
+            ))
+        }
+        32 => {
+            let raw = value as u32;
+            let val = f32::from_bits(raw);
+            let quiet_bit = 1u32 << 22;
+            let dec = val
+                .is_finite()
+                .then(|| format_decimal_with_point(format!("{val}")))
+                .filter(|s| s.parse::<f32>().is_ok_and(|parsed| parsed.to_bits() == raw));
+            Some(format_ieee_float(
+                (raw >> 31) != 0,
+                (raw & 0x7fff_ffff) == 0,
+                val.is_infinite(),
+                val.is_nan(),
+                (raw & quiet_bit) != 0,
+                u64::from(raw & (quiet_bit - 1)),
+                "f",
+                "f",
+                dec,
+                || format_hex_f32(raw),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// Format a constant (`int`, `float`, `double`, or unresolved pointer) for C pseudocode.
 ///
 /// SLEIGH immediates often arrive as unsigned bit patterns (`0x80000000` →
 /// `2147483648` with `signed: false`). Prefer two's-complement decimal when the
 /// high bit is set so `INT_MIN` reads as `-2147483648` rather than a value that
 /// does not fit in signed `int`.
-pub(super) fn print_integer_const(value: i64, ty: &NirType) -> String {
+pub(super) fn print_const(value: i64, ty: &NirType) -> String {
+    if let NirType::Float { bits } = ty
+        && let Some(formatted) = print_float_const(value, *bits)
+    {
+        return formatted;
+    }
     let NirType::Int { bits, signed } = ty else {
         if matches!(ty, NirType::Ptr(_)) {
             // The caller already tried `ctx.global_names` and fell through to
@@ -155,4 +291,49 @@ pub(super) fn print_integer_const(value: i64, ty: &NirType) -> String {
         }
     }
     value.to_string()
+}
+
+/// Convert the pipeline's literal spelling to C at the point of emission.
+pub(super) fn print_literal_name(name: &str) -> Cow<'_, str> {
+    let Some(bytes) = decode_string_literal(name) else {
+        return Cow::Borrowed(name);
+    };
+    let mut literal = String::with_capacity(name.len());
+    if name.starts_with('"') {
+        literal.push('"');
+        // The decoded bytes already include a terminator. C adds its own.
+        for &byte in &bytes[..bytes.len() - 1] {
+            push_c_string_byte(&mut literal, byte);
+        }
+    } else {
+        // A prefixed literal holds UTF-16 code units, so recover the scalar
+        // values before escaping. Octal escapes here emit whole code units.
+        literal.push_str(&name[..2]);
+        let units = bytes[..bytes.len() - 2]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        for ch in char::decode_utf16(units) {
+            let value = ch.expect("literal decoder encoded valid UTF-16") as u32;
+            match value {
+                0..=0xff => push_c_string_byte(&mut literal, value as u8),
+                0x100..=0xffff => write!(literal, "\\u{value:04x}").unwrap(),
+                _ => write!(literal, "\\U{value:08x}").unwrap(),
+            }
+        }
+    }
+    literal.push('"');
+    Cow::Owned(literal)
+}
+
+fn push_c_string_byte(literal: &mut String, byte: u8) {
+    match byte {
+        b'\n' => literal.push_str("\\n"),
+        b'\t' => literal.push_str("\\t"),
+        b'\r' => literal.push_str("\\r"),
+        b'\\' => literal.push_str("\\\\"),
+        b'"' => literal.push_str("\\\""),
+        b' '..=b'~' => literal.push(char::from(byte)),
+        // C consumes at most three octal digits, even before another digit.
+        _ => write!(literal, "\\{byte:03o}").unwrap(),
+    }
 }

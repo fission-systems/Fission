@@ -112,6 +112,7 @@
               "deferred": "number",
               "found": "number",
               "unconstrained": "number",
+              "undecided": "number",
               "unsat": "number"
             }
           },

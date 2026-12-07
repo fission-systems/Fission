@@ -323,6 +323,11 @@ pub struct NirWorkerResponse {
     pub build_stats: Option<NirBuildStats>,
     pub hint_stats: Option<NirHintStats>,
     pub error: Option<String>,
+    /// Set when this worker process recorded a SLEIGH runtime artifact decode
+    /// failure (`fission_sleigh::runtime::runtime_artifact_failure`): the
+    /// supervisor records it in its own process so the command fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_artifact_failure: Option<String>,
 }
 
 pub trait NirSource {

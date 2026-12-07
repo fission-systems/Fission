@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs;
 
 use fission_core::resources::ResourceProvider;
 
@@ -97,11 +96,11 @@ impl OrdinalDatabase {
         // Loading the JSON instead costs 78ms per process to build a map that a
         // binary consults for a handful of DLLs.
         let secondary = resources
-            .ordinals_json_path("ghidra_exports.fpk")
-            .and_then(|path| crate::fpk::FpkReader::open(&path).ok())
+            .ordinals_file("ghidra_exports.fpk")
+            .and_then(|file| crate::fpk::FpkReader::open_resource(&file).ok())
             .map(std::sync::Arc::new);
-        if let Some(path) = resources.ordinals_json_path("ordinals.fpk")
-            && let Ok(reader) = crate::fpk::FpkReader::open(&path)
+        if let Some(file) = resources.ordinals_file("ordinals.fpk")
+            && let Ok(reader) = crate::fpk::FpkReader::open_resource(&file)
         {
             return Ok(Self {
                 tables: std::sync::Arc::new(HashMap::new()),
@@ -112,20 +111,20 @@ impl OrdinalDatabase {
         }
         let mut tables: HashMap<String, HashMap<u32, String>> = HashMap::new();
         for filename in ["x86_ordinals.json", "arm_ordinals.json"] {
-            let Some(path) = resources.ordinals_json_path(filename) else {
+            let Some(file) = resources.ordinals_file(filename) else {
                 continue;
             };
-            let content = fs::read_to_string(&path).map_err(|e| OrdinalError {
+            let content = file.read_to_string().map_err(|e| OrdinalError {
                 message: format!(
                     "fission-signatures ordinals: failed to read {}: {e}",
-                    path.display()
+                    file.describe()
                 ),
             })?;
             let raw: HashMap<String, HashMap<String, String>> = serde_json::from_str(&content)
                 .map_err(|e| OrdinalError {
                     message: format!(
                         "fission-signatures ordinals: failed to parse {}: {e}",
-                        path.display()
+                        file.describe()
                     ),
                 })?;
             for (dll, entries) in raw {
@@ -319,10 +318,9 @@ mod packed_tests {
     /// Ghidra's export tables add DLLs the primary lacks and never override it.
     #[test]
     fn ghidra_exports_fill_gaps_without_overriding() {
-        let path = ResourceProvider::global()
-            .ordinals_json_path("ghidra_exports.fpk")
-            .expect("the committed ghidra_exports.fpk resolves");
-        assert!(path.exists(), "committed {} is missing", path.display());
+        ResourceProvider::global()
+            .ordinals_file("ghidra_exports.fpk")
+            .expect("ghidra_exports.fpk resolves (bundle or embedded)");
         let db = OrdinalDatabase::try_new().expect("load");
 
         // mfc140 is in Ghidra's tables and in no RetDec one.
@@ -348,10 +346,9 @@ mod packed_tests {
     #[test]
     #[ignore = "needs the gitignored utils/source/ordinals JSON; run with --ignored"]
     fn packed_and_json_agree() {
-        let fpk = ResourceProvider::global()
-            .ordinals_json_path("ordinals.fpk")
-            .expect("the committed ordinals.fpk resolves");
-        assert!(fpk.exists(), "committed {} is missing", fpk.display());
+        ResourceProvider::global()
+            .ordinals_file("ordinals.fpk")
+            .expect("ordinals.fpk resolves (bundle or embedded)");
         let packed = OrdinalDatabase::try_new().expect("packed load");
         assert!(packed.packed.is_some(), "test needs the packed path");
 
@@ -369,7 +366,7 @@ mod packed_tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../utils/source/ordinals");
         for filename in ["x86_ordinals.json", "arm_ordinals.json"] {
             let path = source.join(filename);
-            let content = fs::read_to_string(&path)
+            let content = std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("packer input {} unreadable: {e}", path.display()));
             let raw: HashMap<String, HashMap<String, String>> =
                 serde_json::from_str(&content).expect("parse json");

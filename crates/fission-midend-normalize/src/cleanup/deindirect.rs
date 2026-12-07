@@ -78,8 +78,24 @@ pub fn apply_deindirect_pass(func: &mut PreHirFunction) -> bool {
     // 3. Build address-to-symbol mapping from the callee summaries in the function context.
     let mut addr_to_symbol = HashMap::<u64, String>::default();
     for (symbol, summary) in func.callee_summaries.iter() {
-        if let Some(addr) = summary.target.address {
-            addr_to_symbol.insert(addr, symbol.clone());
+        // One map answers two questions: a direct `Const` call target is a code
+        // address, and `*(Const)` is an import slot (see `resolve_call_target`).
+        // A summary's `target` and `alias_addresses` mix both kinds (a PLT stub
+        // and its GOT slot), as `target.address` already did before aliases
+        // existed, so a constant that equals another symbol's slot address is
+        // read as a call to it. Splitting the two needs the address kind carried
+        // on the summary; that is not done here.
+        //
+        // `or_insert`: when two symbols claim one address, the earlier summary
+        // keeps it. The summaries are in symbol order, so which one that is does
+        // not depend on the process.
+        for addr in summary
+            .target
+            .address
+            .into_iter()
+            .chain(summary.alias_addresses.iter().copied())
+        {
+            addr_to_symbol.entry(addr).or_insert_with(|| symbol.clone());
         }
     }
 
@@ -147,14 +163,14 @@ fn deindirect_in_stmt(
 ) -> bool {
     let mut changed = false;
     match stmt {
-        PreHirStmt::Assign { lhs, rhs } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
             changed |= deindirect_in_lvalue(lhs, initializers, addr_to_symbol);
             changed |= deindirect_in_expr(rhs, initializers, addr_to_symbol);
         }
         PreHirStmt::VaStart { va_list, .. } => {
             changed |= deindirect_in_expr(va_list, initializers, addr_to_symbol);
         }
-        PreHirStmt::Expr(expr) | PreHirStmt::Return(Some(expr)) => {
+        PreHirStmt::Expr(expr, _) | PreHirStmt::Return(Some(expr), _) => {
             changed |= deindirect_in_expr(expr, initializers, addr_to_symbol);
         }
         PreHirStmt::Block(body)
@@ -169,6 +185,7 @@ fn deindirect_in_stmt(
             update,
             cond,
             body,
+            ..
         } => {
             if let Some(s) = init {
                 changed |= deindirect_in_stmt(s, initializers, addr_to_symbol);
@@ -187,6 +204,7 @@ fn deindirect_in_stmt(
             cond,
             then_body,
             else_body,
+            ..
         } => {
             changed |= deindirect_in_expr(cond, initializers, addr_to_symbol);
             for s in std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body).iter_mut() {
@@ -200,6 +218,7 @@ fn deindirect_in_stmt(
             expr,
             cases,
             default,
+            ..
         } => {
             changed |= deindirect_in_expr(expr, initializers, addr_to_symbol);
             for case in cases.iter_mut() {
@@ -366,6 +385,7 @@ mod tests {
         (
             name.to_string(),
             CallSummary {
+                alias_addresses: Vec::new(),
                 target: CallTargetRef {
                     address: Some(addr),
                     symbol: name.to_string(),
@@ -398,6 +418,41 @@ mod tests {
         )
     }
 
+    /// A symbol reachable at several addresses (an ARM PLT stub and the Thumb
+    /// trampoline in front of it) is called by name through every one of them,
+    /// not only through the address its summary happens to list as `target`.
+    #[test]
+    fn deindirect_resolves_a_call_through_an_alias_address() {
+        let (name, mut summary) = make_callee("printf", 0x2814);
+        summary.alias_addresses = vec![0x2818];
+        let mut summaries = IndexMap::new();
+        summaries.insert(name, summary);
+
+        for (address, resolves) in [(0x2814, true), (0x2818, true), (0x281c, false)] {
+            let mut func = PreHirFunction {
+                name: "caller".to_string(),
+                body: vec![PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "__fission_callind_opaque".to_string(),
+                        args: vec![PreHirExpr::Const(address, NirType::Unknown)],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                )],
+                callee_summaries: summaries.clone().into(),
+                ..Default::default()
+            };
+            assert_eq!(apply_deindirect_pass(&mut func), resolves, "{address:#x}");
+            if resolves {
+                let PreHirStmt::Expr(PreHirExpr::Call { target, .. }, _) = &func.body[0] else {
+                    panic!("call statement expected");
+                };
+                assert_eq!(target, "printf");
+            }
+        }
+    }
+
     #[test]
     fn deindirect_ignores_tmp_varnodes_and_dat_variables() {
         let mut summaries = IndexMap::new();
@@ -407,12 +462,15 @@ mod tests {
         // Indirect call to tmp_100 (unique space temporary varnode)
         let mut func = PreHirFunction {
             name: "test_tmp".to_string(),
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "__fission_callind_opaque".to_string(),
-                args: vec![PreHirExpr::Var("tmp_100".to_string())],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "__fission_callind_opaque".to_string(),
+                    args: vec![PreHirExpr::Var("tmp_100".to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             callee_summaries: summaries.clone().into(),
             ..Default::default()
         };
@@ -424,12 +482,15 @@ mod tests {
         // Indirect call to DAT_00405000 (data section variable)
         let mut func_dat = PreHirFunction {
             name: "test_dat".to_string(),
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "__fission_callind_opaque".to_string(),
-                args: vec![PreHirExpr::Var("DAT_00405000".to_string())],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "__fission_callind_opaque".to_string(),
+                    args: vec![PreHirExpr::Var("DAT_00405000".to_string())],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             callee_summaries: summaries.into(),
             ..Default::default()
         };
@@ -466,15 +527,19 @@ mod tests {
             }],
             body: vec![
                 PreHirStmt::Assign {
+                    origin: Default::default(),
                     lhs: PreHirLValue::Var("fn_ptr".to_string()),
                     rhs: PreHirExpr::Var("runtime_ptr".to_string()),
                 },
-                PreHirStmt::Expr(PreHirExpr::Call {
-                    origin: None,
-                    target: "__fission_callind_opaque".to_string(),
-                    args: vec![PreHirExpr::Var("fn_ptr".to_string())],
-                    ty: NirType::Unknown,
-                }),
+                PreHirStmt::Expr(
+                    PreHirExpr::Call {
+                        origin: None,
+                        target: "__fission_callind_opaque".to_string(),
+                        args: vec![PreHirExpr::Var("fn_ptr".to_string())],
+                        ty: NirType::Unknown,
+                    },
+                    Default::default(),
+                ),
             ],
             callee_summaries: summaries.into(),
             ..Default::default()
@@ -491,18 +556,21 @@ mod tests {
         // Constant 0x500000 is NOT in callee_summaries; it must not synthesize sub_500000
         let mut func = PreHirFunction {
             name: "test_unverified".to_string(),
-            body: vec![PreHirStmt::Expr(PreHirExpr::Call {
-                origin: None,
-                target: "__fission_callind_opaque".to_string(),
-                args: vec![PreHirExpr::Const(
-                    0x500000,
-                    NirType::Int {
-                        bits: 64,
-                        signed: false,
-                    },
-                )],
-                ty: NirType::Unknown,
-            })],
+            body: vec![PreHirStmt::Expr(
+                PreHirExpr::Call {
+                    origin: None,
+                    target: "__fission_callind_opaque".to_string(),
+                    args: vec![PreHirExpr::Const(
+                        0x500000,
+                        NirType::Int {
+                            bits: 64,
+                            signed: false,
+                        },
+                    )],
+                    ty: NirType::Unknown,
+                },
+                Default::default(),
+            )],
             ..Default::default()
         };
 
