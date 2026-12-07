@@ -79,6 +79,46 @@ fn validate_command_response(
     Ok(())
 }
 
+fn event_position_from_responses(responses: &[MiResponse], command_token: u32) -> Option<u64> {
+    responses.iter().rev().find_map(|response| {
+        let results = match response {
+            MiResponse::Result { token, results, .. }
+                if token.is_none_or(|token| token == command_token) =>
+            {
+                results
+            }
+            MiResponse::ExecAsync { results, .. } => results,
+            _ => return None,
+        };
+        match results.get("when") {
+            Some(MiValue::Const(position)) => position.parse().ok(),
+            _ => None,
+        }
+    })
+}
+
+fn event_position_from_when_output(responses: &[MiResponse]) -> Option<u64> {
+    responses.iter().rev().find_map(|response| {
+        let MiResponse::ConsoleStream(output) = response else {
+            return None;
+        };
+        output.lines().rev().find_map(|line| {
+            let (_, position) = line.rsplit_once('=')?;
+            position.trim().parse().ok()
+        })
+    })
+}
+
+fn ensure_rr_seek_reached(requested: u64, actual: u64) -> Result<(), String> {
+    if requested == actual {
+        Ok(())
+    } else {
+        Err(format!(
+            "RR reached event {actual} when seek requested event {requested}"
+        ))
+    }
+}
+
 /// RR debugger state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RRState {
@@ -499,6 +539,23 @@ impl RRDebugger {
         }
     }
 
+    /// Resolve the position reached by a navigation command. GDB/MI does not
+    /// consistently include rr's event number in stop records, so query rr's
+    /// `when` command when the response omitted it.
+    fn position_after_navigation(&mut self, responses: &[MiResponse]) -> Result<u64, String> {
+        let position = match event_position_from_responses(responses, self.token_counter) {
+            Some(position) => position,
+            None => {
+                let when = self.send_command("-interpreter-exec console \"when\"")?;
+                event_position_from_when_output(&when).ok_or_else(|| {
+                    "GDB/MI `when` response did not contain an RR event".to_string()
+                })?
+            }
+        };
+        self.note_position(position);
+        Ok(position)
+    }
+
     /// Record where the replay now stands.
     ///
     /// rr does not report a trace's length over GDB/MI, so the end of the
@@ -660,15 +717,17 @@ impl TimeTravelDebugger for RRDebugger {
         // `run N` is a console (CLI) command of rr's gdb; the `mi` interpreter
         // would try to parse it as an MI command.
         let cmd = format!("-interpreter-exec console \"run {}\"", position);
-        let _responses = self.send_command(&cmd)?;
+        let responses = self.send_command(&cmd)?;
+        let actual_position = self.position_after_navigation(&responses)?;
+        if let Err(error) = ensure_rr_seek_reached(position, actual_position) {
+            return Err(FissionError::debug(error));
+        }
 
         // Fetch registers after seek
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
-        self.note_position(position);
-
         Ok(ExecutionSnapshot::new(
-            position,
+            actual_position,
             self.last_registers.clone(),
             0,
         ))
@@ -679,13 +738,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("reverse-stepi")?;
+        let responses = self.send_command("reverse-stepi")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after step to ensure we have current state
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -696,13 +756,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("reverse-continue")?;
+        let responses = self.send_command("reverse-continue")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after continue stops
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -713,13 +774,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("-exec-step-instruction")?;
+        let responses = self.send_command("-exec-step-instruction")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after step
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -730,13 +792,14 @@ impl TimeTravelDebugger for RRDebugger {
             return Err(FissionError::debug("Not in replay mode"));
         }
 
-        let _responses = self.send_command("-exec-continue")?;
+        let responses = self.send_command("-exec-continue")?;
+        let position = self.position_after_navigation(&responses)?;
 
         // Fetch registers after continue
         let _reg_resp = self.send_command("-data-list-register-values x")?;
 
         Ok(ExecutionSnapshot::new(
-            self.current_position,
+            position,
             self.last_registers.clone(),
             0,
         ))
@@ -1133,6 +1196,32 @@ mod tests {
             class: "stopped".to_string(),
             results,
         }
+    }
+
+    #[test]
+    fn rr_navigation_position_uses_the_current_command_or_queries_when() {
+        let mut stale_results = HashMap::new();
+        stale_results.insert("when".to_string(), MiValue::Const("42".to_string()));
+        let stale = MiResponse::Result {
+            token: Some(3),
+            class: "done".to_string(),
+            results: stale_results,
+        };
+        assert_eq!(event_position_from_responses(&[stale], 4), None);
+        assert_eq!(
+            event_position_from_responses(&[stopped_at("7")], 4),
+            Some(7)
+        );
+
+        let mut parser = GdbMiParser::new();
+        parser.feed("~\"$12 = 33818\\n\"\n");
+        let when_output = parser.parse();
+        assert_eq!(event_position_from_when_output(&when_output), Some(33_818));
+        assert_eq!(ensure_rr_seek_reached(7, 7), Ok(()));
+        assert_eq!(
+            ensure_rr_seek_reached(8, 7).unwrap_err(),
+            "RR reached event 7 when seek requested event 8"
+        );
     }
 
     #[test]
