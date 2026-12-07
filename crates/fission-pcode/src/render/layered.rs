@@ -13,7 +13,7 @@ use super::printer::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
     aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name, call_argument_type,
     is_aggregate_type_name, print_inferred_extern, print_unknown_arity_extern,
-    surface_type_definition_source,
+    surface_type_definition_source, type_byte_size,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
@@ -1664,7 +1664,7 @@ impl AggregateShapes {
         for ((size, key), shape) in self.shapes {
             let mut effective = shape.fields;
             for (offset, member) in shape.accessed {
-                effective.entry(offset).or_insert(member);
+                merge_member(size, &mut effective, offset, member);
             }
             by_size.entry(size).or_default().push((key, effective));
         }
@@ -1677,13 +1677,13 @@ impl AggregateShapes {
                 }
                 let index = groups
                     .iter()
-                    .position(|group| members_agree(&group.fields, &effective))
+                    .position(|group| members_agree(size, &group.fields, &effective))
                     .unwrap_or_else(|| {
                         groups.push(AggregateLayout::default());
                         groups.len() - 1
                     });
                 for (offset, member) in effective {
-                    groups[index].fields.entry(offset).or_insert(member);
+                    merge_member(size, &mut groups[index].fields, offset, member);
                 }
                 out.variants.insert((size, key), index as u32);
             }
@@ -1717,11 +1717,69 @@ impl AggregateShapes {
     }
 }
 
+/// The name `sanitize_member_name` gives a member nothing named.
+fn is_placeholder_member_name(name: &str, offset: u32) -> bool {
+    name == format!("field_{offset:x}")
+}
+
+/// Whether two members at one offset are the same member: the same name and
+/// the same extent. A placeholder name or an unrecovered type is the same
+/// member as a recovered one, and so is a type of the same size (signedness
+/// and pointer-ness are how a reference reads the bytes, not what is there).
+fn member_agrees(
+    size: u32,
+    offset: u32,
+    (name, ty): &(String, NirType),
+    (other_name, other_ty): &(String, NirType),
+) -> bool {
+    field_would_be_self_referential(size, ty)
+        || field_would_be_self_referential(size, other_ty)
+        || ((name == other_name
+            || is_placeholder_member_name(name, offset)
+            || is_placeholder_member_name(other_name, offset))
+            && (ty == other_ty
+                || is_unrecovered_member_type(ty)
+                || is_unrecovered_member_type(other_ty)
+                || type_byte_size(ty).is_some_and(|a| type_byte_size(other_ty) == Some(a))))
+}
+
+/// A member type that says nothing about its contents: no type at all, or a
+/// size alone. Any recovered type is consistent with it.
+fn is_unrecovered_member_type(ty: &NirType) -> bool {
+    match ty {
+        NirType::Unknown => true,
+        NirType::Aggregate { fields, .. } => fields.is_empty(),
+        _ => false,
+    }
+}
+
 /// Whether two sets of members can be one definition: wherever both have a
-/// member at an offset, it is the same member.
-fn members_agree(a: &Members, b: &Members) -> bool {
-    b.iter()
-        .all(|(offset, member)| a.get(offset).is_none_or(|existing| existing == member))
+/// member at an offset, it is the same member. A member that would contain
+/// its own struct is never emitted, so it cannot disagree.
+fn members_agree(size: u32, a: &Members, b: &Members) -> bool {
+    b.iter().all(|(offset, member)| {
+        a.get(offset)
+            .is_none_or(|held| member_agrees(size, *offset, held, member))
+    })
+}
+
+/// Add `member` to `members`. Where the offset is taken by an agreeing member,
+/// whatever the held one lacks (a name, a type) comes from the new one.
+fn merge_member(size: u32, members: &mut Members, offset: u32, member: (String, NirType)) {
+    let Some(held) = members.get_mut(&offset) else {
+        members.insert(offset, member);
+        return;
+    };
+    if is_placeholder_member_name(&held.0, offset) && !is_placeholder_member_name(&member.0, offset)
+    {
+        held.0 = member.0;
+    }
+    if (is_unrecovered_member_type(&held.1) || field_would_be_self_referential(size, &held.1))
+        && !is_unrecovered_member_type(&member.1)
+        && !field_would_be_self_referential(size, &member.1)
+    {
+        held.1 = member.1;
+    }
 }
 
 /// Give every field-less aggregate the function's merged layout of its size.
@@ -4722,6 +4780,77 @@ mod global_decl_tests {
         assert!(rendered.contains("uint len;"), "{rendered}");
         assert!(rendered.contains("unsigned long long tag;"), "{rendered}");
         assert_eq!(rendered.matches("struct s16 {").count(), 1, "{rendered}");
+    }
+
+    fn render_two_params(a: NirType, b: NirType) -> String {
+        let hir = HirFunction {
+            name: "two".to_string(),
+            params: vec![
+                aggregate_test_binding(
+                    "a",
+                    NirType::Ptr(Box::new(a)),
+                    NirBindingOrigin::ParamIndex(0),
+                ),
+                aggregate_test_binding(
+                    "b",
+                    NirType::Ptr(Box::new(b)),
+                    NirBindingOrigin::ParamIndex(1),
+                ),
+            ],
+            return_type: NirType::Unknown,
+            body: vec![HirStmt::Return(None, Default::default())],
+            ..HirFunction::default()
+        };
+        render_hir_function_with_global_decls(&hir, &preview_options_with_global("unused"))
+    }
+
+    /// A member whose type was not recovered is the same member as one that
+    /// was: it refines the layout instead of splitting it, in either order.
+    #[test]
+    fn untyped_member_agrees_with_a_typed_one() {
+        let typed = NirType::Aggregate {
+            size: 16,
+            fields: vec![member(0, "field_0", 32)],
+        };
+        let untyped = NirType::Aggregate {
+            size: 16,
+            fields: vec![crate::midend::StructField {
+                offset: 0,
+                name: "field_0".to_string(),
+                ty: NirType::Unknown,
+            }],
+        };
+        for (a, b) in [
+            (typed.clone(), untyped.clone()),
+            (untyped.clone(), typed.clone()),
+        ] {
+            let rendered = render_two_params(a, b);
+            assert!(!rendered.contains("_variant_"), "{rendered}");
+            assert!(rendered.contains("uint field_0;"), "{rendered}");
+        }
+    }
+
+    /// A member that would contain its own struct is never emitted, so it
+    /// cannot make a layout conflict with another one.
+    #[test]
+    fn self_referential_member_does_not_split_a_layout() {
+        let plain = NirType::Aggregate {
+            size: 16,
+            fields: vec![member(0, "field_0", 8)],
+        };
+        let selfish = NirType::Aggregate {
+            size: 16,
+            fields: vec![crate::midend::StructField {
+                offset: 0,
+                name: "field_0".to_string(),
+                ty: fieldless_aggregate(16),
+            }],
+        };
+        for (a, b) in [(plain.clone(), selfish.clone()), (selfish, plain)] {
+            let rendered = render_two_params(a, b);
+            assert!(!rendered.contains("_variant_"), "{rendered}");
+            assert!(rendered.contains("uchar field_0;"), "{rendered}");
+        }
     }
 
     /// A whole-object copy carries only its size. When that size is a struct
