@@ -149,7 +149,8 @@ impl<'a> PreviewBuilder<'a> {
                     .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
                 let expr = if op.opcode == PcodeOpcode::IntSExt {
-                    self.opaque_integer_operand_view(expr, &op.inputs[0], op.opcode)
+                    let expr = self.opaque_integer_operand_view(expr, &op.inputs[0], op.opcode);
+                    Self::view_sext_source_as_signed(expr, op.inputs[0].size, output.size)
                 } else {
                     expr
                 };
@@ -542,6 +543,28 @@ impl<'a> PreviewBuilder<'a> {
                 // the result depend on lowering order.
                 self.operand_metatypes.entry(name.clone()).or_insert(meta);
             }
+        }
+    }
+
+    /// `IntSExt` widens the sign bit of its input. A `Cast` to a wider signed type
+    /// extends according to the *source expression's* signedness (C semantics), so
+    /// an operand typed unsigned (a 32-bit constant with bit 31 set, a `uint`
+    /// local) would be zero-extended once printed or folded. Give the source its
+    /// signed view at the p-code input width so the extension the p-code applies
+    /// is the one the tree states.
+    fn view_sext_source_as_signed(expr: PreHirExpr, in_size: u32, out_size: u32) -> PreHirExpr {
+        if !matches!(in_size, 1 | 2 | 4) || in_size >= out_size {
+            return expr;
+        }
+        let signed_ty = type_from_size(in_size, true);
+        if let PreHirExpr::Cast { ty, .. } = &expr
+            && *ty == signed_ty
+        {
+            return expr;
+        }
+        PreHirExpr::Cast {
+            ty: signed_ty,
+            expr: Box::new(expr),
         }
     }
 
