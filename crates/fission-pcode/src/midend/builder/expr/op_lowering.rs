@@ -832,9 +832,7 @@ impl<'a> PreviewBuilder<'a> {
         if let Some(address) = self.stack_local_address_expr(op) {
             return Ok(address);
         }
-        if op.opcode == PcodeOpcode::IntXor
-            && VarnodeKey::from(&op.inputs[0]) == VarnodeKey::from(&op.inputs[1])
-        {
+        if binary_op_folds_to_constant_zero(op) {
             let output = op
                 .output
                 .as_ref()
@@ -1382,4 +1380,20 @@ pub(super) fn coerce_float_const_operand(expr: PreHirExpr, vn: &Varnode) -> PreH
         return PreHirExpr::Const(bits, float_type_from_size(vn.size));
     }
     expr
+}
+
+/// Binary operations whose result is the constant 0 whatever the operand
+/// values are: `x ^ x`, `x - x`, `x & 0`, `x * 0`. `lower_binary_op` folds
+/// them, and the scalar-SSA plan asks the same predicate so that it never
+/// counts an operand of such an operation as read (#1986).
+pub(in crate::midend) fn binary_op_folds_to_constant_zero(op: &PcodeOp) -> bool {
+    let [lhs, rhs] = match op.inputs.as_slice() {
+        [lhs, rhs] => [lhs, rhs],
+        _ => return false,
+    };
+    match op.opcode {
+        PcodeOpcode::IntXor | PcodeOpcode::IntSub => VarnodeKey::from(lhs) == VarnodeKey::from(rhs),
+        PcodeOpcode::IntAnd | PcodeOpcode::IntMult => lhs.is_zero() || rhs.is_zero(),
+        _ => false,
+    }
 }
