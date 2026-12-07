@@ -356,6 +356,25 @@ The cross-ISA sweep used 409 s CPU and peaked at 807 MB. Its slowest binary was 
 
 The binaries are 3–18 KB. None of this predicts behavior on large inputs.
 
+### Re-measured on 2026-12-07: every `main` since d45bb4e0 (`decomp --all`, the same 20 binaries, 5 runs each, version order rotated each run)
+
+The figure is the per-binary CPU ratio against v0.8.0, as a median with its range. RSS is the median peak. Two separate passes were run; each line is from one pass, with v0.8.0 measured in the same pass.
+
+| `main` | CPU ratio vs v0.8.0 | median peak RSS |
+|---|---|---|
+| d45bb4e0 (the tracked `target/` build of this report's base) | 1.009 [0.950–1.079] | 171 MB (v0.8.0 173) |
+| e6942daa | 1.066 [0.999–1.135] | 172 MB |
+| eb8b547d / aa02d242 | 1.040 / 1.055 | 171 / 171 MB |
+| ec1002d8 (#2044) | 1.056 and 1.067 in the two passes | **184 / 180 MB** |
+| f57d0323 … 25ff88cc (6 mains) | 1.050–1.083 | 182–186 MB |
+| 0bac7176 | 1.062 [0.997–1.104] | 185 MB (v0.8.0 171) |
+
+- **CPU**: up about 5% between d45bb4e0 and e6942daa, then flat through today's merges. Repeated runs of one version spread by a median of about 4.5%. I did not bisect inside that range.
+- **Peak RSS** steps up at ec1002d8 (#2044, API prototypes no longer taken from a defined function's name): +1 to +22 MB on 19 of 20 binaries, median about +10 MB. It does not scale with the binary:
+  - one-function `decomp` stays at 128–136 MB and `info` at 97–102 MB on aa02d242, ec1002d8 and 0bac7176;
+  - gzip (93 KB, 77 functions, `--all --json`, 3 runs each with the order rotated) gives CPU 11.5 / 11.9 / 11.5 s and RSS 320 / 314 / 328 MB, inside the run-to-run spread.
+- Not filed as an issue: both shifts are under 10% on 3–18 KB inputs and absent on the larger one. Recorded here as the new baseline.
+
 ### Larger public binaries (`decomp --all --json`, `main` 4962bf88 vs v0.8.0, 3 runs each, version order alternated per binary and run)
 
 Inputs are the host's stripped system binaries, read only. The cwd has no `fission.toml`. Each cell is the median of 3 runs, [min–max].
