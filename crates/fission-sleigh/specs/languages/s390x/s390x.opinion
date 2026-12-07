@@ -1,0 +1,6 @@
+<opinions>
+  <!-- EM_S390 = 22 (0x16): IBM z/Architecture (s390x) 64-bit big-endian ELF -->
+  <constraint loader="Executable and Linking Format (ELF)" compilerSpecID="default">
+    <constraint primary="22" processor="s390x" endian="big" size="64" variant="default"/>
+  </constraint>
+</opinions>

@@ -79,7 +79,7 @@ fn optimize_pcode_with_backup(
     Ok(())
 }
 
-fn parse_nir_worker_pcode(pcode_json: &str) -> Result<PcodeFunction, String> {
+pub(super) fn parse_nir_worker_pcode(pcode_json: &str) -> Result<PcodeFunction, String> {
     let pcode = match serde_json::from_str::<PcodeFunction>(pcode_json) {
         Ok(native) => native,
         Err(native_err) => PcodeFunction::from_json(pcode_json).map_err(|legacy_err| {
@@ -1231,6 +1231,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn production_optimizer_keeps_mask_on_lifted_aarch64_call_result() {
+        const LANGUAGE: &str = "AARCH64:LE:64:v8A";
+        const ENTRY: u64 = 0x1000;
+        // Save LR, set x0 to zero, call a leaf, mask its result, and store it.
+        let machine_code = [
+            0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0x00, 0x00, 0x80, 0xd2, 0x05, 0x00,
+            0x00, 0x94, 0x01, 0x1c, 0x40, 0x92, 0x41, 0x00, 0x00, 0xf9, 0xfd, 0x7b, 0xc1, 0xa8,
+            0xc0, 0x03, 0x5f, 0xd6,
+        ];
+        let mut pcode = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language(LANGUAGE)
+            .expect("AArch64 runtime frontend")
+            .lift_raw_pcode_function(&machine_code, ENTRY)
+            .expect("lift AArch64 call");
+        let reads_call_result = |function: &PcodeFunction| {
+            function
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .any(|op| op.address == ENTRY + 16 && op.opcode == PcodeOpcode::IntAnd)
+        };
+        assert!(reads_call_result(&pcode));
+        let binary = test_binary_with_code("call_result_a64.elf", LANGUAGE, machine_code.to_vec());
+        let options = nir_options_with_recovery(&binary, false, false);
+        optimizer_for_request(
+            &pcode,
+            Some(LANGUAGE),
+            &options,
+            &production_intrinsic_capabilities(),
+        )
+        .optimize(&mut pcode);
+        assert!(reads_call_result(&pcode), "{pcode:#?}");
     }
 
     #[test]

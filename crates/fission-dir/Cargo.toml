@@ -30,4 +30,5 @@ thiserror = "2.0"
 tracing = "0.1"
 
 [dev-dependencies]
+fission-core = { path = "../fission-core" }
 serde_json = "1.0"

@@ -1,9 +1,22 @@
 //! Dead code elimination for Pcode operations
 //!
-//! Removes operations whose outputs are never used, except for operations
-//! with side effects (stores, calls, returns, branches).
+//! Removes operations whose outputs are temporaries nothing reads, and keeps
+//! operations with side effects (stores, calls, returns, branches).
+//!
+//! "Nothing in the function reads it" makes a definition dead only for
+//! storage nothing outside the function can read: the function's unique
+//! space. A register is also read by the caller after `RETURN` (the return
+//! value, the stack pointer, callee-saved registers), by a callee at
+//! `CALL`/`CALLIND` (register arguments) and by the target of a tail branch.
+//! A raw lift names none of those reads -- its `RETURN` takes only the return
+//! address and its `CALL` only the target -- so deleting unread register
+//! writes turned x86-64 `mov eax, 5; ret` into `return;` and dropped the
+//! `mov edi, 5` before `call`. The optimizer has no calling-convention model
+//! to name those reads with, so register writes stay and the NIR builder,
+//! which already sees un-optimized lifts on the default path, decides what is
+//! dead.
 
-use super::{function_unique_space_id, space_has_observable_storage};
+use super::{function_unique_space_id, is_temp_varnode};
 use crate::pcode::{
     CheckedIntrinsicOutcome, IntrinsicRegistry, IntrinsicScope, PcodeFunction, PcodeOpcode, Varnode,
 };
@@ -16,6 +29,20 @@ use std::collections::HashMap;
 /// Dead code eliminator
 pub struct DeadCodeEliminator {
     // Can add configuration or statistics here later
+}
+
+/// Whether a write to `out` can be read outside this function, so that no
+/// reader inside it does not make the write dead.
+///
+/// Only temporaries of the function's unique space ([`function_unique_space_id`])
+/// are private to it: registers and RAM are observable (see the module docs).
+/// Space 3 is RAM under Rust-Sleigh numbering and unique under legacy
+/// numbering, so when the numbering is ambiguous (`None`) every write is kept.
+fn output_has_observable_effect(out: &Varnode, unique_space_id: Option<u64>) -> bool {
+    if out.is_constant {
+        return false;
+    }
+    unique_space_id.is_none_or(|unique| !is_temp_varnode(out, unique))
 }
 
 fn merge_ranges_by_space(ranges_by_space: &mut HashMap<u64, Vec<(u64, u64)>>) {
@@ -201,13 +228,7 @@ impl DeadCodeEliminator {
 
         merge_ranges_by_space(&mut used_ranges_by_space);
 
-        let output_is_live = |out: &Varnode| {
-            !out.is_constant
-                && (space_has_observable_storage(out.space_id, unique_space_id)
-                    || is_varnode_used(&used_ranges_by_space, out))
-        };
-
-        // Preserve observable writes and definitions with local uses.
+        // Remove unread temporaries; keep writes observable outside the function.
         for block in &mut func.blocks {
             let original_len = block.ops.len();
 
@@ -220,7 +241,8 @@ impl DeadCodeEliminator {
                         )
                     });
                     if eliminable && let Some(out) = &op.output {
-                        return output_is_live(out);
+                        return output_has_observable_effect(out, unique_space_id)
+                            || is_varnode_used(&used_ranges_by_space, out);
                     }
                     true
                 }
@@ -234,7 +256,8 @@ impl DeadCodeEliminator {
                 | PcodeOpcode::BranchInd => true,
                 _ => {
                     if let Some(out) = &op.output {
-                        output_is_live(out)
+                        output_has_observable_effect(out, unique_space_id)
+                            || is_varnode_used(&used_ranges_by_space, out)
                     } else {
                         true
                     }
@@ -561,8 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn live_out_return_register_preserved_under_runtime_numbering_while_dead_non_return_and_temp_dropped()
-     {
+    fn live_out_return_register_preserved_under_runtime_numbering_while_temp_dropped() {
         let eax = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
         let ecx = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 8, 4);
         let rip = vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x288, 8);
@@ -583,7 +605,7 @@ mod tests {
             op(
                 1,
                 PcodeOpcode::Copy,
-                Some(ecx),
+                Some(ecx.clone()),
                 vec![Varnode::constant(2, 4)],
             ),
             op(
@@ -595,27 +617,29 @@ mod tests {
             op(3, PcodeOpcode::Return, None, vec![rip]),
         ]);
 
-        // Without live-out return slots, DCE drops EAX (old bug).
-        let mut without_live_outs = func.clone();
-        let mut modified = false;
-        DeadCodeEliminator::new().eliminate(&mut without_live_outs, &mut modified);
-        assert!(modified);
-        assert_eq!(without_live_outs.blocks[0].ops.len(), 1);
-
-        // With live-out return slots mapped into runtime register space 4, EAX is kept,
-        // while ECX and unique temp are dropped.
-        let mut dce_only = func.clone();
-        modified = false;
-        DeadCodeEliminator::new().eliminate_with_context(
-            &mut dce_only,
-            &mut modified,
-            None,
-            &[cspec_ret.clone(), legacy_x86_unique_candidate.clone()],
-        );
-        assert!(modified);
-        assert_eq!(dce_only.blocks[0].ops.len(), 2);
-        assert_eq!(dce_only.blocks[0].ops[0].output, Some(eax.clone()));
-        assert_eq!(dce_only.blocks[0].ops[1].opcode, PcodeOpcode::Return);
+        // Registers are caller-visible whether or not they are a return slot:
+        // with or without live-out return slots only the unique temp is dropped.
+        // (Before, DCE without live-outs dropped EAX: the old bug.)
+        for live_outs in [
+            Vec::new(),
+            vec![cspec_ret.clone(), legacy_x86_unique_candidate.clone()],
+        ] {
+            let mut dce_only = func.clone();
+            let mut modified = false;
+            DeadCodeEliminator::new().eliminate_with_context(
+                &mut dce_only,
+                &mut modified,
+                None,
+                &live_outs,
+            );
+            assert!(modified);
+            let outputs: Vec<_> = dce_only.blocks[0]
+                .ops
+                .iter()
+                .map(|op| op.output.clone())
+                .collect();
+            assert_eq!(outputs, vec![Some(ecx.clone()), Some(eax.clone()), None]);
+        }
 
         // Legacy UNIQUE_SPACE_ID (3) return candidate must NOT mark runtime RAM space 3 as live.
         let resolved = resolve_live_out_ranges(

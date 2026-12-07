@@ -24,7 +24,7 @@ use anyhow::{Result, bail};
 use fission_pcode_ir::ir::{PcodeOp, PcodeOpcode, Varnode};
 
 use crate::block::{GuestInsn, remap_relative_branches};
-use crate::core::Emulator;
+use crate::core::{Emulator, GuestTrap};
 use crate::pcode::eval::{Evaluator, StepResult};
 
 /// How a block stopped.
@@ -154,25 +154,35 @@ impl CompactOp {
 impl crate::pcode::state::MachineState {
     #[inline(always)]
     fn compact_load(&self, slot: Slot, size: u8) -> u64 {
+        let be = self.spaces_layout.big_endian;
         match slot {
             Slot::Const(value) => value,
-            Slot::Reg(off) => crate::pcode::state::le_load(
-                &self.host_reg_file[off as usize..off as usize + usize::from(size)],
-            ),
-            Slot::Uniq(off) => self.unique_file.load(u64::from(off), usize::from(size)),
+            Slot::Reg(off) => {
+                let slice = &self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                crate::pcode::state::decode_u64(slice, be)
+            }
+            Slot::Uniq(off) => self
+                .unique_file
+                .load_endian(u64::from(off), usize::from(size), be),
         }
     }
 
     #[inline(always)]
     fn compact_store(&mut self, slot: Slot, size: u8, value: u64) {
+        let be = self.spaces_layout.big_endian;
         match slot {
-            Slot::Reg(off) => crate::pcode::state::le_store(
-                &mut self.host_reg_file[off as usize..off as usize + usize::from(size)],
-                value,
-            ),
-            Slot::Uniq(off) => self
-                .unique_file
-                .store(u64::from(off), usize::from(size), value),
+            Slot::Reg(off) => {
+                let slice = &mut self.host_reg_file[off as usize..off as usize + usize::from(size)];
+                if be {
+                    crate::pcode::state::be_store(slice, value);
+                } else {
+                    crate::pcode::state::le_store(slice, value);
+                }
+            }
+            Slot::Uniq(off) => {
+                self.unique_file
+                    .store_endian(u64::from(off), usize::from(size), value, be)
+            }
             Slot::Const(_) => unreachable!("CompactOp::of rejects a constant output"),
         }
     }
@@ -608,7 +618,10 @@ impl Emulator {
 
             let (step, unimplemented) = {
                 let mut evaluator = Evaluator::concrete(&mut self.state, &mut self.solver)
-                    .with_nan_policy(self.arch.nan_policy);
+                    .with_nan_policy(self.arch.nan_policy)
+                    .with_default_nan(self.arch.default_nan)
+                    .with_trunc_overflow(self.arch.trunc_overflow)
+                    .with_float_arithmetic(self.arch.float_arithmetic);
                 let step = if facts.wide {
                     evaluator.step(op)?
                 } else {
@@ -780,7 +793,7 @@ impl Emulator {
                         idx += 1;
                         continue;
                     }
-                    self.call_other(userop_id, &input_vals, output_size);
+                    self.call_other(userop_id, &input_vals, output_size)?;
                     if let Some(out) = flat[idx].output.clone() {
                         // The userop's data result, not its control result
                         // (halt, jump, continue): AArch64's
@@ -821,7 +834,12 @@ impl Emulator {
     /// named userop the environment answers. Its data result is left in
     /// `callother_result`; the control result is applied to the emulator
     /// (`halt_requested`, `pc_override`, `task_switch_requested`).
-    pub(crate) fn call_other(&mut self, userop_id: u32, input_vals: &[u64], output_size: u32) {
+    pub(crate) fn call_other(
+        &mut self,
+        userop_id: u32,
+        input_vals: &[u64],
+        output_size: u32,
+    ) -> Result<()> {
         use crate::os::env::HleResult;
         let userop_name = self
             .userop_map
@@ -831,17 +849,32 @@ impl Emulator {
         tracing::debug!("CallOther: {} (id={})", userop_name, userop_id);
         self.metrics.note_userop(&userop_name);
 
+        // The in-process emulator has no guest handler for this exception.
+        // Stop before the lifted indirect branch consumes a userop result.
+        if userop_name == "invalidInstructionException" {
+            return Err(GuestTrap::InvalidInstruction {
+                pc: self.current_instruction_pc(),
+            }
+            .into());
+        }
         self.callother_result = 0;
         let os = std::sync::Arc::clone(&self.os);
         let result = if crate::os::env::is_syscall_userop(&userop_name) {
             os.dispatch_hle(self, "syscall").unwrap_or_else(|e| {
                 tracing::warn!("syscall dispatch error: {:?}", e);
+                // The run goes on as if the call had returned, so the value
+                // after it is one nothing answered. Say so.
+                self.metrics.note_hle_miss("syscall (dispatch error)");
                 HleResult::Continue
             })
         } else {
             os.dispatch_userop(self, &userop_name, input_vals, output_size)
                 .unwrap_or_else(|e| {
                     tracing::warn!("CallOther dispatch error: {:?}", e);
+                    // A failed dispatch is swallowed into a no-op: the output
+                    // keeps whatever it held, which nothing answered.
+                    self.metrics
+                        .note_unhandled_userop(&format!("{userop_name} (dispatch error)"));
                     HleResult::Continue
                 })
         };
@@ -858,6 +891,7 @@ impl Emulator {
             HleResult::JumpTo(pc) => self.pc_override = Some(pc),
             HleResult::Continue => {}
         }
+        Ok(())
     }
 
     /// The inputs of `op` as they were before it ran: concrete values and

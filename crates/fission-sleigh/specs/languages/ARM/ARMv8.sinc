@@ -1046,25 +1046,59 @@ vcvt_56_128_dt: ".u32.f32"  is ((TMode=0 &     c0708=0b11) | (TMode=1 & thv_c070
 :vcvt^COND^".u32.f32"	Sd,Sm           is ((TMode=0 &        ARMcond=1 &     c2327=0b11101 &     c1921=0b111 &     c1011=0b10 &     c0607=0b11 &     c0404=0 &     c1618=0b100 &     c0809=0b10)
 	|   (TMode=1 & thv_c2831=0b1110 & thv_c2327=0b11101 & thv_c1921=0b111 & thv_c1011=0b10 & thv_c0607=0b11 & thv_c0404=0 & thv_c1618=0b100 & thv_c0809=0b10))
 	& COND & Sd & Sm
-	{ build COND; Sd = zext(Sm f> 0) * (trunc(Sm)); }
+	{
+	build COND;
+	# Fission: FPToFixed (F6.1.61 VCVT, unsigned: NaN and negative -> 0, >= 2^32 -> 0xFFFFFFFF).
+	# A signed 4-byte trunc cannot hold [2^31, 2^32): subtract 2^31 first, then restore the bit.
+	local cl:1 = Sm f< 0:4;
+	local cg:1 = Sm f>= 0x4f800000:4;
+	local cb:1 = Sm f>= 0x4f000000:4;
+	local ci:1 = !(nan(Sm) || cl || cg);
+	local ct:4 = trunc(Sm f- (zext(cb) * 0x4f000000:4)) ^ (zext(cb) * 0x80000000:4);
+	local cv:4 = (ct * zext(ci)) | (zext(cg) * 0xffffffff:4);
+	Sd = cv;
+	}
 
 # F6.1.61 p8005 A1 opc2==101 && size==10 (c1618, c0809)
 :vcvt^COND^".s32.f32"	Sd,Sm           is ((TMode=0 &        ARMcond=1 &     c2327=0b11101 &     c1921=0b111 &     c1011=0b10 &     c0607=0b11 &     c0404=0 &     c1618=0b101 &     c0809=0b10)
 	|   (TMode=1 & thv_c2831=0b1110 & thv_c2327=0b11101 & thv_c1921=0b111 & thv_c1011=0b10 & thv_c0607=0b11 & thv_c0404=0 & thv_c1618=0b101 & thv_c0809=0b10))
 	& COND & Sd & Sm
-	{ build COND; Sd = trunc(Sm);  }
+	{
+	build COND;
+	# Fission: FPToFixed (F6.1.61 VCVT, signed: NaN -> 0, saturate to the 32-bit range).
+	local cl:1 = Sm f< 0xcf000000:4;
+	local cg:1 = Sm f>= 0x4f000000:4;
+	local ci:1 = !(nan(Sm) || cl || cg);
+	local cv:4 = (trunc(Sm) * zext(ci)) | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
+	Sd = cv;
+	}
 
 # F6.1.61 p8005 A1 opc2==100 && size==11 (c1618, c0809)
 :vcvt^COND^".u32.f64"	Sd,Dm           is ((TMode=0 &        ARMcond=1 &     c2327=0b11101 &     c1921=0b111 &     c1011=0b10 &     c0607=0b11 &     c0404=0 &     c1618=0b100 &     c0809=0b11)
 	|   (TMode=1 & thv_c2831=0b1110 & thv_c2327=0b11101 & thv_c1921=0b111 & thv_c1011=0b10 & thv_c0607=0b11 & thv_c0404=0 & thv_c1618=0b100 & thv_c0809=0b11))
 	& COND & Sd & Dm
-	{ build COND; local tmp:8 = zext(Dm f> 0) * (trunc(Dm)); Sd = tmp:4; }
+	{
+	build COND;
+	# Fission: FPToFixed (F6.1.61 VCVT, unsigned: NaN and negative -> 0, >= 2^32 -> 0xFFFFFFFF).
+	local cg:1 = Dm f>= 0x41f0000000000000:8;
+	local ci:1 = !(nan(Dm) || (Dm f< 0:8) || cg);
+	local ct:8 = trunc(Dm) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0xffffffff:4);
+	}
 
 # F6.1.61 p8005 A1 opc2==101 && size==11 (c1618, c0809)
 :vcvt^COND^".s32.f64"	Sd,Dm           is ((TMode=0 &        ARMcond=1 &     c2327=0b11101 &     c1921=0b111 &     c1011=0b10 &     c0607=0b11 &     c0404=0 &     c1618=0b101 &     c0809=0b11)
 	|   (TMode=1 & thv_c2831=0b1110 & thv_c2327=0b11101 & thv_c1921=0b111 & thv_c1011=0b10 & thv_c0607=0b11 & thv_c0404=0 & thv_c1618=0b101 & thv_c0809=0b11))
 	& COND & Sd & Dm
-	{ build COND; local tmp:8 = trunc(Dm); Sd = tmp:4; }
+	{
+	build COND;
+	# Fission: FPToFixed (F6.1.61 VCVT, signed: NaN -> 0, saturate to the 32-bit range).
+	local cl:1 = Dm f< 0xc1e0000000000000:8;
+	local cg:1 = Dm f>= 0x41e0000000000000:8;
+	local ci:1 = !(nan(Dm) || cl || cg);
+	local ct:8 = trunc(Dm) * zext(ci);
+	Sd = ct:4 | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
+	}
 
 # The rounding mode depends on c0707=0 => FPSCR else ZERO
 vcvt_58_3232_dt: ".f32.u32"  is ((TMode=0 &     c0708=0b00)

@@ -254,7 +254,8 @@ In Claude Desktop (or any client that installs MCP bundles), download
 carries `fission_cli` for macOS, Linux x86_64 and Windows x86_64, so nothing
 else needs installing. The server is also in the official
 [MCP Registry](https://registry.modelcontextprotocol.io/v0.1/servers?search=fission)
-as `io.github.fission-systems/fission`.
+as `io.github.fission-systems/fission`, and listed on
+[Glama](https://glama.ai/mcp/servers/fission-systems/Fission).
 
 The MCP server is `fission_cli mcp`. It has five tools: `info`,
 `list_functions`, `decompile`, `xrefs` and `verify`. Each one runs the command
