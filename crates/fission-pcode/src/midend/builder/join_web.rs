@@ -9,9 +9,16 @@
 //! block, or a claim by an unrelated web, breaks the agreement and the reader
 //! sees a value that is not any incoming path's last write.
 //!
-//! This module only observes (stage 0) and, when asked, names one web with one
-//! fresh name through the existing scalar-SSA emission plan (stage 1). It
-//! never emits a statement.
+//! This module observes (the detector) and, when it finds a repairable web,
+//! names the whole web with one fresh name through the existing scalar-SSA
+//! emission plan on a rebuild of the function. It never emits a statement.
+//!
+//! A web is the connected component of a phi over phi operands in both
+//! directions: the phis feeding it, the last writes under them, and every phi
+//! that consumes any of those. Every decline reason runs on that whole
+//! component. The rebuild is kept only if the validation holds (V1-V6 in
+//! `validate_join_web_repair` and `prepare_join_web_emission`); otherwise the
+//! function keeps its first lowering, byte for byte.
 use super::*;
 use super::ssa_emission::ssa_piece_type;
 use fission_midend_core::ir::SsaStorageKey;
@@ -21,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type JoinReadKey = (usize, usize, u64, u64, u32);
 
 #[derive(Debug, Clone)]
-struct JoinWebRead {
+pub(super) struct JoinWebRead {
     name: String,
     value: SsaValueId,
 }
@@ -60,8 +67,9 @@ pub(super) struct JoinWeb {
     pub(super) decline: Option<JoinWebDecline>,
 }
 
-/// What a rebuild needs to name one web. Keyed by stable facts only (phi
-/// block and storage, leaf block and op), never by `SsaValueId`.
+/// What a rebuild needs to name one web: the repairable web's phis and last
+/// writes keyed by stable facts only (phi block and storage, leaf block and
+/// op), never by `SsaValueId`, and the readers that took the fallback.
 #[derive(Debug, Clone)]
 pub(super) struct JoinWebSeedWeb {
     phi_sites: Vec<(u32, SsaStorageKey)>,
@@ -82,10 +90,14 @@ pub(super) struct JoinWebSeed {
 }
 
 #[derive(Debug, Clone)]
-struct AppliedWeb {
-    name: String,
+pub(super) struct AppliedWeb {
+    pub(super) name: String,
+    storage: SsaStorageKey,
     values: BTreeSet<SsaValueId>,
     leaves: Vec<SsaOpSite>,
+    /// The names the first lowering gave this web's readers (the register's
+    /// hardware name): a read of a web value must never produce one of them.
+    pub(super) reader_names: BTreeSet<String>,
 }
 
 /// Why a rebuild was discarded.
@@ -104,7 +116,7 @@ pub(super) struct JoinWebState {
     /// Write-only during lowering. Only reads whose SSA value is a phi of
     /// storage the emission plan does not own are kept, so a trial fork of
     /// the builder stays cheap to clone.
-    reads: BTreeMap<JoinReadKey, JoinWebRead>,
+    pub(super) reads: BTreeMap<JoinReadKey, JoinWebRead>,
     /// Hardware names taken by a first write (`ensure_temp_binding_for_output`).
     hw_claims: BTreeMap<String, (u64, u32)>,
     /// Webs found after lowering (all of them, repaired or declined).
@@ -114,10 +126,20 @@ pub(super) struct JoinWebState {
     /// Rebuild only: the seed this builder was created with.
     pub(super) seed: Option<JoinWebSeed>,
     /// Rebuild only: the webs named by `prepare_join_web_emission`.
-    applied: Vec<AppliedWeb>,
+    pub(super) applied: Vec<AppliedWeb>,
     /// Rebuild only: `(definition site, use site)` of every definition that
     /// reads a web name and was re-evaluated at a later use.
     pub(super) reevaluations: Vec<(LoweringSite, LoweringSite)>,
+    /// Rebuild only: every lowered read of a web value that did not come out
+    /// as the web's name (V6). Recorded at the one entry point every read
+    /// goes through, so it does not depend on which fallback produced it.
+    pub(super) leaks: Vec<(JoinReadKey, String)>,
+}
+
+impl JoinWebState {
+    pub(super) fn applied_is_empty(&self) -> bool {
+        self.applied.is_empty()
+    }
 }
 
 pub(super) fn join_web_diag_enabled() -> bool {
@@ -153,13 +175,24 @@ impl<'a> PreviewBuilder<'a> {
         );
     }
 
-    /// The phi-forced class of `root`: the phis reached through phi operands
-    /// and the last writes that feed them.
+    /// The phi-forced class of `root`, closed in both directions: the phis
+    /// reached through phi operands and the last writes that feed them, then
+    /// every phi that consumes a member (a phi or a last write of the class),
+    /// with that phi's own operands, until nothing is added. A class that is
+    /// closed only upward would let a leaf shared with a phi outside the class
+    /// (a loop head, a later join) be renamed while that phi keeps its old
+    /// name, so every guard runs on the union.
     fn join_web_class(
         &self,
         root: SsaValueId,
         phi_by_output: &BTreeMap<SsaValueId, &NirPhiNode>,
     ) -> (BTreeSet<SsaValueId>, BTreeSet<SsaValueId>, bool) {
+        let mut consumers: BTreeMap<SsaValueId, Vec<SsaValueId>> = BTreeMap::new();
+        for (&output, phi) in phi_by_output {
+            for operand in &phi.operands {
+                consumers.entry(operand.value).or_default().push(output);
+            }
+        }
         let mut phis = BTreeSet::new();
         let mut leaves = BTreeSet::new();
         let mut has_entry_leaf = false;
@@ -176,11 +209,22 @@ impl<'a> PreviewBuilder<'a> {
                     if let Some(phi) = phi_by_output.get(&value) {
                         pending.extend(phi.operands.iter().map(|operand| operand.value));
                     }
+                    // Downward: every phi consuming this one.
+                    if let Some(users) = consumers.get(&value) {
+                        pending.extend(users.iter().copied());
+                    }
                 }
                 SsaValueDefinition::Operation(_) => {
-                    leaves.insert(value);
+                    if leaves.insert(value) {
+                        // Downward: every phi consuming this write.
+                        if let Some(users) = consumers.get(&value) {
+                            pending.extend(users.iter().copied());
+                        }
+                    }
                 }
-                SsaValueDefinition::Input => has_entry_leaf = true,
+                SsaValueDefinition::Input => {
+                    has_entry_leaf = true;
+                }
             }
         }
         (phis, leaves, has_entry_leaf)
@@ -326,6 +370,12 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Some(JoinWebDecline::ExcludedRegister);
         }
+        // P4, as the design's "no edge copy": `out_of_ssa_copies` lists a copy
+        // for EVERY phi operand (each has its own value id) before
+        // coalescing, so it cannot say which operands still need one. The
+        // coalescing result is `value_high_variables`: an operand needs a
+        // statement on its edge exactly when its high variable differs from
+        // its phi's.
         for &phi in phis {
             let output_high = self.scalar_ssa.value_high_variables[phi.0 as usize];
             let coalesced = phi_by_output.get(&phi).is_none_or(|node| {
@@ -340,7 +390,7 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
-    /// Stage 0: after lowering, find the webs whose readers took the
+    /// The detector: after lowering, find the webs whose readers took the
     /// hardware-name fallback and whose last writes were emitted under another
     /// name or not at all. Observation only: nothing here changes the output.
     pub(super) fn detect_join_webs(&mut self, address: u64) {
@@ -364,6 +414,16 @@ impl<'a> PreviewBuilder<'a> {
         }
         let mut classes: Vec<Class> = Vec::new();
         for (key, read) in &self.join_web.reads {
+            // The class is the whole connected component of the value, so a
+            // read of a phi that an existing class already holds belongs to
+            // that class: add the reader and skip the walk.
+            if let Some(existing) = classes
+                .iter_mut()
+                .find(|class| class.phis.contains(&read.value))
+            {
+                existing.readers.push((*key, read.name.clone()));
+                continue;
+            }
             let (phis, leaves, has_entry_leaf) = self.join_web_class(read.value, &phi_by_output);
             let mut merged = Class {
                 phis,
@@ -539,6 +599,61 @@ impl<'a> PreviewBuilder<'a> {
             .or_insert((def_addr, def_seq));
     }
 
+    /// Rebuild only: check one lowered register read against the webs. A read
+    /// whose SSA value belongs to a web must come out as the web's name (or as
+    /// an expression that mentions none of the names the readers used before
+    /// the repair). A read of a web's storage at a site whose operation does
+    /// not read it (a call argument recovered at the call, an implicit read)
+    /// has no SSA value to resolve, so it must not come out under one of those
+    /// names either: it may be a web value spelled as the register. The check
+    /// looks at what `lower_varnode` returned, whichever of the fallbacks
+    /// produced it, so it does not depend on the four sites that record
+    /// reads.
+    pub(super) fn note_join_web_read_result(
+        &mut self,
+        vn: &Varnode,
+        result: &Result<PreHirExpr, MlilPreviewError>,
+    ) {
+        let (Ok(expr), Some(site)) = (result, self.current_lowering_site) else {
+            return;
+        };
+        if vn.is_constant || !is_register_space_id(vn.space_id) {
+            return;
+        }
+        let storage = SsaStorageKey {
+            space_id: vn.space_id,
+            offset: vn.offset,
+            size: vn.size,
+        };
+        let value = self.scalar_ssa_value_at_use(vn, site);
+        let web = self.join_web.applied.iter().find(|web| match value {
+            Some(value) => web.values.contains(&value),
+            None => web.storage == storage,
+        });
+        let Some(web) = web else {
+            return;
+        };
+        let mentions_reader_name = |expr: &PreHirExpr| {
+            let mut vars = HashSet::default();
+            Self::collect_var_names_in_expr(expr, &mut vars);
+            vars.iter().any(|var| web.reader_names.contains(var))
+        };
+        let leaked = match (expr, value) {
+            (PreHirExpr::Var(name), Some(_)) => name != &web.name,
+            (other, _) => mentions_reader_name(other),
+        };
+        if leaked {
+            let key = (
+                self.pcode_block_idx(site.block_idx),
+                site.op_idx,
+                vn.space_id,
+                vn.offset,
+                vn.size,
+            );
+            self.join_web.leaks.push((key, format!("{expr:?}")));
+        }
+    }
+
     /// Record a definition re-evaluated at the current site whose expression
     /// reads a web name (rebuild only).
     pub(super) fn note_def_reevaluation(&mut self, def_site: LoweringSite, expr: &PreHirExpr) {
@@ -662,8 +777,14 @@ impl<'a> PreviewBuilder<'a> {
             }
             applied.push(AppliedWeb {
                 name,
+                storage,
                 values,
                 leaves: web.leaf_sites.clone(),
+                reader_names: web
+                    .readers
+                    .iter()
+                    .map(|(_, reader)| reader.clone())
+                    .collect(),
             });
         }
         trial.terminator_cache.clear();
@@ -771,6 +892,13 @@ impl<'a> PreviewBuilder<'a> {
             .any(|read| web_values.contains(&read.value))
         {
             return Err(join_web_failure_note(Validation, "validate#4"));
+        }
+        // V6: no read of a web value was lowered under another name.
+        if !self.join_web.leaks.is_empty() {
+            if join_web_diag_enabled() {
+                eprintln!("[JOINWEB] leaked reads {:?}", self.join_web.leaks);
+            }
+            return Err(join_web_failure_note(Validation, "validate#11"));
         }
         // V4: every other name equals the first lowering's, up to renaming of
         // fresh temporaries.

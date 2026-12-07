@@ -649,6 +649,9 @@ impl<'a> PreviewBuilder<'a> {
             false
         };
         let result = self.lower_varnode_inner(vn, visiting);
+        if !self.join_web.applied_is_empty() {
+            self.note_join_web_read_result(vn, &result);
+        }
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;

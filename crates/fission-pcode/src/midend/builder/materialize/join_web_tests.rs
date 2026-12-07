@@ -303,7 +303,8 @@ fn built(pcode: &PcodeFunction) -> PreviewBuilder<'static> {
     let options: &'static MlilPreviewOptions = Box::leak(Box::new(options()));
     let pcode: &'static PcodeFunction = Box::leak(Box::new(pcode.clone()));
     let mut builder = PreviewBuilder::new_with_binary(pcode, options, None, None);
-    builder.build_hir("join_web", 0x1000).expect("build");
+    // The first lowering only: the detector is observed before any rebuild.
+    builder.build_hir_pass("join_web", 0x1000).expect("build");
     builder
 }
 
@@ -528,4 +529,123 @@ fn a_write_guarded_by_a_same_block_skip_is_declined_as_guarded() {
     );
     assert_eq!(stats.join_web_declined_guarded_write_count, 1);
     assert_eq!(declined_total(stats), 1);
+}
+
+/// One leaf of the two-arm web emitted under the reader's name, the other
+/// not: the web is still inconsistent, because the reader sees the wrong
+/// value on the other path.
+#[test]
+fn a_web_with_only_one_leaf_under_the_readers_name_is_still_flagged() {
+    let mut builder = built(&two_nested_movw_movt_arms());
+    let web = builder.join_web.webs[0].clone();
+    assert_eq!(web.leaves.len(), 2);
+    let reader_name = web.readers[0].1.clone();
+    let site = builder.join_web_leaf_site(web.leaves[0]).expect("operation leaf");
+    let output = builder.pcode.blocks[site.block as usize].ops[site.op as usize]
+        .output
+        .clone()
+        .expect("a write");
+    builder.materialized_output_names.insert(
+        (site.block as usize, site.op as usize, VarnodeKey::from(&output)),
+        reader_name.clone(),
+    );
+    let names = leaf_names(&builder, &web);
+    assert_eq!(
+        names.iter().filter(|name| name.as_deref() == Some(reader_name.as_str())).count(),
+        1,
+        "exactly one leaf is under the reader's name: {names:?}"
+    );
+    builder.detect_join_webs(0x1000);
+    assert_eq!(
+        builder.join_web.webs.len(),
+        1,
+        "one leaf under another name is enough to flag the web"
+    );
+}
+
+/// The same fixture on another register: the stack pointer and the primary
+/// return register are never renamed.
+fn retarget(pcode: &PcodeFunction, from: u64, to: u64) -> PcodeFunction {
+    let mut pcode = pcode.clone();
+    for block in &mut pcode.blocks {
+        for op in &mut block.ops {
+            for vn in op.output.iter_mut().chain(op.inputs.iter_mut()) {
+                if vn.space_id == RUST_SLEIGH_REGISTER_SPACE_ID && vn.offset == from {
+                    vn.offset = to;
+                }
+            }
+        }
+    }
+    pcode
+}
+
+#[test]
+fn a_web_on_the_primary_return_register_is_declined_as_excluded() {
+    let builder = built(&retarget(&two_nested_movw_movt_arms(), LR, 0x20));
+    let flagged: Vec<_> = builder.join_web.webs.iter().map(|web| web.decline).collect();
+    assert_eq!(
+        flagged,
+        vec![Some(JoinWebDecline::ExcludedRegister)],
+        "{:?}",
+        builder.join_web.webs
+    );
+    assert_eq!(
+        builder.telemetry.materialization.join_web_declined_excluded_register_count,
+        1
+    );
+}
+
+#[test]
+fn a_web_whose_cfg_differs_between_heritage_and_lowering_is_declined() {
+    let mut builder = built(&two_nested_movw_movt_arms());
+    let web = builder.join_web.webs[0].clone();
+    let phi_by_output: std::collections::BTreeMap<_, _> = builder
+        .scalar_ssa
+        .phis
+        .values()
+        .flatten()
+        .map(|phi| (phi.output, phi))
+        .collect();
+    let phis: std::collections::BTreeSet<_> = web.phis.iter().copied().collect();
+    let leaves: std::collections::BTreeSet<_> = web.leaves.iter().copied().collect();
+    let reason = |builder: &PreviewBuilder<'_>| {
+        builder.join_web_decline_reason(web.storage, &phis, &leaves, false, &web.readers, &phi_by_output)
+    };
+    assert_eq!(reason(&builder), None, "the unperturbed fixture is repairable");
+    // Lowering splits a successor edge heritage never saw.
+    let join_block = web.readers[0].0.0;
+    let pred = builder
+        .heritage_predecessors[join_block]
+        .first()
+        .copied()
+        .expect("the join has a predecessor");
+    // `phi_by_output` borrows the SSA, not the successor table.
+    builder.successors[pred].push(usize::MAX);
+    assert_eq!(reason(&builder), Some(JoinWebDecline::CfgMismatch));
+}
+
+#[test]
+fn a_read_of_a_value_the_emission_plan_names_is_not_recorded() {
+    let mut builder = built(&two_nested_movw_movt_arms());
+    let web = builder.join_web.webs[0].clone();
+    let ((block, op, space, offset, size), name) = web.readers[0].clone();
+    let vn = Varnode {
+        space_id: space,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    builder.current_lowering_site = Some(crate::midend::support::LoweringSite { block_idx: block, op_idx: op });
+    builder.join_web.reads.clear();
+    builder.note_join_register_fallback_read(&vn, &name);
+    assert_eq!(builder.join_web.reads.len(), 1, "a fallback read of a phi is recorded");
+    let value = web.phis[0];
+    builder.join_web.reads.clear();
+    builder.ssa_emission.bindings.insert(value, "named".to_string());
+    builder.note_join_register_fallback_read(&vn, &name);
+    assert!(
+        builder.join_web.reads.is_empty(),
+        "a value the plan already names is no fallback read"
+    );
 }

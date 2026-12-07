@@ -6,7 +6,8 @@
 //! tests assert on names found in the output, never on a particular name.
 use super::*;
 use crate::PcodeBasicBlock;
-use crate::midend::builder::join_web::JoinWebDecline;
+use crate::midend::builder::join_web::{JoinWebDecline, JoinWebRepairFailure, JoinWebSeed};
+use crate::midend::support::LoweringSite;
 use crate::midend::builder::materialize::test_support::test_options;
 use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 
@@ -509,7 +510,6 @@ fn reevaluated_across_a_later_write() -> PcodeFunction {
 
 #[test]
 fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
-    use crate::midend::support::LoweringSite;
     let pcode = reevaluated_across_a_later_write();
     let options = options();
     let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
@@ -541,4 +541,135 @@ fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
         LoweringSite { block_idx: 6, op_idx: 1 },
     ));
     assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
+}
+
+/// The two-arm join of `two_nested_movw_movt_arms`, followed by an
+/// accumulating loop on the same register:
+///
+/// ```text
+/// J (b5, reads lr) -> H (b6) -> L (b7: lr = lr + 1) -> H | X (b8: return)
+/// ```
+///
+/// The join's phi is an operand of the loop head's phi. The loop-carried
+/// owner names the head and the accumulator, so a web that renamed only the
+/// join's writes would leave the head reading a name nothing assigns.
+fn exit_join_of_an_accumulating_loop() -> PcodeFunction {
+    let mut pcode = two_nested_movw_movt_arms();
+    pcode.blocks[5] = blk(
+        5,
+        0x6000,
+        vec![6],
+        vec![
+            mk(0x30, 0x6000, PcodeOpcode::Store, None, vec![Varnode::constant(3, 8), uniq(0x930, 8), reg(LR)]),
+            branch(0x31, 0x6004, 0x7000),
+        ],
+    );
+    pcode.blocks.push(blk(
+        6,
+        0x7000,
+        vec![7, 8],
+        vec![
+            mk(0x70, 0x7000, PcodeOpcode::IntEqual, Some(uniq(0x909, 1)), vec![uniq(0x929, 4), Varnode::constant(2, 4)]),
+            cbranch(0x71, 0x7004, 0x9000, uniq(0x909, 1)),
+        ],
+    ));
+    pcode.blocks.push(blk(
+        7,
+        0x8000,
+        vec![6],
+        vec![
+            mk(0x80, 0x8000, PcodeOpcode::IntAdd, Some(reg(LR)), vec![reg(LR), Varnode::constant(1, 4)]),
+            branch(0x81, 0x8004, 0x7000),
+        ],
+    ));
+    pcode.blocks.push(blk(
+        8,
+        0x9000,
+        Vec::new(),
+        vec![mk(0x90, 0x9000, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)])],
+    ));
+    pcode
+}
+
+#[test]
+fn declined_loop_head_a_leaf_is_shared_with_a_loop_head_phi_outside_the_web() {
+    // The reader is the join, not the loop head: the head's phi is reached
+    // only through the class's closure under use.
+    assert_declined(&exit_join_of_an_accumulating_loop(), JoinWebDecline::LoopHead);
+}
+
+/// The two-arm join of `two_nested_movw_movt_arms`, whose reader is a call
+/// argument: `r0 = lr; call f`. The argument is recovered at the call, an
+/// operation that does not read the web's register.
+fn join_reader_is_a_call_argument() -> PcodeFunction {
+    let mut pcode = two_nested_movw_movt_arms();
+    pcode.blocks[5] = blk(
+        5,
+        0x6000,
+        Vec::new(),
+        vec![
+            mk(0x30, 0x6000, PcodeOpcode::Copy, Some(reg(0x20)), vec![reg(LR)]),
+            mk(0x31, 0x6004, PcodeOpcode::Call, None, vec![Varnode::constant(0x7000, 4)]),
+            mk(0x32, 0x6008, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)]),
+        ],
+    );
+    pcode
+}
+
+/// The rebuild of `pcode`, stopped after its first pass: the builder, the
+/// first lowering's seed and the validation input.
+fn rebuilt_builder(pcode: &PcodeFunction) -> (PreviewBuilder<'static>, JoinWebSeed) {
+    let options: &'static MlilPreviewOptions = Box::leak(Box::new(options()));
+    let pcode: &'static PcodeFunction = Box::leak(Box::new(pcode.clone()));
+    let mut first = PreviewBuilder::new_with_binary(pcode, options, None, None);
+    first.build_hir_pass("join_web", 0x1000).expect("first pass");
+    let seed = first.join_web.repair.take().expect("a repairable web");
+    let mut fresh = PreviewBuilder::new_with_binary(pcode, options, None, None);
+    fresh.join_web.seed = Some(seed.clone());
+    fresh.build_hir_pass("join_web", 0x1000).expect("rebuild");
+    (fresh, seed)
+}
+
+#[test]
+fn a_read_of_a_web_value_under_another_name_discards_the_rebuild() {
+    // Independent of the four fallback sites: whatever produced the read, a
+    // web value lowered under a name the readers used before the repair is a
+    // leak, and one leak discards the rebuild.
+    let (mut fresh, seed) = rebuilt_builder(&two_nested_movw_movt_arms());
+    assert_eq!(
+        fresh.validate_join_web_repair(&seed),
+        Ok(()),
+        "the untouched rebuild validates"
+    );
+    let reader = fresh.join_web.applied[0].clone();
+    let site = LoweringSite { block_idx: 5, op_idx: 0 };
+    fresh.current_lowering_site = Some(site);
+    let own_name = Ok(PreHirExpr::Var(reader.name.clone()));
+    fresh.note_join_web_read_result(&reg(LR), &own_name);
+    assert!(fresh.join_web.leaks.is_empty(), "the web's own name is no leak");
+    let hardware = Ok(PreHirExpr::Var(reader.reader_names.iter().next().cloned().expect("a reader name")));
+    fresh.note_join_web_read_result(&reg(LR), &hardware);
+    assert_eq!(fresh.join_web.leaks.len(), 1, "the hardware name is a leak");
+    assert_eq!(
+        fresh.validate_join_web_repair(&seed),
+        Err(JoinWebRepairFailure::Validation),
+        "a leaked read discards the rebuild"
+    );
+}
+
+#[test]
+fn a_synthetic_read_of_the_web_register_under_a_reader_name_is_a_leak() {
+    // A read at a site whose operation does not read the register (a call
+    // argument recovered at the call) has no SSA value; it may still be a
+    // web value, so it must not come out as the register's old name.
+    let (mut fresh, _) = rebuilt_builder(&two_nested_movw_movt_arms());
+    let reader = fresh.join_web.applied[0].clone();
+    // Block 5, op 1 is the return: it does not read `lr`.
+    fresh.current_lowering_site = Some(LoweringSite { block_idx: 5, op_idx: 1 });
+    let hardware = Ok(PreHirExpr::Var(reader.reader_names.iter().next().cloned().expect("a reader name")));
+    fresh.note_join_web_read_result(&reg(LR), &hardware);
+    assert_eq!(fresh.join_web.leaks.len(), 1);
+    let other_register = Ok(PreHirExpr::Var("r9".to_string()));
+    fresh.note_join_web_read_result(&reg(0x4c), &other_register);
+    assert_eq!(fresh.join_web.leaks.len(), 1, "another register is no leak");
 }
