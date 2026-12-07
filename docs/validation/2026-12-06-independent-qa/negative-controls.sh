@@ -71,6 +71,7 @@ gcc -O0 -fno-inline -fcf-protection=none -o sg_gcc_O0 "$src/sg.c"
 x64 sr_gcc_O2 gcc O2 "$src/sr.c"
 x64 qa1_gcc_O3 gcc O3 "$here/qa1.c"
 x64 qa2_gcc_O3 gcc O3 "$here/qa2.c"
+x64 qa2_gcc_O2 gcc O2 "$here/qa2.c"
 
 python3 - "$cli" <<'EOF'
 import json, subprocess, sys
@@ -97,13 +98,15 @@ CTL = [
     ('a64g', 'bump', '#1979', 'diverged'),
     ('a64g', 'store_data', '#1980', 'diverged'),
     ('a64g', 'store_bss', '#1981 (blind spot: false pass)', 'equivalent'),
-    ('div', 'sdiv7', '#1982', 'diverged'),
+    # #2048 fixed sdiv7 (compile-and-run 199,995/200,000 -> 0 wrong) and char_sign (128/256 -> 0);
+    # diverged again means the sign of the widening multiply or of movsbl is lost again.
+    ('div', 'sdiv7', '#1982 fixed by #2048', 'equivalent'),
     ('div', 'umod10', '#1982', 'diverged'),
     ('a64z', 'popc', '#1988', 'diverged'),
     ('a64s_O0', 'u8s16', '#1989', 'diverged'),
     ('a64s_O2', 'u8s16', '#1989', 'diverged'),
     ('qa1_i386_O2', 'imin', '#1968 (x86-32)', 'diverged'),
-    ('qa1_i386_O0', 'char_sign', '#2004', 'diverged'),
+    ('qa1_i386_O0', 'char_sign', '#2004 fixed by #2048', 'equivalent'),
     ('qa1_i386_O0', 'smod16', '#2005', 'diverged'),
     ('qa2_i386_O2', 'call_in_loop', '#2006', 'diverged'),
     ('qa1_i386_O0', 'bswap16', '#1985 (x86-32)', 'diverged'),
@@ -122,6 +125,7 @@ CTL = [
     ('sg_gcc_O0', 'max_el', '#2023', 'diverged'),
     ('qa2_gcc_O3', 'copy_n', '#2027 (pointer args: synthetic-only evidence)', 'diverged'),
     ('qa1_gcc_O3', 'sum_arr', '#2027, #2012', 'diverged'),
+    ('qa2_gcc_O2', 'mixed_args', '#2057 (regression from #2048)', 'diverged'),
 ]
 
 def addr_of(binary, fn):
