@@ -316,6 +316,21 @@ Inputs are the host's stripped system binaries, read only. The cwd has no `fissi
 
 The same binaries report 214 fewer `equivalent` and 218 more `inconclusive` on `main` than on v0.8.0. No decompiler output changed. Release notes and any dashboards that compare `equivalent` counts across this boundary should say so. Otherwise the drop reads as a regression.
 
+## Test quality: do the fixes' tests fail without the fix?
+
+Each check breaks the fix on purpose and runs the PR's own test. A test that still passes against a broken fix proves nothing.
+
+| change | mutant | result |
+|---|---|---|
+| #1995 (merged; `ground_truth_unhandled_userop`, 12 tests, all pass on `main` 50900773) | M1: the tree path ignores unanswered userops (`if false && !machine.unanswered.is_empty()`) | killed by 5 tests |
+| | M2: every call trusted, not only those before the first unanswered value | killed by 1 (`a_difference_after_the_unanswered_userop_is_not_a_verdict`) |
+| | M3: the failed-run path ignores unanswered userops | killed by 3 |
+| | M4: the driver records every call as made before the unanswered value | killed by 1 (`a_call_after_the_unanswered_userop_does_not_survive_a_trap`) |
+| open PR #1729 (`a_narrow_read_of_a_wider_call_result_is_its_low_part`) | the narrow read lowered to the bare binding | fails (`Var("rax")` vs `Cast{u32}`) |
+| | the low-part guard forced true | fails (the `XMM0` case) |
+
+All 6 mutants are killed. M2 and M4 are each caught by one test only, so those two tests carry the prefix-trust rule alone. Script: `2026-12-06-independent-qa/mutants-1995.py <checkout> <target-dir>`.
+
 ## Not evaluated / partial
 
 - Installation on macOS and Windows, and the rpm, Homebrew, Scoop and `apt install` paths (Linux x86-64 `install.sh`, `.deb` contents and `install-resources.sh` were exercised; see above).
