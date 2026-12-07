@@ -80,7 +80,9 @@ CTL = [
     ('cmov', 'clamp', '#1968', 'diverged'),
     ('setcc', 'nested', '#1969', 'diverged'),
     ('udiv', 'mul3plus', '#1970', 'diverged'),
-    ('loop_O2', 'sum_to', '#1972', 'diverged'),
+    # #1972 was fixed by #2043 (compile-and-run 0/2,011 wrong on the reproducer); this row
+    # now guards against its return: diverged again means the loop is dropped again.
+    ('loop_O2', 'sum_to', '#1972 fixed by #2043', 'inconclusive'),
     ('loop_Os', 'sum_to', '#1973', 'diverged'),
     ('fib', 'fib_iter', '#1976', 'diverged'),
     ('names', 'encrypt', '#1962', 'diverged'),
