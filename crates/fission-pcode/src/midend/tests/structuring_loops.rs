@@ -2661,14 +2661,39 @@ fn do_while_x86_zext_passthrough_accumulator_naming() {
         "expected the accumulated value returned, got stale temp or zero: {code}"
     );
 
-    // Secondary invariant: the loop body defines the variable the return reads,
-    // not a temp the return never sees.
+    // Secondary invariant: the loop accumulates. The returned local's loop
+    // definition reads a variable the loop assigns back from it
+    // (`xVar4 = ... iVar5 ...; iVar5 = (uint)xVar4`), so the return carries the
+    // running sum and not just the last element. The bare `acc += x` shape this
+    // test used to require is not needed: `xor eax, eax` is planned as emitted
+    // storage now. (The presentation pass falls back to the unpolished tree for
+    // this shape; see #2065: `inline_single_use_pure_assigns` counts uses only in
+    // the rest of the current statement list.)
     let (_, loop_body) = code.split_once("do {").expect("do-while loop");
+    let loop_lines: Vec<&str> = loop_body.lines().map(str::trim).collect();
+    let defines_from_cycle = returned_locals.iter().any(|local| {
+        loop_lines.iter().any(|line| {
+            let Some(rhs) = line.strip_prefix(&format!("{local} = ")) else {
+                return false;
+            };
+            // Another local read on the right, which the loop assigns from `local`.
+            rhs.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|word| word.contains("Var") && *word != local.to_string())
+                .any(|other| {
+                    loop_lines.iter().any(|assign| {
+                        assign
+                            .strip_prefix(&format!("{other} = "))
+                            .is_some_and(|back| {
+                                back.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                                    .any(|word| word == *local)
+                            })
+                    })
+                })
+        })
+    });
     assert!(
-        returned_locals.iter().any(|local| {
-            loop_body.contains(&format!("{local} = ")) || loop_body.contains(&format!("{local} +="))
-        }),
-        "expected the loop to define the returned variable: {code}"
+        defines_from_cycle,
+        "expected the returned local to be defined from a variable the loop assigns from it: {code}"
     );
 }
 

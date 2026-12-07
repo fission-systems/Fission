@@ -1391,10 +1391,9 @@ pub(in crate::midend) fn binary_op_folds_to_constant_zero(op: &PcodeOp) -> bool 
         [lhs, rhs] => [lhs, rhs],
         _ => return false,
     };
-    let is_zero = |vn: &Varnode| vn.is_constant && vn.offset == 0;
     match op.opcode {
         PcodeOpcode::IntXor | PcodeOpcode::IntSub => VarnodeKey::from(lhs) == VarnodeKey::from(rhs),
-        PcodeOpcode::IntAnd | PcodeOpcode::IntMult => is_zero(lhs) || is_zero(rhs),
+        PcodeOpcode::IntAnd | PcodeOpcode::IntMult => lhs.is_zero() || rhs.is_zero(),
         _ => false,
     }
 }
