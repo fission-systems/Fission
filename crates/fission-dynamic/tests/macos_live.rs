@@ -731,6 +731,95 @@ fn a_breakpoint_is_put_back_when_a_signal_ends_the_step_off_it() {
     assert_eq!(hits, 2, "the second call hit the breakpoint too");
 }
 
+/// `mark` runs once. `SIGUSR1` is ignored or handled, as the build says; the
+/// exit code is `10 * runs + handled`. The address reported is `mark`'s first
+/// instruction.
+fn asynchronous_signal_target(disposition: &str) -> String {
+    format!(
+        r#"
+#include <signal.h>
+#include <stdio.h>
+static volatile int ran, handled;
+static void on_signal(int signal) {{ handled++; }}
+__attribute__((noinline)) void mark(void) {{ ran++; }}
+int main(int argc, char **argv) {{
+    FILE *f = fopen(argv[1], "w");
+    fprintf(f, "%lx\n%lx\n", (unsigned long)&mark, 0UL);
+    fclose(f);
+    signal(SIGUSR1, {disposition});
+    raise(SIGSTOP);
+    mark();
+    return ran * 10 + handled;
+}}
+"#
+    )
+}
+
+unsafe extern "C" {
+    fn kill(pid: i32, signal: i32) -> i32;
+}
+
+/// Stop on a breakpoint, queue `SIGUSR1`, and continue: the signal's stop
+/// comes before the instruction runs, and continuing from it delivers the
+/// signal at the breakpoint. Returns the exit code and the breakpoint's hits.
+fn signal_at_a_breakpoint(disposition: &str, name: &str, returns_to_it: bool) -> (u32, u64) {
+    let (target, report) = build_c_target(name, &asynchronous_signal_target(disposition));
+    let (mut debugger, pid, mark) = launch_to_self_stop(&target, &report, None);
+    debugger.set_sw_breakpoint(mark).expect("set breakpoint");
+    debugger.continue_execution().unwrap();
+    match next_event(&mut debugger) {
+        DebugEvent::BreakpointHit { address, .. } => assert_eq!(address, mark),
+        other => panic!("expected the breakpoint, got {other:?}"),
+    }
+    // SAFETY: `kill` with a pid of the test's own child.
+    assert_eq!(unsafe { kill(pid as i32, 30) }, 0);
+    debugger.continue_execution().unwrap();
+    match next_event(&mut debugger) {
+        // SIGUSR1 is 30 on macOS.
+        DebugEvent::Exception { code, address, .. } => {
+            assert_eq!(code, 30);
+            assert_eq!(address, mark, "the signal stops before `mark` runs");
+        }
+        other => panic!("expected the signal's stop, got {other:?}"),
+    }
+    debugger.continue_execution().unwrap();
+    if returns_to_it {
+        // The handler returned to the instruction: reached again, a new hit.
+        match next_event(&mut debugger) {
+            DebugEvent::BreakpointHit { address, .. } => assert_eq!(address, mark),
+            other => panic!("expected the breakpoint again, got {other:?}"),
+        }
+        debugger.continue_execution().unwrap();
+    }
+    let exit_code = match next_event(&mut debugger) {
+        DebugEvent::ProcessExited { exit_code } => exit_code,
+        other => panic!("expected exit, got {other:?}"),
+    };
+    (exit_code, debugger.list_breakpoints()[0].hits)
+}
+
+/// A signal that is ignored is never delivered: the thread goes on to execute
+/// the breakpoint instruction left in place for the delivery. That is not a
+/// hit, and the instruction runs once.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn an_ignored_signal_at_a_breakpoint_is_not_a_second_hit() {
+    let (exit_code, hits) = signal_at_a_breakpoint("SIG_IGN", "ignored-signal", false);
+    assert_eq!(exit_code, 10, "`mark` ran once, no handler ran");
+    assert_eq!(hits, 1, "one arrival, one hit");
+}
+
+/// A handler that returns to the breakpoint's instruction has reached it
+/// again: a second hit, then the instruction runs once and the handler ran
+/// once.
+#[test]
+#[ignore = "needs a signed test binary and Developer Tools access; run scripts/macos/run-live-debugger-tests.sh"]
+fn a_handler_returning_to_a_breakpoint_hits_it_again() {
+    let (exit_code, hits) = signal_at_a_breakpoint("on_signal", "returning-handler", true);
+    assert_eq!(exit_code, 11, "`mark` ran once and the handler once");
+    assert_eq!(hits, 2, "two arrivals, two hits");
+}
+
 /// A completed step is a step, wherever it lands.
 ///
 /// Stepping from one breakpoint onto the next instruction, which has a
