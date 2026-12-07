@@ -277,7 +277,10 @@ impl<'a> PreviewBuilder<'a> {
         if !self.options.is_64bit
             && !matches!(
                 self.options.calling_convention,
-                CallingConvention::Arm32 | CallingConvention::PowerPc32 | CallingConvention::Mips32
+                CallingConvention::Arm32
+                    | CallingConvention::PowerPc32
+                    | CallingConvention::LoongArch32
+                    | CallingConvention::Mips32
             )
         {
             return None;

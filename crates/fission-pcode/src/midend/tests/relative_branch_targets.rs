@@ -1251,3 +1251,92 @@ fn split_leaves_branch_into_middle_of_other_instruction_unsplit() {
     };
     assert!(crate::midend::cfg::split_complex_instruction_local_cfg(&func).is_none());
 }
+
+#[test]
+fn int_sext_folds_negative_const_and_casts_wide_source_signed() {
+    let options = preview_options();
+
+    let runtime_reg = |offset, size| Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset,
+        size,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ret_target = runtime_reg(0x288, 8);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x8000,
+            successors: vec![],
+            ops: vec![
+                // Subpiece/masked 32-bit unsigned constant 0xffff_fff5 sign-extended to 64 bits -> -11.
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntSExt,
+                    address: 0x8000,
+                    output: Some(runtime_reg(0x10, 8)),
+                    inputs: vec![cst(0xffff_fff5, 4)],
+                    asm_mnemonic: None,
+                },
+                // Compound non-Var expression (param_1 & 0xffff_ffff) sign-extended from 32 to 64 bits.
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntAnd,
+                    address: 0x8004,
+                    output: Some(uniq(0x5000, 4)),
+                    inputs: vec![runtime_reg(0x38, 4), cst(0xffff_ffff, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntSExt,
+                    address: 0x8008,
+                    output: Some(runtime_reg(0x18, 8)),
+                    inputs: vec![uniq(0x5000, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x800c,
+                    output: Some(runtime_reg(0x00, 8)),
+                    inputs: vec![runtime_reg(0x10, 8), runtime_reg(0x18, 8)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Load,
+                    address: 0x8010,
+                    output: Some(ret_target.clone()),
+                    inputs: vec![cst(3, 8), runtime_reg(0x20, 8)],
+                    asm_mnemonic: Some("RET".to_string()),
+                },
+                PcodeOp {
+                    seq_num: 5,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x8010,
+                    output: None,
+                    inputs: vec![cst(3, 8), ret_target],
+                    asm_mnemonic: Some("RET".to_string()),
+                },
+            ],
+        }],
+    };
+
+    let code = render_mlil_preview(&func, "sext_const", 0x8000, &options).expect("preview render");
+    assert!(
+        !code.contains("4294967285"),
+        "expected 32->64 negative constant sign extension (-11), got:\n{code}"
+    );
+    assert!(
+        code.contains("-11") || code.contains("- 11"),
+        "expected folded -11 term in output:\n{code}"
+    );
+    // A 32-bit value sign-extended to 64 bits reads as signed: printing only
+    // `(long long)` of the unsigned 32-bit register would zero-extend it.
+    assert!(
+        code.contains("(long long)(int)"),
+        "expected the 32-bit source to be cast signed before widening:\n{code}"
+    );
+}

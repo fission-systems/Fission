@@ -3,8 +3,8 @@
   "files": [
     {
       "path": "crates/fission-sleigh/specs/README.md",
-      "sha256": "db3a1be2c6e247ea89e406066b5f61f319f7907664de85588ef7aa7694e282e6",
-      "size": 34767,
+      "sha256": "aefef0f8f42777289351a46f1ca8d3c0f96ccee6b82a83cd5430e92d721ad3df",
+      "size": 36746,
       "source_path": "local migration note"
     },
     {
@@ -15,7 +15,7 @@
     },
     {
       "path": "crates/fission-sleigh/specs/compiled.sha256",
-      "sha256": "63697769b405ebbee705d31ae05c21ff4a8a62a66aa0ef3a6bf295ed8b0eb59c",
+      "sha256": "9f642b0c5a2b7650e788b3e26b9a5d4eadd2ac742e4b9523fbbec97e5ad406ca",
       "size": 31367,
       "source_path": "local: element-stream digests recorded from compiled/*.sla (#1199)"
     },
@@ -3579,8 +3579,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch32_instructions.sinc",
-      "sha256": "9a0cdeeb12b00142be106935ad07f63f04ac990595b64b157dbe8e553cf2188c",
-      "size": 42846,
+      "sha256": "e487e69c56e9c4515294f3b151c799070bb498ee43cced2f3456c991a4a90749",
+      "size": 42860,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch32_instructions.sinc"
     },
     {
@@ -3603,8 +3603,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch64_instructions.sinc",
-      "sha256": "8884ca4caa5c32263d50040c7528461a6e264149cd231fce1174a5eb7531710e",
-      "size": 25017,
+      "sha256": "4c28a0e96cc34fe9b9518f51d9f6e6caf653c9f967f7f274b65366748125617e",
+      "size": 25035,
       "source_path": "crates/fission-sleigh/specs/languages/Loongarch/loongarch64_instructions.sinc"
     },
     {
@@ -5901,8 +5901,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_be.slaspec",
-      "sha256": "822f089aad83f44945c4aa91aa9913a870d8642ba9ca4bf1a1068db13c09d1a6",
-      "size": 218,
+      "sha256": "ea14294932bf67af9af242170b0c598b31293b3b0354e37712c0516db87418ac",
+      "size": 416,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_be.slaspec"
     },
     {
@@ -5955,8 +5955,8 @@
     },
     {
       "path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.slaspec",
-      "sha256": "0fe4cf06d41919d13a9362f470f29fd03b3665d22aa31b2b1b553dd2050c017a",
-      "size": 224,
+      "sha256": "fb62310da6f26bb1c5480301d61d58ad2e6f87b92e4000bff8c2901c2aa2eaf3",
+      "size": 422,
       "source_path": "crates/fission-sleigh/specs/languages/PowerPC/ppc_64_le.slaspec"
     },
     {

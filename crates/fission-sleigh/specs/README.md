@@ -103,6 +103,7 @@ and logged here.
 | 2026-12-04 | none | The `.sla` files left the repository; the digests are unchanged | ADR 0022 step 2 |
 | 2026-12-05 | `AARCH64/AARCH64`, `AARCH64/AARCH64BE`, `AARCH64/AARCH64_AppleSilicon` | Dedicated `MSR NZCV, Xt` and `MRS Xt, NZCV` constructors reading/writing `NG`/`ZR`/`CY`/`OV` (#1794) | #1872 |
 | 2026-12-06 | `x86/x86`, `x86/x86-64` | MXCSR rounding and integer indefinite for VEX `VCVT*` (`avx.sinc`) and MMX `CVT*PI` (`ia.sinc`) (#1396); control: unchanged source reproduced both pinned digests first | #1631 |
+| 2026-12-06 | `Loongarch/loongarch{32,64}_f{32,64}`, `PowerPC/ppc_64_{le,be}` | Fix LoongArch rotate/64-bit imm shift/`bstrins`; add Power ISA `isel` to `ppc_64_{le,be}` | #1921 |
 | 2026-12-07 | `ARM/ARM6_{le,be}`, `ARM/ARM7_{le,be}`, `ARM/ARM8_{le,be}`, `ARM/ARM8m_{le,be}` | ARM32 `VCVT` float-to-integer constructors select the architectural saturating result instead of a raw `FLOAT_TRUNC` (F6.1.61) | #1996 |
 | 2026-12-07 | `PowerPC/ppc_32_*` (10), `PowerPC/ppc_64_*` (8) | PowerPC `fctid[z]`/`fctiw[z]` select the saturating result and a NaN's most negative value instead of a raw `FLOAT_TRUNC` | #1996 |
 
@@ -393,6 +394,26 @@ each is recorded in `MANIFEST.sha256.json` (`source_path`).
   `crates/fission-sleigh/tests/integration/x86_kuna_parity.rs` (each test fails on the
   released `.sla`); 2,000,000 random strings per mode (x86-64 and x86-32) lifted with
   both specs differ only in the instructions above. Re-apply with `scripts/sleigh/apply_x86_kuna_parity.py`.
+- `Loongarch/{loongarch32_instructions,loongarch64_instructions}.sinc` (and the four
+  compiled `Loongarch/*.sla`): (1) `rotr.w`, `rotri.w`, `rotr.d` and `rotri.d` now use
+  logical right shift (`>>`) and bitwise OR (`|`) instead of arithmetic right shift (`s>>`)
+  and `+`, which corrupted MSB=1 operands. (2) `slli.d`, `srai.d` and `srli.d` mask the
+  6-bit shift immediate with `& 0x3f` instead of `& 0x1f`, fixing 32..63-bit immediate shifts.
+  (3) `bstrins.w` and `bstrins.d` insert `(RJ & mask) << lsb` into `RD[msb:lsb]` instead of
+  upstream's `bstrpick` copy-paste that read `[msb:lsb]` into `RD[len-1:0]`. Evidence: the
+  LoongArch Reference Manual Vol. 1 v1.10, 2.2.2.1-2.2.2.4 (`ROTR`/`ROTRI` rotate the 32- or
+  64-bit value; the `.D` immediate shifts take a 6-bit `ui6`) and 2.2.3.8 (`BSTRINS.{W/D}`
+  replace `rd[msb:lsb]` with the low bits of `rj`), and Fission's emulator on raw blobs
+  (`fission_cli call`): `rotri.w` of `0x80000001` by 1 gives `0xffffffffc0000000` (upstream:
+  `0x40000000`), `srli.d` of `1<<63` by 37 gives `0x4000000` (upstream shifted by 5),
+  `bstrins.d a0, a1, 15, 8` with `a1 = 0xab` gives `0x111111111111ab11` (upstream cleared
+  `a0[7:0]` instead). Re-apply with `scripts/sleigh/apply_loongarch_rotate_shift_bitfield_fixes.py`.
+- `PowerPC/ppc_64_{le,be}.slaspec` (and compiled `PowerPC/ppc_64_{le,be}.sla`): include the
+  Power ISA `isel` constructor (identical to `quicciii.sinc`, which upstream includes only in
+  `ppc_64_isa_*`) so default 64-bit PowerPC ELF selection decodes `clang -O2` `iselgt`
+  instructions instead of failing with `DecodeNoMatch`. Evidence: Fission's emulator on a raw
+  `cmpd r4, r5; iselgt r3, r4, r5; blr` blob returns the larger of `r4` and `r5` (7 for 7/3,
+  9 for 2/9). Re-apply with `scripts/sleigh/apply_ppc64_isel.py`.
 - `ARM/ARMv8.sinc` and `ARM/ARMneon.sinc` (and the eight `ARM6`/`ARM7`/`ARM8`/`ARM8m` digests in
   `compiled.sha256`; `ARM4`/`ARM5` have no VFP): the `vcvt.{u32,s32}.{f32,f64}` constructors
   (`ARMv8.sinc`) and `vcvt<r>.s32.{f16,f32}` (`ARMneon.sinc`) select the result of Arm ARM F6.1.61

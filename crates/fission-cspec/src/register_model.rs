@@ -303,9 +303,14 @@ fn minimal_options_for_abi(abi: CallingConvention) -> crate::NirRenderOptions {
         | CallingConvention::LoongArch64 => (true, 8),
         _ => (false, 4),
     };
+    let is_big_endian = matches!(
+        abi,
+        CallingConvention::PowerPc32 | CallingConvention::PowerPc64
+    );
     crate::NirRenderOptions {
         calling_convention: abi,
         is_64bit,
+        is_big_endian,
         pointer_size,
         format: "PE".to_string(),
         ..Default::default()
@@ -440,6 +445,7 @@ pub fn register_namer_for_abi(abi: CallingConvention) -> RegisterNamer {
         float_return_offset: None,
         return_target: model.as_ref().and_then(|m| m.return_target_offset()),
         stack_pointer_offset: None,
+        is_big_endian: minimal_options_for_abi(abi).is_big_endian,
         model,
         pointer_size: minimal_options_for_abi(abi).pointer_size,
     }
@@ -502,6 +508,8 @@ pub struct RegisterNamer {
     pub return_target: Option<(u64, u32)>,
     /// Stack pointer offset in REGISTER space, if configured.
     pub stack_pointer_offset: Option<u64>,
+    /// The target stores multi-byte values most-significant byte first.
+    pub is_big_endian: bool,
     /// Resolved [`RegisterModel`] for alias families and register lookups.
     pub model: Option<Arc<RegisterModel>>,
     /// Target pointer width in bytes used for default register sizing.
@@ -536,6 +544,7 @@ impl RegisterNamer {
                 .and_then(|m| m.return_target_offset())
                 .or(options.cspec_return_target),
             stack_pointer_offset: options.cspec_stack_pointer_offset,
+            is_big_endian: options.is_big_endian,
             model,
             pointer_size: options.pointer_size,
         }
@@ -733,18 +742,40 @@ impl RegisterNamer {
             .or_else(|| x86_ia32_low_gpr_name(self.abi, offset, size))
             .or_else(|| x86_64_low_gpr_name(self.abi, offset, size))
             .or_else(|| {
-                if self.abi == CallingConvention::PowerPc64 && size == 4 {
-                    let slot_base = offset & !0x7;
-                    if slot_base != offset
-                        && offset
-                            .checked_add(u64::from(size))
-                            .is_some_and(|end| end <= slot_base.saturating_add(8))
-                    {
-                        return self.hw_name_at(slot_base, 8);
-                    }
+                if self.is_big_endian && size > 0 {
+                    self.big_endian_covering_hw_name(offset, size)
+                } else {
+                    None
                 }
-                None
             })
+    }
+
+    fn big_endian_covering_hw_name(&self, offset: u64, size: u32) -> Option<String> {
+        let access_end = offset.checked_add(u64::from(size))?;
+        let map = self.sla_map.as_ref()?;
+        let pick = |exact_lsb_end: bool| {
+            map.iter()
+                .filter(|&(&(reg_off, reg_sz), _)| {
+                    reg_off < offset
+                        && reg_sz > size
+                        && reg_off
+                            .checked_add(u64::from(reg_sz))
+                            .is_some_and(|reg_end| {
+                                if exact_lsb_end {
+                                    reg_end == access_end
+                                } else {
+                                    access_end <= reg_end
+                                }
+                            })
+                })
+                .min_by(|((off_a, sz_a), name_a), ((off_b, sz_b), name_b)| {
+                    sz_a.cmp(&sz_b)
+                        .then_with(|| off_b.cmp(&off_a))
+                        .then_with(|| name_a.cmp(name_b))
+                })
+                .map(|(_, name)| name.to_ascii_lowercase())
+        };
+        pick(true).or_else(|| pick(false))
     }
 
     fn x64_canonical_hw_name(&self, offset: u64, size: u32) -> Option<String> {
@@ -808,13 +839,26 @@ impl RegisterNamer {
                 (idx, is_high_slice)
             }
             _ => {
-                let name_family = self.model.as_ref().and_then(|m| m.family_index(&hw_name))?;
-                let idx = self.int_param_offsets.iter().position(|&param_offset| {
-                    self.model.as_ref().and_then(|m| {
-                        m.name_for(param_offset, self.param_slot_size())
-                            .and_then(|n| m.family_index(n))
-                    }) == Some(name_family)
-                });
+                let idx = if let Some(model) = self.model.as_ref() {
+                    model.family_index(&hw_name).and_then(|name_family| {
+                        self.int_param_offsets.iter().position(|&param_offset| {
+                            model
+                                .name_for(param_offset, self.param_slot_size())
+                                .and_then(|n| model.family_index(n))
+                                == Some(name_family)
+                        })
+                    })
+                } else {
+                    let slot_size = u64::from(self.param_slot_size());
+                    let access_end = (size > 0)
+                        .then(|| offset.checked_add(u64::from(size)))
+                        .flatten()?;
+                    self.int_param_offsets.iter().position(|&param_offset| {
+                        param_offset.checked_add(slot_size).is_some_and(|slot_end| {
+                            offset >= param_offset && access_end <= slot_end
+                        })
+                    })
+                };
                 (idx, false)
             }
         };
@@ -1036,6 +1080,15 @@ impl RegisterNamer {
         if let Some(ret_off) = self.return_offset {
             if vn.offset == ret_off {
                 return true;
+            }
+            if self.is_big_endian {
+                let slot_size = self.param_slot_size();
+                if vn.size > 0
+                    && vn.size < slot_size
+                    && vn.offset == ret_off.saturating_add(u64::from(slot_size - vn.size))
+                {
+                    return true;
+                }
             }
             if self.abi != CallingConvention::AArch64 {
                 return false;
@@ -1812,6 +1865,50 @@ mod preparation_cache_tests {
                 Some(("ah".to_string(), None))
             );
         }
+    }
+
+    #[test]
+    fn big_endian_ebpf_subregisters_resolve_to_containing_gpr_lowercase() {
+        let mut options = crate::NirRenderOptions {
+            is_64bit: true,
+            is_big_endian: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::Generic,
+            ..Default::default()
+        };
+        assert!(super::apply_register_model_for_language(
+            &mut options,
+            "eBPF:BE:64:default"
+        ));
+        let namer = RegisterNamer::from_options(&options);
+        // R1 is at 0x08..0x10 and R2 is at 0x10..0x18; on big-endian the 32-bit
+        // low halves live at offset +4 (0x0c and 0x14).
+        assert_eq!(namer.hw_name_at(0x0c, 4).as_deref(), Some("r1"));
+        assert_eq!(namer.hw_name_at(0x14, 4).as_deref(), Some("r2"));
+    }
+
+    #[test]
+    fn generic_abi_without_model_maps_param_offsets_to_param_names() {
+        let mut sla = std::collections::HashMap::new();
+        sla.insert((0x50, 8), "A0".to_string());
+        sla.insert((0x58, 8), "A1".to_string());
+        let options = crate::NirRenderOptions {
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: CallingConvention::Generic,
+            cspec_param_offsets: Some(vec![0x50, 0x58]),
+            sla_register_map: Some(sla),
+            ..Default::default()
+        };
+        let namer = RegisterNamer::from_options(&options);
+        assert_eq!(
+            namer.register_name_with_param_owned(0x50, 8),
+            Some(("param_1".to_string(), Some(0)))
+        );
+        assert_eq!(
+            namer.register_name_with_param_owned(0x58, 8),
+            Some(("param_2".to_string(), Some(1)))
+        );
     }
 
     #[test]

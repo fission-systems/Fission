@@ -25,7 +25,8 @@ pub trait CallingConvention: Send + Sync {
 
     /// The callee returns to `return_addr_reg() + return_addr_offset()`.
     /// MicroBlaze `brlid r15` leaves the call's own address in r15 and
-    /// `rtsd r15, 8` returns past the call and its delay slot; link-register
+    /// `rtsd r15, 8` returns past the call and its delay slot; SPARC `call`
+    /// leaves it in `%o7` and `ret`/`retl` jump to `%o7 + 8`. Link-register
     /// ABIs that hold the return address itself, and stack-return ones, use 0.
     fn return_addr_offset(&self) -> u64 {
         0
@@ -48,6 +49,20 @@ pub trait CallingConvention: Send + Sync {
     /// may overwrite every one.
     fn killed_by_call(&self) -> &[&'static str] {
         &[]
+    }
+
+    /// Constant the ABI subtracts from the stack pointer: the frame lives at
+    /// `sp + stack_bias()`. SPARC V9 uses 2047 (0x7ff); every other ABI 0.
+    fn stack_bias(&self) -> u64 {
+        0
+    }
+
+    /// Bytes above the (biased) stack pointer that the ABI reserves for
+    /// the register-window save area, which the process entry's argument
+    /// block starts past: glibc's sparc64 `_start` reads argc at
+    /// `%sp + STACK_BIAS + 16*8`. Zero for ABIs without register windows.
+    fn register_window_save_bytes(&self) -> u64 {
+        0
     }
 
     /// Extra stack bytes popped by the callee on return (e.g. x86-32 `stdcall` `ret N`).
@@ -393,8 +408,8 @@ impl CallingConvention for Arm32Cc {
         "r0"
     }
     fn return_addr_reg(&self) -> Option<&'static str> {
-        Some("r14")
-    } // LR
+        Some("lr")
+    }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         n as u64 * 4
     }
@@ -465,6 +480,189 @@ impl CallingConvention for PpcElfCc {
     }
     fn stack_arg_offset(&self, n: usize) -> u64 {
         0x08 + n as u64 * 4
+    }
+}
+
+/// RISC-V 64-bit LP64 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
+pub struct Riscv64Cc;
+impl CallingConvention for Riscv64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a0", "a1", "a2", "a3", "a4", "a5",
+            "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// RISC-V 32-bit ILP32 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
+pub struct Riscv32Cc;
+impl CallingConvention for Riscv32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a0", "a1", "a2", "a3", "a4", "a5",
+            "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// LoongArch 64-bit LP64 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
+pub struct LoongArch64Cc;
+impl CallingConvention for LoongArch64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
+            "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// LoongArch 32-bit ILP32 ABI (`a0`–`a7`, return in `a0`, return address in `ra`)
+pub struct LoongArch32Cc;
+impl CallingConvention for LoongArch32Cc {
+    fn wide_return_regs(&self, _endian: Endianness) -> Option<[&'static str; 2]> {
+        // LoongArch procedure call standard (la-abi-specs `lapcs.adoc`, which
+        // covers LA32): a value returns as the first named argument of its
+        // type would be passed, and a scalar of up to 2×GRLEN bits is passed
+        // in adjacent GARs with the low-order GRLEN bits in the lower-numbered
+        // one. So a 64-bit integer on LA32 returns low word in a0, high in a1.
+        Some(["a0", "a1"])
+    }
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "a0", "a1", "a2", "a3",
+            "a4", "a5", "a6", "a7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "a0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("ra")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 4
+    }
+}
+
+/// MIPS64 N64 ABI (`a0`–`a3`, `t0`–`t3` in Ghidra SLA `$4..$11`, return in `v0`, link in `ra`)
+pub struct Mips64Cc;
+impl CallingConvention for Mips64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "AT", "V0", "V1", "A0", "A1", "A2", "A3", "T0", "T1", "T2", "T3", "T4", "T5", "T6",
+            "T7", "T8", "T9", "RA",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["A0", "A1", "A2", "A3", "T0", "T1", "T2", "T3"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "V0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("RA")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        n as u64 * 8
+    }
+}
+
+/// SPARC 64-bit V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
+pub struct Sparc64Cc;
+impl CallingConvention for Sparc64Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["O0", "O1", "O2", "O3", "O4", "O5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "O0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("O7")
+    }
+    /// SPARC V9 (SCD 2.4.1 / Linux): above the biased `%sp` sit the 16-word
+    /// register-window save area (128 B) and six 8-byte home slots for the
+    /// register arguments (48 B), so the 7th argument is at
+    /// `%sp + 0x7ff + 0xb0` (clang emits `ldx [%sp+0x8af]`).
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        self.stack_bias() + 0xb0 + (n as u64) * 8
+    }
+    fn stack_bias(&self) -> u64 {
+        0x7ff
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
+    }
+    fn register_window_save_bytes(&self) -> u64 {
+        16 * 8
+    }
+}
+
+/// SPARC 32-bit V8/V9 ABI (`o0`–`o5`, return in `o0`, link in `o7`)
+pub struct Sparc32Cc;
+impl CallingConvention for Sparc32Cc {
+    fn killed_by_call(&self) -> &[&'static str] {
+        &[
+            "G1", "G2", "G3", "G4", "G5", "O0", "O1", "O2", "O3", "O4", "O5", "O7",
+        ]
+    }
+    fn arg_regs(&self) -> &[&'static str] {
+        &["O0", "O1", "O2", "O3", "O4", "O5"]
+    }
+    fn return_reg(&self) -> &'static str {
+        "O0"
+    }
+    fn return_addr_reg(&self) -> Option<&'static str> {
+        Some("O7")
+    }
+    fn stack_arg_offset(&self, n: usize) -> u64 {
+        0x5c + (n as u64) * 4
+    }
+    fn return_addr_offset(&self) -> u64 {
+        8
     }
 }
 
@@ -694,7 +892,7 @@ mod killed_by_call_tests {
     #[test]
     fn a_call_kills_its_argument_and_return_registers() {
         // (convention, argument registers its ABI makes call-saved)
-        let conventions: [(&dyn CallingConvention, &[&str]); 15] = [
+        let conventions: [(&dyn CallingConvention, &[&str]); 22] = [
             (&Win64Cc, &[]),
             (&SysV64Cc, &[]),
             (&Cdecl32Cc, &[]),
@@ -710,6 +908,13 @@ mod killed_by_call_tests {
             (&SuperH32Cc, &[]),
             (&RxCc, &[]),
             (&MmixCc, &[]),
+            (&Mips64Cc, &[]),
+            (&Riscv64Cc, &[]),
+            (&Riscv32Cc, &[]),
+            (&LoongArch64Cc, &[]),
+            (&LoongArch32Cc, &[]),
+            (&Sparc64Cc, &[]),
+            (&Sparc32Cc, &[]),
         ];
         for (cc, preserved) in conventions {
             let killed = cc.killed_by_call();

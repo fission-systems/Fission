@@ -867,7 +867,8 @@ impl EmulatorHarness {
         let mut state = MachineState::new();
         let mut linux_image = None;
         let mut pe_image = None;
-        match binary.format.as_str() {
+        let format_str = binary.format.as_str();
+        match format_str {
             "PE" => {
                 pe_image = Some(fission_emulator::os::windows::loader::load_pe(
                     &mut state, &binary,

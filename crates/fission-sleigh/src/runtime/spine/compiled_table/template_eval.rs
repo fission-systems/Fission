@@ -332,6 +332,9 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// `label 0` comes back out as `0xFFFFFFFF` in a 4-byte destination and no
     /// longer looks like a sentinel at all.
     pending_label_refs: Vec<(u32, u64)>,
+    /// Label references resolved within an inner `DelaySlotIndirect` or
+    /// `CrossBuild` scope before outer `label_positions` are restored.
+    resolved_label_refs: Vec<(u32, i64)>,
     /// Pre-computed delay slot instruction length in bytes (first slot only).
     /// Used for `InstNext2 = inst_next + delay_slot_length`.
     delay_slot_length: Option<u32>,
@@ -381,6 +384,7 @@ impl<'c> CompiledTableEmitter<'c> {
             sla_spaces: compiled.sla_spaces.clone(),
             label_positions: std::collections::BTreeMap::new(),
             pending_label_refs: Vec::new(),
+            resolved_label_refs: Vec::new(),
             delay_slot_length: None,
             delay_slot_bytes: 0,
             flow,
@@ -519,14 +523,35 @@ impl<'c> CompiledTableEmitter<'c> {
         Ok(())
     }
 
-    fn finish(self) -> Result<Vec<PcodeOp>> {
-        let label_positions = self.label_positions;
-        let pending = self.pending_label_refs;
+    fn resolve_scoped_label_refs(
+        &mut self,
+        pending: Vec<(u32, u64)>,
+        labels: &std::collections::BTreeMap<u64, u32>,
+    ) -> Result<()> {
+        for (op_index, label_num) in pending {
+            let &label_op_count = labels.get(&label_num).ok_or_else(|| {
+                anyhow!("branch at op {op_index} targets label {label_num}, which was never placed")
+            })?;
+            let branch_op =
+                i64::try_from(op_index).map_err(|_| anyhow!("branch op index exceeds i64"))?;
+            let label_pos =
+                i64::try_from(label_op_count).map_err(|_| anyhow!("label op index exceeds i64"))?;
+            self.resolved_label_refs
+                .push((op_index, label_pos - branch_op));
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<Vec<PcodeOp>> {
+        let label_positions = std::mem::take(&mut self.label_positions);
+        let pending = std::mem::take(&mut self.pending_label_refs);
+        self.resolve_scoped_label_refs(pending, &label_positions)?;
+        let resolved = self.resolved_label_refs;
         let mut ops = self.emitter.finish();
         // resolveRelatives: turn each internal-label branch destination into the
         // constant-space signed op distance to its label, preserving `target.size`
         // and encoding `offset` masked to width alongside `constant_val = relative`.
-        for (op_index, label_num) in pending {
+        for (op_index, relative) in resolved {
             let i = usize::try_from(op_index)
                 .map_err(|_| anyhow!("branch op index {op_index} exceeds usize"))?;
             let Some(op) = ops.get_mut(i) else {
@@ -541,16 +566,9 @@ impl<'c> CompiledTableEmitter<'c> {
                     op.opcode
                 );
             }
-            let &label_op_count = label_positions.get(&label_num).ok_or_else(|| {
-                anyhow!("branch at op {i} targets label {label_num}, which was never placed")
-            })?;
-            let branch_op = i64::try_from(i).map_err(|_| anyhow!("branch op index exceeds i64"))?;
-            let label_pos =
-                i64::try_from(label_op_count).map_err(|_| anyhow!("label op index exceeds i64"))?;
             // Positive = forward, negative = backward, both measured in ops from
             // the branch itself -- the convention every consumer here applies as
             // `target_index = branch_index + relative`.
-            let relative = label_pos - branch_op;
             let target = ops[i]
                 .inputs
                 .first_mut()
@@ -812,7 +830,11 @@ impl<'c> CompiledTableEmitter<'c> {
                 let space = self.read_template_varnode(&op.inputs[0], state, 0)?;
                 let ptr = self.read_template_varnode(&op.inputs[1], state, 0)?;
                 let out = self.materialize_write_varnode(out_tpl, state, mnemonic)?;
-                self.emitter.emit_load(out.clone(), space, ptr, mnemonic)?;
+                if space.is_constant && space.constant_val == 0 {
+                    self.emit_const_space_deref(out.clone(), ptr, mnemonic)?;
+                } else {
+                    self.emitter.emit_load(out.clone(), space, ptr, mnemonic)?;
+                }
                 self.commit_template_write_target(out_tpl, out, state, mnemonic)
             }
             CompiledOpTplOpcode::SegmentOp
@@ -965,6 +987,7 @@ impl<'c> CompiledTableEmitter<'c> {
                     RuntimePcodeEmitter::unique_seed_for_address(self.uniq_mask, target_pc);
                 let saved_emit = self.emitter.emit_context();
                 let saved_labels = std::mem::take(&mut self.label_positions);
+                let saved_pending_labels = std::mem::take(&mut self.pending_label_refs);
                 let saved_built = std::mem::take(&mut self.built_operands);
                 let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
                 self.emitter.set_emit_context(target_pc, unique_seed);
@@ -983,9 +1006,12 @@ impl<'c> CompiledTableEmitter<'c> {
                 self.crossbuild_depth -= 1;
                 self.exported_build_varnodes = saved_exported;
                 self.built_operands = saved_built;
-                self.label_positions = saved_labels;
+                let inner_labels = std::mem::replace(&mut self.label_positions, saved_labels);
+                let inner_pending =
+                    std::mem::replace(&mut self.pending_label_refs, saved_pending_labels);
                 self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
-                emit_result
+                emit_result?;
+                self.resolve_scoped_label_refs(inner_pending, &inner_labels)
             }
             CompiledOpTplOpcode::DelaySlotIndirect => {
                 if self.in_delay_slot {
@@ -1025,9 +1051,15 @@ impl<'c> CompiledTableEmitter<'c> {
                             RuntimePcodeEmitter::unique_seed_for_address(self.uniq_mask, slot_pc);
                         let saved_emit = self.emitter.emit_context();
                         let saved_labels = std::mem::take(&mut self.label_positions);
+                        let saved_pending_labels = std::mem::take(&mut self.pending_label_refs);
                         let saved_built = std::mem::take(&mut self.built_operands);
                         let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
-                        self.emitter.set_emit_context(slot_pc, unique_seed);
+                        // Tag delay-slot ops with the outer branch/return address so
+                        // basic-block construction retains them inside the branch's
+                        // block even when the outer instruction is terminal (e.g.
+                        // `jr ra; addu v0, a1, a0`), while using `slot_pc`'s unique
+                        // seed to keep temporary varnodes disjoint.
+                        self.emitter.set_emit_context(saved_emit.0, unique_seed);
                         let inner = (|| -> Result<()> {
                             for cop in &slot_state.constructor_template.ops {
                                 self.emit_op_template(&slot_state, cop)?;
@@ -1036,9 +1068,13 @@ impl<'c> CompiledTableEmitter<'c> {
                         })();
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
-                        self.label_positions = saved_labels;
+                        let inner_labels =
+                            std::mem::replace(&mut self.label_positions, saved_labels);
+                        let inner_pending =
+                            std::mem::replace(&mut self.pending_label_refs, saved_pending_labels);
                         self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
                         inner?;
+                        self.resolve_scoped_label_refs(inner_pending, &inner_labels)?;
                         fall_offset = fall_offset
                             .checked_add(u64::from(slot_len))
                             .ok_or_else(|| anyhow!("delay slot fallthrough offset overflow"))?;
@@ -1441,10 +1477,32 @@ impl<'c> CompiledTableEmitter<'c> {
         };
 
         let ptr = self.dynamic_pointer(ptr, plus)?;
-        self.emitter
-            .emit_load(temp.clone(), space_id, ptr, "LOAD")?;
+        if space.index == 0 || &*space.name == "const" {
+            self.emit_const_space_deref(temp.clone(), ptr, "COPY")?;
+        } else {
+            self.emitter
+                .emit_load(temp.clone(), space_id, ptr, "LOAD")?;
+        }
 
         Ok(Some(temp))
+    }
+
+    /// SLEIGH `*[const]:N expr` treats the dynamic value as an immediate in the
+    /// constant space rather than a memory address to dereference via `LOAD`.
+    fn emit_const_space_deref(&mut self, out: Varnode, src: Varnode, mnemonic: &str) -> Result<()> {
+        if src.size == out.size {
+            self.emitter.emit_copy(out, src, mnemonic)
+        } else if src.size < out.size {
+            self.emitter
+                .append_checked(PcodeOpcode::IntZExt, Some(out), vec![src], mnemonic)
+        } else {
+            self.emitter.append_checked(
+                PcodeOpcode::SubPiece,
+                Some(out),
+                vec![src, const_varnode(0, 4)],
+                mnemonic,
+            )
+        }
     }
 
     fn resolve_varnode_tpl(

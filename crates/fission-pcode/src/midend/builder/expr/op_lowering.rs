@@ -1,6 +1,21 @@
 use super::*;
 
 impl<'a> PreviewBuilder<'a> {
+    fn binding_bit_width(&self, name: &str) -> Option<u32> {
+        let ty = self
+            .temps
+            .values()
+            .find(|b| b.name == name)
+            .map(|b| &b.ty)
+            .or_else(|| self.params.values().find(|b| b.name == name).map(|b| &b.ty))
+            .or_else(|| self.locals.values().find(|s| s.name == name).map(|s| &s.ty))?;
+        match ty {
+            NirType::Int { bits, .. } => Some(*bits),
+            NirType::Ptr(_) => Some(self.options.pointer_size.saturating_mul(8)),
+            _ => None,
+        }
+    }
+
     /// Load element type: float when same-block non-copy consumers are
     /// float-class only. Unique temps reuse offsets across the function, so
     /// this deliberately does not scan later blocks.
@@ -142,23 +157,55 @@ impl<'a> PreviewBuilder<'a> {
                     expr: Box::new(expr),
                 })
             }
-            PcodeOpcode::Cast | PcodeOpcode::IntSExt => {
+            PcodeOpcode::Cast => {
                 let output = op
                     .output
                     .as_ref()
                     .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
                 let expr = self.lower_varnode(&op.inputs[0], visiting)?;
-                let expr = if op.opcode == PcodeOpcode::IntSExt {
-                    self.opaque_integer_operand_view(expr, &op.inputs[0], op.opcode)
-                } else {
-                    expr
-                };
                 Ok(PreHirExpr::Cast {
-                    ty: if op.opcode == PcodeOpcode::IntSExt {
-                        pcode_output_type_from_size(op.opcode, output.size)
+                    ty: type_from_size(output.size, false),
+                    expr: Box::new(expr),
+                })
+            }
+            PcodeOpcode::IntSExt => {
+                let output = op
+                    .output
+                    .as_ref()
+                    .ok_or(MlilPreviewError::UnsupportedExprAddressMaterialization)?;
+                let input = &op.inputs[0];
+                let expr = self.lower_varnode(input, visiting)?;
+                let expr = self.opaque_integer_operand_view(expr, input, op.opcode);
+                let out_ty = pcode_output_type_from_size(op.opcode, output.size);
+                if matches!(input.size, 1 | 2 | 4) && input.size < output.size {
+                    if let PreHirExpr::Const(val, _) = expr {
+                        let shift = 64 - input.size * 8;
+                        let signed_val = ((val as u64) << shift) as i64 >> shift;
+                        return Ok(PreHirExpr::Const(signed_val, out_ty));
+                    }
+                    let src_signed_ty = type_from_size(input.size, true);
+                    let unwrap_var_is_narrow = matches!(
+                        &expr,
+                        PreHirExpr::Var(name)
+                            if self.binding_bit_width(name).is_some_and(|bits| bits <= input.size * 8)
+                    );
+                    let signed_expr = if unwrap_var_is_narrow
+                        || matches!(&expr, PreHirExpr::Cast { ty, .. } if *ty == src_signed_ty)
+                    {
+                        expr
                     } else {
-                        type_from_size(output.size, false)
-                    },
+                        PreHirExpr::Cast {
+                            ty: src_signed_ty,
+                            expr: Box::new(expr),
+                        }
+                    };
+                    return Ok(PreHirExpr::Cast {
+                        ty: out_ty,
+                        expr: Box::new(signed_expr),
+                    });
+                }
+                Ok(PreHirExpr::Cast {
+                    ty: out_ty,
                     expr: Box::new(expr),
                 })
             }

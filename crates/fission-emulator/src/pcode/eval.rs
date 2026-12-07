@@ -902,6 +902,18 @@ impl<'a> Evaluator<'a> {
 
             PcodeOpcode::Load => {
                 let space_id = op.inputs[0].constant_val as u64;
+                if space_id == self.state.spaces_layout.const_space {
+                    // SLEIGH's dynamic `*[const]:N ptr` (Alpha `lda`, PPC
+                    // `rldic`/`rldimi`, ...) is the pointer value itself. The
+                    // lifter owns that rule and lowers it to a COPY / ZEXT /
+                    // SUBPIECE, so every consumer reads the same p-code. A LOAD
+                    // from the const space reaching here broke that contract,
+                    // and the constant space has no storage to read.
+                    anyhow::bail!(
+                        "LOAD from the const space at 0x{:x}: the lifter lowers `*[const]` dereferences",
+                        op.address
+                    );
+                }
                 let addr_node = self.read_varnode_shadow(&op.inputs[1]);
                 let out = op.output.as_ref().expect("LOAD must have output");
 
@@ -909,36 +921,27 @@ impl<'a> Evaluator<'a> {
                 // is concolic execution, and a symbolic pointer still has a
                 // concrete value. It used to load zero instead.
                 let addr = self.read_varnode_u64(&op.inputs[1])?;
-                if space_id == self.state.spaces_layout.const_space {
-                    // SLEIGH dynamic `*[const]:N ptr` (Alpha `lda`, PPC `rldic`/`rldimi`, ...)
-                    // materializes the pointer integer directly into `out`.
-                    self.write_varnode_u64(out, addr)?;
-                    if let Some(id) = addr_node {
-                        self.write_varnode_shadow(out, id);
-                    }
+                let raw = self.state.read_space(space_id, addr, out.size as usize)?;
+                let node = if !self.track_shadow {
+                    None
+                } else if let Some(ptr_node) = addr_node {
+                    // Symbolic pointer: the angr-style mixin.
+                    Some(
+                        crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
+                            self.state,
+                            self.solver,
+                            space_id,
+                            ptr_node,
+                            out.size,
+                        )?,
+                    )
                 } else {
-                    let raw = self.state.read_space(space_id, addr, out.size as usize)?;
-                    let node = if !self.track_shadow {
-                        None
-                    } else if let Some(ptr_node) = addr_node {
-                        // Symbolic pointer: the angr-style mixin.
-                        Some(
-                            crate::pcode::memory_mixin::MemoryMixin::handle_symbolic_read(
-                                self.state,
-                                self.solver,
-                                space_id,
-                                ptr_node,
-                                out.size,
-                            )?,
-                        )
-                    } else {
-                        self.state.get_shadow_memory(space_id, addr)
-                    };
-                    self.state.write_space(out.space_id, out.offset, &raw)?;
-                    // After the concrete bytes, which clear the shadow they cover.
-                    if let Some(id) = node {
-                        self.write_varnode_shadow(out, id);
-                    }
+                    self.state.get_shadow_memory(space_id, addr)
+                };
+                self.state.write_space(out.space_id, out.offset, &raw)?;
+                // After the concrete bytes, which clear the shadow they cover.
+                if let Some(id) = node {
+                    self.write_varnode_shadow(out, id);
                 }
             }
 
@@ -1727,4 +1730,47 @@ fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
         v |= (b as u64) << (i * 8);
     }
     v
+}
+
+#[cfg(test)]
+mod endian_tests {
+    use super::*;
+
+    /// A big-endian guest keeps a register's most significant byte at its
+    /// lowest offset: the 4-byte varnode at the register's offset is the high
+    /// half, the one at offset + 4 the low half.
+    #[test]
+    fn big_endian_subregister_reads_and_writes_align_on_msb() {
+        let mut state = MachineState::new();
+        state.spaces_layout.big_endian = true;
+        let reg_space = state.spaces_layout.register;
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: reg_space,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let full = reg(0x00, 8);
+        let high = reg(0x00, 4);
+        let low = reg(0x04, 4);
+
+        eval.write_varnode_u64(&full, 0x0102_0304_0506_0708)
+            .expect("write full 64-bit reg");
+        assert_eq!(
+            eval.read_varnode_u64(&high).expect("read high"),
+            0x0102_0304
+        );
+        assert_eq!(eval.read_varnode_u64(&low).expect("read low"), 0x0506_0708);
+
+        eval.write_varnode_u64(&low, 0xaabb_ccdd)
+            .expect("write low 32-bit subreg");
+        assert_eq!(
+            eval.read_varnode_u64(&full).expect("read updated full"),
+            0x0102_0304_aabb_ccdd
+        );
+    }
 }

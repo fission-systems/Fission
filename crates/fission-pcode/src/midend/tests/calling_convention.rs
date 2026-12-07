@@ -2237,6 +2237,99 @@ fn arm32_address_in_r1_does_not_force_u64_return() {
     );
 }
 
+/// `add r1, r1, r0; add r0, r1, #1; bx lr` is what clang -O2 emits for
+/// `uint64_t f(uint32_t a, uint32_t b) { uint32_t t = a + b; return
+/// ((uint64_t)t << 32) | (t + 1); }`, so a read of r1 after its definition is
+/// no proof that r1 is scratch. The same bytes may be a 32-bit function whose
+/// r1 is dead; only a caller can tell. Printing the pair keeps both halves.
+#[test]
+fn arm32_r1_read_after_def_keeps_u64_return_pair() {
+    let mut options = preview_options_for(CallingConvention::Arm32);
+    options.format = "ELF32".to_string();
+    options.pe_x64_only = false;
+    options.pointer_size = 4;
+    options.is_64bit = false;
+
+    let r0 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x20,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let r1 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x24,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let lr = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x58,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let ret_target = uniq(0x2000, 4);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x100040,
+            successors: vec![],
+            ops: vec![
+                // r1 = param_2 + param_1: the high half, also read below.
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100040,
+                    output: Some(r1.clone()),
+                    inputs: vec![r1.clone(), r0.clone()],
+                    asm_mnemonic: None,
+                },
+                // r0 = r1 + 1.
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::IntAdd,
+                    address: 0x100044,
+                    output: Some(r0),
+                    inputs: vec![r1, cst(1, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 2,
+                    opcode: PcodeOpcode::IntAnd,
+                    address: 0x100048,
+                    output: Some(ret_target.clone()),
+                    inputs: vec![lr, cst(0xffff_fffe, 4)],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 3,
+                    opcode: PcodeOpcode::Call,
+                    address: 0x100048,
+                    output: None,
+                    inputs: vec![ret_target.clone()],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 4,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x100048,
+                    output: None,
+                    inputs: vec![ret_target],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+
+    let code =
+        render_mlil_preview(&func, "hi_then_lo", 0x100040, &options).expect("preview render");
+    assert!(code.contains("unsigned long long hi_then_lo"), "{code}");
+    assert!(code.contains("<< 32"), "{code}");
+}
+
 #[test]
 fn arm32_branchind_tail_call_recovers_function_pointer_call() {
     let mut options = preview_options_for(CallingConvention::Arm32);

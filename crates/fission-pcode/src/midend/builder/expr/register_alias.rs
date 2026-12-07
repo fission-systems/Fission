@@ -115,7 +115,10 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
-    fn varnode_covers(candidate: &Varnode, requested: &Varnode) -> bool {
+    pub(in crate::midend::builder) fn varnode_covers(
+        candidate: &Varnode,
+        requested: &Varnode,
+    ) -> bool {
         let candidate_key = VarnodeKey::from(candidate);
         let requested_key = VarnodeKey::from(requested);
         Self::register_key_covers(&candidate_key, &requested_key)
