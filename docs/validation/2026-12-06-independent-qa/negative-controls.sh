@@ -97,7 +97,9 @@ CTL = [
     ('umulhi', 'umulhi', '#1964 (verifier false positive)', 'diverged'),
     ('bs16', 'hi_byte', '#1985 fixed by #2045', 'equivalent'),
     ('bs16', 'bswap16', '#1985 fixed by #2045', 'equivalent'),
-    ('fib_O2', 'fib_iter', '#1986', 'diverged'),
+    # #2058 fixed fib_iter (printed C never terminated -> 0/2,005 wrong) and sum_rec (1,998/2,005 -> 0) and gcc -O2 popc
+    # (932/935 -> 0) by compile-and-run; verify reaches only `inconclusive` on the first two.
+    ('fib_O2', 'fib_iter', '#1986 fixed by #2058', 'inconclusive'),
     ('w64v.exe', '@0x140001000', '#1987 (bump; PE without symbols)', 'diverged'),
     ('a64g', 'bump', '#1979', 'diverged'),
     ('a64g', 'store_data', '#1980', 'diverged'),
@@ -112,6 +114,8 @@ CTL = [
     ('qa1_i386_O2', 'imin', '#1968 (x86-32)', 'diverged'),
     ('qa1_i386_O0', 'char_sign', '#2004 fixed by #2048', 'equivalent'),
     ('qa1_i386_O0', 'smod16', '#2005', 'diverged'),
+    # Since #2058 the accumulator is back, but the counter is still read from `&local_20 + 1` and the printed C never
+    # terminates; verify says `inconclusive`, so the expectation stays `diverged`.
     ('qa2_i386_O2', 'call_in_loop', '#2006', 'diverged'),
     ('qa1_i386_O0', 'bswap16', '#1985 (x86-32) fixed by #2045', 'equivalent'),
     ('fm_gcc_O2', 'find_max', '#2012', 'diverged'),
@@ -125,8 +129,10 @@ CTL = [
     ('vec_clang_O2', 'fact', '#2018', 'diverged'),
     ('pint_clang_O0', 'parse_int', '#2020 (pointer arg: synthetic-only evidence)', 'diverged'),
     ('qa1_gcc_O1', 'fact', '#2021 (stubbed call: synthetic-only)', 'diverged'),
-    ('qa1_gcc_O2', 'popc', '#2022', 'diverged'),
-    ('sr_gcc_O2', 'sum_rec', '#2022', 'diverged'),
+    ('qa1_gcc_O2', 'popc', '#2022 fixed by #2058', 'equivalent'),
+    # #2058 regression: the list counter is dropped and 0 returned (compile-and-run 0 -> 9 wrong).
+    ('qa2_gcc_Os', 'list_len', '#2072 (regression from #2058)', 'diverged'),
+    ('sr_gcc_O2', 'sum_rec', '#2022 fixed by #2058', 'inconclusive'),
     ('sg_gcc_O0', 'cnt_desc', '#2023', 'diverged'),
     ('sg_gcc_O0', 'max_el', '#2023', 'diverged'),
     ('qa2_gcc_O3', 'copy_n', '#2027 (pointer args: synthetic-only evidence)', 'diverged'),
