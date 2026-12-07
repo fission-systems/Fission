@@ -200,6 +200,10 @@ pub fn lower_linear_body_with_depth_detailed(
             ));
         }
 
+        // The block's statements first: they decide which of its values are
+        // read through a variable, and an exit lowered before them rebuilds
+        // those values from inputs a later statement of the block rewrites.
+        let block_stmts = host.lower_block_stmts(idx)?;
         let terminator = host.lower_block_terminator(idx)?;
         if region_recovery
             && let LoweredTerminator::Cond {
@@ -238,12 +242,12 @@ pub fn lower_linear_body_with_depth_detailed(
                     ));
                 }
             };
-            body.extend(host.lower_block_stmts(idx)?);
+            body.extend(block_stmts);
             body.push(tail_stmt);
             return Ok(LinearBodyLoweringOutcome::Lowered((Rc::new(body), skip_to)));
         }
 
-        body.extend(host.lower_block_stmts(idx)?);
+        body.extend(block_stmts);
         match terminator {
             LoweredTerminator::Return(expr, origin) => {
                 body.push(PreHirStmt::Return(expr, origin));
