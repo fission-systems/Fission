@@ -15,6 +15,7 @@
 
 mod behavior_observation_fidelity;
 mod breakpoints;
+mod const_space_load;
 mod cortex_m_system_registers;
 mod coverage_fidelity;
 mod cpuid_userop;
@@ -29,6 +30,7 @@ mod fuzz_support;
 mod guest_faults;
 mod hle_coverage_smoke;
 mod hle_runtime_guard;
+mod imported_elf_oracles;
 mod instruction_budget;
 mod instruction_semantics;
 mod interp_block_cache;
@@ -65,6 +67,7 @@ mod throughput_bench;
 mod translation_coverage;
 mod ttd_sym_unit;
 mod ttd_travel;
+mod unanswered_dispatch_is_counted;
 mod unimplemented_opcode_is_reported;
 mod unmodelled_data_import;
 mod userop_dispatch;

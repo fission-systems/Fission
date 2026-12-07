@@ -1875,7 +1875,13 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build Sm;
 	build roundMode;
     local Sm16:2 = Sm(0);
-	Sd = trunc(Sm16);#VectorFloatToSigned(Sm16,roundMode);
+	# Fission: FPToFixed (signed: NaN -> 0, saturate to the 32-bit range; only an infinity can leave it)
+	local Sx:4 = float2float(Sm16);
+	local cl:1 = Sx f< 0xcf000000:4;
+	local cg:1 = Sx f>= 0x4f000000:4;
+	local ci:1 = !(nan(Sx) || cl || cg);
+	local cv:4 = (trunc(Sx) * zext(ci)) | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
+	Sd = cv;
 }
 
 :vcvt^roundMode^COND^".s32.f32" Sd,Sm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=2 &    c0606=1 &     c0404=0) | 
@@ -1885,7 +1891,12 @@ roundMode: 		is TMode=1 & thv_c0707=1	{ export 3:1; } # Round towards zero
 	build Sd;
 	build Sm;
 	build roundMode;
-	Sd = trunc(Sm);#VectorFloatToSigned(Sm16,roundMode);
+	# Fission: FPToFixed (signed: NaN -> 0, saturate to the 32-bit range)
+	local cl:1 = Sm f< 0xcf000000:4;
+	local cg:1 = Sm f>= 0x4f000000:4;
+	local ci:1 = !(nan(Sm) || cl || cg);
+	local cv:4 = (trunc(Sm) * zext(ci)) | (zext(cg) * 0x7fffffff:4) | (zext(cl) * 0x80000000:4);
+	Sd = cv;
 }
 
 :vcvt^roundMode^COND^".s32.f64" Sd,Dm  is ( ($(AMODE) & ARMcond=1 & c2327=0x1d &     c1921=7 &     c1618=5 &     c1011=2 &     c0809=3 &     c0606=1 &     c0404=0) | 

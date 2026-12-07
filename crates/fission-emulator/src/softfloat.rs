@@ -1,286 +1,1370 @@
-//! Optional pure-Rust softfloat helpers (feature `softfloat`).
+//! Host-independent IEEE 754 arithmetic for guest floating point.
 //!
-//! The default float path uses host `f32`/`f64` in [`super::float_ops`]. When the
-//! `softfloat` feature is enabled, ops route here for a more deterministic
-//! IEEE-ish policy without QEMU/vendor softfloat code:
-//! - explicit quieting of signaling NaNs on compare results
-//! - size-10 (x87) still approximated as f64 (documented limitation)
+//! Every float p-code op the evaluator runs goes through this module and
+//! only this module (#1930). Nothing here executes a host `f32` / `f64`
+//! instruction: values are carried as raw bits and computed with integers, so
+//! a result cannot depend on the CPU the emulator happens to run on.
 //!
-//! This is a correctness-oriented scaffold, not a full softfloat library.
+//! What the host used to decide, and is now explicit:
+//! - the sign and payload of a NaN *produced* by an invalid operation
+//!   (`inf - inf`, `0 * inf`, `0 / 0`, `sqrt(-1)`): x86 returns the negative
+//!   quiet NaN, AArch64 the positive one, and the guest's choice is a
+//!   [`DefaultNan`] fact of its architecture, not of the host;
+//! - the payload mapping of a NaN across a precision change;
+//! - float-to-integer truncation of NaN and of out-of-range values.
+//!
+//! Rounding is round-to-nearest-even, which is what every guest FPU defaults
+//! to; the guest's FP control/status state is #1243, not modelled here.
+//!
+//! Formats: IEEE binary16, binary32 and binary64 are computed natively. The
+//! x87 80-bit extended format is decoded, encoded, compared and converted
+//! exactly, but its arithmetic is carried out in binary64 and widened back
+//! (a documented approximation: the 64-bit significand does not fit the
+//! 128-bit intermediate the division and square root need).
 
-#![allow(dead_code)]
+use std::cmp::Ordering;
 
-fn bits_to_f64(bits: u64, size: u32) -> f64 {
-    match size {
-        2 => crate::pcode::eval::f16_to_f64(bits as u16),
-        4 => f32::from_bits(bits as u32) as f64,
-        8 | 10 => f64::from_bits(bits),
-        _ => f64::from_bits(bits),
+use crate::arch::{DefaultNan, NanPolicy};
+use crate::float_ops::FloatBinOp;
+
+/// A guest float format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Half,
+    Single,
+    Double,
+    /// x87 extended: 64-bit significand with an explicit integer bit.
+    X87,
+}
+
+impl Format {
+    /// The format of a float varnode of `size` bytes.
+    pub fn from_size(size: u32) -> Option<Self> {
+        match size {
+            2 => Some(Self::Half),
+            4 => Some(Self::Single),
+            8 => Some(Self::Double),
+            10 => Some(Self::X87),
+            _ => None,
+        }
+    }
+
+    /// Stored fraction bits (without the x87 explicit integer bit).
+    const fn frac_bits(self) -> u32 {
+        match self {
+            Self::Half => 10,
+            Self::Single => 23,
+            Self::Double => 52,
+            Self::X87 => 63,
+        }
+    }
+
+    const fn exp_bits(self) -> u32 {
+        match self {
+            Self::Half => 5,
+            Self::Single => 8,
+            Self::Double => 11,
+            Self::X87 => 15,
+        }
+    }
+
+    /// Significand precision `p`, the explicit integer bit included.
+    const fn precision(self) -> u32 {
+        match self {
+            Self::X87 => 64,
+            _ => self.frac_bits() + 1,
+        }
+    }
+
+    const fn bias(self) -> i32 {
+        (1 << (self.exp_bits() - 1)) - 1
+    }
+
+    /// Bit position of the exponent field. x87 has the integer bit below it.
+    const fn exp_shift(self) -> u32 {
+        match self {
+            Self::X87 => 64,
+            _ => self.frac_bits(),
+        }
+    }
+
+    const fn sign_shift(self) -> u32 {
+        self.exp_shift() + self.exp_bits()
+    }
+
+    const fn exp_all_ones(self) -> u128 {
+        (1u128 << self.exp_bits()) - 1
+    }
+
+    /// The quiet bit of a NaN fraction: the top fraction bit.
+    const fn quiet_bit(self) -> u128 {
+        1u128 << (self.frac_bits() - 1)
     }
 }
 
-fn f64_to_bits(val: f64, size: u32) -> u64 {
-    match size {
-        2 => u64::from(crate::pcode::eval::f64_to_f16(val)),
-        4 => {
-            let f = val as f32;
-            // Quiet NaN if signaling.
-            let bits = f.to_bits();
-            if f.is_nan() {
-                (bits | 0x0040_0000) as u64
-            } else {
-                bits as u64
-            }
-        }
-        8 | 10 => {
-            let bits = val.to_bits();
-            if val.is_nan() {
-                bits | 0x0008_0000_0000_0000
-            } else {
-                bits
-            }
-        }
-        _ => val.to_bits(),
+const fn low_mask(bits: u32) -> u128 {
+    if bits >= 128 {
+        u128::MAX
+    } else {
+        (1u128 << bits) - 1
     }
 }
 
-pub fn soft_binop(op: u32, size: u32, a_bits: u64, b_bits: u64) -> u64 {
-    soft_binop_with_policy(
-        op,
-        size,
-        crate::arch::NanPolicy::FirstOperand,
-        a_bits,
-        b_bits,
-    )
+fn bit_len(v: u128) -> i32 {
+    128 - v.leading_zeros() as i32
 }
 
-pub fn soft_binop_with_policy(
-    op: u32,
-    size: u32,
-    policy: crate::arch::NanPolicy,
-    a_bits: u64,
-    b_bits: u64,
-) -> u64 {
-    use super::float_ops::{FloatBinOp, propagate_nan_bits};
-    let is_arith = op == FloatBinOp::Add as u32
-        || op == FloatBinOp::Sub as u32
-        || op == FloatBinOp::Mul as u32
-        || op == FloatBinOp::Div as u32;
-    if is_arith {
-        if let Some(nan) = propagate_nan_bits(a_bits, b_bits, size, policy) {
-            return nan;
-        }
+// ── Unpacked values ─────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, Debug)]
+enum Class {
+    Zero,
+    Inf,
+    /// A NaN, carrying its fraction field (quiet bit included).
+    Nan(u128),
+    /// `m * 2^e`, with `m` normalised to exactly `precision` bits.
+    Finite {
+        e: i32,
+        m: u128,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Unpacked {
+    sign: bool,
+    class: Class,
+}
+
+fn unpack(fmt: Format, bits: u128) -> Unpacked {
+    let sign = (bits >> fmt.sign_shift()) & 1 == 1;
+    let exp = ((bits >> fmt.exp_shift()) & fmt.exp_all_ones()) as i32;
+    let frac_bits = fmt.frac_bits();
+    let frac = bits & low_mask(frac_bits);
+    if exp as u128 == fmt.exp_all_ones() {
+        let class = if frac == 0 {
+            Class::Inf
+        } else {
+            Class::Nan(frac)
+        };
+        return Unpacked { sign, class };
     }
-    if size == 4 {
-        let a = f32::from_bits(a_bits as u32);
-        let b = f32::from_bits(b_bits as u32);
-        return match op {
-            x if x == FloatBinOp::Add as u32 => (a + b).to_bits() as u64,
-            x if x == FloatBinOp::Sub as u32 => (a - b).to_bits() as u64,
-            x if x == FloatBinOp::Mul as u32 => (a * b).to_bits() as u64,
-            x if x == FloatBinOp::Div as u32 => (a / b).to_bits() as u64,
-            // IEEE: NaN compares false for ordered predicates.
-            x if x == FloatBinOp::Equal as u32 => u64::from(a == b),
-            x if x == FloatBinOp::NotEqual as u32 => u64::from(a != b),
-            x if x == FloatBinOp::Less as u32 => u64::from(a < b),
-            x if x == FloatBinOp::LessEqual as u32 => u64::from(a <= b),
-            _ => 0,
+    let (m_raw, e_raw) = match fmt {
+        // x87: the integer bit is part of the stored significand, and a
+        // denormal has the minimum exponent.
+        Format::X87 => (
+            bits & low_mask(64),
+            (if exp == 0 { 1 } else { exp }) - fmt.bias() - 63,
+        ),
+        _ if exp == 0 => (frac, 1 - fmt.bias() - frac_bits as i32),
+        _ => (
+            frac | (1u128 << frac_bits),
+            exp - fmt.bias() - frac_bits as i32,
+        ),
+    };
+    if m_raw == 0 {
+        return Unpacked {
+            sign,
+            class: Class::Zero,
         };
     }
-    let a = bits_to_f64(a_bits, size);
-    let b = bits_to_f64(b_bits, size);
-    match op {
-        x if x == FloatBinOp::Add as u32 => f64_to_bits(a + b, size),
-        x if x == FloatBinOp::Sub as u32 => f64_to_bits(a - b, size),
-        x if x == FloatBinOp::Mul as u32 => f64_to_bits(a * b, size),
-        x if x == FloatBinOp::Div as u32 => f64_to_bits(a / b, size),
-        // IEEE: NaN compares false for ordered predicates.
-        x if x == FloatBinOp::Equal as u32 => u64::from(a == b),
-        x if x == FloatBinOp::NotEqual as u32 => u64::from(a != b),
-        x if x == FloatBinOp::Less as u32 => u64::from(a < b),
-        x if x == FloatBinOp::LessEqual as u32 => u64::from(a <= b),
+    let lift = fmt.precision() as i32 - bit_len(m_raw);
+    Unpacked {
+        sign,
+        class: Class::Finite {
+            e: e_raw - lift,
+            m: m_raw << lift,
+        },
+    }
+}
+
+// ── Packing ─────────────────────────────────────────────────────────────────
+
+fn pack(fmt: Format, sign: bool, biased: u128, field: u128) -> u128 {
+    (u128::from(sign) << fmt.sign_shift()) | (biased << fmt.exp_shift()) | field
+}
+
+fn zero(fmt: Format, sign: bool) -> u128 {
+    pack(fmt, sign, 0, 0)
+}
+
+/// The integer bit an x87 infinity or NaN carries.
+const fn special_int_bit(fmt: Format) -> u128 {
+    match fmt {
+        Format::X87 => 1u128 << 63,
         _ => 0,
     }
 }
 
-pub fn soft_unop(op: u32, in_size: u32, out_size: u32, a_bits: u64) -> u64 {
-    use super::float_ops::{FloatUnOp, is_nan_bits, quiet_nan_bits};
-    match op {
-        x if x == FloatUnOp::Neg as u32 => {
-            if in_size == out_size && in_size == 2 {
-                return (a_bits ^ 0x8000) & 0xffff;
-            }
-            if in_size == out_size && in_size == 4 {
-                return (a_bits ^ 0x8000_0000) & 0xffff_ffff;
-            }
-            if in_size == out_size && in_size == 8 {
-                return a_bits ^ 0x8000_0000_0000_0000;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(-a, out_size)
-        }
-        x if x == FloatUnOp::Abs as u32 => {
-            if in_size == out_size && in_size == 2 {
-                return a_bits & 0x7fff;
-            }
-            if in_size == out_size && in_size == 4 {
-                return a_bits & 0x7fff_ffff;
-            }
-            if in_size == out_size && in_size == 8 {
-                return a_bits & 0x7fff_ffff_ffff_ffff;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.abs(), out_size)
-        }
-        x if x == FloatUnOp::Sqrt as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).sqrt().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.sqrt(), out_size)
-        }
-        x if x == FloatUnOp::Nan as u32 => {
-            let a = bits_to_f64(a_bits, in_size);
-            u64::from(a.is_nan())
-        }
-        x if x == FloatUnOp::Ceil as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).ceil().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.ceil(), out_size)
-        }
-        x if x == FloatUnOp::Floor as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).floor().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.floor(), out_size)
-        }
-        x if x == FloatUnOp::Round as u32 => {
-            if in_size == out_size && is_nan_bits(a_bits, in_size) {
-                return quiet_nan_bits(a_bits, out_size);
-            }
-            if in_size == out_size && in_size == 4 {
-                return f32::from_bits(a_bits as u32).round().to_bits() as u64;
-            }
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a.round(), out_size)
-        }
-        x if x == FloatUnOp::Trunc as u32 => {
-            // Truncate float → int bits in out_size.
-            let a = bits_to_f64(a_bits, in_size);
-            let i = a as i64;
-            crate::float_ops::mask_int(i as u64, out_size)
-        }
-        x if x == FloatUnOp::Int2Float as u32 => {
-            // Signed, at the input's own width -- as the default path and the
-            // interpreter read it. `as i64` made a four-byte -1 4294967295.
-            let i = crate::float_ops::sign_extend_u64(a_bits, in_size);
-            f64_to_bits(i as f64, out_size)
-        }
-        x if x == FloatUnOp::Float2Float as u32 => {
-            let a = bits_to_f64(a_bits, in_size);
-            f64_to_bits(a, out_size)
-        }
-        _ => 0,
+fn inf(fmt: Format, sign: bool) -> u128 {
+    pack(fmt, sign, fmt.exp_all_ones(), special_int_bit(fmt))
+}
+
+fn nan(fmt: Format, sign: bool, frac: u128) -> u128 {
+    pack(fmt, sign, fmt.exp_all_ones(), special_int_bit(fmt) | frac)
+}
+
+/// The NaN an invalid operation produces on the guest.
+fn default_nan(fmt: Format, dn: DefaultNan) -> u128 {
+    nan(fmt, dn == DefaultNan::Negative, fmt.quiet_bit())
+}
+
+/// Round `m * 2^e` to nearest-even in `fmt` and encode it.
+///
+/// The caller folds any bits it discarded below `m` into `m`'s lowest bit
+/// (jamming) and keeps at least two bits of `m` below the rounding position,
+/// so the rounding decision is exact.
+fn round_pack(fmt: Format, sign: bool, e: i32, m: u128) -> u128 {
+    if m == 0 {
+        return zero(fmt, sign);
     }
+    let p = fmt.precision() as i32;
+    let frac_bits = fmt.frac_bits() as i32;
+    let n = bit_len(m);
+    // Exponent of the lowest bit the result keeps: `p` bits from the top,
+    // or the subnormal floor, whichever is higher.
+    let floor = 1 - fmt.bias() - frac_bits;
+    let mut lsb = (e + n - p).max(floor);
+    let shift = lsb - e;
+    let mut sig = if shift <= 0 {
+        m << (-shift) as u32
+    } else if shift > n {
+        // Strictly below half a unit in the last place.
+        0
+    } else {
+        let s = shift as u32;
+        let (q, rem, half) = if s == 128 {
+            (0, m, 1u128 << 127)
+        } else {
+            (m >> s, m & low_mask(s), 1u128 << (s - 1))
+        };
+        q + u128::from(rem > half || (rem == half && q & 1 == 1))
+    };
+    if sig == 1u128 << p {
+        sig >>= 1;
+        lsb += 1;
+    }
+    if sig == 0 {
+        return zero(fmt, sign);
+    }
+    if bit_len(sig) < p {
+        // Subnormal: biased exponent 0, the significand is the whole field.
+        return pack(fmt, sign, 0, sig);
+    }
+    let biased = lsb + p - 1 + fmt.bias();
+    if biased as i64 >= fmt.exp_all_ones() as i64 {
+        return inf(fmt, sign);
+    }
+    let field = match fmt {
+        Format::X87 => sig,
+        _ => sig & low_mask(fmt.frac_bits()),
+    };
+    pack(fmt, sign, biased as u128, field)
+}
+
+// ── NaN rules ───────────────────────────────────────────────────────────────
+
+/// True when `bits` encodes a NaN of `fmt`.
+pub fn is_nan(fmt: Format, bits: u128) -> bool {
+    matches!(unpack(fmt, bits).class, Class::Nan(_))
+}
+
+fn is_snan(fmt: Format, bits: u128) -> bool {
+    matches!(unpack(fmt, bits).class, Class::Nan(f) if f & fmt.quiet_bit() == 0)
+}
+
+/// `bits` with the quiet bit set; sign and payload kept.
+pub fn quiet(fmt: Format, bits: u128) -> u128 {
+    bits | fmt.quiet_bit()
+}
+
+/// Pick and quiet the propagated NaN of a binary operation according to the
+/// guest architecture's [`NanPolicy`], on the raw bits before any widening
+/// (which on hardware quiets a signaling NaN and erases the distinction).
+fn propagate_nan(fmt: Format, a: u128, b: u128, policy: NanPolicy) -> Option<u128> {
+    let pick = |x: u128| Some(quiet(fmt, x));
+    match policy {
+        // The evaluator refuses a NaN operand under `Unverified` before it
+        // gets here; any other caller gets the IEEE first-operand order.
+        NanPolicy::FirstOperand | NanPolicy::Unverified => {
+            if is_nan(fmt, a) {
+                pick(a)
+            } else if is_nan(fmt, b) {
+                pick(b)
+            } else {
+                None
+            }
+        }
+        NanPolicy::SignalingFirst => {
+            if is_snan(fmt, a) {
+                pick(a)
+            } else if is_snan(fmt, b) {
+                pick(b)
+            } else if is_nan(fmt, a) {
+                pick(a)
+            } else if is_nan(fmt, b) {
+                pick(b)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+// ── Arithmetic ──────────────────────────────────────────────────────────────
+
+/// Alignment guard bits for addition. Any `p <= 64` plus the carry fits u128.
+const ADD_GUARD: i32 = 60;
+/// Numerator pre-shift for division; `p <= 53` keeps `m << DIV_SHIFT` in u128
+/// and leaves the quotient far more than `p + 2` bits.
+const DIV_SHIFT: u32 = 72;
+/// Radicand pre-shift for the square root (even, so the root's exponent is an
+/// integer).
+const SQRT_SHIFT: u32 = 68;
+
+fn add(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan) -> u128 {
+    use Class::{Finite, Inf, Zero};
+    match (a.class, b.class) {
+        (Inf, Inf) if a.sign != b.sign => default_nan(fmt, dn),
+        (Inf, _) => inf(fmt, a.sign),
+        (_, Inf) => inf(fmt, b.sign),
+        // Round-to-nearest: an exact zero sum is +0 unless both are -0.
+        (Zero, Zero) => zero(fmt, a.sign && b.sign),
+        (Zero, Finite { e, m }) => round_pack(fmt, b.sign, e, m),
+        (Finite { e, m }, Zero) => round_pack(fmt, a.sign, e, m),
+        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
+            // Normalised significands: a larger exponent is a larger value.
+            let (big_sign, be, bm, small_sign, se, sm) = if (ea, ma) >= (eb, mb) {
+                (a.sign, ea, ma, b.sign, eb, mb)
+            } else {
+                (b.sign, eb, mb, a.sign, ea, ma)
+            };
+            let d = (be - se) as u32;
+            let big = bm << ADD_GUARD;
+            let full = sm << ADD_GUARD;
+            // Align the smaller operand, jamming what falls off into bit 0.
+            let small = if d >= 128 {
+                u128::from(full != 0)
+            } else {
+                (full >> d) | u128::from(full & low_mask(d) != 0)
+            };
+            let mag = if big_sign == small_sign {
+                big + small
+            } else {
+                big - small
+            };
+            if mag == 0 {
+                return zero(fmt, false);
+            }
+            round_pack(fmt, big_sign, be - ADD_GUARD, mag)
+        }
+        _ => default_nan(fmt, dn),
+    }
+}
+
+fn mul(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan) -> u128 {
+    use Class::{Finite, Inf, Zero};
+    let sign = a.sign != b.sign;
+    match (a.class, b.class) {
+        (Inf, Zero) | (Zero, Inf) => default_nan(fmt, dn),
+        (Inf, _) | (_, Inf) => inf(fmt, sign),
+        (Zero, _) | (_, Zero) => zero(fmt, sign),
+        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
+            round_pack(fmt, sign, ea + eb, ma * mb)
+        }
+        _ => default_nan(fmt, dn),
+    }
+}
+
+fn div(fmt: Format, a: Unpacked, b: Unpacked, dn: DefaultNan) -> u128 {
+    use Class::{Finite, Inf, Zero};
+    let sign = a.sign != b.sign;
+    match (a.class, b.class) {
+        (Inf, Inf) | (Zero, Zero) => default_nan(fmt, dn),
+        (Inf, _) => inf(fmt, sign),
+        (_, Inf) => zero(fmt, sign),
+        (Zero, _) => zero(fmt, sign),
+        // Finite divided by zero.
+        (_, Zero) => inf(fmt, sign),
+        (Finite { e: ea, m: ma }, Finite { e: eb, m: mb }) => {
+            let num = ma << DIV_SHIFT;
+            let q = num / mb;
+            let sticky = u128::from(num % mb != 0);
+            round_pack(fmt, sign, ea - eb - DIV_SHIFT as i32, q | sticky)
+        }
+        _ => default_nan(fmt, dn),
+    }
+}
+
+fn isqrt(n: u128) -> u128 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = 1u128 << ((bit_len(n) + 1) / 2);
+    loop {
+        let y = (x + n / x) / 2;
+        if y >= x {
+            return x;
+        }
+        x = y;
+    }
+}
+
+fn sqrt_unpacked(fmt: Format, a: Unpacked, dn: DefaultNan) -> u128 {
+    match a.class {
+        Class::Zero => zero(fmt, a.sign),
+        Class::Inf if !a.sign => inf(fmt, false),
+        Class::Finite { e, m } if !a.sign => {
+            let (mut m, mut e) = (m, e);
+            if e & 1 != 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            let radicand = m << SQRT_SHIFT;
+            let root = isqrt(radicand);
+            let exact = root * root == radicand;
+            round_pack(
+                fmt,
+                false,
+                (e - SQRT_SHIFT as i32) / 2,
+                root | u128::from(!exact),
+            )
+        }
+        _ => default_nan(fmt, dn),
+    }
+}
+
+/// Compare two values. `None` when either is a NaN.
+fn compare(fmt: Format, a: u128, b: u128) -> Option<Ordering> {
+    let (ua, ub) = (unpack(fmt, a), unpack(fmt, b));
+    // Magnitude rank: zero < finite < infinity.
+    let rank = |c: Class| match c {
+        Class::Zero => Some((0u8, 0i32, 0u128)),
+        Class::Finite { e, m } => Some((1, e, m)),
+        Class::Inf => Some((2, 0, 0)),
+        Class::Nan(_) => None,
+    };
+    let (ra, rb) = (rank(ua.class)?, rank(ub.class)?);
+    if ra.0 == 0 && rb.0 == 0 {
+        return Some(Ordering::Equal);
+    }
+    Some(match (ua.sign, ub.sign) {
+        (false, true) => Ordering::Greater,
+        (true, false) => Ordering::Less,
+        (false, false) => ra.cmp(&rb),
+        (true, true) => rb.cmp(&ra),
+    })
+}
+
+/// A binary operation in one native format. x87 is carried out in binary64.
+pub fn binop(
+    op: FloatBinOp,
+    fmt: Format,
+    policy: NanPolicy,
+    dn: DefaultNan,
+    a: u128,
+    b: u128,
+) -> u128 {
+    if fmt == Format::X87 {
+        return match op {
+            FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div => {
+                let (x, y) = (
+                    convert(Format::X87, Format::Double, a),
+                    convert(Format::X87, Format::Double, b),
+                );
+                let r = binop(op, Format::Double, policy, dn, x, y);
+                convert(Format::Double, Format::X87, r)
+            }
+            _ => compare_op(op, Format::X87, a, b),
+        };
+    }
+    match op {
+        FloatBinOp::Add | FloatBinOp::Sub | FloatBinOp::Mul | FloatBinOp::Div => {
+            if let Some(n) = propagate_nan(fmt, a, b, policy) {
+                return n;
+            }
+            let ua = unpack(fmt, a);
+            let mut ub = unpack(fmt, b);
+            match op {
+                FloatBinOp::Add => add(fmt, ua, ub, dn),
+                FloatBinOp::Sub => {
+                    ub.sign = !ub.sign;
+                    add(fmt, ua, ub, dn)
+                }
+                FloatBinOp::Mul => mul(fmt, ua, ub, dn),
+                _ => div(fmt, ua, ub, dn),
+            }
+        }
+        _ => compare_op(op, fmt, a, b),
+    }
+}
+
+/// A float comparison; every predicate is false on a NaN except `!=`.
+fn compare_op(op: FloatBinOp, fmt: Format, a: u128, b: u128) -> u128 {
+    let ord = compare(fmt, a, b);
+    u128::from(match op {
+        FloatBinOp::Equal => ord == Some(Ordering::Equal),
+        FloatBinOp::NotEqual => ord != Some(Ordering::Equal),
+        FloatBinOp::Less => ord == Some(Ordering::Less),
+        _ => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
+    })
+}
+
+/// Square root. A NaN input comes back quieted; the root of a negative
+/// number is the guest's default NaN.
+pub fn sqrt(fmt: Format, dn: DefaultNan, a: u128) -> u128 {
+    if fmt == Format::X87 {
+        let r = sqrt(Format::Double, dn, convert(Format::X87, Format::Double, a));
+        return convert(Format::Double, Format::X87, r);
+    }
+    if is_nan(fmt, a) {
+        return quiet(fmt, a);
+    }
+    sqrt_unpacked(fmt, unpack(fmt, a), dn)
+}
+
+/// How [`round_integral`] picks the integer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntegralRound {
+    Ceil,
+    Floor,
+    /// Nearest, halves away from zero (C `round`).
+    Nearest,
+}
+
+/// Round to an integral value in the same format. A NaN comes back quieted.
+pub fn round_integral(fmt: Format, mode: IntegralRound, a: u128) -> u128 {
+    let u = unpack(fmt, a);
+    match u.class {
+        Class::Nan(_) => quiet(fmt, a),
+        Class::Zero | Class::Inf => a,
+        Class::Finite { e, m } => {
+            if e >= 0 {
+                return a;
+            }
+            let s = (-e) as u32;
+            let (mut q, nonzero, at_least_half) = if s >= 128 {
+                (0u128, true, false)
+            } else {
+                let rem = m & low_mask(s);
+                (m >> s, rem != 0, rem >= 1u128 << (s - 1))
+            };
+            let up = match mode {
+                IntegralRound::Ceil => !u.sign && nonzero,
+                IntegralRound::Floor => u.sign && nonzero,
+                IntegralRound::Nearest => at_least_half,
+            };
+            q += u128::from(up);
+            round_pack(fmt, u.sign, 0, q)
+        }
+    }
+}
+
+// ── Conversions ─────────────────────────────────────────────────────────────
+
+/// Convert between formats. A NaN keeps its sign and the top bits of its
+/// payload and is quieted, on x86 and AArch64 alike (Intel SDM `CVTSS2SD`,
+/// Arm ARM `FPConvertNaN`).
+pub fn convert(src: Format, dst: Format, bits: u128) -> u128 {
+    let u = unpack(src, bits);
+    match u.class {
+        Class::Zero => zero(dst, u.sign),
+        Class::Inf => inf(dst, u.sign),
+        Class::Nan(frac) => {
+            let (fs, fd) = (src.frac_bits(), dst.frac_bits());
+            let payload = if fd >= fs {
+                frac << (fd - fs)
+            } else {
+                frac >> (fs - fd)
+            };
+            nan(dst, u.sign, payload | dst.quiet_bit())
+        }
+        Class::Finite { e, m } => round_pack(dst, u.sign, e, m),
+    }
+}
+
+/// A signed integer as a float of `fmt`, rounded to nearest-even.
+pub fn int_to_float(fmt: Format, value: i64) -> u128 {
+    round_pack(fmt, value < 0, 0, u128::from(value.unsigned_abs()))
+}
+
+/// What truncating a float toward zero to a signed integer gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Truncated {
+    /// The integer part, which fits the requested width.
+    Value(i64),
+    Nan,
+    /// An infinity, or an integer part outside the signed range of the width.
+    OutOfRange {
+        negative: bool,
+    },
+}
+
+/// Truncate a float toward zero to a signed integer of `out_bytes` bytes
+/// (1..=8). What a NaN or an out-of-range value *becomes* is the guest's
+/// rule, applied by the caller ([`crate::arch::TruncOverflow`]).
+pub fn float_to_int(fmt: Format, bits: u128, out_bytes: u32) -> Truncated {
+    let width = (out_bytes.clamp(1, 8) * 8) as i32;
+    let u = unpack(fmt, bits);
+    let out_of_range = Truncated::OutOfRange { negative: u.sign };
+    match u.class {
+        Class::Nan(_) => Truncated::Nan,
+        Class::Zero => Truncated::Value(0),
+        Class::Inf => out_of_range,
+        Class::Finite { e, m } => {
+            let mag: u128 = if e >= 0 {
+                if bit_len(m) + e > 64 {
+                    return out_of_range;
+                }
+                m << e as u32
+            } else if (-e) as u32 >= 128 {
+                0
+            } else {
+                m >> (-e) as u32
+            };
+            // |min| = 2^(width-1) is representable, |max| + 1 is not.
+            let limit = 1u128 << (width - 1);
+            if mag > limit || (mag == limit && !u.sign) {
+                return out_of_range;
+            }
+            let mag = mag as i128;
+            Truncated::Value(if u.sign { -mag } else { mag } as i64)
+        }
+    }
+}
+
+/// The low `out_bytes` bytes (as an unsigned value) of the exact integer a
+/// float truncates to, in two's complement: the modular conversion of Arm
+/// `FJCVTZS` (JavaScript `ToInt32`). A NaN and an infinity are 0.
+pub fn float_to_int_modular(fmt: Format, bits: u128, out_bytes: u32) -> u64 {
+    let width = out_bytes.clamp(1, 8) * 8;
+    let u = unpack(fmt, bits);
+    let Class::Finite { e, m } = u.class else {
+        return 0;
+    };
+    let mag: u128 = if e >= 0 {
+        if e as u32 >= width {
+            0 // every set bit is above the kept width
+        } else {
+            m << e as u32
+        }
+    } else if (-e) as u32 >= 128 {
+        0
+    } else {
+        m >> (-e) as u32
+    };
+    let low = mag as u64;
+    let signed = if u.sign { low.wrapping_neg() } else { low };
+    if width == 64 {
+        signed
+    } else {
+        signed & ((1u64 << width) - 1)
+    }
+}
+
+/// `bits` with its sign bit flipped (`FLOAT_NEG`); payload untouched.
+pub fn negate(fmt: Format, bits: u128) -> u128 {
+    bits ^ (1u128 << fmt.sign_shift())
+}
+
+/// `bits` with its sign bit cleared (`FLOAT_ABS`); payload untouched.
+pub fn abs(fmt: Format, bits: u128) -> u128 {
+    bits & !(1u128 << fmt.sign_shift())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::float_ops::FloatBinOp;
 
-    /// `INT2FLOAT` reads its input as a signed integer of its own width: a
-    /// four-byte -1 is -1.0, not 4294967295.0.
+    const ADD: FloatBinOp = FloatBinOp::Add;
+
+    fn f32_bits(v: f32) -> u128 {
+        u128::from(v.to_bits())
+    }
+
+    fn f64_bits(v: f64) -> u128 {
+        u128::from(v.to_bits())
+    }
+
+    fn run32(op: FloatBinOp, a: u32, b: u32) -> u32 {
+        binop(
+            op,
+            Format::Single,
+            NanPolicy::FirstOperand,
+            DefaultNan::Negative,
+            u128::from(a),
+            u128::from(b),
+        ) as u32
+    }
+
+    fn run64(op: FloatBinOp, a: u64, b: u64) -> u64 {
+        binop(
+            op,
+            Format::Double,
+            NanPolicy::FirstOperand,
+            DefaultNan::Negative,
+            u128::from(a),
+            u128::from(b),
+        ) as u64
+    }
+
+    /// A small deterministic generator (SplitMix64): the tests need
+    /// reproducible pseudo-random bit patterns, not entropy.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        /// A pattern biased toward the edge cases: tiny/huge exponents,
+        /// subnormals, zeros, and operands close in magnitude.
+        fn bits64(&mut self) -> u64 {
+            let r = self.next();
+            match r % 8 {
+                0 => r.rotate_left(17) & 0x800f_ffff_ffff_ffff, // subnormal
+                1 => r.rotate_left(9) & 0xffff_ffff_ffff_ffff & !(0x7ffu64 << 52), // exp 0
+                2 => (r.rotate_left(5) & 0x800f_ffff_ffff_ffff) | (0x3fe_u64 << 52),
+                3 => (r.rotate_left(5) & 0x800f_ffff_ffff_ffff) | (0x3ff_u64 << 52),
+                4 if r & 0x100 != 0 => (r & 1) << 63, // +0 / -0
+                _ => r.rotate_left(3),
+            }
+        }
+
+        fn bits32(&mut self) -> u32 {
+            let r = self.next();
+            match r % 8 {
+                0 => (r >> 7) as u32 & 0x807f_ffff,
+                1 => (r >> 11) as u32 & !(0xffu32 << 23),
+                2 => ((r >> 5) as u32 & 0x807f_ffff) | (0x7e << 23),
+                3 => ((r >> 5) as u32 & 0x807f_ffff) | (0x7f << 23),
+                4 if r & 0x100 != 0 => ((r & 1) as u32) << 31, // +0 / -0
+                _ => (r >> 13) as u32,
+            }
+        }
+    }
+
+    /// The host's own IEEE 754 arithmetic is an independent oracle for
+    /// every *non-NaN* result: IEEE 754 fixes those bit for bit. NaN results
+    /// are exactly what the host does not fix, so they are not compared.
     #[test]
-    fn int2float_sign_extends_a_narrow_input() {
-        use crate::float_ops::FloatUnOp;
-        let r = soft_unop(FloatUnOp::Int2Float as u32, 4, 8, 0xFFFF_FFFF);
-        assert_eq!(f64::from_bits(r), -1.0);
-        let r = soft_unop(FloatUnOp::Int2Float as u32, 2, 4, 0xFFFE);
-        assert_eq!(f32::from_bits(r as u32), -2.0);
-        let r = soft_unop(FloatUnOp::Int2Float as u32, 8, 8, 5);
-        assert_eq!(f64::from_bits(r), 5.0);
+    fn single_arithmetic_matches_ieee_for_every_non_nan_result() {
+        let mut rng = Rng(1);
+        for _ in 0..400_000 {
+            let (a, b) = (rng.bits32(), rng.bits32());
+            let (fa, fb) = (f32::from_bits(a), f32::from_bits(b));
+            if fa.is_nan() || fb.is_nan() {
+                continue;
+            }
+            for (op, want) in [
+                (FloatBinOp::Add, fa + fb),
+                (FloatBinOp::Sub, fa - fb),
+                (FloatBinOp::Mul, fa * fb),
+                (FloatBinOp::Div, fa / fb),
+            ] {
+                if want.is_nan() {
+                    continue;
+                }
+                assert_eq!(
+                    run32(op, a, b),
+                    want.to_bits(),
+                    "{op:?} {a:#010x} {b:#010x}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn soft_add_f32() {
-        let a = 1.5f32.to_bits() as u64;
-        let b = 2.25f32.to_bits() as u64;
-        let r = soft_binop(FloatBinOp::Add as u32, 4, a, b);
-        let f = f32::from_bits(r as u32);
-        assert!((f - 3.75).abs() < 1e-6);
+    fn double_arithmetic_matches_ieee_for_every_non_nan_result() {
+        let mut rng = Rng(2);
+        for _ in 0..400_000 {
+            let (a, b) = (rng.bits64(), rng.bits64());
+            let (fa, fb) = (f64::from_bits(a), f64::from_bits(b));
+            if fa.is_nan() || fb.is_nan() {
+                continue;
+            }
+            for (op, want) in [
+                (FloatBinOp::Add, fa + fb),
+                (FloatBinOp::Sub, fa - fb),
+                (FloatBinOp::Mul, fa * fb),
+                (FloatBinOp::Div, fa / fb),
+            ] {
+                if want.is_nan() {
+                    continue;
+                }
+                assert_eq!(
+                    run64(op, a, b),
+                    want.to_bits(),
+                    "{op:?} {a:#018x} {b:#018x}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn soft_nan_propagation_matches_policy() {
-        use crate::arch::NanPolicy;
-        use crate::float_ops::FloatUnOp;
+    fn sqrt_matches_ieee_for_every_non_nan_result() {
+        let mut rng = Rng(3);
+        for _ in 0..200_000 {
+            let a = rng.bits64();
+            let want = f64::from_bits(a).sqrt();
+            if !want.is_nan() {
+                let got = sqrt(Format::Double, DefaultNan::Negative, u128::from(a)) as u64;
+                assert_eq!(got, want.to_bits(), "sqrt {a:#018x}");
+            }
+            let a = rng.bits32();
+            let want = f32::from_bits(a).sqrt();
+            if !want.is_nan() {
+                let got = sqrt(Format::Single, DefaultNan::Negative, u128::from(a)) as u32;
+                assert_eq!(got, want.to_bits(), "sqrtf {a:#010x}");
+            }
+        }
+    }
 
-        let q1 = 0xffff_ff64u64;
-        let q2 = 0xffff_ffffu64;
-        let s2 = 0xffac_ffc4u64;
+    #[test]
+    fn precision_changes_match_ieee() {
+        let mut rng = Rng(4);
+        for _ in 0..200_000 {
+            let a = rng.bits64();
+            let d = f64::from_bits(a);
+            if !d.is_nan() {
+                let got = convert(Format::Double, Format::Single, u128::from(a)) as u32;
+                assert_eq!(got, (d as f32).to_bits(), "f64->f32 {a:#018x}");
+            }
+            let s = rng.bits32();
+            let f = f32::from_bits(s);
+            if !f.is_nan() {
+                let got = convert(Format::Single, Format::Double, u128::from(s)) as u64;
+                assert_eq!(got, (f as f64).to_bits(), "f32->f64 {s:#010x}");
+            }
+        }
+    }
+
+    #[test]
+    fn integer_conversions_match_ieee() {
+        let mut rng = Rng(5);
+        for _ in 0..200_000 {
+            let i =
+                (rng.next() >> (rng.next() % 64)) as i64 * if rng.next() & 1 == 0 { 1 } else { -1 };
+            assert_eq!(
+                int_to_float(Format::Double, i) as u64,
+                (i as f64).to_bits(),
+                "i64->f64 {i}"
+            );
+            assert_eq!(
+                int_to_float(Format::Single, i) as u32,
+                (i as f32).to_bits(),
+                "i64->f32 {i}"
+            );
+            let a = rng.bits64();
+            let d = f64::from_bits(a);
+            if !d.is_nan() {
+                // `as i64` saturates; "out of range" is the same boundary.
+                let want = match float_to_int(Format::Double, u128::from(a), 8) {
+                    Truncated::Value(v) => v,
+                    Truncated::OutOfRange { negative: true } => i64::MIN,
+                    Truncated::OutOfRange { negative: false } => i64::MAX,
+                    Truncated::Nan => unreachable!(),
+                };
+                assert_eq!(want, d as i64, "{a:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn rounding_to_integral_matches_ieee() {
+        let mut rng = Rng(6);
+        for _ in 0..200_000 {
+            let a = rng.bits64();
+            let d = f64::from_bits(a);
+            if d.is_nan() {
+                continue;
+            }
+            for (mode, want) in [
+                (IntegralRound::Ceil, d.ceil()),
+                (IntegralRound::Floor, d.floor()),
+                (IntegralRound::Nearest, d.round()),
+            ] {
+                assert_eq!(
+                    round_integral(Format::Double, mode, u128::from(a)) as u64,
+                    want.to_bits(),
+                    "{mode:?} {a:#018x}"
+                );
+            }
+        }
+    }
+
+    /// binary16 has only 65536 patterns, so check it exhaustively against the
+    /// binary64 computation it must agree with (a half result is the correctly
+    /// rounded value of the exact one, and `f64` holds a half-precision sum
+    /// exactly).
+    #[test]
+    fn half_round_trips_through_double_for_every_pattern() {
+        for bits in 0u128..=0xffff {
+            let wide = convert(Format::Half, Format::Double, bits);
+            let back = convert(Format::Double, Format::Half, wide);
+            if is_nan(Format::Half, bits) {
+                assert_eq!(back, bits | 0x0200, "NaN {bits:#06x}");
+            } else {
+                assert_eq!(back, bits, "{bits:#06x}");
+            }
+        }
+        // Spot values.
+        assert_eq!(convert(Format::Half, Format::Single, 0x3e00), f32_bits(1.5));
         assert_eq!(
-            soft_binop_with_policy(FloatBinOp::Add as u32, 4, NanPolicy::FirstOperand, q1, q2),
-            q1
+            convert(Format::Single, Format::Half, f32_bits(65520.0)),
+            0x7c00
         );
         assert_eq!(
-            soft_binop_with_policy(FloatBinOp::Sub as u32, 4, NanPolicy::FirstOperand, q1, s2),
-            q1
+            convert(Format::Single, Format::Half, f32_bits(65519.0)),
+            0x7bff
+        );
+    }
+
+    #[test]
+    fn x87_round_trips_and_decodes_known_values() {
+        // 1.0 is the integer bit alone at exponent 16383.
+        let one = convert(Format::Double, Format::X87, f64_bits(1.0));
+        assert_eq!(one, (0x3fffu128 << 64) | (1u128 << 63));
+        assert_eq!(
+            convert(Format::Double, Format::X87, f64_bits(-0.0)) >> 79,
+            1
+        );
+        for v in [
+            1.0,
+            -2.5,
+            0.1,
+            1e300,
+            -1e-300,
+            f64::MIN_POSITIVE,
+            f64::from_bits(1),
+            f64::MAX,
+            0.0,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ] {
+            let x = convert(Format::Double, Format::X87, f64_bits(v));
+            assert_eq!(
+                convert(Format::X87, Format::Double, x) as u64,
+                v.to_bits(),
+                "{v:e}"
+            );
+        }
+        let nan_x = convert(Format::Double, Format::X87, f64_bits(f64::NAN));
+        assert!(is_nan(Format::X87, nan_x));
+        // x87 comparison is exact: two extended values one ulp apart differ
+        // even though both round to the same binary64.
+        let a = (0x3fffu128 << 64) | (1u128 << 63);
+        let b = a + 1;
+        assert_eq!(
+            convert(Format::X87, Format::Double, a),
+            convert(Format::X87, Format::Double, b)
         );
         assert_eq!(
-            soft_binop_with_policy(
-                FloatBinOp::Sub as u32,
-                4,
-                NanPolicy::SignalingFirst,
-                0xffc0_0001,
-                s2
+            binop(
+                FloatBinOp::Less,
+                Format::X87,
+                NanPolicy::FirstOperand,
+                DefaultNan::Negative,
+                a,
+                b
             ),
-            0xffec_ffc4
-        );
-        assert_eq!(
-            soft_unop(FloatUnOp::Sqrt as u32, 4, 4, 0x7fa0_0001),
-            0x7fe0_0001
+            1
         );
     }
 
+    /// The guest's NaN rule is the guest's: an invalid operation returns the
+    /// default NaN of its architecture whatever the host would produce.
     #[test]
-    fn soft_f16_ops() {
-        use crate::float_ops::FloatUnOp;
-        // 1.5 + 2.25 = 3.75 (0x3e00 + 0x4080 = 0x4380)
-        assert_eq!(
-            soft_binop(FloatBinOp::Add as u32, 2, 0x3e00, 0x4080),
-            0x4380
+    fn invalid_operations_yield_the_guest_default_nan() {
+        let inf = f32_bits(f32::INFINITY);
+        let zero = f32_bits(0.0);
+        let neg = f32_bits(-1.0);
+        for (dn, want) in [
+            (DefaultNan::Negative, 0xffc0_0000u128),
+            (DefaultNan::Positive, 0x7fc0_0000),
+        ] {
+            let run = |op, a, b| binop(op, Format::Single, NanPolicy::FirstOperand, dn, a, b);
+            assert_eq!(run(FloatBinOp::Sub, inf, inf), want, "inf - inf");
+            assert_eq!(
+                run(ADD, inf, f32_bits(f32::NEG_INFINITY)),
+                want,
+                "inf + -inf"
+            );
+            assert_eq!(run(FloatBinOp::Mul, zero, inf), want, "0 * inf");
+            assert_eq!(run(FloatBinOp::Div, zero, zero), want, "0 / 0");
+            assert_eq!(run(FloatBinOp::Div, inf, inf), want, "inf / inf");
+            assert_eq!(sqrt(Format::Single, dn, neg), want, "sqrt(-1)");
+        }
+        // Half, double and x87 follow the same rule at their own width.
+        let d = |dn| {
+            binop(
+                FloatBinOp::Sub,
+                Format::Double,
+                NanPolicy::FirstOperand,
+                dn,
+                f64_bits(f64::INFINITY),
+                f64_bits(f64::INFINITY),
+            )
+        };
+        assert_eq!(d(DefaultNan::Negative), 0xfff8_0000_0000_0000);
+        assert_eq!(d(DefaultNan::Positive), 0x7ff8_0000_0000_0000);
+        let h = binop(
+            FloatBinOp::Sub,
+            Format::Half,
+            NanPolicy::FirstOperand,
+            DefaultNan::Negative,
+            0x7c00,
+            0x7c00,
         );
-        // 2.0 * -1.5 = -3.0 (0x4000 * 0xbe00 = 0xc200)
+        assert_eq!(h, 0xfe00);
+    }
+
+    #[test]
+    fn nan_conversion_keeps_sign_and_top_payload_and_quiets() {
+        // sNaN f32 with payload 1 -> f64: payload shifts up, quiet bit set.
+        let s = u128::from(0x7fa0_0001u32);
         assert_eq!(
-            soft_binop(FloatBinOp::Mul as u32, 2, 0x4000, 0xbe00),
-            0xc200
+            convert(Format::Single, Format::Double, s),
+            0x7ff4_0000_2000_0000u128 | (1u128 << 51)
         );
-        // sNaN quieting on f16 output
+        // f64 -> f32 keeps the top 23 payload bits and sets the quiet bit.
+        let d = u128::from(0xfff0_0000_2000_0001u64);
+        assert_eq!(convert(Format::Double, Format::Single, d), 0xffc0_0001);
+    }
+
+    #[test]
+    fn float_to_int_reports_range_by_output_width() {
+        let t = |v: f64, bytes| float_to_int(Format::Double, f64_bits(v), bytes);
+        assert_eq!(t(f64::NAN, 4), Truncated::Nan);
         assert_eq!(
-            soft_unop(FloatUnOp::Float2Float as u32, 2, 2, 0x7c01),
-            0x7e01
-        );
-        assert_eq!(soft_unop(FloatUnOp::Nan as u32, 2, 1, 0x7c01), 1);
-        assert_eq!(
-            soft_unop(FloatUnOp::Int2Float as u32, 4, 2, (-2i32 as u32) as u64),
-            0xc000
+            t(f64::INFINITY, 8),
+            Truncated::OutOfRange { negative: false }
         );
         assert_eq!(
-            soft_unop(FloatUnOp::Trunc as u32, 2, 2, 0xc300),
-            (-3i16 as u16) as u64
+            t(f64::NEG_INFINITY, 8),
+            Truncated::OutOfRange { negative: true }
         );
+        assert_eq!(t(1e30, 8), Truncated::OutOfRange { negative: false });
+        // The i64 boundary: -2^63 fits, 2^63 does not.
+        assert_eq!(t(-9.223372036854775808e18, 8), Truncated::Value(i64::MIN));
+        assert_eq!(
+            t(9.223372036854775808e18, 8),
+            Truncated::OutOfRange { negative: false }
+        );
+        // The i32 boundary: -2^31 fits, 2^31 does not, 2^31 - 1 fits.
+        assert_eq!(t(-2147483648.0, 4), Truncated::Value(i64::from(i32::MIN)));
+        assert_eq!(
+            t(2147483648.0, 4),
+            Truncated::OutOfRange { negative: false }
+        );
+        assert_eq!(t(2147483647.9, 4), Truncated::Value(i64::from(i32::MAX)));
+        assert_eq!(t(-2147483648.9, 4), Truncated::Value(i64::from(i32::MIN)));
+        assert_eq!(
+            t(-2147483649.0, 4),
+            Truncated::OutOfRange { negative: true }
+        );
+        // Fractions truncate toward zero; -0.9 is 0, not out of range.
+        assert_eq!(t(-2.9, 4), Truncated::Value(-2));
+        assert_eq!(t(-0.9, 4), Truncated::Value(0));
+        assert_eq!(float_to_int(Format::Half, 0xc300, 2), Truncated::Value(-3));
+        // 3e9 fits eight bytes and not four.
+        assert_eq!(t(3e9, 8), Truncated::Value(3_000_000_000));
+        assert_eq!(t(3e9, 4), Truncated::OutOfRange { negative: false });
+        assert_eq!(
+            float_to_int(Format::Half, 0x7bff, 1),
+            Truncated::OutOfRange { negative: false }
+        );
+    }
+
+    /// Signed zero is the corner a random generator reaches least and a wrong
+    /// round-to-nearest rule gets wrong first. Expected bits are written out
+    /// from IEEE 754-2019 6.3 and 5.4, not taken from the host.
+    #[test]
+    fn signed_zero_arithmetic_is_ieee() {
+        let (pz, nz) = (0.0f64.to_bits(), (-0.0f64).to_bits());
+        let (one, neg1) = (1.0f64.to_bits(), (-1.0f64).to_bits());
+        let (pinf, ninf) = (f64::INFINITY.to_bits(), f64::NEG_INFINITY.to_bits());
+        let cases: [(FloatBinOp, u64, u64, u64); 16] = [
+            (FloatBinOp::Add, pz, nz, pz), // +0 + -0 = +0
+            (FloatBinOp::Add, nz, pz, pz),
+            (FloatBinOp::Add, nz, nz, nz), // -0 + -0 = -0
+            (FloatBinOp::Add, pz, pz, pz),
+            (FloatBinOp::Sub, pz, pz, pz),    // +0 - +0 = +0
+            (FloatBinOp::Sub, nz, pz, nz),    // -0 - +0 = -0
+            (FloatBinOp::Sub, pz, nz, pz),    // +0 - -0 = +0
+            (FloatBinOp::Sub, one, one, pz),  // x - x = +0
+            (FloatBinOp::Add, one, neg1, pz), // x + -x = +0
+            (FloatBinOp::Mul, nz, one, nz),
+            (FloatBinOp::Mul, nz, neg1, pz),
+            (FloatBinOp::Mul, pz, neg1, nz),
+            (FloatBinOp::Div, pz, neg1, nz),   // 0 / -1 = -0
+            (FloatBinOp::Div, one, nz, ninf),  // 1 / -0 = -inf
+            (FloatBinOp::Div, neg1, nz, pinf), // -1 / -0 = +inf
+            (FloatBinOp::Div, one, ninf, nz),  // 1 / -inf = -0
+        ];
+        for (op, a, b, want) in cases {
+            assert_eq!(run64(op, a, b), want, "{op:?} {a:#018x} {b:#018x}");
+        }
+        // Single and half: spot the sign of a zero result.
+        assert_eq!(
+            run32(FloatBinOp::Add, 0x8000_0000, 0x8000_0000),
+            0x8000_0000
+        );
+        assert_eq!(run32(FloatBinOp::Add, 0x8000_0000, 0), 0);
+        assert_eq!(run32(FloatBinOp::Mul, 0x8000_0000, 0xbf80_0000), 0);
+        let h = |op, a: u128, b: u128| {
+            binop(
+                op,
+                Format::Half,
+                NanPolicy::FirstOperand,
+                DefaultNan::Negative,
+                a,
+                b,
+            )
+        };
+        assert_eq!(h(FloatBinOp::Add, 0x8000, 0x8000), 0x8000);
+        assert_eq!(h(FloatBinOp::Add, 0x8000, 0), 0);
+        assert_eq!(h(FloatBinOp::Sub, 0x3c00, 0x3c00), 0);
+        // Square root and rounding to integral keep the sign of a zero.
+        let dn = DefaultNan::Negative;
+        assert_eq!(sqrt(Format::Double, dn, u128::from(nz)), u128::from(nz));
+        assert_eq!(sqrt(Format::Double, dn, u128::from(pz)), u128::from(pz));
+        let r = |m, v: f64| round_integral(Format::Double, m, f64_bits(v)) as u64;
+        assert_eq!(r(IntegralRound::Ceil, -0.5), nz);
+        assert_eq!(r(IntegralRound::Nearest, -0.4), nz);
+        assert_eq!(r(IntegralRound::Floor, 0.5), pz);
+        assert_eq!(r(IntegralRound::Floor, -0.0), nz);
+        assert_eq!(r(IntegralRound::Ceil, -0.0), nz);
+        // Against the host, over every pair of these edge values, non-NaN
+        // results only.
+        let edge = [
+            pz,
+            nz,
+            one,
+            neg1,
+            pinf,
+            ninf,
+            f64::MIN_POSITIVE.to_bits(),
+            1u64,
+            0x8000_0000_0000_0001,
+            f64::MAX.to_bits(),
+            (-f64::MAX).to_bits(),
+        ];
+        for &a in &edge {
+            for &b in &edge {
+                let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+                for (op, want) in [
+                    (FloatBinOp::Add, x + y),
+                    (FloatBinOp::Sub, x - y),
+                    (FloatBinOp::Mul, x * y),
+                    (FloatBinOp::Div, x / y),
+                ] {
+                    if !want.is_nan() {
+                        assert_eq!(run64(op, a, b), want.to_bits(), "{op:?} {a:#x} {b:#x}");
+                    }
+                }
+            }
+        }
+    }
+
+    // ── binary16 against an independent reference ───────────────────────────
+    //
+    // `f64` holds the exact sum, difference and product of two halves, and a
+    // correctly rounded `f64` quotient or root rounds to the same half as the
+    // true value (53 >= 2 * 11 + 2). The reference below decodes and rounds
+    // halves by a different route from `softfloat` (scaling and
+    // `round_ties_even`, not integer shifts).
+
+    fn ref_half_to_f64(bits: u16) -> f64 {
+        let sign = if bits >> 15 == 1 { -1.0 } else { 1.0 };
+        let exp = i32::from((bits >> 10) & 0x1f);
+        let frac = f64::from(bits & 0x3ff);
+        let scale = |n: i32| f64::from_bits(((1023 + n) as u64) << 52);
+        match exp {
+            0 => sign * frac * scale(-24),
+            0x1f if frac == 0.0 => sign * f64::INFINITY,
+            0x1f => f64::NAN,
+            _ => sign * (1024.0 + frac) * scale(exp - 15 - 10),
+        }
+    }
+
+    fn ref_f64_to_half(v: f64) -> u16 {
+        let sign = if v.is_sign_negative() { 0x8000u16 } else { 0 };
+        let a = v.abs();
+        if a.is_infinite() || a >= 65520.0 {
+            return sign | 0x7c00;
+        }
+        if a == 0.0 {
+            return sign;
+        }
+        let scale = |n: i32| f64::from_bits(((1023 + n) as u64) << 52);
+        let e2 = ((a.to_bits() >> 52) & 0x7ff) as i32 - 1023;
+        let q = e2.max(-14) - 10;
+        let r = (a * scale(-q)).round_ties_even();
+        let (mant, qe) = if r >= 2048.0 {
+            (r / 2.0, q + 1)
+        } else {
+            (r, q)
+        };
+        let mant = mant as u32;
+        if mant == 0 {
+            return sign;
+        }
+        if mant < 1024 {
+            return sign | mant as u16; // subnormal: q == -24
+        }
+        let biased = qe + 10 + 15;
+        if biased >= 31 {
+            return sign | 0x7c00;
+        }
+        sign | ((biased as u16) << 10) | (mant as u16 - 1024)
+    }
+
+    #[test]
+    fn half_arithmetic_matches_the_independent_reference() {
+        // The reference round trip is itself exact on every non-NaN half.
+        for bits in 0u16..=0xffff {
+            let v = ref_half_to_f64(bits);
+            if !v.is_nan() {
+                assert_eq!(ref_f64_to_half(v), bits, "reference {bits:#06x}");
+            }
+        }
+        let h = |op, a: u16, b: u16| {
+            binop(
+                op,
+                Format::Half,
+                NanPolicy::FirstOperand,
+                DefaultNan::Negative,
+                u128::from(a),
+                u128::from(b),
+            ) as u16
+        };
+        let mut rng = Rng(7);
+        for _ in 0..600_000 {
+            // Bias toward the ends of the range: subnormals, near-overflow.
+            let pick = |rng: &mut Rng| -> u16 {
+                let r = rng.next();
+                match r % 6 {
+                    0 => (r >> 8) as u16 & 0x83ff,
+                    1 => ((r >> 8) as u16 & 0x83ff) | 0x7800,
+                    2 if r & 0x100 != 0 => ((r >> 9) as u16 & 1) << 15,
+                    _ => (r >> 8) as u16,
+                }
+            };
+            let (a, b) = (pick(&mut rng), pick(&mut rng));
+            let (x, y) = (ref_half_to_f64(a), ref_half_to_f64(b));
+            if x.is_nan() || y.is_nan() {
+                continue;
+            }
+            for (op, want) in [
+                (FloatBinOp::Add, x + y),
+                (FloatBinOp::Sub, x - y),
+                (FloatBinOp::Mul, x * y),
+                (FloatBinOp::Div, x / y),
+            ] {
+                if want.is_nan() {
+                    continue;
+                }
+                assert_eq!(
+                    h(op, a, b),
+                    ref_f64_to_half(want),
+                    "{op:?} {a:#06x} {b:#06x}"
+                );
+            }
+            let root = x.sqrt();
+            if !root.is_nan() {
+                let got = sqrt(Format::Half, DefaultNan::Negative, u128::from(a)) as u16;
+                assert_eq!(got, ref_f64_to_half(root), "sqrt {a:#06x}");
+            }
+        }
+    }
+
+    // ── f64 -> half boundaries (they replace the deleted host-helper tests) ─
+
+    fn d2h(v: f64) -> u16 {
+        convert(Format::Double, Format::Half, f64_bits(v)) as u16
+    }
+
+    #[test]
+    fn double_to_half_known_values_and_boundaries() {
+        assert_eq!(d2h(0.0), 0x0000);
+        assert_eq!(d2h(-0.0), 0x8000);
+        assert_eq!(d2h(1.0), 0x3c00);
+        assert_eq!(d2h(-1.0), 0xbc00);
+        assert_eq!(d2h(1.5), 0x3e00);
+        assert_eq!(d2h(65504.0), 0x7bff);
+        assert_eq!(d2h(2f64.powi(-14)), 0x0400);
+        assert_eq!(d2h(2f64.powi(-24)), 0x0001);
+        assert_eq!(d2h(1023.0 * 2f64.powi(-24)), 0x03ff);
+        assert_eq!(d2h(f64::INFINITY), 0x7c00);
+        assert_eq!(d2h(f64::NEG_INFINITY), 0xfc00);
+        // Overflow threshold: 65520 is halfway between 65504 and 2^16.
+        assert_eq!(d2h(65520.0), 0x7c00);
+        assert_eq!(d2h(65519.999), 0x7bff);
+        assert_eq!(d2h(-65520.0), 0xfc00);
+        assert_eq!(d2h(-65519.999), 0xfbff);
+        // Underflow and subnormal ties-to-even.
+        let half_subnormal = 2f64.powi(-25);
+        assert_eq!(d2h(half_subnormal), 0x0000);
+        assert_eq!(d2h(f64::from_bits(half_subnormal.to_bits() + 1)), 0x0001);
+        assert_eq!(d2h(3.0 * half_subnormal), 0x0002);
+        assert_eq!(d2h(5.0 * half_subnormal), 0x0002);
+        assert_eq!(d2h(-2f64.powi(-26)), 0x8000);
+        assert_eq!(d2h(-f64::MIN_POSITIVE), 0x8000);
+        // Subnormal-to-normal carry at 2^-14 - 2^-25.
+        assert_eq!(d2h(2f64.powi(-14) - half_subnormal), 0x0400);
+        assert_eq!(
+            d2h(2f64.powi(-14) - half_subnormal - 2f64.powi(-26)),
+            0x03ff
+        );
+        // Direct rounding: a value just below a tie must not be nudged onto
+        // it by an intermediate binary32 (the double-rounding trap).
+        let just_below_mid_even = 1.0 + 2f64.powi(-11) - 2f64.powi(-25);
+        let just_below_mid_odd = (1.0 + 2f64.powi(-10)) + 2f64.powi(-11) - 2f64.powi(-25);
+        assert_eq!(d2h(just_below_mid_even), 0x3c00);
+        assert_eq!(d2h(just_below_mid_odd), 0x3c01);
+        assert_eq!(
+            convert(
+                Format::Single,
+                Format::Half,
+                f32_bits(just_below_mid_odd as f32)
+            ),
+            0x3c02,
+            "through binary32 first, the same value becomes the tie and rounds the other way"
+        );
+        // A NaN whose only payload bit is low stays a NaN.
+        assert_eq!(d2h(f64::from_bits(0x7ff0_0000_0000_0001)), 0x7e00);
+        assert_eq!(d2h(f64::from_bits(0xfff0_0000_0000_0001)), 0xfe00);
+    }
+
+    /// 0.1 + 0.2 is the classic: neither operand is exact and the sum rounds
+    /// up to 0.30000000000000004, not to the double nearest 0.3.
+    #[test]
+    fn point_one_plus_point_two() {
+        assert_eq!(
+            run64(ADD, 0x3fb9_9999_9999_999a, 0x3fc9_9999_9999_999a),
+            0x3fd3_3333_3333_3334
+        );
+        assert_eq!(
+            run64(ADD, 0x3fb9_9999_9999_999a, 0x3fc9_9999_9999_999a),
+            (0.1f64 + 0.2f64).to_bits()
+        );
+        assert_ne!(0x3fd3_3333_3333_3334, 0.3f64.to_bits());
+        assert_eq!(run32(ADD, 0x3dcc_cccd, 0x3e4c_cccd), 0x3e99_999a);
+    }
+
+    /// Int-to-float into a narrow format used to round twice (i64 -> f64 ->
+    /// f32). 2^53 + 2^29 + 1 is just above the f32 tie after the first
+    /// rounding drops the +1, so the double rounding lands one ulp low.
+    #[test]
+    fn int_to_single_rounds_once() {
+        let i = (1i64 << 53) + (1i64 << 29) + 1;
+        let once = int_to_float(Format::Single, i) as u32;
+        assert_eq!(once, (i as f32).to_bits());
+        let twice = ((i as f64) as f32).to_bits();
+        // The oracle itself says the two-step route is wrong for this input.
+        assert_ne!(once, twice);
     }
 }

@@ -171,8 +171,18 @@ mod tests {
     fn notices_carry_fission_and_every_embedded_third_party_notice() {
         let notices = super::notices();
         let sources: Vec<_> = notices.iter().map(|n| n.source.as_str()).collect();
+        let unlace_count = sources
+            .iter()
+            .filter(|source| source.starts_with("embedded:licenses/sleigh/unlace/"))
+            .count();
+        assert_eq!(unlace_count, 80);
+        let existing: Vec<_> = sources
+            .iter()
+            .filter(|source| !source.starts_with("embedded:licenses/sleigh/unlace/"))
+            .copied()
+            .collect();
         assert_eq!(
-            sources,
+            existing,
             [
                 "LICENSE",
                 "NOTICE",

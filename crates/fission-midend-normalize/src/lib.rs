@@ -3,6 +3,7 @@
 //! HIR normalization passes: arith, idioms, memory, global opts, recovery, typing.
 //! Shared substrate comes from [`fission_midend_core`].
 
+#![cfg_attr(not(test), forbid(unsafe_code))]
 #![allow(clippy::all)]
 #![allow(dead_code)]
 #![allow(unused_imports)]
