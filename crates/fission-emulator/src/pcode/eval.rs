@@ -1728,3 +1728,46 @@ fn le_bytes_to_u64(bytes: &[u8]) -> u64 {
     }
     v
 }
+
+#[cfg(test)]
+mod endian_tests {
+    use super::*;
+
+    /// A big-endian guest keeps a register's most significant byte at its
+    /// lowest offset: the 4-byte varnode at the register's offset is the high
+    /// half, the one at offset + 4 the low half.
+    #[test]
+    fn big_endian_subregister_reads_and_writes_align_on_msb() {
+        let mut state = MachineState::new();
+        state.spaces_layout.big_endian = true;
+        let reg_space = state.spaces_layout.register;
+        let mut solver = fission_solver::Solver::new();
+        let mut eval = Evaluator::new(&mut state, &mut solver);
+
+        let reg = |offset: u64, size: u32| Varnode {
+            space_id: reg_space,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let full = reg(0x00, 8);
+        let high = reg(0x00, 4);
+        let low = reg(0x04, 4);
+
+        eval.write_varnode_u64(&full, 0x0102_0304_0506_0708)
+            .expect("write full 64-bit reg");
+        assert_eq!(
+            eval.read_varnode_u64(&high).expect("read high"),
+            0x0102_0304
+        );
+        assert_eq!(eval.read_varnode_u64(&low).expect("read low"), 0x0506_0708);
+
+        eval.write_varnode_u64(&low, 0xaabb_ccdd)
+            .expect("write low 32-bit subreg");
+        assert_eq!(
+            eval.read_varnode_u64(&full).expect("read updated full"),
+            0x0102_0304_aabb_ccdd
+        );
+    }
+}
