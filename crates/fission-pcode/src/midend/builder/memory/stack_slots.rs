@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 pub(in crate::midend::builder) struct ResolvedGlobalPointer {
     pub name: String,
     pub byte_offset: i64,
+    pub global_size: Option<u64>,
 }
 
 /// A constant operand read as the *signed displacement* it is.
@@ -399,6 +400,43 @@ impl<'a> PreviewBuilder<'a> {
         self.options.global_names.get(&addr).cloned()
     }
 
+    fn nir_type_byte_size(&self, ty: &NirType) -> Option<u64> {
+        match ty {
+            NirType::Bool => Some(1),
+            NirType::Int { bits, .. } | NirType::Float { bits } => {
+                (bits % 8 == 0).then(|| u64::from(*bits / 8))
+            }
+            NirType::Ptr(_) => Some(u64::from(self.options.pointer_size)),
+            NirType::Aggregate { size, .. } => Some(u64::from(*size)),
+            NirType::Unknown => None,
+        }
+    }
+
+    fn global_lvalue_at_zero_offset(
+        &self,
+        name: String,
+        global_size: Option<u64>,
+        ty: NirType,
+    ) -> PreHirLValue {
+        // When the backing global has a known size that differs from the
+        // store width (e.g. a 4-byte `str w0` into a 16-byte array), keep a
+        // typed dereference of `&global` rather than assigning the whole
+        // object and corrupting trailing bytes.
+        if global_size.is_some_and(|size| {
+            size > 0
+                && self
+                    .nir_type_byte_size(&ty)
+                    .is_some_and(|store_bytes| store_bytes != size)
+        }) {
+            PreHirLValue::Deref {
+                ptr: Box::new(PreHirExpr::AddressOfGlobal(name)),
+                ty,
+            }
+        } else {
+            PreHirLValue::Var(name)
+        }
+    }
+
     pub(in crate::midend::builder) fn try_global_memory_lvalue(
         &self,
         op: &PcodeOp,
@@ -406,11 +444,14 @@ impl<'a> PreviewBuilder<'a> {
         ty: NirType,
     ) -> Option<PreHirLValue> {
         if let Some(name) = self.relocation_name_for_pcode_op(op.address) {
-            return Some(PreHirLValue::Var(name));
+            let global_size = self
+                .resolve_global_address(ptr, 16)
+                .and_then(|addr| self.options.global_sizes.get(&addr).copied());
+            return Some(self.global_lvalue_at_zero_offset(name, global_size, ty));
         }
         if let Some(global) = self.resolve_relocated_pointer(ptr, 16) {
             return Some(if global.byte_offset == 0 {
-                PreHirLValue::Var(global.name)
+                self.global_lvalue_at_zero_offset(global.name, global.global_size, ty)
             } else {
                 PreHirLValue::Deref {
                     ptr: Box::new(PreHirExpr::PtrOffset {
@@ -422,11 +463,12 @@ impl<'a> PreviewBuilder<'a> {
             });
         }
         let addr = self.resolve_global_address(ptr, 16)?;
+        let global_size = self.options.global_sizes.get(&addr).copied();
         self.options
             .global_names
             .get(&addr)
             .cloned()
-            .map(PreHirLValue::Var)
+            .map(|name| self.global_lvalue_at_zero_offset(name, global_size, ty))
     }
 
     fn resolve_relocated_pointer_symbol(&self, ptr: &Varnode, budget: usize) -> Option<String> {
@@ -480,6 +522,7 @@ impl<'a> PreviewBuilder<'a> {
             return Some(ResolvedGlobalPointer {
                 name: sanitize_c_identifier(name),
                 byte_offset: 0,
+                global_size: self.options.global_sizes.get(&ptr.offset).copied(),
             });
         }
         let (_, op) = self.lookup_def_site(ptr)?;
@@ -527,6 +570,7 @@ impl<'a> PreviewBuilder<'a> {
                     Some(ResolvedGlobalPointer {
                         name: name.clone(),
                         byte_offset: i64::try_from(byte_offset).ok()?,
+                        global_size: Some(size),
                     })
                 } else {
                     None
@@ -547,6 +591,7 @@ impl<'a> PreviewBuilder<'a> {
             return Some(ResolvedGlobalPointer {
                 name,
                 byte_offset: 0,
+                global_size: None,
             });
         }
         let literal_addr = self.resolve_global_address(op.inputs.get(1)?, budget)?;
@@ -559,6 +604,7 @@ impl<'a> PreviewBuilder<'a> {
             return Some(ResolvedGlobalPointer {
                 name: sanitize_c_identifier(name),
                 byte_offset: 0,
+                global_size: None,
             });
         }
         let target_addr = self.read_pointer_from_binary(literal_addr)?;
@@ -569,6 +615,7 @@ impl<'a> PreviewBuilder<'a> {
             .map(|name| ResolvedGlobalPointer {
                 name,
                 byte_offset: 0,
+                global_size: self.options.global_sizes.get(&target_addr).copied(),
             })
     }
 
