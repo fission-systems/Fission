@@ -1618,6 +1618,11 @@ mod resource_limits_tests {
             ("Allegrex:LE:32:default", false, false),
             ("sh3:LE:32:default", false, false),
             ("r5900:LE:32:default", false, false),
+            ("VAX:LE:32:default", false, false),
+            ("lanai:BE:32:default", false, true),
+            ("xCORE:LE:32:XS3", false, false),
+            ("sBPF:LE:64:v2", true, false),
+            ("Wasm:LE:32:default", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(options.language_id.as_deref(), Some(lang_id));
@@ -1640,6 +1645,8 @@ mod resource_limits_tests {
             ("sh3:BE:32:default", false, true),
             ("21264:LE:64:nt", true, false),
             ("MicroBlaze:BE:64:default", true, true),
+            ("sBPF:LE:64:v1", true, false),
+            ("xCORE:LE:32:XS1", false, false),
         ] {
             let options = options_for(lang_id, is_64bit, is_be);
             assert_eq!(

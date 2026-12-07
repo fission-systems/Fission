@@ -1,6 +1,6 @@
 use super::{
     DataBuffer, LoadedBinary, coff, containers, elf,
-    formats::{aout, hex, mz_ne, te, uf2},
+    formats::{aout, hex, mz_ne, te, uf2, wasm},
     macho, pe,
 };
 use crate::prelude::*;
@@ -23,6 +23,7 @@ pub enum DetectedFormat {
     UnixAout,
     Te,
     Uf2,
+    Wasm,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +169,7 @@ impl LoaderPipeline {
             DetectedFormat::UnixAout => aout::UnixAoutLoader::parse(data, path),
             DetectedFormat::Te => te::TeLoader::parse(data, path),
             DetectedFormat::Uf2 => uf2::Uf2Loader::parse_with_language(data, path, language),
+            DetectedFormat::Wasm => wasm::WasmLoader::parse(data, path),
         }
     }
 
@@ -213,6 +215,9 @@ impl LoaderPipeline {
         }
         if uf2::Uf2Loader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::Uf2));
+        }
+        if wasm::WasmLoader::looks_like(bytes) {
+            return Ok(LoaderRoute::Executable(DetectedFormat::Wasm));
         }
         if hex::IntelHexLoader::looks_like(bytes) {
             return Ok(LoaderRoute::Executable(DetectedFormat::IntelHex));
@@ -285,11 +290,12 @@ fn looks_like_java_class(bytes: &[u8]) -> bool {
 }
 
 fn known_unsupported_loader_family(bytes: &[u8]) -> Option<KnownUnsupportedLoaderFamily> {
-    // `\0asm`, then a module's 32-bit version 1, or a component's 16-bit
-    // version and 16-bit layer 1 (the component model's preamble).
+    // `\0asm` component-model preamble (16-bit version and 16-bit layer 1);
+    // core modules (`\0asm\x01\0\0\0`) route through `WasmLoader`.
     if bytes.len() >= 8
         && bytes.starts_with(b"\0asm")
-        && (bytes[4..8] == 1u32.to_le_bytes() || bytes[6..8] == 1u16.to_le_bytes())
+        && bytes[4..8] != 1u32.to_le_bytes()
+        && bytes[6..8] == 1u16.to_le_bytes()
     {
         return Some(KnownUnsupportedLoaderFamily::WebAssemblyLoader);
     }
@@ -359,8 +365,10 @@ mod tests {
         );
 
         let wasm = *b"\0asm\x01\0\0\0\x01\x04";
-        let err = LoaderPipeline::detect(&wasm).expect_err("wasm does not load");
-        assert!(format!("{err}").contains("UnsupportedLoaderFamily(WebAssemblyLoader)"));
+        assert_eq!(
+            LoaderPipeline::detect(&wasm).expect("core wasm routes to WasmLoader"),
+            DetectedFormat::Wasm
+        );
         // A component (version 0x0d, layer 1) as `wasm-tools` writes them.
         let component = *b"\0asm\x0d\0\x01\0\x00\x0a";
         let err = LoaderPipeline::detect(&component).expect_err("components do not load");

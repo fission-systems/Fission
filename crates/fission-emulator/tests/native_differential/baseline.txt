@@ -47,7 +47,7 @@ x86_64 VADDSD XMM2 #1807 VEX scalar result drops SRC1[127:64] @directed
 x86_64 VADDSS XMM15 #1807 VEX scalar result drops SRC1[127:32] @directed
 x86_64 VMULSD XMM6 #1807 VEX scalar result drops SRC1[127:64] @directed
 x86_64 VSUBSS XMM14 #1807 VEX scalar result drops SRC1[127:32] @directed
-x86_64 VFMSUBADD213PS XMM2 #1809 not fused: sign of an exact zero @directed
+x86_64 VFMSUBADD213PS XMM2 #1809 not fused: sign of an exact zero
 x86_64 VFNMSUB231PS XMM3 #1809 not fused @directed
 
 # ── AArch64 ─────────────────────────────────────────────────────────────────
@@ -69,9 +69,7 @@ aarch64 IRG ~mtetag #1474 random allocation tag not modelled @host @directed
 # MTE runs only where the CPU has it (the arm runner; the M4 Pro SIGILLs).
 aarch64 GMI x8 #1817 address-tag bit dropped @host @directed
 # Found by the constructor-directed cases (directed.rs); every run has them.
-# 64-bit (8B) vector forms: MOVI writes one byte instead of the replicated
-# immediate; BIF/BIT/BSL leave bits 127:64 instead of clearing them.
-aarch64 MOVI q13,q27 #1793 8B immediate not replicated @directed
+# 64-bit (8B) vector forms: BIF/BIT/BSL leave bits 127:64 instead of clearing them.
 aarch64 BIF q12 #1793 8B form keeps bits 127:64 @directed
 aarch64 BIT q7 #1793 8B form keeps bits 127:64 @directed
 aarch64 BSL q17 #1793 8B form keeps bits 127:64 @directed

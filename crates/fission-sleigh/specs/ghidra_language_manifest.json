@@ -4327,9 +4327,10 @@
       "imported_aux_files": [
         "lanai.cspec",
         "lanai.ldefs",
+        "lanai.opinion",
         "lanai.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10447,9 +10448,10 @@
       "imported_aux_files": [
         "vax.cspec",
         "vax.ldefs",
+        "vax.opinion",
         "vax.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -10571,7 +10573,7 @@
         "Wasm.ldefs",
         "Wasm.pspec"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -11058,6 +11060,7 @@
       "imported_aux_files": [
         "sbpf.cspec",
         "sbpf.ldefs",
+        "sbpf.opinion",
         "sbpf.pspec",
         "sbpf.sinc"
       ],
@@ -11078,10 +11081,11 @@
       "imported_aux_files": [
         "sbpf.cspec",
         "sbpf.ldefs",
+        "sbpf.opinion",
         "sbpf.pspec",
         "sbpf.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     },
     {
@@ -11471,7 +11475,7 @@
         "xcore.pspec",
         "xcore_common.sinc"
       ],
-      "runtime_status": "registered_compile_only",
+      "runtime_status": "executable_candidate",
       "language_aliases": []
     }
   ]

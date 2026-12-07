@@ -366,6 +366,12 @@ const CURATED: &[(&str, &[u8])] = &[
     ("vcvtsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2d, 0xc1]),
     ("vcvttsd2si eax, xmm1", &[0xc4, 0xe1, 0x7b, 0x2c, 0xc1]),
     ("vcvttsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2c, 0xc1]),
+    // #1809: FMA lifts as a separate multiply and add. Curated so that the
+    // pull-request run reproduces it whatever the directed search picks.
+    (
+        "vfmsubadd213ps xmm2, xmm6, xmm9",
+        &[0xc4, 0xc2, 0x49, 0xa7, 0xd1],
+    ),
     ("minss xmm0, xmm1", &[0xf3, 0x0f, 0x5d, 0xc1]),
     ("maxss xmm0, xmm1", &[0xf3, 0x0f, 0x5f, 0xc1]),
     ("minsd xmm0, xmm1", &[0xf2, 0x0f, 0x5d, 0xc1]),

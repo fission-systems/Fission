@@ -55,6 +55,7 @@ pub struct CompiledSlaTemplateLibrary {
     pub version: u8,
     pub source_files: BTreeMap<u64, String>,
     pub spaces: BTreeMap<u64, CompiledSpaceRef>,
+    pub default_space_index: Option<u64>,
     pub unique_space_index: u64,
     pub register_space_index: u64,
     pub uniqbase: u64,
@@ -160,6 +161,7 @@ pub(super) fn decode_source_files(root: &PackedElement) -> Result<BTreeMap<u64, 
 
 pub(super) struct SlaSpaceDecodeResult {
     pub spaces: BTreeMap<u64, CompiledSpaceRef>,
+    pub default_space_index: Option<u64>,
     pub unique_space_index: u64,
     pub register_space_index: u64,
 }
@@ -287,8 +289,21 @@ pub(super) fn decode_spaces(root: &PackedElement) -> Result<SlaSpaceDecodeResult
             },
         );
     }
+    let default_space_name = root
+        .descendants_with_id(sla_format::ELEM_SPACES)
+        .into_iter()
+        .next()
+        .and_then(|spaces_elem| spaces_elem.attr_string(sla_format::ATTR_DEFAULTSPACE))
+        .map(str::to_string);
+    let default_space_index = default_space_name.and_then(|name| {
+        spaces
+            .iter()
+            .find(|(_, space)| space.name.as_ref() == name)
+            .map(|(index, _)| *index)
+    });
     Ok(SlaSpaceDecodeResult {
         spaces,
+        default_space_index,
         unique_space_index,
         register_space_index,
     })

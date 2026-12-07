@@ -472,7 +472,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Lanai
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `lanai` (the processor's only entry)
 - Snapshot path: `specs/Ghidra/Processors/Lanai`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -930,7 +931,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## sBPF
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `sbpf_v2` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/sBPF`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1310,7 +1312,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## VAX
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `vax` (the processor's only entry)
 - Snapshot path: `specs/Ghidra/Processors/VAX`
 - Licence texts: `LICENSE`, `VAX/LICENSE`
 - NOTICE section: none in the snapshot
@@ -1351,7 +1354,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## Wasm
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `Wasm` (the processor's only entry)
 - Snapshot path: `specs/Ghidra/Processors/Wasm`
 - Licence texts: `LICENSE`
 - NOTICE section: none in the snapshot
@@ -1396,7 +1400,8 @@ binaries that embed the spec tree (`fission_cli` among them).
 
 ## xCORE
 
-- Runtime status: `registered_compile_only`
+- Runtime status: `executable_candidate`
+- Executable entries: `xcore_xs3` (every other entry is compile-only)
 - Snapshot path: `specs/Ghidra/Processors/xCORE`
 - Licence texts: `LICENSE`, `xCORE/LICENSE`
 - NOTICE section: yes

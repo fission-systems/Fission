@@ -20,6 +20,10 @@ pub(crate) struct DecodeRun {
     pub(crate) end: DecodeRunEnd,
     /// Context commits queued by this run, for the next one.
     pub(crate) pending: std::collections::BTreeMap<u64, PackedContextOverride>,
+    /// The flowing context (`.sla` `flow` bits a commit set along the linear
+    /// stream) after this run, for the next one: like `pending`, state the
+    /// stream carries across a seam.
+    pub(crate) flowing: Option<PackedContextOverride>,
     /// Whether any instruction in the run queued a context commit.
     pub(crate) saw_commits: bool,
     /// Speculative runs only: offsets where decoding failed and was resumed
@@ -165,26 +169,76 @@ fn merge_base_and_pending_override(
     }
 }
 
-/// Queue the instruction's context commits and step past it.
+/// Queue the instruction's context commits, update the flowing stream context,
+/// and step past it.
 fn advance_after(
+    flow_masks: &[u32],
     pending_overrides: &mut std::collections::BTreeMap<u64, PackedContextOverride>,
+    flowing_override: &mut Option<PackedContextOverride>,
     saw_commits: &mut bool,
     instruction: &DecodedInstruction,
     current: u64,
     offset: usize,
 ) -> Result<(u64, usize)> {
-    // Collect context commits from this instruction and queue them.
-    for (target_addr, word_index, mask_u32, value_u32) in &instruction.pending_context_commits {
-        *saw_commits = true;
-        let entry = pending_overrides.entry(*target_addr).or_default();
-        entry.merge_commit_word(*word_index, *mask_u32, *value_u32)?;
-    }
+    apply_decode_step_context_commits(
+        flow_masks,
+        pending_overrides,
+        flowing_override,
+        saw_commits,
+        &instruction.pending_context_commits,
+        current,
+    )?;
     let step = instruction.length;
     let next_current = checked_instruction_fallthrough(current, step as u64)?;
     let next_offset = offset
         .checked_add(step)
         .ok_or_else(|| anyhow!("decode byte offset overflowed at 0x{next_current:x}"))?;
     Ok((next_current, next_offset))
+}
+
+/// Merge target-specific `pending_at_current` and `flowing_override` at `current`,
+/// promoting any flowing bits from `pending_at_current` into `flowing_override`.
+fn effective_decode_step_override(
+    flow_masks: &[u32],
+    base_context: Option<PackedContextOverride>,
+    flowing_override: &mut Option<PackedContextOverride>,
+    pending_at_current: Option<PackedContextOverride>,
+) -> Option<PackedContextOverride> {
+    if let Some(pending_flow) = pending_at_current.and_then(|p| p.retain_flow_mask(flow_masks)) {
+        *flowing_override = merge_base_and_pending_override(*flowing_override, Some(pending_flow));
+    }
+    merge_base_and_pending_override(
+        merge_base_and_pending_override(base_context, *flowing_override),
+        pending_at_current,
+    )
+}
+
+/// Record commits from decoding `current`, flowing self-targeted commits forward
+/// when their context bits are marked `flow` in `.sla`.
+fn apply_decode_step_context_commits(
+    flow_masks: &[u32],
+    pending_overrides: &mut std::collections::BTreeMap<u64, PackedContextOverride>,
+    flowing_override: &mut Option<PackedContextOverride>,
+    saw_commits: &mut bool,
+    pending_commits: &[(u64, u32, u32, u32)],
+    current: u64,
+) -> Result<()> {
+    for &(target_addr, word_index, mask_u32, value_u32) in pending_commits {
+        let flow_word = flow_masks.get(word_index as usize).copied().unwrap_or(0);
+        let flow_mask = mask_u32 & flow_word;
+        if target_addr == current {
+            if flow_mask != 0 {
+                *saw_commits = true;
+                let entry = flowing_override.get_or_insert_with(PackedContextOverride::default);
+                entry.merge_commit_word(word_index, flow_mask, value_u32)?;
+            }
+        } else {
+            *saw_commits = true;
+            let entry = pending_overrides.entry(target_addr).or_default();
+            entry.merge_commit_word(word_index, mask_u32, value_u32)?;
+        }
+    }
+    Ok(())
 }
 
 impl DecodeRun {
@@ -195,6 +249,7 @@ impl DecodeRun {
             end_offset: 0,
             end: DecodeRunEnd::Reached,
             pending: std::collections::BTreeMap::new(),
+            flowing: None,
             saw_commits: false,
             errors: Vec::new(),
             joined: false,
@@ -418,6 +473,7 @@ impl RuntimeSleighFrontend {
             limit,
             initial_context_override,
             std::collections::BTreeMap::new(),
+            None,
             true,
             false,
             None,
@@ -497,6 +553,7 @@ impl RuntimeSleighFrontend {
             usize::MAX,
             context_override,
             std::collections::BTreeMap::new(),
+            None,
             true,
             false,
             None,
@@ -556,6 +613,7 @@ impl RuntimeSleighFrontend {
         limit: usize,
         initial_context_override: Option<PackedContextOverride>,
         mut pending_overrides: std::collections::BTreeMap<u64, PackedContextOverride>,
+        mut flowing_override: Option<PackedContextOverride>,
         window_start: bool,
         speculative: bool,
         join: Option<&[usize]>,
@@ -568,12 +626,14 @@ impl RuntimeSleighFrontend {
             end_offset: start_offset,
             end: DecodeRunEnd::Reached,
             pending: std::collections::BTreeMap::new(),
+            flowing: None,
             saw_commits: false,
             errors: Vec::new(),
             joined: false,
             gaps: Vec::new(),
             resync,
         };
+        let flow_masks = self.flowing_context_masks();
         // A speculative piece steps by a fixed amount: it is only ever used up
         // to its first failure, so its stepping never reaches the result.
         let speculative_step = resync.map_or(1, Resync::step);
@@ -595,13 +655,18 @@ impl RuntimeSleighFrontend {
             }
             let remaining = &bytes[offset..];
 
-            // Apply any pending ContextCommit overrides for this address.
+            // Apply flowing commits along the linear stream and any pending target commit.
             let pending = if pending_overrides.is_empty() {
                 None
             } else {
                 pending_overrides.get(&current).copied()
             };
-            let ctx_override = merge_base_and_pending_override(initial_context_override, pending);
+            let ctx_override = effective_decode_step_override(
+                flow_masks,
+                initial_context_override,
+                &mut flowing_override,
+                pending,
+            );
 
             let lifted = match reuse.and_then(|reuse| reuse.get(current, ctx_override, remaining)) {
                 Some(instruction) => Ok(instruction),
@@ -673,7 +738,9 @@ impl RuntimeSleighFrontend {
 
             let length = instruction.length;
             match advance_after(
+                flow_masks,
                 &mut pending_overrides,
+                &mut flowing_override,
                 &mut run.saw_commits,
                 &instruction,
                 current,
@@ -710,6 +777,7 @@ impl RuntimeSleighFrontend {
             run.gaps.push((start, offset.min(bytes.len())));
         }
         run.pending = pending_overrides;
+        run.flowing = flowing_override;
         run.resync = resync;
         run
     }
@@ -814,6 +882,7 @@ impl RuntimeSleighFrontend {
                 usize::MAX,
                 None,
                 std::collections::BTreeMap::new(),
+                None,
                 true,
                 false,
                 None,
@@ -842,6 +911,7 @@ impl RuntimeSleighFrontend {
             usize::MAX,
             None,
             std::collections::BTreeMap::new(),
+            None,
             true,
             false,
             None,
@@ -864,6 +934,7 @@ impl RuntimeSleighFrontend {
                     usize::MAX,
                     None,
                     first.pending,
+                    first.flowing,
                     false,
                     false,
                     None,
@@ -929,6 +1000,7 @@ impl RuntimeSleighFrontend {
                     usize::MAX,
                     None,
                     std::collections::BTreeMap::new(),
+                    None,
                     false,
                     true,
                     None,
@@ -991,17 +1063,21 @@ impl RuntimeSleighFrontend {
                 let mut stopped = false;
                 let mut pos = first.end_offset;
                 let mut pending = first.pending;
+                let mut flowing = first.flowing;
                 let mut out = first.instructions;
                 let mut gaps = first.gaps;
                 let mut state = first.resync;
 
                 // Plain sums throughout: `address + bytes.len()` was checked not
                 // to overflow. No commit queued for an address at or after `pos`
-                // means no earlier instruction can change how a later one decodes.
+                // and no flowing context means no earlier instruction can change
+                // how a later one decodes. A piece is decoded with neither, so
+                // either one in flight rules its stream out.
                 let future_commits =
                     |pending: &std::collections::BTreeMap<u64, PackedContextOverride>,
+                     flowing: &Option<PackedContextOverride>,
                      pos: usize| {
-                        pending.range(address + pos as u64..).next().is_some()
+                        flowing.is_some() || pending.range(address + pos as u64..).next().is_some()
                     };
 
                 for k in 1..chunks {
@@ -1022,7 +1098,7 @@ impl RuntimeSleighFrontend {
                     // resyncing sweep comes back here at each failure in the
                     // piece, where the real stream takes over again.
                     while !stopped && pos < stop {
-                        if !(!future_commits(&pending, pos)
+                        if !(!future_commits(&pending, &flowing, pos)
                             && spec_run
                                 .as_ref()
                                 .is_some_and(|spec| spec.offsets.binary_search(&pos).is_ok()))
@@ -1036,6 +1112,7 @@ impl RuntimeSleighFrontend {
                                 usize::MAX,
                                 None,
                                 std::mem::take(&mut pending),
+                                flowing.take(),
                                 false,
                                 false,
                                 join,
@@ -1048,13 +1125,14 @@ impl RuntimeSleighFrontend {
                             stopped = matches!(redo.end, DecodeRunEnd::Stopped);
                             pos = redo.end_offset;
                             pending = redo.pending;
+                            flowing = redo.flowing;
                             state = redo.resync;
                             out.extend(redo.instructions);
                             extend_gaps(&mut gaps, redo.gaps);
                             if stopped || !redo.joined {
                                 break;
                             }
-                            if future_commits(&pending, pos) {
+                            if future_commits(&pending, &flowing, pos) {
                                 // A commit reaches past the join: the piece's own
                                 // decode did not see it, so finish this stretch
                                 // sequentially.
@@ -1066,6 +1144,7 @@ impl RuntimeSleighFrontend {
                                     usize::MAX,
                                     None,
                                     std::mem::take(&mut pending),
+                                    flowing.take(),
                                     false,
                                     false,
                                     None,
@@ -1078,6 +1157,7 @@ impl RuntimeSleighFrontend {
                                 stopped = matches!(rest.end, DecodeRunEnd::Stopped);
                                 pos = rest.end_offset;
                                 pending = rest.pending;
+                                flowing = rest.flowing;
                                 state = rest.resync;
                                 out.extend(rest.instructions);
                                 extend_gaps(&mut gaps, rest.gaps);
@@ -1334,8 +1414,10 @@ impl RuntimeSleighFrontend {
             return Ok(Vec::new());
         }
 
+        let flow_masks = self.flowing_context_masks();
         let mut pending_overrides: std::collections::BTreeMap<u64, PackedContextOverride> =
             std::collections::BTreeMap::new();
+        let mut flowing_override: Option<PackedContextOverride> = None;
         let mut decoded = Vec::with_capacity(limit.min(64));
         let mut offset = 0usize;
         let mut current = address;
@@ -1347,12 +1429,19 @@ impl RuntimeSleighFrontend {
             } else {
                 pending_overrides.get(&current).copied()
             };
-            let ctx_override = merge_base_and_pending_override(base_context, pending);
+            let had_flowing = flowing_override.is_some();
+            let ctx_override = effective_decode_step_override(
+                flow_masks,
+                base_context,
+                &mut flowing_override,
+                pending,
+            );
 
             // A prefix is reported only for a decode that started in
             // `base_context` itself, which is all a caller can key it on.
             let read_end = std::cell::Cell::new(0);
-            let capture = track_reads && pending.is_none();
+            let capture =
+                track_reads && pending.is_none() && !had_flowing && flowing_override.is_none();
             let instruction = match self.decode_single_no_pcode_impl(
                 remaining,
                 current,
@@ -1376,12 +1465,15 @@ impl RuntimeSleighFrontend {
                 );
             }
 
-            for (target_addr, word_index, mask_u32, value_u32) in
-                &instruction.pending_context_commits
-            {
-                let entry = pending_overrides.entry(*target_addr).or_default();
-                entry.merge_commit_word(*word_index, *mask_u32, *value_u32)?;
-            }
+            let mut _saw_commits = false;
+            apply_decode_step_context_commits(
+                flow_masks,
+                &mut pending_overrides,
+                &mut flowing_override,
+                &mut _saw_commits,
+                &instruction.pending_context_commits,
+                current,
+            )?;
 
             current = checked_instruction_fallthrough(current, step as u64)?;
             offset = offset
@@ -1392,7 +1484,9 @@ impl RuntimeSleighFrontend {
             // is decoded again by any reuser, which checks the commits itself.
             let reusable_prefix = (capture
                 && prefix <= remaining.len()
-                && (base_context.is_none() || instruction.pending_context_commits.is_empty()))
+                && (base_context.is_none()
+                    || (instruction.pending_context_commits.is_empty()
+                        && flowing_override.is_none())))
             .then_some(prefix);
             decoded.push(project(instruction, reusable_prefix));
         }

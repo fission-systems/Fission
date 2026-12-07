@@ -894,8 +894,8 @@ mod tests {
             .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
             .count();
         let compile_only = registry.frontends().len() - executable_candidates;
-        assert_eq!(executable_candidates, 158);
-        assert_eq!(compile_only, 236);
+        assert_eq!(executable_candidates, 163);
+        assert_eq!(compile_only, 231);
 
         for language_id in [
             "s390x:BE:64:default",
@@ -906,6 +906,11 @@ mod tests {
             "sh3:LE:32:default",
             "Allegrex:LE:32:default",
             "r5900:LE:32:default",
+            "VAX:LE:32:default",
+            "lanai:BE:32:default",
+            "Wasm:LE:32:default",
+            "sBPF:LE:64:v2",
+            "xCORE:LE:32:XS3",
         ] {
             let frontend = RuntimeSleighFrontend::new_for_language(language_id)
                 .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
@@ -917,9 +922,12 @@ mod tests {
         }
 
         for compile_only_id in [
-            "Wasm:LE:32:default",
-            "VAX:LE:32:default",
             "TC32:LE:32:default",
+            "CIL:LE:64:default",
+            // Imported processors whose engine fixes landed with Wave 2, but
+            // that no committed oracle runs yet.
+            "65816:LE:16:default",
+            "EVM:BE:32:Cancun",
             "Rabbit2000:LE:16:default",
             "pdk13:LE:16:default",
             // Promoted without a committed oracle, then returned.
@@ -936,6 +944,9 @@ mod tests {
             "RX:LE:32:RXv1",
             "sh3:BE:32:default",
             "sh2e:BE:32:default",
+            "sBPF:LE:64:v1",
+            "xCORE:LE:32:XS1",
+            "xCORE:LE:32:XS2",
         ] {
             let entry = registry
                 .frontends()
@@ -3354,5 +3365,347 @@ mod tests {
             lifted.function.blocks[0].successors.is_empty(),
             "expected exit block without successors"
         );
+    }
+
+    fn compile_test_frontend_by_language(language_id: &str) -> CompiledFrontend {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|entry| entry.language_ids.iter().any(|id| id == language_id))
+            .unwrap_or_else(|| panic!("missing entry spec for {language_id}"));
+        crate::compiler::compile_frontend_for_entry_spec(&entry.path)
+            .unwrap_or_else(|err| panic!("compile frontend for {language_id}: {err:#}"))
+    }
+
+    #[test]
+    fn flowthru_export_constructors_preserve_memory_dereference_and_passthrough() {
+        // VAX: `movl #0x818203ff, (R3)` writes memory via R3 (`M1_4` passthrough + starred store)
+        // and `cvtbl 2(R3), R0` reads memory via starred `R1_1: M1_1 { export *:1 M1_1; }`.
+        let vax = compile_test_frontend_by_language("VAX:LE:32:default");
+        let (_, vax_store_ops, store_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &vax,
+                &[0xd0, 0x8f, 0xff, 0x03, 0x82, 0x81, 0x63],
+                0x207,
+                None,
+            )
+            .expect("lift VAX movl #imm, (R3)");
+        assert_eq!(store_len, 7);
+        assert!(
+            vax_store_ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::Store),
+            "VAX movl #imm, (R3) must emit STORE; ops={vax_store_ops:?}"
+        );
+
+        let (_, vax_load_ops, load_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &vax,
+                &[0x98, 0xa3, 0x02, 0x50],
+                0x20e,
+                None,
+            )
+            .expect("lift VAX cvtbl 2(R3), R0");
+        assert_eq!(load_len, 4);
+        assert!(
+            vax_load_ops.iter().any(|op| op.opcode == PcodeOpcode::Load
+                && op.output.as_ref().is_some_and(|o| o.size == 1)),
+            "VAX cvtbl 2(R3), R0 must emit 1-byte LOAD; ops={vax_load_ops:?}"
+        );
+
+        // Rabbit: `ld de, (0x2000)` uses starred `mAbs2` over `aAbs { export *[const]:2 imm16; }`,
+        // producing a static RAM-space COPY from offset 0x2000 (not const 0x2000).
+        let rabbit = compile_test_frontend_by_language("Rabbit2000:LE:16:default");
+        let rabbit_ram = rabbit
+            .sla_default_cur_space_index()
+            .expect("rabbit ram space");
+        let (_, rabbit_load_ops, rabbit_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &rabbit,
+                &[0xed, 0x5b, 0x00, 0x20],
+                0x108,
+                None,
+            )
+            .expect("lift Rabbit ld de, (0x2000)");
+        assert_eq!(rabbit_len, 4);
+        assert!(
+            rabbit_load_ops.iter().any(|op| {
+                op.opcode == PcodeOpcode::Copy
+                    && op.inputs.first().is_some_and(|v| {
+                        !v.is_constant
+                            && v.space_id == rabbit_ram
+                            && v.offset == 0x2000
+                            && v.size == 2
+                    })
+            }),
+            "Rabbit ld de, (0x2000) must read RAM offset 0x2000; ops={rabbit_load_ops:?}"
+        );
+
+        // x86-64 passthrough (`mov eax, dword ptr [rbx + 0x10]`): unstarred dynamic handle preserved.
+        let x64 = compile_test_frontend_by_language("x86:LE:64:default");
+        let (_, x64_load_ops, x64_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &x64,
+                &[0x8b, 0x43, 0x10],
+                0x1000,
+                None,
+            )
+            .expect("lift x86-64 mov eax, [rbx+0x10]");
+        assert_eq!(x64_len, 3);
+        assert!(
+            x64_load_ops.iter().any(|op| op.opcode == PcodeOpcode::Load),
+            "x86-64 memory operand must preserve LOAD; ops={x64_load_ops:?}"
+        );
+    }
+
+    #[test]
+    fn wordsize_two_default_space_scales_inst_start_and_inst_next_in_pattern_expressions() {
+        let pdk = compile_test_frontend_by_language("pdk13:LE:16:default");
+        assert_eq!(pdk.sla_default_space_word_size(), 2);
+
+        // `dzsn 0x11` (`d1 08` in LE 16-bit word order) at byte address 0xc (word address 6);
+        // length 2 bytes -> word_next = 7, skiptgt = word 8 = byte 0x10.
+        let (_, dzsn_ops, dzsn_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &pdk,
+                &[0xd1, 0x08],
+                0xc,
+                None,
+            )
+            .expect("lift PDK13 dzsn 0x11");
+        assert_eq!(dzsn_len, 2);
+        let skip_branch = dzsn_ops
+            .iter()
+            .find(|op| op.opcode == PcodeOpcode::Branch)
+            .expect("PDK dzsn emits Branch to skiptgt");
+        assert_eq!(
+            skip_branch.inputs[0].offset, 0x10,
+            "PDK skiptgt at byte 0xc (word 6) must target byte 0x10 (word 8); ops={dzsn_ops:?}"
+        );
+
+        // `goto 0x4` (`1804` LE -> [0x04, 0x18]) at byte address 0xe (word 7) -> word 4 = byte 0x8.
+        let (_, goto_ops, goto_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &pdk,
+                &[0x04, 0x18],
+                0xe,
+                None,
+            )
+            .expect("lift PDK13 goto 0x4");
+        assert_eq!(goto_len, 2);
+        let goto_branch = goto_ops
+            .iter()
+            .find(|op| op.opcode == PcodeOpcode::Branch)
+            .expect("PDK goto emits Branch");
+        assert_eq!(
+            goto_branch.inputs[0].offset, 0x8,
+            "PDK goto 0x4 must target byte 0x8; ops={goto_ops:?}"
+        );
+    }
+
+    #[test]
+    fn flowing_context_conflict_at_a_join_takes_the_last_predecessor() {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+            .expect("missing 65816 entry spec");
+        let compiled =
+            crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+        let wdc = RuntimeSleighFrontend {
+            language: "65816:LE:16:default".to_string(),
+            entry,
+            status: RuntimeFrontendStatus::ExecutableCandidate,
+            engine: Some(ExecutionEngineKey::CompiledTable),
+            compiled: Some(std::sync::Arc::new(compiled)),
+        };
+        //   0x200: e2 30     SEP #$30   flows ctx_MF=1
+        //   0x202: 90 03     BCC 0x207  join path A: ctx_MF=1
+        //   0x204: c2 30     REP #$30   flows ctx_MF=0
+        //   0x206: ea        NOP        join path B: ctx_MF=0
+        //   0x207: a9 34 12  LDA #imm   2 bytes under ctx_MF=1, 3 under 0
+        //   0x20a: 60 60     RTS
+        let bytes = [
+            0xe2, 0x30, 0x90, 0x03, 0xc2, 0x30, 0xea, 0xa9, 0x34, 0x12, 0x60, 0x60,
+        ];
+        let lifted = wdc
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                0x200,
+                DecodeContract::decomp_function(32),
+                &DecodeMemoryContext::default(),
+                None,
+            )
+            .expect("lift 65816 CFG");
+        // The branch target is queued before the fall-through, so path A is
+        // processed first and path B, through REP and NOP, last: its
+        // ctx_MF=0 wins and the join decodes as a 16-bit LDA.
+        assert_eq!(lifted.instruction_lengths.get(&0x206).copied(), Some(1));
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x207).copied(),
+            Some(3),
+            "the last predecessor's flowed ctx_MF=0 decides the join"
+        );
+        assert_eq!(lifted.instruction_lengths.get(&0x20a).copied(), Some(1));
+        // The 2-byte decode from path A does not survive as a second
+        // instruction stream.
+        assert!(!lifted.instruction_lengths.contains_key(&0x209));
+    }
+
+    #[test]
+    fn flowing_context_commits_propagate_across_65816_sep_and_rep_without_leaking_noflow() {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+            .expect("missing 65816 entry spec");
+        let compiled =
+            crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+        let wdc = RuntimeSleighFrontend {
+            language: "65816:LE:16:default".to_string(),
+            entry,
+            status: RuntimeFrontendStatus::ExecutableCandidate,
+            engine: Some(ExecutionEngineKey::CompiledTable),
+            compiled: Some(std::sync::Arc::new(compiled)),
+        };
+        assert!(
+            wdc.flowing_context_masks().first().copied().unwrap_or(0) != 0,
+            "65816 ctx_MF/ctx_XF must appear in flowing context masks"
+        );
+
+        // Stream:
+        //   0x200: e2 30       SEP #$30  (sets flowing ctx_MF=1, ctx_XF=1 via InstStart)
+        //   0x202: a9 20       LDA #$20  (8-bit immediate, length 2)
+        //   0x204: 18          CLC       (length 1)
+        //   0x205: 69 15       ADC #$15  (8-bit immediate, length 2)
+        //   0x207: c2 30       REP #$30  (clears flowing ctx_MF=0, ctx_XF=0 via InstStart)
+        //   0x209: a9 34 12    LDA #$1234 (16-bit immediate, length 3)
+        let bytes = [
+            0xe2, 0x30, 0xa9, 0x20, 0x18, 0x69, 0x15, 0xc2, 0x30, 0xa9, 0x34, 0x12,
+        ];
+        let linear = wdc
+            .decode_window(&bytes, 0x200, 16)
+            .expect("decode 65816 linear stream");
+        let linear_lens: Vec<usize> = linear.iter().map(|i| i.length).collect();
+        assert_eq!(linear_lens, vec![2, 2, 1, 2, 2, 3], "linear={linear:?}");
+
+        let lifted = wdc
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                0x200,
+                DecodeContract::decomp_function(16),
+                &DecodeMemoryContext::default(),
+                None,
+            )
+            .expect("lift 65816 CFG");
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x202).copied(),
+            Some(2),
+            "LDA #$20 after SEP #$30 must decode as 2 bytes"
+        );
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x205).copied(),
+            Some(2),
+            "ADC #$15 must retain flowed 8-bit ctx_MF=1"
+        );
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x209).copied(),
+            Some(3),
+            "LDA #$1234 after REP #$30 must decode as 3 bytes"
+        );
+
+        // Negative control: ARM Thumb IT block sets `condit` (noflow); it must apply at 0x1002
+        // and must NOT flow past 0x1002 to 0x1004.
+        let arm = RuntimeSleighFrontend::new_for_language("ARM8m_le").expect("ARM8m_le");
+        let thumb_entry = arm.normalize_low_bit_code_address(0x1001);
+        // 0x1000: 88 bf (it hi), 0x1002: 08 44 (add r0, r1), 0x1004: 08 44 (add r0, r1)
+        let thumb_bytes = [0x88, 0xbf, 0x08, 0x44, 0x08, 0x44];
+        let thumb_lifted = arm
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &thumb_bytes,
+                thumb_entry.address,
+                DecodeContract::decomp_function(16),
+                &DecodeMemoryContext::default(),
+                thumb_entry.context_override,
+            )
+            .expect("lift Thumb IT");
+        let thumb_ops: Vec<_> = thumb_lifted
+            .function
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .collect();
+        assert!(
+            thumb_ops
+                .iter()
+                .any(|op| op.address == 0x1002 && op.opcode == PcodeOpcode::CBranch),
+            "IT target 0x1002 must be predicated with CBranch; ops={thumb_ops:?}"
+        );
+        assert!(
+            !thumb_ops
+                .iter()
+                .any(|op| op.address == 0x1004 && op.opcode == PcodeOpcode::CBranch),
+            "noflow IT condit must not leak to 0x1004; ops={thumb_ops:?}"
+        );
+    }
+
+    #[test]
+    fn build_subconstructor_labels_do_not_collide_with_parent_labels() {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+            .expect("missing 65816 entry spec");
+        let compiled =
+            crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+        let wdc = RuntimeSleighFrontend {
+            language: "65816:LE:16:default".to_string(),
+            entry,
+            status: RuntimeFrontendStatus::ExecutableCandidate,
+            engine: Some(ExecutionEngineKey::CompiledTable),
+            compiled: Some(std::sync::Arc::new(compiled)),
+        };
+        // 0x200: e2 30   SEP #$30 (8-bit M/X)
+        // 0x202: 65 10   ADC <$10 (RefDP subtable + ADC parent constructor both use local labels 0/1)
+        let bytes = [0xe2, 0x30, 0x65, 0x10];
+        let lifted = wdc
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                0x200,
+                DecodeContract::decomp_function(16),
+                &DecodeMemoryContext::default(),
+                None,
+            )
+            .expect("lift SEP + ADC dp");
+        let adc_ops: Vec<_> = lifted
+            .function
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .filter(|op| op.address == 0x202)
+            .collect();
+        let load_idx = adc_ops
+            .iter()
+            .position(|op| op.opcode == PcodeOpcode::Load)
+            .unwrap_or_else(|| panic!("expected Load in ADC dp; ops={adc_ops:?}"));
+        assert!(
+            adc_ops[load_idx + 1..]
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::IntAdd),
+            "expected ADC addition after RefDP Load; ops={adc_ops:?}"
+        );
+        // No relative branch inside RefDP (before Load) may jump past Load into parent ADC labels.
+        for (idx, op) in adc_ops.iter().enumerate() {
+            if idx < load_idx
+                && matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                && op.inputs.first().is_some_and(|v| v.is_constant)
+            {
+                let target = idx as i64 + op.inputs[0].constant_val;
+                assert!(
+                    target <= load_idx as i64,
+                    "RefDP internal label branch at op {idx} jumped past Load ({load_idx}) to {target}; ops={adc_ops:?}"
+                );
+            }
+        }
     }
 }
