@@ -1835,11 +1835,6 @@ mod tests {
         }
     }
 
-    /// The compact path and the evaluator give every value op the same
-    /// result, over random operand sizes, slots and values. Both compute the
-    /// value with `int_value_op`; what this checks is the compact path's
-    /// operand reads and result stores (widths, constant masking, the unique
-    /// table across a page edge) against the evaluator's.
     /// Every opcode `CompactOp::of` accepts has a closure, so no compact op
     /// is left out of a run for want of one. Walks every opcode there is
     /// (`to_flat_u32` numbers each one), not a list kept by hand.
@@ -1887,6 +1882,11 @@ mod tests {
         assert_eq!(compact, 32);
     }
 
+    /// The compact path and the evaluator give every value op the same
+    /// result, over random operand sizes, slots and values. Both compute the
+    /// value with `int_value_op`; what this checks is the compact path's
+    /// operand reads and result stores (widths, constant masking, the unique
+    /// table across a page edge) against the evaluator's.
     #[test]
     fn compact_and_threaded_ops_agree_with_the_evaluator() {
         use crate::pcode::eval::Evaluator;
