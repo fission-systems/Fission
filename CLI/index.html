@@ -3282,6 +3282,12 @@ give, from a freshly loaded image each time, and reports how it ended.</p>
 its argument registers are recorded in <code>calls</code>, VALUE is returned, and every
 byte stored outside the function's frame is listed in <code>writes</code>. This executes
 the binary's code in the emulator; use it only on binaries you may run.</p>
+<p><code>--host-files allow|deny</code> (also on <code>sandbox</code> and <code>fuzz</code>) decides whether the
+emulated program may open host files: <code>allow</code> (the default) lets it open any
+existing host path, which dynamic-loader library search relies on; <code>deny</code>
+leaves it only the binary itself and the files the command was explicitly given
+(<code>fuzz --file</code>, <code>sandbox --stdin-mock</code>). The MCP tools always pass <code>deny</code>. The ground-truth emulator that <code>verify</code> runs on always starts at <code>deny</code> (it never needs host files).
+<code>call</code> prints only its report on stdout: guest console output is not echoed.</p>
 <h2 id="fuzz-command">Fuzz Command<a class="headerlink" href="#fuzz-command" title="Permanent link">&para;</a></h2>
 <p><code>fuzz</code> is <strong>experimental</strong>. It is in the default build (the <code>fuzz</code> cargo
 feature, on by default); a build with <code>--no-default-features</code> and without
@@ -4202,15 +4208,18 @@ so a renamed flag fails CI instead of an agent's session.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-83-1"><a id="__codelineno-83-1" name="__codelineno-83-1" href="#__codelineno-83-1"></a>fission_cli<span class="w"> </span>mcp
 </span><span id="__span-83-2"><a id="__codelineno-83-2" name="__codelineno-83-2" href="#__codelineno-83-2"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span>/opt/fission/share/fission<span class="w"> </span>--no-db<span class="w"> </span>mcp
 </span></code></pre></div>
-<p>Serves five commands to AI agents as a Model Context Protocol server: one
-JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
+<p>Serves the CLI's production commands to AI agents as a Model Context Protocol
+server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
 2024-11-05 to 2025-11-25. It exits when stdin closes.</p>
+<p>Every <code>binary</code> argument is a path. Addresses are hex virtual addresses (<code>0x401230</code>).
+<code>--json</code> is always appended, so the last column is the command line a call becomes.</p>
 <table>
 <thead>
 <tr>
 <th>Tool</th>
 <th>Arguments</th>
 <th>Runs</th>
+<th>Guards</th>
 </tr>
 </thead>
 <tbody>
@@ -4218,29 +4227,185 @@ JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
 <td><code>info</code></td>
 <td><code>binary</code></td>
 <td><code>info &lt;binary&gt; --json</code></td>
+<td>read-only</td>
 </tr>
 <tr>
 <td><code>list_functions</code></td>
 <td><code>binary</code></td>
 <td><code>list &lt;binary&gt; --json</code></td>
+<td>read-only</td>
 </tr>
 <tr>
 <td><code>decompile</code></td>
 <td><code>binary</code>, one of <code>address</code> / <code>name</code>, optional <code>timeout_ms</code></td>
 <td><code>decomp &lt;binary&gt; --addr/--name ... --json</code></td>
+<td>read-only</td>
 </tr>
 <tr>
 <td><code>xrefs</code></td>
 <td><code>binary</code>, <code>to</code> and/or <code>function</code></td>
 <td><code>xrefs &lt;binary&gt; --to/--function ... --json</code></td>
+<td>read-only</td>
 </tr>
 <tr>
 <td><code>verify</code></td>
 <td><code>binary</code>, <code>address</code>, optional <code>tier</code>, <code>runs</code>, <code>seed</code></td>
 <td><code>verify &lt;binary&gt; --addr ... --json</code></td>
+<td>read-only; ground truth runs in the emulator</td>
+</tr>
+<tr>
+<td><code>disassemble</code></td>
+<td><code>binary</code>, <code>address</code>, optional <code>function</code>, <code>count</code></td>
+<td><code>disasm</code></td>
+<td><code>count</code> at most 2000</td>
+</tr>
+<tr>
+<td><code>read_bytes</code></td>
+<td><code>binary</code>, <code>address</code>, optional <code>count</code></td>
+<td><code>hex</code></td>
+<td><code>count</code> at most 65536</td>
+</tr>
+<tr>
+<td><code>strings</code></td>
+<td><code>binary</code>, optional <code>min_len</code>, <code>contains</code>, <code>sections</code>, <code>xrefs</code>, <code>context</code></td>
+<td><code>strings</code></td>
+<td><code>min_len</code> defaults to 8; the command has no result limit</td>
+</tr>
+<tr>
+<td><code>search</code></td>
+<td><code>binary</code>, one of <code>bytes</code> / <code>text</code> / <code>value</code>, optional <code>value_size</code>, <code>sections</code>, <code>limit</code>, <code>xrefs</code></td>
+<td><code>search</code></td>
+<td><code>limit</code> at most 10000</td>
+</tr>
+<tr>
+<td><code>whatis</code></td>
+<td><code>binary</code>, <code>address</code></td>
+<td><code>whatis</code></td>
+<td>read-only</td>
+</tr>
+<tr>
+<td><code>types</code></td>
+<td><code>binary</code>, optional <code>source</code>, <code>name</code></td>
+<td><code>types</code></td>
+<td>read-only</td>
+</tr>
+<tr>
+<td><code>callgraph</code></td>
+<td><code>binary</code>, optional <code>function</code></td>
+<td><code>callgraph</code></td>
+<td>read-only</td>
+</tr>
+<tr>
+<td><code>leads</code></td>
+<td><code>binary</code>, optional <code>sinks</code>, <code>sources</code>, <code>no_default_sinks</code>, <code>no_default_sources</code>, <code>max_depth</code>, <code>max_flows</code>, <code>max_callers</code></td>
+<td><code>leads</code></td>
+<td>depth, flows and callers capped</td>
+</tr>
+<tr>
+<td><code>identify</code></td>
+<td><code>binary</code>, optional <code>function</code></td>
+<td><code>identify</code></td>
+<td>read-only</td>
+</tr>
+<tr>
+<td><code>similar</code></td>
+<td><code>binary</code>, optional <code>function</code>, <code>top</code>, <code>index</code></td>
+<td><code>similar</code></td>
+<td>query only: no <code>update_index</code></td>
+</tr>
+<tr>
+<td><code>program_metadata</code></td>
+<td><code>binary</code></td>
+<td><code>inventory program-metadata</code></td>
+<td>no <code>output</code></td>
+</tr>
+<tr>
+<td><code>raw_pcode</code></td>
+<td><code>binary</code>, <code>address</code>, optional <code>max_bytes</code>, <code>instruction_limit</code>, <code>continue_past_indirect</code></td>
+<td><code>raw-pcode</code></td>
+<td>lift limits capped</td>
+</tr>
+<tr>
+<td><code>pcode_stages</code></td>
+<td><code>binary</code>, <code>address</code>, optional <code>max_bytes</code>, <code>instruction_limit</code>, <code>strict_indirect_stop</code></td>
+<td><code>pcode-stages</code></td>
+<td>lift limits capped</td>
+</tr>
+<tr>
+<td><code>api</code></td>
+<td><code>name</code>, optional <code>bits32</code></td>
+<td><code>api</code></td>
+<td>no binary</td>
+</tr>
+<tr>
+<td><code>languages</code></td>
+<td>optional <code>processor</code></td>
+<td><code>languages</code></td>
+<td>no binary</td>
+</tr>
+<tr>
+<td><code>resources_status</code></td>
+<td>none</td>
+<td><code>resources status</code></td>
+<td>no binary</td>
+</tr>
+<tr>
+<td><code>db_query</code></td>
+<td><code>binary</code>, <code>query</code> (<code>show</code> / <code>history</code> / <code>diff</code>), <code>other</code> for <code>diff</code></td>
+<td><code>db &lt;binary&gt; show/history/diff</code></td>
+<td>reads only: no edit subcommand</td>
+</tr>
+<tr>
+<td><code>evidence_explain</code></td>
+<td><code>binary</code>, <code>address</code>, <code>store</code></td>
+<td><code>evidence explain</code></td>
+<td>reads an existing evidence file; <code>evidence import</code> is not a tool</td>
+</tr>
+<tr>
+<td><code>call</code></td>
+<td><code>binary</code>, one of <code>address</code> / <code>name</code>, optional <code>args</code>, <code>stub_calls</code>, <code>max_inst</code></td>
+<td><code>call</code></td>
+<td>emulator only; <code>max_inst</code> at most 50,000,000</td>
+</tr>
+<tr>
+<td><code>sandbox</code></td>
+<td><code>binary</code>, optional <code>args</code>, <code>stdin</code>, <code>max_inst</code>, <code>timeout_ms</code>, <code>taint</code>, <code>coverage</code>, <code>sym_explore</code>, <code>find</code>, <code>avoid</code>, <code>sym_max_steps</code></td>
+<td><code>sandbox ... -- &lt;args&gt;</code></td>
+<td>emulator only; always runs with <code>max_inst</code> (default 10,000,000, at most 100,000,000) and <code>timeout_ms</code> (default 60,000, at most 600,000); no snapshot, trace, TTD, SRD or metrics file; the server strips the dynamic-loader variables from its children, so no host dynamic loader</td>
+</tr>
+<tr>
+<td><code>fuzz</code></td>
+<td><code>binary</code>, optional <code>address</code> / <code>name</code>, <code>args</code>, <code>stdin</code>, <code>file</code>, <code>argv</code>, <code>seed</code>, <code>execs</code>, <code>max_inst</code>, <code>max_len</code>, <code>dict</code>, <code>feedback</code>, <code>no_cmplog</code>, <code>stop_on_crash</code>, <code>snapshot_at</code>, <code>minimize_execs</code></td>
+<td><code>fuzz</code></td>
+<td>emulator only; always runs with <code>execs</code> (default 20,000, at most 1,000,000), <code>max_inst</code> at most 1,000,000, <code>max_len</code> at most 65,536; no <code>out</code> directory and no <code>corpus</code> directory, so nothing is written on the host</td>
+</tr>
+<tr>
+<td><code>patch</code></td>
+<td><code>binary</code>, <code>address</code>, one of <code>bytes</code> / <code>nop</code>, optional <code>output</code></td>
+<td><code>patch</code></td>
+<td>writes one new file at <code>output</code>, never overwrites (no <code>force</code>); without <code>output</code> it only reports</td>
 </tr>
 </tbody>
 </table>
+<p><code>call</code>, <code>sandbox</code> and <code>fuzz</code> run guest code only inside Fission's emulator, never
+natively; use them only on binaries you are allowed to execute. Through MCP
+the guest has no host filesystem access: the server always passes
+<code>--host-files=deny</code>, which is not a tool property, so a guest cannot read host
+files and return them in its output, and <code>verify</code>'s ground-truth emulator
+always runs with host files denied. The server also removes <code>FISSION_ENABLE_DYNLINK</code>,
+<code>FISSION_LD_SO</code>, <code>FISSION_LIB_PATH</code> and <code>FISSION_LAZY_BIND</code> from every tool
+child's environment, so an operator's dynamic-loader opt-ins never make a tool
+read host libraries. (On the plain CLI the default is <code>--host-files allow</code>, and
+those variables are operator opt-ins that read host files at image load.) A
+<code>fuzz</code> or <code>sandbox</code> call that outlives the call timeout below is stopped, so raise
+<code>FISSION_MCP_CALL_TIMEOUT_SECS</code> for a larger run. About 100,000 executions a
+second is typical for a small function.</p>
+<p>Not tools, by design: <code>debug</code> (native process control and stateful sessions),
+<code>script</code> (arbitrary Rhai and host files), <code>mcp</code>, <code>schema</code>, <code>skill</code>, <code>quotient</code>
+(experimental), <code>fid build</code> and <code>evidence import</code> (they write host files),
+the editing <code>db</code> subcommands, <code>inventory function-facts</code> and <code>preview-candidates</code>
+(batch writers), <code>nir-stats</code> and <code>pcode-topology</code> (developer telemetry), and the
+TTD record and replay options of <code>sandbox</code>.</p>
 <p>Each call runs <code>fission_cli --contract v1 &lt;command&gt; ... --json</code> as a child
 process and returns its envelope as the tool's text result, with <code>isError</code> set
 when <code>ok</code> is not <code>true</code>. <code>decompile</code> drops each item's <code>preview_build_stats</code> and
