@@ -61,11 +61,12 @@ const MAX_INTERP_SYNTHETIC_SAMPLES: usize = 16;
 /// most likely to finish -- the uniform and edge runs fix every word to 0, 1,
 /// -1 or a small count -- so when those and the drawn runs after them all ran
 /// out, the suite stops and reports the runs it did not attempt
-/// ([`GroundTruthDenominators::budget_stopped_runs`]). Four times
-/// [`crate::initial_state::EDGE_RUNS`]: 48 drawn runs on top of the edge
-/// runs, so an input that finishes one drawn run in sixteen is still seen
-/// with probability above 95%.
-pub const BUDGET_STOP_RUNS: usize = 4 * crate::initial_state::EDGE_RUNS as usize;
+/// ([`GroundTruthDenominators::budget_stopped_runs`]). The uniform and edge
+/// runs ([`crate::initial_state::EDGE_RUNS`]) plus 48 drawn runs, so an input
+/// that finishes one drawn run in sixteen is still seen with probability
+/// above 95% (1 - (15/16)^48, about 95.5%). Keeping the 48 drawn runs when #2073
+/// added two uniform runs is why this is not a fixed multiple of EDGE_RUNS.
+pub const BUDGET_STOP_RUNS: usize = crate::initial_state::EDGE_RUNS as usize + 48;
 
 /// What the comparison needs from outside the two trees and the emulator.
 #[derive(Debug, Clone, Default)]
@@ -2139,6 +2140,18 @@ fn run_ground_truth_suite(
                  is unresolved",
                 pair.high, pair.high_at_entry
             ))
+        } else if let Some(raw) = machine_ret.filter(|&raw| {
+            !wide_return
+                && matches!(hir.return_type, NirType::Int { .. } | NirType::Bool)
+                && !return_register_extends_cleanly(raw, return_bits, slot_bits)
+        }) {
+            Some(format!(
+                "the tree returns {return_bits} bits but the machine left {raw:#x} in the \
+                 return register, with bits above the result that are neither zero nor \
+                 its sign extension; a function that returns a wider value and one that \
+                 returns an int and leaves its input in the high half are indistinguishable \
+                 from the register, so the return width is unresolved"
+            ))
         } else {
             None
         };
@@ -2599,12 +2612,16 @@ fn run_ground_truth_suite(
     } else if denominators.checked_runs < denominators.planned_runs {
         VerifyOutcome::Inconclusive {
             reason: format!(
-                "partial sampled agreement: {} of {} planned runs checked ({} unknown, {} interpreter errors, {} emulator errors)",
+                "partial sampled agreement: {} of {} planned runs checked ({} unknown, {} interpreter errors, {} emulator errors){}",
                 denominators.checked_runs,
                 denominators.planned_runs,
                 denominators.unknown_runs,
                 denominators.skipped_interpreter_errors,
                 denominators.skipped_emulator_errors,
+                first_unknown
+                    .as_deref()
+                    .map(|why| format!("; first unknown: {why}"))
+                    .unwrap_or_default(),
             ),
         }
     } else {
@@ -3197,6 +3214,37 @@ fn param_slots<'a>(
     }
 }
 
+/// Whether the return register `raw` holds a value the tree's `return_bits`
+/// width covers, as a caller that reads only that many bits sees it: the bits
+/// above the result are all zero or all copies of the result's top bit.
+///
+/// The tree's declared width decides what the comparison reads, so a tree
+/// that wrongly narrows a 64-bit return to `int` would otherwise agree with
+/// every run: both sides are masked to 32 bits before they are compared.
+/// Garbage above the result is legitimate for a genuine `int` function (it
+/// is the caller's input left in the register), so it cannot be a divergence
+/// either; it makes the width undecided instead.
+///
+/// Only a result of at least 32 bits is checked: a 32-bit write defines the
+/// whole low half of the register, but a narrower result (`setcc %al`,
+/// `movb`) may be written alone and leaves the rest as the caller had it, so
+/// nothing can be said about those bits. A tree at least as wide as the slot
+/// has nothing above to read.
+fn return_register_extends_cleanly(raw: u64, return_bits: u32, slot_bits: u32) -> bool {
+    if return_bits < 32 || slot_bits <= return_bits || slot_bits > 64 {
+        return true;
+    }
+    let slot_mask = if slot_bits == 64 {
+        u64::MAX
+    } else {
+        (1u64 << slot_bits) - 1
+    };
+    let above = (raw & slot_mask) >> return_bits;
+    let all_ones = (1u64 << (slot_bits - return_bits)) - 1;
+    let sign = (raw >> (return_bits - 1)) & 1;
+    above == 0 || (sign == 1 && above == all_ones)
+}
+
 /// Truncate `raw` to its low `bits` bits (unsigned) before handing off to
 /// [`normalize`] for sign-extension per the function's declared return
 /// type -- the emulator's return register can carry garbage in the high
@@ -3421,6 +3469,27 @@ mod tests {
     fn declared_case_memory_forms_contiguous_objects() {
         let mem = [(0x10, 0u8), (0x11, 0), (0x13, 0), (0x12, 0), (0x20, 0)];
         assert_eq!(declared_objects(&mem), vec![0x10..0x14, 0x20..0x21]);
+    }
+
+    #[test]
+    fn a_return_register_is_clean_when_its_high_half_is_zero_or_the_sign_extension() {
+        let clean = |raw, bits, slot| return_register_extends_cleanly(raw, bits, slot);
+        assert!(clean(0x0000_0000_8000_0005, 32, 64));
+        assert!(clean(0xffff_ffff_8000_0005, 32, 64), "sign extension");
+        assert!(clean(0x0000_0000_0000_0005, 8, 64));
+        // The 64-bit argument handed back whole: neither extension.
+        assert!(!clean(0x0000_0001_0000_0005, 32, 64));
+        assert!(
+            !clean(0xffff_ffff_0000_0005, 32, 64),
+            "ones above a clear sign bit"
+        );
+        assert!(!clean(0x8000_0000_0000_0005, 32, 64));
+        // A byte or halfword result may be written alone (`setcc %al`): not checked.
+        assert!(clean(0x0000_0001_1234_5605, 8, 64));
+        assert!(clean(0xffff_ffff_0000_0001, 1, 64));
+        // A tree as wide as the register, or a 32-bit register, has no high half.
+        assert!(clean(0x0000_0001_0000_0005, 64, 64));
+        assert!(clean(0x8000_0005, 32, 32));
     }
 
     #[test]
