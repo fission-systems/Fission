@@ -1235,7 +1235,7 @@ impl<'a> PreviewBuilder<'a> {
         if self.lowering_terminator
             && let (Ok(expr), Some((def_site, _)), Some(use_site)) =
                 (&result, def_site, self.current_lowering_site)
-            && self.expr_reads_storage_rewritten_between(expr, def_site, use_site)
+            && self.expr_reads_storage_rewritten_between(expr, Some(vn), def_site, use_site)
         {
             self.stale_storage_read_in_terminator = true;
         }

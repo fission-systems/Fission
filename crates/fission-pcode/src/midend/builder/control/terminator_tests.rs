@@ -2882,16 +2882,56 @@ fn a_post_decrement_loop_prints_the_test_of_the_value_before_the_decrement() {
 
 /// When the statements cannot be lowered first (here: the block is already
 /// being retried by an enclosing call), a condition that reads storage its
-/// block rewrote is refused, not returned and not cached.
+/// block rewrote is not returned as it was lowered, and it does not fail the
+/// function either: the branch keeps its targets and tests a value printed as
+/// unrecovered. Nothing stale is cached while the retry is in progress.
 #[test]
-fn a_terminator_that_cannot_be_retried_is_declined_not_returned_stale() {
+fn a_terminator_that_cannot_be_retried_keeps_its_branch_and_loses_its_value() {
     let (pcode, options) = post_decrement_loop();
     let mut builder = PreviewBuilder::new(&pcode, &options, None);
     builder.terminator_retry_blocks.insert(2);
 
-    assert!(builder.lower_block_terminator(2).is_err());
+    let terminator = builder
+        .lower_block_terminator(2)
+        .expect("a stale terminator still produces a branch");
+    let fission_midend_structuring::LoweredTerminator::Cond {
+        cond, true_target, ..
+    } = terminator
+    else {
+        panic!("expected a conditional terminator, got {terminator:?}");
+    };
+    assert_eq!(true_target, 0x1010);
+    assert!(
+        matches!(
+            &cond,
+            PreHirExpr::Call { target, .. }
+                if target == fission_midend_core::labels::UNRECOVERED_ARGUMENT
+        ),
+        "the stale condition must be printed as unrecovered: {cond:?}"
+    );
     assert!(builder.terminator_cache.get(&2).is_none());
     assert!(builder.lower_cbranch_condition_for_block(2).is_none());
+}
+
+/// The same block with its statements already lowered: the terminator is read
+/// after them and tests the copy taken before the decrement, not the
+/// placeholder.
+#[test]
+fn a_terminator_after_its_cached_statements_still_produces_the_real_condition() {
+    let (pcode, options) = post_decrement_loop();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    builder
+        .lower_block_stmts(&pcode.blocks[2])
+        .expect("lower statements");
+    let terminator = builder.lower_block_terminator(2).expect("lower terminator");
+    let fission_midend_structuring::LoweredTerminator::Cond { cond, .. } = terminator else {
+        panic!("expected a conditional terminator, got {terminator:?}");
+    };
+    assert!(
+        !matches!(&cond, PreHirExpr::Call { .. }),
+        "a terminator lowered after its statements is not stale: {cond:?}"
+    );
+    assert!(!format!("{cond:?}").contains("local_14"), "{cond:?}");
 }
 
 /// A qword store at `rbp - 0x18` covers bytes `rbp - 0x14 .. rbp - 0x10`, so it
@@ -2916,10 +2956,11 @@ fn a_wider_store_that_starts_before_the_slot_still_makes_the_terminator_stale() 
     );
 }
 
-/// The retry re-reads the same condition, so it must not spend a second unit
-/// of the branch-recovery budget.
+/// The retry costs what lowering the block's statements and then its
+/// terminator once costs: it spends no extra unit of the branch-recovery
+/// budget.
 #[test]
-fn a_retried_terminator_spends_no_second_recovery_attempt() {
+fn a_retried_terminator_costs_what_a_straight_lowering_costs() {
     let (pcode, options) = post_decrement_loop();
     let mut retried = PreviewBuilder::new(&pcode, &options, None);
     retried.lower_block_terminator(2).expect("lower terminator");
@@ -2932,11 +2973,11 @@ fn a_retried_terminator_spends_no_second_recovery_attempt() {
         .lower_block_terminator(2)
         .expect("lower terminator");
 
-    // Control: lowering the terminator once spends one unit.
     assert_eq!(straight.x86_branch_recovery_attempts, 1);
-    // The retry's own lowering is refunded (the block's statements start the
-    // count again, so nothing else is outstanding).
-    assert_eq!(retried.x86_branch_recovery_attempts, 0);
+    assert_eq!(
+        retried.x86_branch_recovery_attempts,
+        straight.x86_branch_recovery_attempts
+    );
 }
 
 /// `subs x9, x9, 1` writes x9 in the instruction that computes its flags from
@@ -2999,17 +3040,20 @@ fn the_defining_instruction_s_own_destination_is_not_a_later_rewrite() {
 
     let same_instruction = flags_then_write(0x1000);
     let mut builder = PreviewBuilder::new(&same_instruction, &options, None);
-    assert!(!builder.expr_reads_storage_rewritten_between(&expr, site(0), site(2)));
+    assert!(!builder.expr_reads_storage_rewritten_between(&expr, None, site(0), site(2)));
 
     let later_instruction = flags_then_write(0x1004);
     let mut builder = PreviewBuilder::new(&later_instruction, &options, None);
-    assert!(builder.expr_reads_storage_rewritten_between(&expr, site(0), site(2)));
+    assert!(builder.expr_reads_storage_rewritten_between(&expr, None, site(0), site(2)));
 }
 
-/// A write to `ah` (offset 1) shares a byte with `eax`/`rax` (offset 0): a read
-/// named after the wider register (`eax` is named `rax`) is stale after it.
+/// `mov eax, [..]; xor ah, 0x20; test eax, 0x12000; jne` (a musl `fmt_fp`
+/// block): the test reads EAX after the `ah` write, so a value built on the
+/// register `rax` is the value the machine tested; lane reassembly folds the
+/// write in. Declining it failed the whole function. A read through another
+/// register (EDX) of the same `rax` expression is stale after that write.
 #[test]
-fn a_write_to_a_sub_register_at_another_offset_rewrites_the_wider_register() {
+fn a_write_to_a_lane_of_the_register_the_use_reads_is_not_a_rewrite_of_it() {
     let reg = |offset: u64, size: u32| Varnode {
         space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
         offset,
@@ -3034,18 +3078,18 @@ fn a_write_to_a_sub_register_at_another_offset_rewrites_the_wider_register() {
                 op(
                     1,
                     0x1000,
-                    PcodeOpcode::Copy,
-                    Some(reg(0x10, 4)),
+                    PcodeOpcode::IntZExt,
+                    Some(reg(0, 8)),
                     vec![reg(0, 4)],
                 ),
                 op(
                     2,
-                    0x1002,
-                    PcodeOpcode::Copy,
+                    0x1004,
+                    PcodeOpcode::IntXor,
                     Some(reg(1, 1)),
-                    vec![Varnode::constant(7, 1)],
+                    vec![reg(1, 1), Varnode::constant(0x20, 1)],
                 ),
-                op(3, 0x1004, PcodeOpcode::Return, None, vec![]),
+                op(3, 0x1007, PcodeOpcode::Return, None, vec![]),
             ],
         }],
     };
@@ -3056,5 +3100,9 @@ fn a_write_to_a_sub_register_at_another_offset_rewrites_the_wider_register() {
         block_idx: 0,
         op_idx,
     };
-    assert!(builder.expr_reads_storage_rewritten_between(&expr, site(0), site(2)));
+    let eax = reg(0, 4);
+    let edx = reg(0x10, 4);
+    assert!(!builder.expr_reads_storage_rewritten_between(&expr, Some(&eax), site(0), site(2)));
+    assert!(builder.expr_reads_storage_rewritten_between(&expr, Some(&edx), site(0), site(2)));
+    assert!(builder.expr_reads_storage_rewritten_between(&expr, None, site(0), site(2)));
 }
