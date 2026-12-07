@@ -4,7 +4,9 @@ use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode
 #[test]
 fn test_dead_bit_elimination() {
     // Test case: A = B & 0xFF00; C = A & 0xF000;
-    // Here, A is only consumed at bits 0xF000.
+    // Here, A is only consumed at bits 0xF000. A is a temporary (unique
+    // space): a register would also be read by the caller, so its reads in
+    // the function would not be all of its consumers.
     // B & 0xFF00 provides bits 0xFF00.
     // The mask 0xFF00 clears bits ~0xFF00.
     // Consumed bits are 0xF000.
@@ -32,7 +34,7 @@ fn test_dead_bit_elimination() {
                     opcode: PcodeOpcode::IntAnd,
                     address: 0x1000,
                     output: Some(Varnode {
-                        space_id: 1,
+                        space_id: crate::space::UNIQUE_SPACE_ID,
                         offset: 0x100,
                         size: 4,
                         is_constant: false,
@@ -64,7 +66,7 @@ fn test_dead_bit_elimination() {
                     }), // C
                     inputs: vec![
                         Varnode {
-                            space_id: 1,
+                            space_id: crate::space::UNIQUE_SPACE_ID,
                             offset: 0x100,
                             size: 4,
                             is_constant: false,
@@ -117,7 +119,7 @@ fn test_dead_bit_elimination() {
 #[test]
 fn test_dead_bit_elimination_or() {
     // Test case: A = B | 0x100; C = A & 0xFF;
-    // A is consumed at 0xFF.
+    // A is consumed at 0xFF. A is a temporary (unique space), as above.
     // Mask 0x100 affects bit 8.
     // Consume mask 0xFF (bits 0-7).
     // (Mask & Consume) = 0x100 & 0xFF = 0.
@@ -136,7 +138,7 @@ fn test_dead_bit_elimination_or() {
                     opcode: PcodeOpcode::IntOr,
                     address: 0x1000,
                     output: Some(Varnode {
-                        space_id: 1,
+                        space_id: crate::space::UNIQUE_SPACE_ID,
                         offset: 0x100,
                         size: 4,
                         is_constant: false,
@@ -168,7 +170,7 @@ fn test_dead_bit_elimination_or() {
                     }), // C
                     inputs: vec![
                         Varnode {
-                            space_id: 1,
+                            space_id: crate::space::UNIQUE_SPACE_ID,
                             offset: 0x100,
                             size: 4,
                             is_constant: false,

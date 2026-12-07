@@ -2,8 +2,10 @@
 //!
 //! Each byte sequence and expected register output below was validated
 //! independently against external execution oracles (QEMU user/system modes,
-//! Unicorn, and Capstone) before promoting the corresponding processor family out
-//! of `registered_compile_only`.
+//! Unicorn, and Capstone) before promoting the corresponding entry out of
+//! `registered_compile_only`. Promotion is per entry
+//! (`crates/fission-sleigh/specs/executable-imported-entries.txt`): an oracle
+//! here runs one language, and only that language's entry is executable.
 
 use fission_emulator::MachineState;
 use fission_emulator::arch::ArchInfo;
@@ -253,10 +255,17 @@ fn microblaze_be32_and_nios2_le32_match_qemu() {
     ];
     let (elf, _) = make_elf32(189, true, 0, &mb_code);
     let (mut emu, _) = build_emulator(elf, "MicroBlaze:BE:32:default", 128);
-    emu.write_register_u64("r15", STOP_ADDR - 8).unwrap();
+    // A call frame as `brlid r15` leaves it: `rtsd r15, 8` must come back to
+    // the return address the frame was set up with.
+    emu.set_call_frame(&[], STOP_ADDR).unwrap();
     let outcome = emu.run_until_pc(STOP_ADDR).expect("MicroBlaze run");
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     assert_eq!(emu.read_register_u64("r5").unwrap(), 0x122d);
+    // A stand-in for a callee (HLE stub) returns where `rtsd r15, 8` would:
+    // past the `brlid` at r15 and its delay slot.
+    emu.write_register_u64("r15", 0x0040_0100).unwrap();
+    emu.simulate_return_for("").unwrap();
+    assert_eq!(emu.pc, 0x0040_0108);
 
     // Nios II LE32: r6 = sum(1..10) = 0x37, cmplt r8=1, cmpltu r9=0
     let mut n2_code = vec![
@@ -276,6 +285,74 @@ fn microblaze_be32_and_nios2_le32_match_qemu() {
     assert_eq!(emu.read_register_u64("r4").unwrap(), 0);
     assert_eq!(emu.read_register_u64("r8").unwrap(), 1);
     assert_eq!(emu.read_register_u64("r9").unwrap(), 0);
+}
+
+/// MicroBlaze BE32 loads and stores, and the import slots the Linux
+/// environment patches, are big-endian in guest memory.
+///
+/// Encodings (MicroBlaze reference guide, type B: opcode, rD, rA, imm16):
+/// `swi r5, r6, 0` = 0xF8A60000, `lbui r3, r6, 0` = 0xE0660000,
+/// `lhui r4, r6, 2` = 0xE4860002, `rtsd r15, 8` = 0xB60F0008, and the delay
+/// slot `or r0, r0, r0` = 0x80000000. Storing 0x11223344 big-endian puts 0x11
+/// at the word's address, so the byte load reads 0x11 and the halfword load
+/// at +2 reads 0x3344; little-endian memory would give 0x44 and 0x2211.
+#[test]
+fn microblaze_be32_memory_and_import_slots_are_big_endian() {
+    let code: [u8; 20] = [
+        0xf8, 0xa6, 0x00, 0x00, 0xe0, 0x66, 0x00, 0x00, 0xe4, 0x86, 0x00, 0x02, 0xb6, 0x0f, 0x00,
+        0x08, 0x80, 0x00, 0x00, 0x00,
+    ];
+    let (elf, _) = make_elf32(189, true, 0, &code);
+    let (mut emu, _) = build_emulator(elf, "MicroBlaze:BE:32:default", 64);
+    emu.write_register_u64("r5", 0x1122_3344).unwrap();
+    emu.write_register_u64("r6", DATA_ADDR).unwrap();
+    emu.set_call_frame(&[], STOP_ADDR).unwrap();
+    let outcome = emu.run_until_pc(STOP_ADDR).expect("MicroBlaze run");
+    assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
+    let ram = emu.state.ram_space();
+    assert_eq!(
+        emu.state.read_space(ram, DATA_ADDR, 4).unwrap(),
+        [0x11, 0x22, 0x33, 0x44]
+    );
+    assert_eq!(emu.read_register_u64("r3").unwrap(), 0x11);
+    assert_eq!(emu.read_register_u64("r4").unwrap(), 0x3344);
+
+    // The Linux environment patches an import slot while the emulator is
+    // built: the trampoline address it writes is a guest word.
+    let got_slot = BASE_ADDR + 0x800;
+    let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+        "microblaze-imports.elf".into(),
+        fission_loader::loader::DataBuffer::Heap(vec![0; 0x1000]),
+    )
+    .format("ELF")
+    .is_64bit(false)
+    .image_base(BASE_ADDR)
+    .entry_point(BASE_ADDR)
+    .add_iat_symbol(got_slot, "puts".into())
+    .arch_spec("MicroBlaze:BE:32:default")
+    .build()
+    .expect("build MicroBlaze binary");
+    let load_spec = binary.load_spec().expect("load spec").clone();
+    let mut state = MachineState::new();
+    state.page_map.map_region(BASE_ADDR, 0x1000, prot::RW, true);
+    let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(&load_spec)
+        .expect("candidate frontends")
+        .into_iter()
+        .next()
+        .expect("sleigh frontend");
+    let arch = ArchInfo::from_language_id(load_spec.pair.language_id.as_str(), Some(&binary))
+        .expect("ArchInfo");
+    let mut emu = Emulator::new(state, binary, sleigh, arch, Box::new(LinuxEnv::new()))
+        .expect("Emulator::new");
+    let slot = emu
+        .state
+        .read_space(emu.state.ram_space(), got_slot, 4)
+        .unwrap();
+    assert_eq!(
+        slot,
+        (fission_emulator::os::linux::MAGIC_BASE_32 as u32).to_be_bytes(),
+        "import slot holds its trampoline big-endian"
+    );
 }
 
 #[test]
@@ -491,4 +568,32 @@ fn vax_lanai_xcore_sbpf_elfs_and_wasm_core_v1_match_oracles() {
     assert!(matches!(outcome, RunOutcome::Returned), "{outcome:?}");
     let ri0_bytes = emu.state.read_space(reg_sp, 0x1000, 4).unwrap();
     assert_eq!(u32::from_le_bytes(ri0_bytes.try_into().unwrap()), 18);
+}
+
+/// Every executable entry of an imported processor can run: the emulator has
+/// an `ArchInfo` for its language, and an oracle in this file runs that
+/// language. An entry promoted beside a tested sibling (an Alpha NT or VMS
+/// entry, a 64-bit MicroBlaze) would fail both.
+#[test]
+fn every_promoted_imported_language_is_emulated_and_run_by_an_oracle() {
+    const ORACLES: &str = include_str!("imported_elf_oracles.rs");
+    let promoted: Vec<&str> = fission_sleigh_specs::imported_languages()
+        .iter()
+        .filter(|&&(id, _, _)| fission_sleigh_specs::is_promoted_imported_language(id))
+        .map(|&(id, _, _)| id)
+        .collect();
+    assert!(!promoted.is_empty(), "no promoted imported language");
+    for id in promoted {
+        if let Err(e) = ArchInfo::from_language_id(id, None) {
+            panic!("{id} is executable but has no ArchInfo: {e}");
+        }
+        // Every oracle builds its emulator as `build_emulator*(<image>, "<id>", <budget>)`,
+        // or (a format with its own loader, Wasm) asserts the language the
+        // loader selected before running it.
+        assert!(
+            ORACLES.contains(&format!(", \"{id}\", "))
+                || ORACLES.contains(&format!("language_id.as_str(), \"{id}\");")),
+            "{id} is executable but no oracle in imported_elf_oracles.rs runs it"
+        );
+    }
 }

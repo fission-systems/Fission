@@ -2196,21 +2196,17 @@ const ORPHANED_WORKER_EXIT_CODE: libc::c_int = 75;
 pub fn exit_when_supervisor_dies() {
     #[cfg(unix)]
     {
-        // SAFETY: getppid has no preconditions and cannot fail.
-        let current = unsafe { libc::getppid() };
+        let current = std::os::unix::process::parent_id();
         let expected = std::env::var(WORKER_PARENT_PID_ENV)
             .ok()
-            .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+            .and_then(|pid| pid.parse::<u32>().ok())
             .unwrap_or(current);
         #[cfg(target_os = "linux")]
         // SAFETY: PR_SET_PDEATHSIG takes a signal number; no pointers involved.
         unsafe {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         }
-        let orphaned = move || {
-            // SAFETY: as above.
-            unsafe { libc::getppid() != expected }
-        };
+        let orphaned = move || std::os::unix::process::parent_id() != expected;
         // Covers a supervisor that died before this point (including before
         // PR_SET_PDEATHSIG was armed).
         if orphaned() {

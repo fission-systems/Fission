@@ -297,7 +297,8 @@ impl PltLazyTable {
         let (got_va, name) = self.entries.get(index)?.clone();
         let target = self.resolve_target(&name, hle_magic_base, extra_globals);
         let ptr_size = if self.is_64bit { 8 } else { 4 };
-        let bytes = target.to_le_bytes();
+        let bytes =
+            crate::pcode::state::encode_u64(target, ptr_size, state.spaces_layout.big_endian);
         let _ = state.write_space(state.ram_space(), got_va, &bytes[..ptr_size]);
         tracing::info!(
             "plt lazy bind: [{}] {} @ GOT 0x{:X} -> 0x{:X}",
@@ -1583,7 +1584,7 @@ pub fn install_lazy_got(state: &mut MachineState, table: &PltLazyTable) -> Resul
     let ptr_size = if table.is_64bit { 8 } else { 4 };
     for (i, (got_va, name)) in table.entries.iter().enumerate() {
         let mark = make_lazy_mark_for_arch(i, table.is_64bit);
-        let bytes = mark.to_le_bytes();
+        let bytes = crate::pcode::state::encode_u64(mark, ptr_size, state.spaces_layout.big_endian);
         state.write_space(state.ram_space(), *got_va, &bytes[..ptr_size])?;
         tracing::debug!(
             "plt lazy install: [{}] {} GOT 0x{:X} mark=0x{:X}",
@@ -3048,6 +3049,30 @@ mod tests {
         // Verify adjacent slot is untouched
         let adj_bytes = state.read_space(state.ram_space(), got + 4, 4).unwrap();
         assert_eq!(adj_bytes, vec![0xAA, 0xBB, 0xCC, 0xDD]);
+    }
+
+    /// On a big-endian guest the lazy marker and the bound target land in
+    /// the GOT most significant byte first, as the guest's loads read them.
+    #[test]
+    fn plt_lazy_got_on_a_big_endian_guest_is_big_endian() {
+        let mut state = MachineState::new();
+        state.spaces_layout.big_endian = true;
+        let got = 0x1000u64;
+        state.page_map.map_region(got, 0x1000, prot::RW, true);
+        let mut table = PltLazyTable {
+            entries: vec![(got, "puts".into())],
+            globals: std::collections::HashMap::new(),
+            is_64bit: false,
+        };
+        install_lazy_got(&mut state, &table).unwrap();
+        let bytes = state.read_space(state.ram_space(), got, 4).unwrap();
+        assert_eq!(bytes, (make_lazy_mark_32(0) as u32).to_be_bytes());
+
+        table.globals.insert("puts".into(), 0x7FFF_1234);
+        let empty = std::collections::HashMap::new();
+        table.bind_slot(&mut state, 0, 0x7FFF_0000, &empty).unwrap();
+        let bytes = state.read_space(state.ram_space(), got, 4).unwrap();
+        assert_eq!(bytes, 0x7FFF_1234u32.to_be_bytes());
     }
 
     #[test]

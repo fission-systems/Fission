@@ -396,13 +396,20 @@ pub fn apply_variable_merge_pass(func: &mut PreHirFunction) -> bool {
     }
 
     if !disjoint_renames.is_empty() {
-        rename_vars_in_function_refs(func, &disjoint_renames);
-        let renamed_from: crate::HashSet<String> = disjoint_renames
+        // A merge can pick a survivor that a later merge itself removes.
+        // Resolve the plan in reverse before applying the simultaneous rename.
+        let mut survivors = HashMap::<&str, &str>::default();
+        for (from, to) in disjoint_renames.iter().rev() {
+            let survivor = survivors.get(to.as_str()).copied().unwrap_or(to);
+            survivors.insert(from, survivor);
+        }
+        let resolved_renames: Vec<_> = disjoint_renames
             .iter()
-            .map(|(from, _)| from.clone())
+            .map(|(from, _)| (from.clone(), survivors[from.as_str()].to_owned()))
             .collect();
+        rename_vars_in_function_refs(func, &resolved_renames);
         func.locals
-            .retain(|local| !renamed_from.contains(&local.name));
+            .retain(|local| !survivors.contains_key(local.name.as_str()));
         for local in &mut func.locals {
             if let Some(updated) = current_locals.iter().find(|l| l.name == local.name) {
                 local.ty = updated.ty.clone();

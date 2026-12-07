@@ -10,8 +10,11 @@ use std::collections::BTreeSet;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Entity {
+    /// A location in the image's code.
     Code(CodeLocation),
+    /// A code location observed at runtime.
     RuntimeCode(RuntimeCodeLocation),
+    /// A function identified by its key.
     Function(FunctionKey),
 }
 
@@ -23,18 +26,24 @@ pub enum Entity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Predicate {
+    /// Control reached an indirect call target.
     IndirectCallTarget,
+    /// Control reached an indirect jump target.
     IndirectJumpTarget,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind")]
 pub enum Value {
+    /// A location in the image's code.
     Code(CodeLocation),
+    /// A code location observed at runtime.
     RuntimeCode(RuntimeCodeLocation),
     /// Seen, but not attributable to any code.
     Address {
+        /// Where the value was observed.
         at: RuntimeLocation,
+        /// Why the value could not be attributed to code.
         reason: UnattributedReason,
     },
 }
@@ -44,6 +53,7 @@ pub enum Value {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceKind {
+    /// A claim taken from declared metadata.
     DeclaredMetadata,
     StaticInference,
     RuntimeObservation,
