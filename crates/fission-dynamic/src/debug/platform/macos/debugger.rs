@@ -643,9 +643,14 @@ impl MacOSDebugger {
             // (its default action drops it): the instruction ran, nothing
             // else did, and it is not a hit. Whether the process has a
             // handler for the signal tells them apart; the registers cannot,
-            // since returning from a handler restores them all. A handler
-            // for a signal the thread blocks is not told apart from a
-            // delivered one.
+            // since returning from a handler restores them all. Known gap:
+            // a signal the process handles but blocks, or one the kernel
+            // routes to another held thread, reads as delivered, so the
+            // instruction running undisturbed is reported as one extra hit
+            // at the same pc (`hits` one too high). Nothing is lost or run
+            // twice: the next resume has no pending signal and steps off.
+            // sysctl cannot close it, `p_sigmask` stays 0 for a blocked
+            // signal.
             let delivered = mach::signal_is_caught(pid, signal).unwrap_or(true);
             let mut sending = signal;
             let mut empty = 0;

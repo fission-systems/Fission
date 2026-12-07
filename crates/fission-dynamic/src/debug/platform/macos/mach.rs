@@ -884,7 +884,17 @@ pub fn signal_is_caught(pid: u32, signal: i32) -> Option<bool> {
             0,
         )
     };
-    if status != 0 || size < P_SIGCATCH_OFFSET + 4 {
+    if status != 0 {
+        return None;
+    }
+    caught_in(&info, size, signal)
+}
+
+/// The `p_sigcatch` bit of `signal` in a `kinfo_proc` the kernel filled to
+/// `size` bytes. Only a record of exactly the size the offset was taken from
+/// is read: a kernel with another layout gets `None`, not a stale offset.
+fn caught_in(info: &[u8; KINFO_PROC_SIZE], size: usize, signal: i32) -> Option<bool> {
+    if size != KINFO_PROC_SIZE {
         return None;
     }
     let mask = u32::from_ne_bytes(
@@ -916,6 +926,19 @@ mod tests {
             assert_eq!(signal_is_caught(pid, libc::SIGUSR2), Some(false));
         }
         assert_eq!(signal_is_caught(pid, 0), None);
+    }
+
+    #[test]
+    fn a_kinfo_proc_of_another_size_is_not_read() {
+        let mut info = [0u8; KINFO_PROC_SIZE];
+        info[P_SIGCATCH_OFFSET..P_SIGCATCH_OFFSET + 4]
+            .copy_from_slice(&(1u32 << (libc::SIGUSR1 - 1)).to_ne_bytes());
+        assert_eq!(caught_in(&info, KINFO_PROC_SIZE, libc::SIGUSR1), Some(true));
+        // Long enough to hold the offset, but not the record the offset is
+        // for: another layout.
+        for size in [P_SIGCATCH_OFFSET + 4, KINFO_PROC_SIZE - 1, 0] {
+            assert_eq!(caught_in(&info, size, libc::SIGUSR1), None, "size {size}");
+        }
     }
 
     #[test]
