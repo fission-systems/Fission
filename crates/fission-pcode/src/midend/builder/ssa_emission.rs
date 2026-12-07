@@ -601,7 +601,9 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Storages among `candidates` with a value live across a call or user
     /// op: defined before it and still read after it. A phi counts as read
-    /// when its value reaches an operation input (`operand_live`).
+    /// when its value reaches an operation input (`operand_live`). The
+    /// Return's implicit ABI read is not an operand; the caller rejects
+    /// return pieces separately.
     fn ssa_storages_live_across_calls(
         &self,
         candidates: &BTreeSet<SsaStorageKey>,
@@ -699,8 +701,14 @@ impl<'a> PreviewBuilder<'a> {
             // exact for it and its merges can be emitted; refusing them sent
             // a join of loop-exit values to the legacy lookup, which named it
             // after a dominating write that does not reach it.
+            //
+            // The Return's own ABI read is not an operand, so a value read
+            // only there is invisible to the liveness above. A return piece
+            // therefore keeps the restriction outright; matching the primary
+            // register by offset alone would miss a piece such as `ah`.
             if (!preserved && live_across_calls.contains(&storage))
                 || self.register_namer().is_primary_return_register(&vn)
+                || self.ssa_storage_is_return_piece(storage)
             {
                 reject!();
             }
