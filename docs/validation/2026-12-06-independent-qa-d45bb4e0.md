@@ -170,7 +170,7 @@ Comments with the measurements are on #2005, #1976, #2023, #1988, #1982, #1972 a
 - clang `-m32 -O2` and i386 -O2 `cont_loop`, an unroll-by-2 counted loop, the #1972 shape from clang;
 - clang -O0 `parse_int` on x86-64, `-m32` and i386 (#2020).
 
-Each is wrong on more than 400 of 428 inputs where compile-and-run applies. Still not traced: x86-32 clang -O2 `cont_loop`. (`sext8`, listed earlier as untraced, is right in all 12 x86-32 and AArch64 builds on both `main` and v0.8.0.) AArch64 `ctz` does not link, because the printer calls `__lzcnt` without defining it.
+Each is wrong on more than 400 of 428 inputs where compile-and-run applies. v0.8.0 gives the identical hit list (23 hits, the same functions, false positives included), so none of these is a regression. Still not traced: x86-32 clang -O2 `cont_loop`. (`sext8`, listed earlier as untraced, is right in all 12 x86-32 and AArch64 builds on both `main` and v0.8.0.) AArch64 `ctz` does not link, because the printer calls `__lzcnt` without defining it.
 
 ## Filed issues (all with minimal repro, machine code, verdict and acceptance criteria)
 
