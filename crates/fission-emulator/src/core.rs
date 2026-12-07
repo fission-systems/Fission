@@ -165,6 +165,17 @@ pub struct Emulator {
     /// Instruction count at the last snapshot taken or restored, so a block
     /// that steps over an interval boundary still owes the snapshot.
     ttd_last_snapshot_inst: u64,
+    /// Set only while a `ttd_seek` runs forward. (1) A stop at the
+    /// instruction budget on a magic (HLE) stub does not end the run until the
+    /// stub has been dispatched: an HLE event retires no instruction, so a
+    /// budget of N stops *before* the stub the unbounded run goes on to
+    /// dispatch at the same step N, and the seek must return the machine the
+    /// unbounded run has. (2) A signal pending at the budget stop is not
+    /// delivered: an unbounded run delivers it at a translation-block
+    /// boundary, which a budget cut inside a block is not, so delivering it
+    /// there would be a machine no straight run has (`ttd_run_forward_to`
+    /// refuses the seek instead).
+    ttd_seek_run: bool,
     /// Simulated tick counter used for time-related HLE APIs.
     pub tick_count: u64,
     /// How many times `RDTSC` has been read, which is what keeps two
@@ -600,6 +611,7 @@ impl Emulator {
             ttd_runtime_budget: DEFAULT_TTD_RUNTIME_BUDGET_BYTES,
             ttd_snapshot_interval: 0,
             ttd_last_snapshot_inst: 0,
+            ttd_seek_run: false,
             tick_count: 0,
             tsc_reads: 0,
             sym_events: Vec::new(),
@@ -2732,7 +2744,14 @@ impl Emulator {
         pause_recording: bool,
     ) -> Result<RunOutcome> {
         if target_step == self.inst_count {
-            return Ok(RunOutcome::Stepped);
+            if self.halt_requested {
+                return Ok(self.halted_outcome());
+            }
+            if !self.pc_is_hle_stub() {
+                return Ok(RunOutcome::Stepped);
+            }
+            // At the target on a stub: the unbounded run dispatches it at
+            // this step, so the machine at the step is the one after it.
         }
         let saved_max = self.max_inst;
         let saved_ttd_interval = self.ttd_snapshot_interval;
@@ -2746,7 +2765,9 @@ impl Emulator {
         }
         self.halt_requested = false;
         self.sym_stop_requested = false;
+        self.ttd_seek_run = true;
         let result = self.resume();
+        self.ttd_seek_run = false;
         self.max_inst = saved_max;
         self.ttd_snapshot_interval = saved_ttd_interval;
         if !self.halt_requested {
@@ -2774,6 +2795,17 @@ impl Emulator {
             .into());
         }
 
+        // A signal the run left undelivered at the target (see
+        // `ttd_seek_run`) is one an unbounded run delivers at a block
+        // boundary this step may not be: no machine to answer with.
+        if self.signals.peek_deliverable().is_some() && !self.halt_requested {
+            return Err(TtdSeekRefused::SignalPendingAtTarget {
+                step: target_step,
+                pc: self.pc,
+            }
+            .into());
+        }
+
         // The temporary instruction budget is how the run loop stops at an
         // exact seek target. To debugger clients that is a completed seek.
         Ok(if outcome == RunOutcome::HitBudget {
@@ -2781,6 +2813,23 @@ impl Emulator {
         } else {
             outcome
         })
+    }
+
+    /// Whether the program counter is on a magic stub whose HLE the run loop
+    /// has yet to dispatch.
+    fn pc_is_hle_stub(&self) -> bool {
+        self.pc >= self.magic_range.0 && self.pc < self.magic_range.1
+    }
+
+    /// How a halted machine reports its stop, the way `run_inner` does:
+    /// `ProcessExited` if the guest exited (an exit code or a fatal signal),
+    /// `Halted` otherwise.
+    pub fn halted_outcome(&self) -> RunOutcome {
+        if self.exit_code.is_some() || self.exit_signal.is_some() {
+            RunOutcome::ProcessExited
+        } else {
+            RunOutcome::Halted
+        }
     }
 
     /// Record a time-travel snapshot of the machine as it is now: the
@@ -3057,6 +3106,17 @@ impl Emulator {
     /// ([`TtdSeekRefused::BeyondProgramExit`]); a replay that ends in a halt
     /// with no snapshot of it is refused ([`TtdSeekRefused::HaltedAtTarget`]).
     ///
+    /// The machine "at step N" is the one after any zero-instruction HLE
+    /// call at N has been dispatched (an unbounded run dispatches it on
+    /// reaching N; a budget stops before it), so a forward seek, a replay and
+    /// a restore whose snapshot sits on a stub all settle that call before
+    /// returning. A seek that lands on the halted step returns what a run
+    /// reports for it ([`RunOutcome::ProcessExited`] if the guest exited,
+    /// [`RunOutcome::Halted`] otherwise), never `Stepped`. A deliverable
+    /// signal pending at the target is not delivered by the seek's run and
+    /// the seek is refused ([`TtdSeekRefused::SignalPendingAtTarget`]): an
+    /// unbounded run delivers at a block boundary the budget may not be.
+    ///
     /// If recomputation stops early, the machine is left at the actual state
     /// it reached. The error is [`TtdSeekIncomplete`] and includes that step,
     /// PC, and stop or execution-error reason; the seek is not rolled back.
@@ -3210,7 +3270,10 @@ impl Emulator {
         );
 
         // Recompute remaining guest instructions to reach target_step.
-        if self.inst_count < target_step {
+        // A snapshot taken at a step whose program counter is on a stub is
+        // the machine before that stub's HLE; the machine at the step is the
+        // one after it, so that is settled too.
+        if self.inst_count < target_step || (!self.halt_requested && self.pc_is_hle_stub()) {
             let outcome = self.ttd_run_forward_to(target_step, true)?;
             if self.halt_requested {
                 return Err(TtdSeekRefused::HaltedAtTarget {
@@ -3226,6 +3289,10 @@ impl Emulator {
                 self.pc
             );
             return Ok(outcome);
+        }
+        // Restored onto the halted machine: report the halt as a run does.
+        if self.halt_requested {
+            return Ok(self.halted_outcome());
         }
         Ok(RunOutcome::Stepped)
     }
@@ -3818,7 +3885,7 @@ impl Emulator {
             }
 
             if let Some(limit) = self.max_inst {
-                if self.inst_count >= limit {
+                if self.inst_count >= limit && !(self.ttd_seek_run && self.pc_is_hle_stub()) {
                     tracing::warn!("Instruction limit ({}) reached. Halting.", limit);
                     break RunOutcome::HitBudget;
                 }
@@ -3927,6 +3994,13 @@ impl Emulator {
             }
 
             // ── Pending Linux signals (between TBs) ───────────────────────────
+            if self.ttd_seek_run
+                && !self.halt_requested
+                && self.max_inst.is_some_and(|limit| self.inst_count >= limit)
+                && self.signals.peek_deliverable().is_some()
+            {
+                break RunOutcome::HitBudget;
+            }
             if !self.process_pending_signals()? {
                 break if self.exit_signal.is_some() {
                     RunOutcome::ProcessExited
@@ -4196,6 +4270,17 @@ pub enum TtdSeekRefused {
          holds the halted machine; a replay is not accepted for it"
     )]
     HaltedAtTarget { step: u64, pc: u64 },
+    /// A deliverable signal is pending at the target. An unbounded run
+    /// delivers it at the end of the translation block it was raised in; the
+    /// seek's instruction budget can end inside that block, so delivering it
+    /// (or not) at the target is not what a straight run has. The machine is
+    /// left at the replayed state with the signal still pending.
+    #[error(
+        "a signal is pending at step {step} (pc 0x{pc:X}); an unbounded run delivers \
+         it at a block boundary this step may not be, so the machine here is not \
+         one a straight run has"
+    )]
+    SignalPendingAtTarget { step: u64, pc: u64 },
     /// The target is past the step where the guest halted or exited. A
     /// straight run stops there, so no run has a machine at the target, and
     /// executing on from the halted machine would run code the program never

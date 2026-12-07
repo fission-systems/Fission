@@ -2,7 +2,9 @@ use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{ProcessInfo, RegisterState};
 use fission_core::Result as FissionResult;
-use fission_emulator::core::{Emulator, InstructionShape, RunOutcome, TtdSeekIncomplete};
+use fission_emulator::core::{
+    Emulator, InstructionShape, RunOutcome, TtdSeekIncomplete, TtdSeekRefused,
+};
 use fission_ttd::RegisterValue;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -573,6 +575,23 @@ impl ExecutionBackend for EmulatorBackend {
                         self.drain_guest_output();
                     }
                     Err(fission_core::err!(debug, "{incomplete}"))
+                } else if let Some(refused) = error.downcast_ref::<TtdSeekRefused>() {
+                    if matches!(refused, TtdSeekRefused::HaltedAtTarget { .. }) {
+                        // The replay moved the machine and it is halted at
+                        // the target: the session is over, as after a run.
+                        let outcome = emu.halted_outcome();
+                        self.record_stop(outcome);
+                    } else if matches!(refused, TtdSeekRefused::SignalPendingAtTarget { .. }) {
+                        // The replay moved the machine and it is not a
+                        // state any run had: no run outcome, as for a replay
+                        // that stopped early.
+                        self.last_outcome = None;
+                    }
+                    // Every other refusal was decided before anything moved:
+                    // the machine, and what the session last reported (a
+                    // process that already exited stays exited), are as they
+                    // were. A seek past the exit is not a stop.
+                    Err(fission_core::err!(debug, "seek to step {step}: {error}"))
                 } else {
                     self.last_outcome = None;
                     Err(fission_core::err!(debug, "seek to step {step}: {error}"))
@@ -1507,6 +1526,51 @@ mod stdout_cursor_tests {
         assert_eq!(reported_output(&mut backend), "");
         backend.seek_step(5_500).expect("seek forward");
         assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
+    }
+
+    /// A program that exited stays exited, whatever a seek does. A seek
+    /// refused before anything moved (past the exit) must not un-finish the
+    /// session -- the next `continue` would run code the program never
+    /// reached -- and a seek that lands on the exit step is the exit, not a
+    /// running machine.
+    #[test]
+    fn a_refused_seek_past_the_exit_leaves_the_session_finished() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        let end = backend.execution_step().expect("a step");
+        assert!(backend.has_finished());
+
+        let error = backend.seek_step(end + 10).expect_err("past the exit");
+        assert!(
+            format!("{error}").contains("past the step where the guest halted"),
+            "{error}"
+        );
+        assert!(
+            backend.has_finished(),
+            "a refused seek un-finished the session"
+        );
+        assert_eq!(backend.execution_step(), Some(end), "nothing moved");
+        backend
+            .continue_execution()
+            .expect_err("the program has stopped for good");
+
+        // Back, then onto the exit step itself: the exit again, not Stepped.
+        backend.seek_step(500).expect("seek back");
+        assert!(!backend.has_finished(), "step 500 is before the exit");
+        backend.seek_step(end).expect("seek to the exit step");
+        assert!(
+            backend.has_finished(),
+            "a seek onto the exit reported a running machine (outcome {:?})",
+            backend.last_outcome
+        );
+        backend
+            .continue_execution()
+            .expect_err("the exit is still final after a seek onto it");
+        backend
+            .single_step()
+            .expect_err("so is a step: no code after the exit runs");
     }
 }
 

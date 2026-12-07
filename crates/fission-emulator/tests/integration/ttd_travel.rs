@@ -1454,7 +1454,14 @@ fn every_path_to_the_halted_step_gives_the_one_halted_machine() {
     // (a) a fresh recorder seeking forward to the end: no recorded future, so
     // it runs, bounded by a budget that stops it at the halting instruction.
     let mut fresh = build_at(&printf_fixture(), 3_000_000, 50);
-    fresh.ttd_seek(end).expect("forward seek to the end");
+    let fresh_outcome = fresh.ttd_seek(end).expect("forward seek to the end");
+    assert!(
+        matches!(
+            fresh_outcome,
+            RunOutcome::ProcessExited | RunOutcome::Halted
+        ),
+        "the forward seek to the halt reports the halt: {fresh_outcome:?}"
+    );
     assert_eq!(fresh.inst_count, end);
     assert_eq!(fresh.pc, halted_pc, "the halt's program counter");
     assert_same_facts(
@@ -1463,10 +1470,23 @@ fn every_path_to_the_halted_step_gives_the_one_halted_machine() {
         "fresh recorder seeking to the end",
     );
 
+    // The halted machine seeking to where it already is: still the halt.
+    assert_eq!(
+        traveler.ttd_seek(end).expect("seek to where it is"),
+        fresh_outcome,
+        "a live halted machine seeking to its own step reports the halt"
+    );
+    assert_same_facts(&runtime_facts(&mut traveler), &finished, "live, same step");
+
     // (c) the machine that ran, rewound and sought forward again, answers as
     // the fresh recorder does.
     traveler.ttd_seek(2000).expect("seek back");
-    traveler.ttd_seek(end).expect("seek to the end");
+    let restored_outcome = traveler.ttd_seek(end).expect("seek to the end");
+    assert_eq!(
+        restored_outcome, fresh_outcome,
+        "restoring the halt reports the halt as the forward seek does (a \
+         Stepped outcome lets a debugger resume the halted process)"
+    );
     assert_same_facts(
         &runtime_facts(&mut traveler),
         &finished,
@@ -1542,6 +1562,13 @@ fn an_hle_exit_is_restored_whatever_the_interval_alignment() {
         assert_eq!(emu.inst_count, end, "interval {interval}");
         let was = (full_state(&mut emu), emu.exit_code, emu.pc);
         assert_eq!(was, reference, "interval {interval}: the run itself");
+        // Seeking to where the halted machine already is leaves it halted
+        // and says so.
+        assert_eq!(
+            emu.ttd_seek(end).expect("seek to where it is"),
+            RunOutcome::ProcessExited,
+            "interval {interval}: live halted machine"
+        );
 
         emu.ttd_seek(0).expect("seek back");
         assert!(!emu.halt_requested, "step 0 is before the exit");
@@ -1556,6 +1583,90 @@ fn an_hle_exit_is_restored_whatever_the_interval_alignment() {
         );
         let got = (full_state(&mut emu), emu.exit_code, emu.pc);
         assert_eq!(got, reference, "interval {interval}: restored halt");
+
+        // A fresh recorder seeking forward (a run bounded by the seek's
+        // budget, which stops on the stub before dispatching it) has the same
+        // machine as the straight run.
+        let mut fresh = build_pe(5_000, interval);
+        let outcome = fresh.ttd_seek(end).expect("forward seek to the exit");
+        assert_eq!(outcome, RunOutcome::ProcessExited, "interval {interval}");
+        assert_eq!(fresh.inst_count, end);
+        assert!(
+            fresh.halt_requested && fresh.exit_code.is_some(),
+            "interval {interval}: fresh forward seek stopped before the exit \
+             (halt {}, exit code {:?})",
+            fresh.halt_requested,
+            fresh.exit_code
+        );
+        let got = (full_state(&mut fresh), fresh.exit_code, fresh.pc);
+        assert_eq!(got, reference, "interval {interval}: fresh forward seek");
+
+        // A seek that lands on the halt says so, as the run did: reported
+        // as stepped, a debugger would resume the halted process.
+        emu.ttd_seek(0).expect("seek back again");
+        let outcome = emu.ttd_seek(end).expect("restore the halt");
+        assert_eq!(
+            outcome,
+            RunOutcome::ProcessExited,
+            "interval {interval}: restored halt"
+        );
+
+        // With the halt snapshot gone (evicted) the replay reaches the stub
+        // and an unbounded run goes on to dispatch it: the seek must not
+        // answer with the machine before the exit.
+        let dropped = emu.ttd.truncate_after(end - 1);
+        assert!(dropped >= 1, "interval {interval}: no snapshot at the halt");
+        emu.ttd_seek(0).expect("seek back to replay from");
+        let has_recorded_future = emu
+            .ttd
+            .snapshots()
+            .iter()
+            .any(|s| s.step_index > 0 && s.step_index <= end);
+        let result = emu.ttd_seek(end);
+        if has_recorded_future {
+            // A replay from a retained snapshot that ends in the halt: no
+            // snapshot holds the halted machine, so it is refused.
+            let error = result.expect_err("a replayed halt has no snapshot to answer from");
+            match error.downcast_ref::<TtdSeekRefused>() {
+                Some(TtdSeekRefused::HaltedAtTarget { step, .. }) => assert_eq!(*step, end),
+                other => panic!("interval {interval}: expected HaltedAtTarget, got {other:?}"),
+            }
+        } else {
+            // Nothing recorded ahead of step 0: a forward run from the
+            // machine, which must be the machine the straight run has.
+            assert_eq!(
+                result.expect("forward run from step 0"),
+                RunOutcome::ProcessExited,
+                "interval {interval}"
+            );
+            let got = (full_state(&mut emu), emu.exit_code, emu.pc);
+            assert_eq!(got, reference, "interval {interval}: forward from step 0");
+        }
+    }
+
+    // The same, replayed from a snapshot one instruction before the exit (the
+    // fixture is one translation block, so the run loop records none inside
+    // it; a debugger stepping to it does): with the halt snapshot evicted, the
+    // replay stops on the stub and an unbounded run dispatches it, so the
+    // seek is refused as a replayed halt, not answered with the pre-exit
+    // machine.
+    let mut stepped = build_pe(5_000, 1);
+    stepped.record_ttd_snapshot();
+    while stepped.inst_count < end - 1 {
+        stepped.step_instruction().expect("step");
+    }
+    stepped.record_ttd_snapshot();
+    stepped.run().expect("run to the exit");
+    assert_eq!(stepped.inst_count, end);
+    assert!(stepped.halt_requested);
+    assert!(stepped.ttd.truncate_after(end - 1) >= 1, "the halt's own");
+    stepped.ttd_seek(0).expect("seek back");
+    let error = stepped
+        .ttd_seek(end)
+        .expect_err("a replayed halt has no snapshot to answer from");
+    match error.downcast_ref::<TtdSeekRefused>() {
+        Some(TtdSeekRefused::HaltedAtTarget { step, .. }) => assert_eq!(*step, end),
+        other => panic!("expected HaltedAtTarget, got {other:?}"),
     }
 }
 
@@ -1598,4 +1709,48 @@ fn a_seek_past_the_exit_is_refused_and_moves_nothing() {
     // The step the guest halted at is still reachable.
     traveler.ttd_seek(end).expect("seek to the exit itself");
     assert_same_facts(&runtime_facts(&mut traveler), &finished, "the exit itself");
+}
+
+/// A signal is delivered by a run at a translation-block boundary. A seek's
+/// instruction budget can end inside a block; delivering the pending signal
+/// there made a machine terminated at a step where a straight run (which
+/// terminates at the end of its block) is still running. Refused, not
+/// answered.
+#[test]
+fn a_seek_into_a_block_with_a_pending_signal_is_refused() {
+    use fission_emulator::os::linux::signal::sig::SIGTERM;
+    let mut straight = build_at(&printf_fixture(), 3_000_000, 0);
+    assert!(straight.signals.queue(SIGTERM));
+    let _ = straight.run();
+    let terminated_at = straight.inst_count;
+    assert_eq!(straight.exit_signal, Some(SIGTERM));
+    assert!(
+        terminated_at > 2,
+        "premise: the straight run delivers the signal at the end of its first block, past step 2"
+    );
+
+    // Fresh recorder, forward seek into the block.
+    let mut fresh = build_at(&printf_fixture(), 3_000_000, 50);
+    assert!(fresh.signals.queue(SIGTERM));
+    let error = fresh
+        .ttd_seek(2)
+        .expect_err("step 2 is inside the block that delivers the signal");
+    match error.downcast_ref::<TtdSeekRefused>() {
+        Some(TtdSeekRefused::SignalPendingAtTarget { step, .. }) => assert_eq!(*step, 2),
+        other => panic!("expected SignalPendingAtTarget, got {other:?}: {error:#}"),
+    }
+    assert_eq!(
+        fresh.exit_signal, None,
+        "the signal was delivered at step 2"
+    );
+    assert!(!fresh.halt_requested);
+
+    // At the block boundary where the straight run terminates the seek is
+    // refused too: whether the signal is delivered at the target would
+    // depend on which side of the boundary the budget fell.
+    let mut at_end = build_at(&printf_fixture(), 3_000_000, 50);
+    assert!(at_end.signals.queue(SIGTERM));
+    at_end
+        .ttd_seek(terminated_at)
+        .expect_err("a signal is pending at the block boundary");
 }
