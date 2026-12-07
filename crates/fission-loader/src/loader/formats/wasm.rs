@@ -238,6 +238,21 @@ impl<'a> Cursor<'a> {
         Err("overlong u32 LEB128".to_string())
     }
 
+    /// A vector length from the file, refused when its items, at
+    /// `min_item_bytes` each, cannot fit in the bytes that remain. Callers
+    /// allocate from it, so a count is never trusted beyond the input.
+    fn read_count(&mut self, min_item_bytes: usize) -> std::result::Result<u32, String> {
+        let n = self.read_u32_leb()?;
+        let need = (n as usize).saturating_mul(min_item_bytes.max(1));
+        if need > self.remaining() {
+            return Err(format!(
+                "vector of {n} items exceeds the {} bytes that remain",
+                self.remaining()
+            ));
+        }
+        Ok(n)
+    }
+
     fn read_i32_leb(&mut self) -> std::result::Result<i32, String> {
         let mut out: u32 = 0;
         let mut shift = 0u32;
@@ -432,12 +447,12 @@ fn parse_section<'a>(
                 if tag != 0x60 {
                     return Err(format!("expected functype 0x60, got 0x{tag:02x}"));
                 }
-                let p_count = sc.read_u32_leb()?;
+                let p_count = sc.read_count(1)?;
                 let mut params = Vec::with_capacity(p_count as usize);
                 for _ in 0..p_count {
                     params.push(ValType::from_wasm_byte(sc.read_u8()?)?);
                 }
-                let r_count = sc.read_u32_leb()?;
+                let r_count = sc.read_count(1)?;
                 let mut results = Vec::with_capacity(r_count as usize);
                 for _ in 0..r_count {
                     results.push(ValType::from_wasm_byte(sc.read_u8()?)?);
@@ -549,7 +564,7 @@ fn parse_section<'a>(
                 match flags {
                     0 => {
                         let offset = eval_const_init_expr(sc)?.unwrap_or(0) as u32;
-                        let n = sc.read_u32_leb()?;
+                        let n = sc.read_count(1)?;
                         let mut func_indices = Vec::with_capacity(n as usize);
                         for _ in 0..n {
                             func_indices.push(sc.read_u32_leb()?);
@@ -564,7 +579,7 @@ fn parse_section<'a>(
                         let table_idx = sc.read_u32_leb()?;
                         let offset = eval_const_init_expr(sc)?.unwrap_or(0) as u32;
                         let _elemkind = sc.read_u8()?;
-                        let n = sc.read_u32_leb()?;
+                        let n = sc.read_count(1)?;
                         let mut func_indices = Vec::with_capacity(n as usize);
                         for _ in 0..n {
                             func_indices.push(sc.read_u32_leb()?);
@@ -600,7 +615,7 @@ fn parse_section<'a>(
                         if flags == 6 {
                             skip_ref_type(sc)?;
                         }
-                        let n = sc.read_u32_leb()?;
+                        let n = sc.read_count(1)?;
                         let mut func_indices = Vec::with_capacity(n as usize);
                         for _ in 0..n {
                             if let Some(fidx) = eval_const_init_expr(sc)? {
@@ -623,7 +638,8 @@ fn parse_section<'a>(
                 let body_len = sc.read_u32_leb()? as usize;
                 let body_bytes = sc.read_bytes(body_len)?;
                 let mut bc = Cursor::new(body_bytes);
-                let decl_count = bc.read_u32_leb()?;
+                // Each declaration is a count and a value type: two bytes at least.
+                let decl_count = bc.read_count(2)?;
                 let mut locals = Vec::with_capacity(decl_count as usize);
                 for _ in 0..decl_count {
                     let rep = bc.read_u32_leb()?;
@@ -798,7 +814,7 @@ fn decode_insn(c: &mut Cursor<'_>) -> std::result::Result<WasmInsn, String> {
         0x0c => WasmInsn::Br(c.read_u32_leb()?),
         0x0d => WasmInsn::BrIf(c.read_u32_leb()?),
         0x0e => {
-            let n = c.read_u32_leb()?;
+            let n = c.read_count(1)?;
             let mut labels = Vec::with_capacity(n as usize);
             for _ in 0..n {
                 labels.push(c.read_u32_leb()?);
@@ -1045,14 +1061,21 @@ fn lower_function_body(
         .checked_add(u32::try_from(start_off).map_err(|_| "code size overflow")?)
         .ok_or_else(|| "code VA overflow")?;
 
+    // Check the total before expanding: one declaration's `rep` is any u32.
+    let total_locals = code
+        .locals
+        .iter()
+        .fold(sig.params.len() as u64, |sum, (rep, _)| {
+            sum.saturating_add(u64::from(*rep))
+        });
+    if total_locals > MAX_LOCALS as u64 {
+        return Err(format!(
+            "local count {total_locals} exceeds Wasm.slaspec limit (8192)"
+        ));
+    }
     let mut local_types = sig.params.clone();
     for (rep, ty) in &code.locals {
-        for _ in 0..*rep {
-            local_types.push(*ty);
-        }
-    }
-    if local_types.len() > MAX_LOCALS {
-        return Err("local count exceeds Wasm.slaspec limit (8192)".to_string());
+        local_types.extend(std::iter::repeat_n(*ty, *rep as usize));
     }
 
     for (idx, ty) in sig.params.iter().enumerate() {
@@ -1810,12 +1833,23 @@ fn lower_module(module: &ParsedModule<'_>, path: String) -> Result<LoadedBinary>
         Vec::new()
     };
 
-    // 2. Compute per-table layout inside `.table` at TABLE_BASE.
+    // 2. Compute per-table layout inside `.table` at TABLE_BASE. An active
+    // segment names a declared or imported table; table 0 is also accepted
+    // in a module that declares none (it still gets a table of its own).
+    let table_limit = module.table_count.max(1);
+    if let Some(elem) = module.elems.iter().find(|e| e.table_idx >= table_limit) {
+        return Err(err!(
+            loader,
+            "SectionOutOfBounds: Wasm element segment names table {} of {}",
+            elem.table_idx,
+            module.table_count
+        ));
+    }
     let num_tables = module.table_count.max(
         module
             .elems
             .iter()
-            .map(|e| e.table_idx + 1)
+            .map(|e| e.table_idx.saturating_add(1))
             .max()
             .unwrap_or(0),
     ) as usize;
@@ -2274,5 +2308,105 @@ mod tests {
         let jtab_entry = loaded.view_bytes(u64::from(jtab_rec.3), 4).unwrap();
         let entry_va = u32::from_le_bytes(jtab_entry.try_into().unwrap());
         assert!(u64::from(entry_va) >= f2.address);
+    }
+
+    fn parse_err(wasm: Vec<u8>) -> String {
+        match WasmLoader::parse(DataBuffer::Heap(wasm), "malformed.wasm".to_string()) {
+            Ok(_) => panic!("malformed module loaded"),
+            Err(e) => format!("{e:#}"),
+        }
+    }
+
+    /// One `() -> ()` function whose body is `body`.
+    fn one_function(body: &[u8]) -> Vec<u8> {
+        build_minimal_wasm(&[(&[], &[])], &[0], &[], &[body], None, &[])
+    }
+
+    /// `one_function(&[0x00, 0x0b])` split before its code section, so that
+    /// a test can insert the sections that precede it.
+    fn split_code_section() -> (Vec<u8>, Vec<u8>) {
+        let mut out = one_function(&[0x00, 0x0b]);
+        let code = out.split_off(out.len() - 6);
+        assert_eq!(code, [10, 4, 1, 2, 0x00, 0x0b], "code section");
+        (out, code)
+    }
+
+    #[test]
+    fn a_huge_local_declaration_is_refused_before_it_is_expanded() {
+        // One declaration of u32::MAX i32 locals, then `end`. Expanding it
+        // first would push 4 Gi elements before the limit check.
+        let mut body = vec![0x01];
+        leb_u32(u32::MAX, &mut body);
+        body.extend_from_slice(&[0x7f, 0x0b]);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("local count 4294967295 exceeds"), "{err}");
+
+        // Two declarations whose sum passes u32::MAX.
+        let mut body = vec![0x02];
+        leb_u32(u32::MAX, &mut body);
+        body.push(0x7f);
+        leb_u32(2, &mut body);
+        body.extend_from_slice(&[0x7f, 0x0b]);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("local count 4294967297 exceeds"), "{err}");
+    }
+
+    #[test]
+    fn an_element_segment_naming_table_u32_max_is_refused() {
+        // Element section (id 9) must precede the code section (id 10).
+        let (out, code) = split_code_section();
+        for table_idx in [u32::MAX, 0xFFFF_FFFE, 1] {
+            let mut sec9 = Vec::new();
+            leb_u32(1, &mut sec9);
+            leb_u32(2, &mut sec9); // flags 2: active, explicit table index
+            leb_u32(table_idx, &mut sec9);
+            sec9.extend_from_slice(&[0x41, 0x00, 0x0b]); // offset: i32.const 0
+            sec9.push(0x00); // elemkind funcref
+            leb_u32(1, &mut sec9);
+            leb_u32(0, &mut sec9);
+            let mut wasm = out.clone();
+            section(9, sec9, &mut wasm);
+            wasm.extend_from_slice(&code);
+            let err = parse_err(wasm);
+            assert!(
+                err.contains(&format!("names table {table_idx} of 0")),
+                "{table_idx:#x}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_count_larger_than_the_remaining_bytes_is_refused_before_allocating() {
+        // Type section: one functype with u32::MAX parameters and no bytes.
+        let mut sec1 = vec![0x01, 0x60];
+        leb_u32(u32::MAX, &mut sec1);
+        let mut wasm = WASM_MAGIC.to_vec();
+        wasm.extend_from_slice(&WASM_CORE_VERSION);
+        section(1, sec1, &mut wasm);
+        let err = parse_err(wasm);
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
+
+        // br_table with u32::MAX labels in a short body.
+        let mut body = vec![0x00, 0x0e];
+        leb_u32(u32::MAX, &mut body);
+        body.push(0x0b);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
+
+        // Active element segment (flags 0) with u32::MAX function indices.
+        let (mut out, code) = split_code_section();
+        let mut sec9 = vec![0x01, 0x00, 0x41, 0x00, 0x0b];
+        leb_u32(u32::MAX, &mut sec9);
+        section(9, sec9, &mut out);
+        out.extend_from_slice(&code);
+        let err = parse_err(out);
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
+
+        // Locals: u32::MAX declarations in a short body.
+        let mut body = Vec::new();
+        leb_u32(u32::MAX, &mut body);
+        body.push(0x0b);
+        let err = parse_err(one_function(&body));
+        assert!(err.contains("vector of 4294967295 items exceeds"), "{err}");
     }
 }
