@@ -191,7 +191,7 @@ Attribution of the wrong and crashing builds:
 - **#1985:** A32 -O0 `bswap16`.
 - **#1982:** A32 -O2 `sdiv7` (`smmla` constant printed unsigned).
 - **#1962:** `sign`.
-- **#2030 / #1835:** `sw`.
+- `sw`: at -O2 it is a value lookup table (#2030 / #1835 shape, crash). At -O0, the inline jump tables print wrong switches silently, filed as **#2038**: A32 `add pc, r0, r1` drops all ten cases to `return 0`, and Thumb `tbb` shifts the labels after a repeated entry and reads past the table. v0.8.0 is the same.
 - **#2034:** A32 -O2 `gcd` (divides by zero after the lost copy).
 - A32 -O2 `many_args` reads its stack arguments through the same unassigned `sp` (#2036, commented).
 - Traced afterwards:
@@ -253,6 +253,7 @@ Checked against `verify`, which needs #1978's register names fixed (a local rena
 | #2035 | P1 | emulator (block translation) | Thumb-2 IT-block instructions run unconditionally: the emulator drops the decoder's `globalset` context commits. Latent behind #1978's register names. With them renamed locally, `call` gives `imin(3,5)` = 5, `iabs(5)` = -5 and `gcd(12,18)` = 12, and 18 of the 21 Thumb functions with an IT block read `diverged` (none `equivalent`) |
 | #2036 | P1 | NIR build / normalize (ARM32 epilogue) | `pop {…, pc}` prints `pc = *(sp + 4)` through an unassigned local `sp` in 40 of 44 non-leaf ARM32/Thumb functions. The compiled pseudocode crashes (`mul64`, `mix64`, `out_param`), and deleting the 4 lines fixes it. `verify` reads 7 of them `equivalent`. v0.8.0 is the same |
 | #2037 | P1 (rare) | HIR printer (`render/printer/ctx_expr.rs`, `plain.rs`) | A `Select` in another `Select`'s condition slot is printed without parentheses, so C re-associates it (`overflow_add` A32 -O0: wrong on 2569 of 3156; right with the parentheses). The tree is right, so `verify` cannot see it. 1 hit in 45 binaries |
+| #2038 | P0-class (ARM32/Thumb) | NIR build, jump-table resolution | A32 -O0 `add pc, r0, r1`: the switch is replaced by `return 0`, with `unsupported_indirect_control_count` 0. Thumb -O0 `tbb`: case labels shift after a repeated entry (the #790 ordinal defect) and entries past the table are read. `verify` catches both; v0.8.0 is the same |
 | #2022 | P0 | NIR build | gcc -O2/-O3: an accumulator zeroed above the loop guard (`xor %eax,%eax ; test ; je`, two separate `ret`s) is kept only as the skip path's `return 0`; the loop reads it uninitialized (`popc`, `list_len`, `list_sum`, `sum_rec`). clang's single shared `ret` prints correctly |
 | #2004 | P0 | NIR build (x86-32) | `movsbl` of a `char` stack argument prints as zero-extension (`c < 0` never true) |
 | #2005 | P0 | NIR build (x86-32) | `edx:eax` results: `idiv` remainder printed as `quotient % n`; `int64` return truncated to `int` |
