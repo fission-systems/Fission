@@ -1010,7 +1010,14 @@ pub(super) fn narrow_zero_extended_return_width(
     // Rewrite join-temp constants only for signed narrow (signum/INT_MIN paths).
     // Unsigned zext narrow must not rewrite body temps (breaks loop-carried casts).
     if candidate_signed {
-        rewrite_i32_compatible_constants_in_body(&mut func.body, &candidate);
+        let mut returned = HashSet::default();
+        collect_returned_var_names(&func.body, &mut returned);
+        rewrite_i32_compatible_constants_in_body(
+            &mut func.body,
+            &candidate,
+            &returned,
+            known_binding_types,
+        );
         narrow_returned_temp_bindings(func, &candidate);
     }
     true
@@ -1247,22 +1254,50 @@ fn collect_returned_var_names(stmts: &[PreHirStmt], out: &mut HashSet<String>) {
     }
 }
 
+fn is_wider_than_32(ty: &NirType) -> bool {
+    matches!(ty, NirType::Int { bits, .. } if *bits > 32) || matches!(ty, NirType::Ptr(_))
+}
+
 /// Rewrite 32-bit-compatible wide constants in expressions (Select/assign RHS)
 /// after the function return type was narrowed to signed/unsigned i32.
 fn rewrite_i32_compatible_constants_in_body(
     stmts: &mut [PreHirStmt],
     narrowed_ty: &NirType,
+    returned: &HashSet<String>,
+    known_binding_types: &HashMap<String, NirType>,
 ) -> bool {
     let mut changed = false;
     for stmt in stmts {
-        changed |= rewrite_i32_compatible_constants_in_stmt(stmt, narrowed_ty);
+        changed |= rewrite_i32_compatible_constants_in_stmt(
+            stmt,
+            narrowed_ty,
+            returned,
+            known_binding_types,
+        );
     }
     changed
 }
 
-fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: &NirType) -> bool {
+fn rewrite_i32_compatible_constants_in_stmt(
+    stmt: &mut PreHirStmt,
+    narrowed_ty: &NirType,
+    returned: &HashSet<String>,
+    known_binding_types: &HashMap<String, NirType>,
+) -> bool {
     match stmt {
-        PreHirStmt::Assign { rhs, .. } => {
+        PreHirStmt::Assign { lhs, rhs, .. } => {
+            let wide_target = match lhs {
+                PreHirLValue::Var(name) => {
+                    !returned.contains(name)
+                        && known_binding_types.get(name).is_some_and(is_wider_than_32)
+                }
+                PreHirLValue::Deref { ty, .. }
+                | PreHirLValue::FieldAccess { ty, .. }
+                | PreHirLValue::Index { elem_ty: ty, .. } => is_wider_than_32(ty),
+            };
+            if wide_target {
+                return false;
+            }
             rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty)
         }
         PreHirStmt::Return(Some(expr), _) => {
@@ -1274,6 +1309,8 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
         | PreHirStmt::DoWhile { body, .. } => rewrite_i32_compatible_constants_in_body(
             std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
             narrowed_ty,
+            returned,
+            known_binding_types,
         ),
         PreHirStmt::If {
             then_body,
@@ -1285,10 +1322,14 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(then_body),
                     narrowed_ty,
+                    returned,
+                    known_binding_types,
                 )
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(else_body),
                     narrowed_ty,
+                    returned,
+                    known_binding_types,
                 )
         }
         PreHirStmt::Switch {
@@ -1302,12 +1343,16 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
                 changed |= rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(&mut case.body),
                     narrowed_ty,
+                    returned,
+                    known_binding_types,
                 );
             }
             changed
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(default),
                     narrowed_ty,
+                    returned,
+                    known_binding_types,
                 )
         }
         PreHirStmt::For {
@@ -1315,15 +1360,27 @@ fn rewrite_i32_compatible_constants_in_stmt(stmt: &mut PreHirStmt, narrowed_ty: 
         } => {
             let mut changed = false;
             if let Some(i) = init {
-                changed |= rewrite_i32_compatible_constants_in_stmt(i, narrowed_ty);
+                changed |= rewrite_i32_compatible_constants_in_stmt(
+                    i,
+                    narrowed_ty,
+                    returned,
+                    known_binding_types,
+                );
             }
             if let Some(u) = update {
-                changed |= rewrite_i32_compatible_constants_in_stmt(u, narrowed_ty);
+                changed |= rewrite_i32_compatible_constants_in_stmt(
+                    u,
+                    narrowed_ty,
+                    returned,
+                    known_binding_types,
+                );
             }
             changed
                 | rewrite_i32_compatible_constants_in_body(
                     std::rc::Rc::<Vec<PreHirStmt>>::make_mut(body),
                     narrowed_ty,
+                    returned,
+                    known_binding_types,
                 )
         }
         _ => false,
@@ -1417,6 +1474,11 @@ fn rewrite_i32_compatible_constants_in_expr(expr: &mut PreHirExpr, narrowed_ty: 
             retype_domain_neutral_constants(lhs, narrowed_ty)
                 | retype_domain_neutral_constants(rhs, narrowed_ty)
         }
+        // Arithmetic/bitwise ops whose result is wider than 32 bits observe
+        // bits above bit 31 of their operands (e.g. 64-bit magic-division
+        // multiply before `>> 33`). Narrowing `(u64)x` to `(i32)x` or
+        // `0x8000_0000..=0xFFFF_FFFF` to negative `i32` changes bits 32..63.
+        PreHirExpr::Binary { ty, .. } if is_wider_than_32(ty) => false,
         PreHirExpr::Binary { lhs, rhs, .. } => {
             rewrite_i32_compatible_constants_in_expr(lhs, narrowed_ty)
                 | rewrite_i32_compatible_constants_in_expr(rhs, narrowed_ty)
