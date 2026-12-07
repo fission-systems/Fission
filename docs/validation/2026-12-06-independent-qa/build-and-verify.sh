@@ -34,8 +34,8 @@ cross() { # name triple emulation extra-flags...
 }
 cross i386    i386-linux-gnu          elf_i386
 cross aarch64 aarch64-linux-gnu       aarch64linux
-cross arm     armv7a-linux-gnueabihf  armelf_linux_eabi -marm
-cross thumb   armv7a-linux-gnueabihf  armelf_linux_eabi -mthumb
+cross arm     armv7a-linux-gnueabihf  armelf_linux_eabi -mcpu=cortex-a15 -marm
+cross thumb   armv7a-linux-gnueabihf  armelf_linux_eabi -mcpu=cortex-a15 -mthumb
 
 # PE x64 / x86 (clang MSVC targets + lld-link, no CRT).
 for o in O0 O2; do

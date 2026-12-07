@@ -9,6 +9,7 @@ CLI, SRC, CORP, OUT = sys.argv[1:5]
 HERE = os.path.dirname(os.path.abspath(__file__))
 # cc token of the build name -> (reference compiler, printed-C compiler, objcopy, nm, runner)
 A64 = ['qemu-aarch64', '-L', '/usr/aarch64-linux-gnu']
+A32 = ['qemu-arm', '-L', '/usr/arm-linux-gnueabihf']
 TOOLS = {
  'gcc': (['gcc'], ['gcc'], 'objcopy', 'nm', []),
  'clang': (['clang'], ['gcc'], 'objcopy', 'nm', []),
@@ -16,8 +17,11 @@ TOOLS = {
  'clang32': (['clang', '-m32'], ['gcc', '-m32'], 'objcopy', 'nm', []),
  'gccA64': (['aarch64-linux-gnu-gcc'], ['aarch64-linux-gnu-gcc', '-fsigned-char'], 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-nm', A64),
  'clangA64': (['clang', '--target=aarch64-linux-gnu'], ['aarch64-linux-gnu-gcc', '-fsigned-char'], 'aarch64-linux-gnu-objcopy', 'aarch64-linux-gnu-nm', A64),
+ # the freestanding ARM32/Thumb builds of build-and-verify.sh (`cross arm` / `cross thumb`)
+ 'arm': (['clang', '--target=armv7a-linux-gnueabihf', '-ffreestanding', '-fno-stack-protector', '-mcpu=cortex-a15', '-marm'], ['arm-linux-gnueabihf-gcc', '-fsigned-char'], 'arm-linux-gnueabihf-objcopy', 'arm-linux-gnueabihf-nm', A32),
+ 'thumb': (['clang', '--target=armv7a-linux-gnueabihf', '-ffreestanding', '-fno-stack-protector', '-mcpu=cortex-a15', '-mthumb'], ['arm-linux-gnueabihf-gcc', '-fsigned-char'], 'arm-linux-gnueabihf-objcopy', 'arm-linux-gnueabihf-nm', A32),
 }
-CFP = {'gccA64': [], 'clangA64': []}
+CFP = {'gccA64': [], 'clangA64': [], 'arm': [], 'thumb': []}
 PRELUDE = os.path.join(SRC, 'compile-and-run', 'prelude.h')
 I32 = [0, 1, -1, 2, -2, 3, 5, -5, 7, -7, 15, 16, 17, 31, 32, 33, 100, -100, 127, 128, -128, -129, 255, 256,
        32767, -32768, 65535, 65536, 2147483647, -2147483648, 0x12345678, -0x12345678, 0x7ffffffe, -2147483647]
@@ -70,7 +74,7 @@ def main():
         binary = os.path.join(CORP, build)
         rcc, pcc, objcopy, nmtool, runner = TOOLS[cc]
         nm = subprocess.run([nmtool, binary], capture_output=True, text=True).stdout
-        addr = hex(int([l.split()[0] for l in nm.splitlines() if len(l.split()) == 3 and l.split()[2] == fn][0], 16))
+        addr = hex(int([l.split()[0] for l in nm.splitlines() if len(l.split()) == 3 and l.split()[2] == fn][0], 16) & ~1)  # Thumb symbols carry bit 0
         tag = f'{build}_{fn}'
         # reference object: same compiler and flags as the binary
         obj = f'ref_{build}.o'
