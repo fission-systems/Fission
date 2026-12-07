@@ -96,6 +96,11 @@ impl<'a> PreviewBuilder<'a> {
         match op.opcode {
             PcodeOpcode::Copy => {
                 let input = &op.inputs[0];
+                // `mov eax, esp` is the address of the slot the stack pointer
+                // names, a known local once something is stored there.
+                if let Some(address) = self.stack_local_address_expr(op) {
+                    return Ok(address);
+                }
                 let expr = self.lower_varnode(input, visiting)?;
                 Ok(self.coerce_varnode_storage_view(expr, input, false))
             }

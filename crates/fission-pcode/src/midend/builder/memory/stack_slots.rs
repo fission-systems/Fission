@@ -1973,13 +1973,13 @@ impl<'a> PreviewBuilder<'a> {
         // as `&local` would leave a materialised assignment nothing reads.
         if !self.output_is_used_as_a_value(op)
             || (self.lowering_memory_pointer && self.stack_frame_backing.is_none())
-            || !matches!(
+            || !(matches!(
                 op.opcode,
                 PcodeOpcode::IntAdd
                     | PcodeOpcode::IntSub
                     | PcodeOpcode::PtrAdd
                     | PcodeOpcode::PtrSub
-            )
+            ) || self.is_copy_of_stack_pointer(op))
         {
             return None;
         }
@@ -2001,6 +2001,26 @@ impl<'a> PreviewBuilder<'a> {
                 offset: offset - start,
             }
         })
+    }
+
+    /// `mov reg, esp`: a copy of the stack pointer itself, the address of the
+    /// slot at offset zero (`mov eax, esp; push eax` hands a callee the slot a
+    /// preceding `push` reserved). Only the stack pointer counts: a copy of the
+    /// frame pointer names no slot of its own, and `mov ebp, esp` (or `mov
+    /// x29, sp`) *sets* the frame register the function addresses its frame
+    /// through, which is no address value to print. Only the x86 stack pointer
+    /// is read this way so far: a link-register ISA's `mov x29, sp` is the
+    /// frame-pointer case and is told apart by no name this check knows.
+    fn is_copy_of_stack_pointer(&self, op: &PcodeOp) -> bool {
+        op.opcode == PcodeOpcode::Copy
+            && op.inputs.first().is_some_and(|input| {
+                self.stack_pointer_register_name(input)
+                    .is_some_and(|name| matches!(name.as_str(), "rsp" | "esp"))
+            })
+            && op.output.as_ref().is_some_and(|output| {
+                self.stack_pointer_register_name(output)
+                    .is_none_or(|name| !matches!(name.as_str(), "rbp" | "ebp"))
+            })
     }
 
     /// Whether anything reads `op`'s output for its value.

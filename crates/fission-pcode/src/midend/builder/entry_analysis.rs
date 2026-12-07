@@ -267,6 +267,29 @@ pub(super) fn infer_entry_stack_layout(
             }
         }
 
+        // `add esp, k` releases what the code below the stack pointer held: a
+        // caller's cleanup of the arguments it pushed, or a `pop`. The sites
+        // after it name the slots the instruction says, `k` bytes higher than
+        // the stack pointer before it.
+        if matches!(op.opcode, PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd)
+            && let Some(output) = op.output.as_ref()
+            && op.inputs.len() == 2
+        {
+            let is_sp = |vn: &Varnode| {
+                is_register_varnode(vn)
+                    && matches!(
+                        register_namer.hw_name_at(vn.offset, vn.size).as_deref(),
+                        Some("esp") | Some("rsp")
+                    )
+            };
+            if is_sp(output)
+                && is_sp(&op.inputs[0])
+                && let Some(k) = const_offset(&op.inputs[1])
+            {
+                rsp_delta += k;
+            }
+        }
+
         // `call next` (the get-pc idiom) targets the very address it pushed,
         // so nothing `ret`s to pop that word: it stays on the stack.
         let pushed_here = pushed_return_address.take();

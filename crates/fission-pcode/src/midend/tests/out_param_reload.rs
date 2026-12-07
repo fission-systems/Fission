@@ -255,3 +255,180 @@ fn loop_head_comparison_reads_the_reloaded_out_parameter() {
     // `f(&local_4, 1)` as the listing above writes it.
     assert!(rendered.contains("sub_401100(&local_4, 1)"), "{rendered}");
 }
+
+/// `mov dest, [esp + disp]`.
+fn load_esp(address: u64, dest: Varnode, disp: i64) -> Vec<PcodeOp> {
+    ops_at(
+        address,
+        vec![
+            (
+                PcodeOpcode::IntAdd,
+                Some(uniq(0x7600, 4)),
+                vec![cst(disp, 4), esp()],
+            ),
+            (
+                PcodeOpcode::Load,
+                Some(uniq(0x17300, 4)),
+                vec![cst(3, 4), uniq(0x7600, 4)],
+            ),
+            (PcodeOpcode::Copy, Some(dest), vec![uniq(0x17300, 4)]),
+        ],
+    )
+}
+
+/// `mov [esp + disp], src`; a zero `disp` stores through the bare `esp`.
+fn store_esp(address: u64, disp: i64, src: Varnode) -> Vec<PcodeOp> {
+    let mut ops = vec![(PcodeOpcode::Copy, Some(uniq(0xa400, 4)), vec![src])];
+    let pointer = if disp == 0 {
+        esp()
+    } else {
+        ops.push((
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x7600, 4)),
+            vec![cst(disp, 4), esp()],
+        ));
+        uniq(0x7600, 4)
+    };
+    ops.push((
+        PcodeOpcode::Store,
+        None,
+        vec![cst(3, 4), pointer, uniq(0xa400, 4)],
+    ));
+    ops_at(address, ops)
+}
+
+/// `add eax, eax; ret`.
+fn double_and_return(address: u64) -> Vec<PcodeOp> {
+    let mut ops = ops_at(
+        address,
+        vec![(PcodeOpcode::IntAdd, Some(eax()), vec![eax(), eax()])],
+    );
+    ops.extend(ops_at(
+        address + 2,
+        vec![(PcodeOpcode::Return, None, vec![cst(0, 4)])],
+    ));
+    ops
+}
+
+fn render_single_block(blocks: Vec<Vec<PcodeOp>>) -> String {
+    let mut func = PcodeFunction {
+        blocks: vec![block(0, blocks)],
+    };
+    for (seq, op) in func
+        .blocks
+        .iter_mut()
+        .flat_map(|b| b.ops.iter_mut())
+        .enumerate()
+    {
+        op.seq_num = seq as u32;
+    }
+    render(&func)
+}
+
+/// `int v = a; f(&v); return v * 2;` with the outgoing area one slot wide and
+/// `v` right above it, as clang -O2 lays it out for i386 cdecl:
+///
+/// ```text
+///   push ebx ; sub esp, 8
+///   mov  eax, [esp+0x10]      ; a
+///   mov  [esp+4], eax         ; v = a, a slot above the outgoing area
+///   lea  eax, [esp+4]
+///   mov  [esp], eax           ; the one argument: &v
+///   call f
+///   mov  eax, [esp+4]         ; v
+///   add  eax, eax
+///   add  esp, 8 ; pop ebx ; ret
+/// ```
+///
+/// `[esp+4]` is a staged store like the argument's, but its address is what
+/// the callee is handed: it is the caller's memory, not a second argument.
+#[test]
+fn an_address_taken_slot_above_the_outgoing_area_is_not_an_argument() {
+    let rendered = render_single_block(vec![
+        push(0x401000, reg(0xc, 4), 0x41600),
+        ops_at(
+            0x401001,
+            vec![(PcodeOpcode::IntSub, Some(esp()), vec![esp(), cst(8, 4)])],
+        ),
+        load_esp(0x401004, eax(), 0x10),
+        store_esp(0x401008, 4, eax()),
+        ops_at(
+            0x40100c,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x7600, 4)),
+                    vec![cst(4, 4), esp()],
+                ),
+                (PcodeOpcode::Copy, Some(eax()), vec![uniq(0x7600, 4)]),
+            ],
+        ),
+        store_esp(0x401010, 0, eax()),
+        call(0x401013, 5, 0x401100),
+        load_esp(0x401018, eax(), 4),
+        double_and_return(0x40101c),
+    ]);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(call.contains("(&local_"), "{rendered}");
+    assert!(!call.contains(", "), "v is no second argument: {rendered}");
+    let init = rendered
+        .lines()
+        .position(|line| line.contains("= param_1;"))
+        .unwrap_or_else(|| panic!("v = a is lost in:\n{rendered}"));
+    let at_call = rendered
+        .lines()
+        .position(|line| line.contains("sub_401100(") && !line.contains("extern"))
+        .expect("call line");
+    assert!(init < at_call, "v is set before the call: {rendered}");
+}
+
+/// The same function as clang builds it for PE x86, where `v` lives in a slot
+/// a `push` reserved:
+///
+/// ```text
+///   push eax                  ; reserve v
+///   mov  eax, [esp+8]         ; a
+///   mov  [esp], eax           ; v = a, through the bare esp
+///   mov  eax, esp
+///   push eax                  ; the one argument: &v
+///   call f
+///   add  esp, 4
+///   mov  eax, [esp]           ; v
+///   add  eax, eax
+///   pop  ecx ; ret
+/// ```
+///
+/// `mov [esp], eax` goes through the bare stack pointer like a push does, but
+/// no `esp` write precedes it in its instruction: it is not a pushed
+/// argument, and the later `push` moved `esp` below it.
+#[test]
+fn a_store_through_the_bare_esp_after_a_push_is_not_an_argument() {
+    let rendered = render_single_block(vec![
+        push(0x401010, eax(), 0x41600),
+        load_esp(0x401011, eax(), 8),
+        store_esp(0x401015, 0, eax()),
+        ops_at(
+            0x401018,
+            vec![(PcodeOpcode::Copy, Some(eax()), vec![esp()])],
+        ),
+        push(0x40101a, eax(), 0x41600),
+        call(0x40101b, 5, 0x401000),
+        release_stack(0x401020, 4),
+        load_esp(0x401023, eax(), 0),
+        double_and_return(0x401026),
+    ]);
+    let call = rendered
+        .lines()
+        .find(|line| line.contains("sub_401000(") && !line.contains("extern"))
+        .unwrap_or_else(|| panic!("no call in:\n{rendered}"));
+    assert!(call.contains("(&local_"), "&v is the argument: {rendered}");
+    assert!(!call.contains("param_1"), "a is no argument: {rendered}");
+    assert!(rendered.contains("= param_1;"), "v = a is kept: {rendered}");
+    assert!(
+        !rendered.contains("esp"),
+        "no raw stack pointer: {rendered}"
+    );
+}
