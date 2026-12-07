@@ -26,6 +26,7 @@ use thiserror::Error;
 pub use fission_sleigh_specs::is_promoted_imported_language;
 
 const PE_LOADER_NAME: &str = "Portable Executable (PE)";
+const PE_EBC_LOADER_NAME: &str = "Portable Executable (PE) for EFI Byte Code";
 const COFF_LOADER_NAME: &str = "Common Object File Format (COFF)";
 const MS_COFF_LOADER_NAME: &str = "MS Common Object File Format (COFF)";
 const ELF_LOADER_NAME: &str = "Executable and Linking Format (ELF)";
@@ -694,15 +695,28 @@ pub fn select_pe_load_spec(
 ) -> ArchitectureSelectionResult {
     let bitness = if is_64bit { 64 } else { 32 };
     let primary = u32::from(machine).to_string();
+    let expected = ExpectedLanguageFacts::new(bitness, "little");
+    let source_desc = format!("PE Machine=0x{machine:04x}, is_64bit={is_64bit}");
     select_from_opinion(
         PE_LOADER_NAME,
         &primary,
         None,
-        ExpectedLanguageFacts::new(bitness, "little"),
+        expected,
         "PE",
         image_base,
-        format!("PE Machine=0x{machine:04x}, is_64bit={is_64bit}"),
+        source_desc.clone(),
     )
+    .or_else(|_| {
+        select_from_opinion(
+            PE_EBC_LOADER_NAME,
+            &primary,
+            None,
+            expected,
+            "PE",
+            image_base,
+            source_desc,
+        )
+    })
 }
 
 pub fn select_coff_load_spec(
@@ -762,18 +776,48 @@ pub fn select_elf_load_spec(
         }
     };
 
-    select_from_opinion(
+    let primary = u32::from(machine).to_string();
+    let secondary = flags.to_string();
+    let source_desc = format!(
+        "ELF class={class}, data_encoding={data_encoding}, e_machine=0x{machine:04x}, e_flags=0x{flags:08x}"
+    );
+    let primary_result = select_from_opinion(
         ELF_LOADER_NAME,
-        &u32::from(machine).to_string(),
-        Some(&flags.to_string()),
+        &primary,
+        Some(&secondary),
         ExpectedLanguageFacts::new(bitness, endian),
         "ELF",
         image_base,
-        format!(
-            "ELF class={class}, data_encoding={data_encoding}, e_machine=0x{machine:04x}, e_flags=0x{flags:08x}"
-        ),
-    )
+        source_desc.clone(),
+    );
+    if matches!(
+        primary_result,
+        Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+    ) && class == ELFCLASS32
+        && ELF32_SIXTEEN_BIT_MACHINES.contains(&machine)
+    {
+        return select_from_opinion(
+            ELF_LOADER_NAME,
+            &primary,
+            Some(&secondary),
+            ExpectedLanguageFacts::new(16, endian),
+            "ELF",
+            image_base,
+            source_desc,
+        );
+    }
+    primary_result
 }
+
+/// `e_machine` values whose ELFCLASS32 container may select a 16-bit
+/// language. Ghidra's opinions also put AVR8, HC12/HCS12, HC05/HCS08,
+/// MSP430/MSP430X, M8C and CR16C in ELF32 with size 16, but those opinions
+/// pick a default variant without reading the `e_flags` that tell the
+/// variants apart: avr6/xmega and link-relax AVR ELFs would run with a
+/// 16-bit PC, MSP430X as MSP430, HC05 as HCS08. Those ELFs stay unselected
+/// until each variant rule has evidence. RL78 (`EM_RL78` = 197, binutils
+/// `include/elf/common.h`) reads its CPU bits (`E_FLAG_RL78_CPU_MASK`).
+const ELF32_SIXTEEN_BIT_MACHINES: &[u16] = &[197];
 
 fn macho_default_is_big_endian(cputype: i32) -> bool {
     matches!(
@@ -1680,12 +1724,20 @@ mod tests {
         assert_eq!(
             promoted,
             [
+                "AMDGPU",
                 "Allegrex",
                 "Alpha",
+                "Blackfin",
+                "CSKY",
+                "CellSPU",
+                "EBC",
                 "EmotionEngine",
                 "Lanai",
+                "M32R",
                 "MicroBlaze",
                 "NiosII",
+                "PRU",
+                "RL78",
                 "RX",
                 "SH",
                 "VAX",
@@ -1705,9 +1757,18 @@ mod tests {
             languages,
             [
                 "21264:LE:64:unix",
+                "AMDGPU:LE:64:GFX10",
                 "Allegrex:LE:32:default",
+                "Blackfin:LE:32:default",
+                "CSKY:BE:32:v1",
+                "CSKY:LE:32:v2",
+                "EBC:LE:64:default",
+                "M32R:BE:32:default",
                 "MicroBlaze:BE:32:default",
+                "PRU:LE:32:v4",
+                "RL78:LE:16:default",
                 "RX:LE:32:RXv3",
+                "SPU:BE:32:default",
                 "VAX:LE:32:default",
                 "Wasm:LE:32:default",
                 "lanai:BE:32:default",
@@ -1732,15 +1793,24 @@ mod tests {
         let _guard = init_test_resources();
 
         const EM_S390: u16 = 22;
+        const EM_SPU: u16 = 23;
         const EM_SH: u16 = 42;
         const EM_VAX: u16 = 75;
         const EM_MMIX: u16 = 80;
         const EM_M32R: u16 = 88;
+        const EM_ARC_COMPACT: u16 = 93;
+        const EM_BLACKFIN: u16 = 106;
         const EM_ALTERA_NIOS2: u16 = 113;
+        const EM_LM32: u16 = 138;
+        const EM_TI_PRU: u16 = 144;
         const EM_RX: u16 = 173;
         const EM_MICROBLAZE: u16 = 189;
+        const EM_ARC_COMPACT2: u16 = 195;
+        const EM_RL78: u16 = 197;
         const EM_XCORE: u16 = 203;
+        const EM_AMDGPU: u16 = 224;
         const EM_LANAI: u16 = 244;
+        const EM_CSKY: u16 = 252;
         const EM_SBPF: u16 = 263;
         const EM_ALPHA: u16 = 36902;
 
@@ -1849,8 +1919,119 @@ mod tests {
             select_elf_load_spec(EM_SBPF, ELFCLASS64, ELFDATA2LSB, 2, 0).expect("sBPF v2 ELF");
         assert_eq!(sbpf_v2.pair.language_id.as_str(), "sBPF:LE:64:v2");
 
+        // Wave 3 ELF + PE/EBC selections. Only the entries an oracle runs are
+        // selected; their siblings stay compile-only, and so does ARC (no
+        // provenance in the snapshot).
+        let not_selected = |selected: ArchitectureSelectionResult, id: &str| {
+            selected.map_or(true, |(_, spec)| spec.pair.language_id.as_str() != id)
+        };
+        let (_, ebc64) = select_pe_load_spec(0x0EBC, true, 0).expect("EBC64 PE");
+        assert_eq!(ebc64.pair.language_id.as_str(), "EBC:LE:64:default");
+        assert!(
+            not_selected(select_pe_load_spec(0x0EBC, false, 0), "EBC:LE:32:default"),
+            "EBC32 selected while compile-only"
+        );
+
+        let (_, amdgpu_gfx10) = select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x33, 0)
+            .expect("AMDGPU GFX10");
+        assert_eq!(amdgpu_gfx10.pair.language_id.as_str(), "AMDGPU:LE:64:GFX10");
+        // MACH 0 and unlisted MACH values select nothing rather than GFX10,
+        // and a compile-only family (GFX9 0x2c, GFX11 0x41) is refused.
+        for flags in [0, 0x01, 0xff, 0x2c, 0x41] {
+            assert!(
+                select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, flags, 0).is_err(),
+                "AMDGPU e_flags {flags:#x} selected a language"
+            );
+        }
+        assert!(not_selected(
+            select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x12c, 0),
+            "AMDGPU:LE:64:GFX9"
+        ));
+        assert!(not_selected(
+            select_elf_load_spec(EM_AMDGPU, ELFCLASS64, ELFDATA2LSB, 0x41, 0),
+            "AMDGPU:LE:64:GFX11"
+        ));
+
+        assert!(not_selected(
+            select_elf_load_spec(EM_ARC_COMPACT, ELFCLASS32, ELFDATA2MSB, 0, 0),
+            "ARC:BE:32:ARCompact"
+        ));
+        assert!(not_selected(
+            select_elf_load_spec(EM_ARC_COMPACT2, ELFCLASS32, ELFDATA2LSB, 0, 0),
+            "ARC:LE:32:ARCv2"
+        ));
+
+        let (_, csky_v2) = select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x2000_0000, 0)
+            .expect("CSKY v2 ELF");
+        assert_eq!(csky_v2.pair.language_id.as_str(), "CSKY:LE:32:v2");
+        assert!(not_selected(
+            select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x1000_0000, 0),
+            "CSKY:LE:32:v1"
+        ));
+        assert!(not_selected(
+            select_elf_load_spec(EM_CSKY, ELFCLASS32, ELFDATA2LSB, 0x2000_000b, 0),
+            "CSKY:LE:32:ck860"
+        ));
+
+        let (_, bfin) =
+            select_elf_load_spec(EM_BLACKFIN, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("Blackfin ELF");
+        assert_eq!(bfin.pair.language_id.as_str(), "Blackfin:LE:32:default");
+
+        let (_, rl78) =
+            select_elf_load_spec(EM_RL78, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("RL78 ELF");
+        assert_eq!(rl78.pair.language_id.as_str(), "RL78:LE:16:default");
+
+        let (_, pru) =
+            select_elf_load_spec(EM_TI_PRU, ELFCLASS32, ELFDATA2LSB, 0, 0).expect("PRU ELF");
+        assert_eq!(pru.pair.language_id.as_str(), "PRU:LE:32:v4");
+
+        let (_, m32r) =
+            select_elf_load_spec(EM_M32R, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("M32R ELF");
+        assert_eq!(m32r.pair.language_id.as_str(), "M32R:BE:32:default");
+
+        let (_, spu) =
+            select_elf_load_spec(EM_SPU, ELFCLASS32, ELFDATA2MSB, 0, 0).expect("CellSPU ELF");
+        assert_eq!(spu.pair.language_id.as_str(), "SPU:BE:32:default");
+
+        // Only RL78 retries an ELF32 container with 16-bit language facts.
+        // The other 16-bit processors Ghidra's opinions place in ELF32 stay
+        // unselected, as on main: their opinions pick a default variant
+        // without reading the e_flags that distinguish variants. AVR
+        // e_flags (binutils include/elf/avr.h): EF_AVR_MACH 0x7f,
+        // E_AVR_MACH_AVR5 5, E_AVR_MACH_AVR6 6, E_AVR_MACH_XMEGA6 106,
+        // EF_AVR_LINKRELAX_PREPARED 0x80.
+        const EM_68HC12: u16 = 53;
+        const EM_68HC08: u16 = 71;
+        const EM_68HC05: u16 = 72;
+        const EM_AVR: u16 = 83;
+        const EM_MSP430: u16 = 105;
+        const EM_CYPRESS_M8C: u16 = 161;
+        const EM_CR16: u16 = 177;
+        for (machine, data, flags) in [
+            (EM_AVR, ELFDATA2LSB, 0),
+            (EM_AVR, ELFDATA2LSB, 5),
+            (EM_AVR, ELFDATA2LSB, 0x85),
+            (EM_AVR, ELFDATA2LSB, 6),
+            (EM_AVR, ELFDATA2LSB, 0x86),
+            (EM_AVR, ELFDATA2LSB, 106),
+            (EM_MSP430, ELFDATA2LSB, 0),
+            (EM_68HC12, ELFDATA2MSB, 0),
+            (EM_68HC08, ELFDATA2MSB, 0),
+            (EM_68HC05, ELFDATA2MSB, 0),
+            (EM_CYPRESS_M8C, ELFDATA2MSB, 0),
+            (EM_CR16, ELFDATA2LSB, 0),
+        ] {
+            assert!(
+                matches!(
+                    select_elf_load_spec(machine, ELFCLASS32, data, flags, 0),
+                    Err(ArchitectureSelectionError::UnsupportedMachine { .. })
+                ),
+                "ELF32 e_machine {machine} e_flags {flags:#x} selected a 16-bit language"
+            );
+        }
+
         assert!(matches!(
-            select_elf_load_spec(EM_M32R, ELFCLASS32, ELFDATA2MSB, 0, 0),
+            select_elf_load_spec(EM_LM32, ELFCLASS32, ELFDATA2MSB, 0, 0),
             Err(ArchitectureSelectionError::UnsupportedMachine { .. })
         ));
         // Hexagon's opinion is only in the spec tree, like the imported
@@ -1869,8 +2050,20 @@ mod tests {
         assert!(!known.contains("sBPF:LE:64:v1"));
         assert!(!known.contains("xCORE:LE:32:XS1"));
         assert!(known.contains("Wasm:LE:32:default"));
-        assert!(!known.contains("M32R:BE:32:default"));
+        assert!(known.contains("EBC:LE:64:default"));
+        assert!(known.contains("AMDGPU:LE:64:GFX10"));
+        assert!(!known.contains("ARC:LE:32:ARCv2"));
+        assert!(!known.contains("EBC:LE:32:default"));
+        assert!(known.contains("CSKY:LE:32:v2"));
+        assert!(known.contains("Blackfin:LE:32:default"));
+        assert!(known.contains("RL78:LE:16:default"));
+        assert!(known.contains("PRU:LE:32:v4"));
+        assert!(known.contains("M32R:BE:32:default"));
+        assert!(known.contains("SPU:BE:32:default"));
+        assert!(!known.contains("lm32:BE:32:default"));
         assert!(!known.contains("TC32:LE:32:default"));
+        assert!(!known.contains("CIL:LE:64:default"));
+        assert!(!known.contains("lua54:LE:32:default"));
         assert!(known.contains("s390x:BE:64:default"));
     }
 }

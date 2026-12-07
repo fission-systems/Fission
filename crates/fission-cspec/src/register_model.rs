@@ -1831,6 +1831,13 @@ mod preparation_cache_tests {
             ("xCORE:LE:32:XS3", false, "r0"),
             ("sBPF:LE:64:v2", true, "r0"),
             ("Wasm:LE:32:default", false, "ri0"),
+            ("EBC:LE:64:default", true, "r7"),
+            ("CSKY:LE:32:v2", false, "r0"),
+            ("CSKY:BE:32:v1", false, "r2"),
+            ("Blackfin:LE:32:default", false, "r0"),
+            ("PRU:LE:32:v4", false, "r14"),
+            ("M32R:BE:32:default", false, "r0"),
+            ("SPU:BE:32:default", false, "r3_w0"),
         ] {
             let load_spec = BinaryLoadSpec::new("ELF", 0, lang_id, "default", "test");
             let binary = LoadedBinaryBuilder::new("sample.elf".into(), DataBuffer::Heap(vec![]))
