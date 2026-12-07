@@ -196,6 +196,36 @@ impl SsaEmissionPlan {
 }
 
 impl<'a> PreviewBuilder<'a> {
+    /// The branch conditions the prelude lowered for per-edge copy snapshots
+    /// (`bVarN = condition` is emitted from them).
+    pub(super) fn ssa_conditional_edge_conditions(&self) -> Vec<(usize, PreHirExpr)> {
+        self.ssa_emission
+            .conditional_edges
+            .iter()
+            .map(|(&block, copies)| (block, copies.condition.clone()))
+            .collect()
+    }
+
+    pub(super) fn ssa_conditional_edge_condition(&self, block: usize) -> Option<&PreHirExpr> {
+        self.ssa_emission
+            .conditional_edges
+            .get(&block)
+            .map(|copies| &copies.condition)
+    }
+
+    #[cfg(test)]
+    pub(super) fn insert_test_conditional_edge(&mut self, block: usize, condition: PreHirExpr) {
+        self.ssa_emission.conditional_edges.insert(
+            block,
+            SsaConditionalCopies {
+                condition,
+                snapshot: "bVarTest".to_string(),
+                true_successor: 0,
+                false_successor: 0,
+            },
+        );
+    }
+
     pub(super) fn ssa_conditional_snapshot(&self, block: usize) -> Option<&str> {
         self.ssa_emission
             .conditional_edges
@@ -509,7 +539,24 @@ impl<'a> PreviewBuilder<'a> {
         bodies: &[Vec<PreHirStmt>],
         terminators: &[LoweredTerminator],
     ) -> bool {
-        let tracked = SsaTrackedNames::new(&self.ssa_initialization_tracked_names());
+        let bodies: Vec<&[PreHirStmt]> = bodies.iter().map(Vec::as_slice).collect();
+        let terminators: Vec<&LoweredTerminator> = terminators.iter().collect();
+        self.ssa_names_are_initialized(
+            &self.ssa_initialization_tracked_names(),
+            &bodies,
+            &terminators,
+        )
+    }
+
+    /// Whether every read of a name in `names` finds it written on every
+    /// path that reaches the read, over the lowered `bodies`.
+    pub(super) fn ssa_names_are_initialized(
+        &self,
+        names: &BTreeSet<String>,
+        bodies: &[&[PreHirStmt]],
+        terminators: &[&LoweredTerminator],
+    ) -> bool {
+        let tracked = SsaTrackedNames::new(names);
         // Defined on entry: the parameters, temps with an initializer, and
         // global memory read before any write reaches it (memory holds a
         // value on entry).
@@ -1915,7 +1962,7 @@ fn ssa_transfer_definitions(
     true
 }
 
-fn ssa_piece_type(size: u32) -> NirType {
+pub(super) fn ssa_piece_type(size: u32) -> NirType {
     type_from_size(size.next_power_of_two(), false)
 }
 

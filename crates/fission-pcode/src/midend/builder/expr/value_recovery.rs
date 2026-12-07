@@ -452,12 +452,13 @@ impl<'a> PreviewBuilder<'a> {
             let piece_expr = if let Some(name) = materialized {
                 PreHirExpr::Var(name)
             } else {
-                match self.with_lowering_site(
+                match self.lower_def_op_at(
                     LoweringSite {
                         block_idx: def_site.block as usize,
                         op_idx: def_site.op as usize,
                     },
-                    |this| this.lower_def_op(&def_op, visiting),
+                    &def_op,
+                    visiting,
                 ) {
                     Ok(expr) => expr,
                     Err(_) => {
@@ -819,12 +820,13 @@ impl<'a> PreviewBuilder<'a> {
             return Ok(Some(PreHirExpr::Var(name)));
         }
         let op = pred_block.ops[def_idx].clone();
-        let expr = self.with_lowering_site(
+        let expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: pred_idx,
                 op_idx: def_idx,
             },
-            |this| this.lower_def_op(&op, visiting),
+            &op,
+            visiting,
         )?;
         Ok(Some(self.project_alias_def_expr(vn, &op, expr)))
     }
@@ -989,9 +991,7 @@ impl<'a> PreviewBuilder<'a> {
         {
             return Ok(PreHirExpr::Var(name));
         }
-        self.with_lowering_site(LoweringSite { block_idx, op_idx }, |this| {
-            this.lower_def_op(op, visiting)
-        })
+        self.lower_def_op_at(LoweringSite { block_idx, op_idx }, op, visiting)
     }
 
     fn try_finish_zero_extended_partial(

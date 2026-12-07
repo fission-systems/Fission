@@ -69,6 +69,10 @@ pub(super) fn record_register_origin(name: &str, offset: u64, size: u32) {
     });
 }
 
+pub(super) fn snapshot_register_origins() -> HashMap<String, (u64, u32)> {
+    REGISTER_ORIGINS.with(|slot| slot.borrow().clone())
+}
+
 pub(super) fn take_register_origins() -> HashMap<String, (u64, u32)> {
     REGISTER_ORIGINS.with(|slot| std::mem::take(&mut *slot.borrow_mut()))
 }
@@ -875,10 +879,22 @@ impl<'a> PreviewBuilder<'a> {
         Ok(body)
     }
 
-    pub(super) fn build_hir(
+    fn build_hir_pass(
         &mut self,
         name: &str,
         address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        self.build_hir_pass_with_checkpoint(name, address, &mut None)
+    }
+
+    /// One full lowering of the function. When the function can have a join
+    /// web, `checkpoint` receives the builder as it stands once the prelude is
+    /// done, so a rebuild can resume there.
+    fn build_hir_pass_with_checkpoint(
+        &mut self,
+        name: &str,
+        address: u64,
+        checkpoint: &mut Option<join_web::JoinWebCheckpoint<'a>>,
     ) -> Result<PreHirFunction, MlilPreviewError> {
         self.current_function_name = Some(name.to_string());
         let _build = trace_span!(
@@ -907,6 +923,39 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
         self.prime_call_result_bindings();
         self.prepare_ssa_emission();
+        if self.join_web.seed.is_none()
+            && !self.join_web.repair_disabled
+            && self.join_web_may_apply()
+        {
+            let mut builder = self.clone();
+            // A clone shares these two with its original. The rebuild
+            // resumes from here as a fresh builder would, so it gets its own
+            // counters at the values the prelude left.
+            builder.structuring_total_work_units = std::rc::Rc::new(std::cell::Cell::new(
+                self.structuring_total_work_units.get(),
+            ));
+            builder.resource_usage = std::rc::Rc::new((*self.resource_usage).clone());
+            *checkpoint = Some(join_web::JoinWebCheckpoint {
+                builder,
+                origins: snapshot_register_origins(),
+            });
+        }
+        self.build_hir_after_prelude(name, address)
+    }
+
+    /// The part of a lowering that follows the prelude (heritage, call-result
+    /// priming, SSA emission plan): the join-web plan, the body and the
+    /// function surface.
+    fn build_hir_after_prelude(
+        &mut self,
+        name: &str,
+        address: u64,
+    ) -> Result<PreHirFunction, MlilPreviewError> {
+        if !self.prepare_join_web_emission() {
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web repair declined",
+            ));
+        }
         self.plan_exact_call_argument_merges();
         if fission_core::cancellation::is_current_cancelled() {
             return Err(MlilPreviewError::UnsupportedPattern("cancelled"));
@@ -914,7 +963,9 @@ impl<'a> PreviewBuilder<'a> {
         MlilPreviewError::work_budget_checkpoint()?;
 
         let mut body = self.lower_body_keeping_call_argument_promises()?;
-        self.detect_join_webs(address);
+        if self.join_web.seed.is_none() && !self.join_web.repair_disabled {
+            self.detect_join_webs(address);
+        }
 
         let (has_bare_return, has_value_return) = Self::return_surface_shape(&body);
         let return_type = body
@@ -1313,10 +1364,15 @@ impl<'a> PreviewBuilder<'a> {
     ) -> T {
         fission_core::work_budget::charge(fission_core::work_budget::WorkStage::NirBuild, 1);
         let prev = self.current_lowering_site;
+        let prev_placement = self.placement_site;
+        if self.lowering_site_depth == 0 && self.join_web.pin.is_none() {
+            self.placement_site = Some(site);
+        }
         self.lowering_site_depth += 1;
         self.current_lowering_site = Some(site);
         let result = f(self);
         self.current_lowering_site = prev;
+        self.placement_site = prev_placement;
         self.lowering_site_depth = self.lowering_site_depth.saturating_sub(1);
         result
     }
@@ -1405,10 +1461,19 @@ impl<'a> PreviewBuilder<'a> {
                 let candidate = self
                     .sla_hw_name(output.offset, output.size)
                     .unwrap_or_else(|| "reg".to_string());
+                let is_flag = Self::is_x86_status_flag_output(output);
                 if !self.used_param_local_names.contains(&candidate)
-                    && (Self::is_x86_status_flag_output(output)
-                        || !self.temps.contains_key(&candidate))
+                    && (is_flag
+                        || (!self.temps.contains_key(&candidate)
+                            && self.join_web_hardware_claim_allowed(
+                                &candidate,
+                                key.def_addr,
+                                key.def_seq,
+                            )))
                 {
+                    if !is_flag {
+                        self.join_web_note_hardware_claim(&candidate, key.def_addr, key.def_seq);
+                    }
                     name = Some(candidate);
                 }
             }
