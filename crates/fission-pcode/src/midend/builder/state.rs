@@ -88,6 +88,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// it tries.
     pub(crate) scalar_ssa: std::rc::Rc<NirScalarSsa>,
     pub(super) ssa_emission: super::ssa_emission::SsaEmissionPlan,
+    /// Issue #2060: observation of join readers that took the hardware-name
+    /// fallback (see `join_web.rs`).
+    pub(super) join_web: super::join_web::JoinWebState,
     pub(crate) successors: Vec<Vec<usize>>,
     pub(crate) predecessors: Vec<Vec<usize>>,
     pub(crate) reachability_cache: RefCell<BuilderCacheMap<(usize, usize, usize), bool>>,

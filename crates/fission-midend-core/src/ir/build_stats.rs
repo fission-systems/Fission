@@ -551,6 +551,33 @@ pub struct NirBuildStats {
     /// Materialization/rewrite candidates considered by the replacement planner.
     #[serde(default)]
     pub replacement_plan_candidate_count: usize,
+    /// Join webs (#2060) whose reader took the hardware-name fallback while a reaching last write was emitted under another name or not at all.
+    #[serde(default)]
+    pub join_web_inconsistent_count: usize,
+    /// Functions with at least one inconsistent join web.
+    #[serde(default)]
+    pub join_web_inconsistent_function_count: usize,
+    /// Inconsistent join webs left alone: cfg mismatch.
+    #[serde(default)]
+    pub join_web_declined_cfg_mismatch_count: usize,
+    /// Inconsistent join webs left alone: entry value.
+    #[serde(default)]
+    pub join_web_declined_entry_value_count: usize,
+    /// Inconsistent join webs left alone: partial width.
+    #[serde(default)]
+    pub join_web_declined_partial_width_count: usize,
+    /// Inconsistent join webs left alone: guarded write.
+    #[serde(default)]
+    pub join_web_declined_guarded_write_count: usize,
+    /// Inconsistent join webs left alone: loop head.
+    #[serde(default)]
+    pub join_web_declined_loop_head_count: usize,
+    /// Inconsistent join webs left alone: excluded register.
+    #[serde(default)]
+    pub join_web_declined_excluded_register_count: usize,
+    /// Inconsistent join webs left alone: edge copy.
+    #[serde(default)]
+    pub join_web_declined_edge_copy_count: usize,
     /// Candidates whose replacement plan completed without needing a preserved representative.
     #[serde(default)]
     pub replacement_plan_completed_count: usize,
