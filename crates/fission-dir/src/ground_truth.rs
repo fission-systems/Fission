@@ -61,11 +61,12 @@ const MAX_INTERP_SYNTHETIC_SAMPLES: usize = 16;
 /// most likely to finish -- the uniform and edge runs fix every word to 0, 1,
 /// -1 or a small count -- so when those and the drawn runs after them all ran
 /// out, the suite stops and reports the runs it did not attempt
-/// ([`GroundTruthDenominators::budget_stopped_runs`]). 64: 48 drawn runs on
-/// top of the 16 uniform and edge runs ([`crate::initial_state::EDGE_RUNS`]
-/// less the two width runs added for #2073), so an input that finishes one
-/// drawn run in sixteen is still seen with probability above 95%.
-pub const BUDGET_STOP_RUNS: usize = 64;
+/// ([`GroundTruthDenominators::budget_stopped_runs`]). The uniform and edge
+/// runs ([`crate::initial_state::EDGE_RUNS`]) plus 48 drawn runs, so an input
+/// that finishes one drawn run in sixteen is still seen with probability
+/// above 95% (1 - (15/16)^48 = 95.4%). Keeping the 48 drawn runs when #2073
+/// added two uniform runs is why this is not a fixed multiple of EDGE_RUNS.
+pub const BUDGET_STOP_RUNS: usize = crate::initial_state::EDGE_RUNS as usize + 48;
 
 /// What the comparison needs from outside the two trees and the emulator.
 #[derive(Debug, Clone, Default)]
@@ -2146,7 +2147,7 @@ fn run_ground_truth_suite(
         }) {
             Some(format!(
                 "the tree returns {return_bits} bits but the machine left {raw:#x} in the \
-                 return register, with bits above the 32-bit result that are neither zero nor \
+                 return register, with bits above the result that are neither zero nor \
                  its sign extension; a function that returns a wider value and one that \
                  returns an int and leaves its input in the high half are indistinguishable \
                  from the register, so the return width is unresolved"
@@ -3215,20 +3216,22 @@ fn param_slots<'a>(
 
 /// Whether the return register `raw` holds a value the tree's `return_bits`
 /// width covers, as a caller that reads only that many bits sees it: the bits
-/// above the 32-bit result (the ones a 32-bit write leaves defined, zero- or
-/// sign-extended) are all zero or all copies of the result's top bit.
+/// above the result are all zero or all copies of the result's top bit.
 ///
 /// The tree's declared width decides what the comparison reads, so a tree
 /// that wrongly narrows a 64-bit return to `int` would otherwise agree with
 /// every run: both sides are masked to 32 bits before they are compared.
 /// Garbage above the result is legitimate for a genuine `int` function (it
 /// is the caller's input left in the register), so it cannot be a divergence
-/// either; it makes the width undecided instead. A register narrower than the
-/// slot, or a tree at least as wide as the slot, has nothing above to read.
+/// either; it makes the width undecided instead.
+///
+/// Only a result of at least 32 bits is checked: a 32-bit write defines the
+/// whole low half of the register, but a narrower result (`setcc %al`,
+/// `movb`) may be written alone and leaves the rest as the caller had it, so
+/// nothing can be said about those bits. A tree at least as wide as the slot
+/// has nothing above to read.
 fn return_register_extends_cleanly(raw: u64, return_bits: u32, slot_bits: u32) -> bool {
-    const RESULT_BITS: u32 = 32;
-    let granule = return_bits.max(RESULT_BITS);
-    if slot_bits <= granule || slot_bits > 64 {
+    if return_bits < 32 || slot_bits <= return_bits || slot_bits > 64 {
         return true;
     }
     let slot_mask = if slot_bits == 64 {
@@ -3236,10 +3239,9 @@ fn return_register_extends_cleanly(raw: u64, return_bits: u32, slot_bits: u32) -
     } else {
         (1u64 << slot_bits) - 1
     };
-    let above = (raw & slot_mask) >> granule;
-    let above_bits = slot_bits - granule;
-    let all_ones = (1u64 << above_bits) - 1;
-    let sign = (raw >> (granule - 1)) & 1;
+    let above = (raw & slot_mask) >> return_bits;
+    let all_ones = (1u64 << (slot_bits - return_bits)) - 1;
+    let sign = (raw >> (return_bits - 1)) & 1;
     above == 0 || (sign == 1 && above == all_ones)
 }
 
@@ -3482,8 +3484,9 @@ mod tests {
             "ones above a clear sign bit"
         );
         assert!(!clean(0x8000_0000_0000_0005, 32, 64));
-        // Bits 8..32 of a byte return are the caller's business, not the ABI's.
-        assert!(clean(0x0000_0000_1234_5605, 8, 64));
+        // A byte or halfword result may be written alone (`setcc %al`): not checked.
+        assert!(clean(0x0000_0001_1234_5605, 8, 64));
+        assert!(clean(0xffff_ffff_0000_0001, 1, 64));
         // A tree as wide as the register, or a 32-bit register, has no high half.
         assert!(clean(0x0000_0001_0000_0005, 64, 64));
         assert!(clean(0x8000_0005, 32, 32));

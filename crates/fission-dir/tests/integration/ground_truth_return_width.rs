@@ -119,3 +119,30 @@ fn a_correct_narrow_function_stays_equivalent() {
         }
     }
 }
+
+/// A result narrower than 32 bits may be written alone: `setl %al` and
+/// `movb $1, %al` on x86-64 leave bits 8..63 of the register as the caller had
+/// them. A correct bool return must not be called undecided because of those
+/// bits. `lt` is decompiled as `bool` and is the plain case. The recovered
+/// tree of `either` returns `int`, which the machine's high bits contradict
+/// whatever this check does, so its return is declared `bool`, as the source
+/// says, before checking.
+#[test]
+fn a_correct_sub_word_return_written_to_the_low_byte_stays_equivalent() {
+    let bool_return = |pair: &mut PreHirHirPair| {
+        pair.hir.return_type = NirType::Bool;
+        pair.prehir.return_type = NirType::Bool;
+    };
+    for fixture in FIXTURES {
+        match check(fixture, "lt", |_| {}).outcome {
+            VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS, "{fixture} lt"),
+            other => panic!("{fixture} lt: expected agreement, got {other:?}"),
+        }
+        match check(fixture, "either", bool_return).outcome {
+            VerifyOutcome::Equivalent { checked } => {
+                assert_eq!(checked, RUNS, "{fixture} either")
+            }
+            other => panic!("{fixture} either: expected agreement, got {other:?}"),
+        }
+    }
+}

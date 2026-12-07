@@ -34,9 +34,21 @@ NI u32 narrow_sum(u32 x, u32 n) {
     return ((x ^ n) * 0x9e3779b1u) + (n >> 3);
 }
 
+/* Narrower than 32 bits: `setcc %al` and `movb $1,%al` write the low byte alone and
+ * leave the rest of the register as the caller had it, so the high bits say
+ * nothing about the result (negative controls for #2073). */
+NI _Bool lt(int a, int b) { return a < b; }
+NI _Bool either(int a, int b) {
+    if (a == b)
+        return 1;
+    return a > 7 && b < 3;
+}
+
 void _start(void) {
     volatile u64 g = wide_pass(1, 2);
     g = narrow_sum(3, 4);
+    g = lt(1, 2);
+    g = either(1, 2);
     for (;;) {
     }
 }
