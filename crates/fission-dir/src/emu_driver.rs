@@ -330,6 +330,9 @@ pub struct StubbedRun {
     pub exit_signal: Option<i32>,
     pub frame_audit: FrameExclusionAudit,
     pub memory_audit: MemoryAccessAudit,
+    /// Whether the machine read a byte the run seeded in zero-initialized
+    /// image memory (see [`EmulatorHarness::begin_run`]).
+    pub read_seeded_zero_init: bool,
     /// The return register pair, for a function that returned on a target
     /// whose ABI returns a two-word value in two registers; `None` elsewhere.
     pub return_pair: Option<ReturnPair>,
@@ -343,6 +346,10 @@ struct ActiveRunObservers {
     first_undefined_read: Option<u64>,
     writes: Vec<(u64, u32)>,
     read_pages: BTreeMap<u64, u64>,
+    /// The seeded zero-initialized ranges of this run (empty when unseeded).
+    seeded: Vec<std::ops::Range<u64>>,
+    /// Whether the run read any byte of `seeded`.
+    read_seeded: bool,
 }
 
 /// Persistent single observer installed once on [`EmulatorHarness::build`].
@@ -377,6 +384,10 @@ impl fission_emulator::observe::Observer for HarnessObserver {
         if write {
             run.writes.push((addr, size));
         } else if size > 0 {
+            if !run.read_seeded && !run.seeded.is_empty() {
+                let end = addr.saturating_add(u64::from(size));
+                run.read_seeded = run.seeded.iter().any(|r| addr < r.end && r.start < end);
+            }
             let first_page = addr & !0xfff;
             let last_page = addr.saturating_add(u64::from(size) - 1) & !0xfff;
             let mut page = first_page;
@@ -1526,6 +1537,12 @@ impl EmulatorHarness {
                 first_undefined_read: None,
                 writes: Vec::new(),
                 read_pages: BTreeMap::new(),
+                seeded: if self.seeded.is_some() {
+                    self.zero_init.clone()
+                } else {
+                    Vec::new()
+                },
+                read_seeded: false,
             });
         }
         self.emu.set_allowed_code_pcs(
@@ -1810,6 +1827,7 @@ impl EmulatorHarness {
             frame_audit,
             memory_audit,
             return_pair,
+            read_seeded_zero_init: obs.read_seeded,
         })
     }
 

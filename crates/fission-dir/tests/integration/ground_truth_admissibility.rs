@@ -2272,3 +2272,44 @@ fn an_over_wide_store_into_bss_is_not_hidden_by_its_zeros() {
         "a 64-bit store over a 32-bit one must diverge once .bss is not all zeros: {bad:?}"
     );
 }
+
+/// The machine alone reads seeded `.bss` (the tree returns a constant): the
+/// divergence exists only because the bytes were seeded, so it must be a
+/// synthetic-model divergence, never a native-admissible one.
+#[test]
+fn a_machine_only_read_of_seeded_bss_is_synthetic() {
+    const BSS: u64 = 0x60_0000;
+    // 8b 04 25 00 00 60 00    mov eax, dword ptr [0x600000]
+    // c3                      ret
+    let code = [0x8b, 0x04, 0x25, 0x00, 0x00, 0x60, 0x00, 0xc3];
+    let elf = build_x86_64_elf_with_bss("bss_read", &code, Some((BSS, 0x100)));
+    let mut harness = EmulatorHarness::build(&elf.path, Some(50_000)).expect("harness");
+    let grounding = leaf_grounding(&elf.path, TEST_CODE_VADDR, BTreeMap::new());
+    let hir = make_hir(
+        "bss_read_elided",
+        vec![binding("param_1", int_ty(32, false))],
+        Vec::new(),
+        int_ty(32, false),
+        vec![HirStmt::Return(
+            Some(HirExpr::Const(0, int_ty(32, false))),
+            Default::default(),
+        )],
+    );
+    let report = check_ground_truth_report(
+        &mut harness,
+        TEST_CODE_VADDR,
+        &to_prehir(&hir),
+        &hir,
+        &RunPlan {
+            runs: 64,
+            ..RunPlan::default()
+        },
+        &grounding,
+    );
+    assert!(matches!(report.outcome, VerifyOutcome::Diverged(_)));
+    assert!(
+        report.native_admissible_divergences().is_empty(),
+        "a divergence that exists only under seeded .bss is labelled native-admissible: {report:?}"
+    );
+    assert!(!report.synthetic_divergences().is_empty());
+}

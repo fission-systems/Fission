@@ -46,10 +46,11 @@ pub enum MutationOperator {
     SwapExtension,
     /// `x & c` (with `c` constant) becomes `x`, at the `&`'s own width.
     RemoveMask,
-    /// A store through a pointer writes twice its width: `*(u8 *)p = x`
-    /// becomes `*(u16 *)p = (u16)x` (up to 64 bits), zero-extended. The
-    /// extra bytes are what a byte comparison against zero-filled memory
-    /// cannot see.
+    /// A store through a pointer, or to a named global, writes twice its
+    /// width (up to 64 bits): `*(u8 *)p = x` becomes `*(u16 *)p = (u16)x`,
+    /// the value converted to the wider unsigned type (so the extra bytes are
+    /// zeros, or copies of the sign bit for a signed source). Over zero-filled
+    /// memory a byte comparison cannot see them.
     WidenStore,
 }
 
@@ -391,32 +392,59 @@ fn walk_stmts(stmts: &mut Vec<HirStmt>, ctx: &Ctx<'_>, cursor: &mut Cursor) {
             stmts.remove(i);
             return;
         }
-        if ctx.op == MutationOperator::WidenStore
-            && let HirStmt::Assign {
-                lhs: HirLValue::Deref { ty, .. },
-                rhs,
-                ..
-            } = &mut stmts[i]
-            && let NirType::Int { bits, .. } = ty
-            && (1..64).contains(bits)
-            && cursor.hit()
-        {
-            let wide = NirType::Int {
-                bits: (*bits * 2).min(64),
-                signed: false,
-            };
-            *ty = wide.clone();
-            let narrow = std::mem::replace(rhs, HirExpr::Var(String::new()));
-            *rhs = HirExpr::Cast {
-                ty: wide,
-                expr: Box::new(narrow),
-            };
+        if ctx.op == MutationOperator::WidenStore && widen_store(&mut stmts[i], ctx, cursor) {
             return;
         }
         walk_stmt(&mut stmts[i], ctx, cursor);
         cursor.origin = outer;
         i += 1;
     }
+}
+
+/// `WidenStore` at `stmt`: a store through a pointer, or to a named global
+/// (whose width is its value's), of fewer than 64 bits is rewritten to store
+/// twice as many (at most 64), the value converted to that unsigned type.
+/// Returns true only when it edited the statement.
+fn widen_store(stmt: &mut HirStmt, ctx: &Ctx<'_>, cursor: &mut Cursor) -> bool {
+    let HirStmt::Assign { lhs, rhs, .. } = stmt else {
+        return false;
+    };
+    let bits = match lhs {
+        HirLValue::Deref {
+            ty: NirType::Int { bits, .. },
+            ..
+        } => *bits,
+        HirLValue::Var(name) if !name.is_empty() && !ctx.var_types.contains_key(name.as_str()) => {
+            match operand_type(rhs, ctx) {
+                Some(NirType::Int { bits, .. }) => bits,
+                _ => return false,
+            }
+        }
+        _ => return false,
+    };
+    if !(1..64).contains(&bits) || !cursor.hit() {
+        return false;
+    }
+    let wide = NirType::Int {
+        bits: (bits * 2).min(64),
+        signed: false,
+    };
+    match lhs {
+        HirLValue::Deref { ty, .. } => *ty = wide.clone(),
+        HirLValue::Var(name) => {
+            *lhs = HirLValue::Deref {
+                ptr: Box::new(HirExpr::AddressOfGlobal(std::mem::take(name))),
+                ty: wide.clone(),
+            };
+        }
+        _ => {}
+    }
+    let narrow = std::mem::replace(rhs, HirExpr::Var(String::new()));
+    *rhs = HirExpr::Cast {
+        ty: wide,
+        expr: Box::new(narrow),
+    };
+    true
 }
 
 fn is_store(stmt: &HirStmt) -> bool {
@@ -877,6 +905,43 @@ mod tests {
             &then_body[1],
             HirStmt::Return(Some(HirExpr::Cast { expr, .. }), _) if **expr == var("a")
         ));
+    }
+
+    #[test]
+    fn widen_store_covers_a_named_global_store() {
+        let hir = HirFunction {
+            params: vec![param("a", i32_ty())],
+            return_type: i32_ty(),
+            body: vec![HirStmt::Assign {
+                origin: StmtOrigin::default(),
+                lhs: HirLValue::Var("g_bss".to_string()),
+                rhs: var("a"),
+            }],
+            ..HirFunction::default()
+        };
+        assert_eq!(site_count(&hir, MutationOperator::WidenStore), 1);
+        let widened = apply(&hir, MutationOperator::WidenStore, 0).unwrap();
+        let HirStmt::Assign {
+            lhs: HirLValue::Deref { ptr, ty },
+            ..
+        } = &widened.body[0]
+        else {
+            panic!("a store through the global's address");
+        };
+        assert_eq!(**ptr, HirExpr::AddressOfGlobal("g_bss".to_string()));
+        assert_eq!(
+            *ty,
+            NirType::Int {
+                bits: 64,
+                signed: false
+            }
+        );
+        // A local is not a global: no site.
+        let local = HirFunction {
+            locals: vec![param("g_bss", i32_ty())],
+            ..hir
+        };
+        assert_eq!(site_count(&local, MutationOperator::WidenStore), 0);
     }
 
     #[test]

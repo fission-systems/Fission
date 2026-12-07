@@ -824,8 +824,10 @@ fn build_report_assumptions(
         assumptions.push(ValidationAssumption {
             kind: AssumptionKind::Memory,
             description: "Unmapped memory reads/writes use deterministic `InitialState` lazy \
-                          pages (`SyntheticModel` unless accesses stay strictly inside mapped \
-                          image/stack/scratch)."
+                          pages, and the image's writable zero-initialized memory (`.bss`, up \
+                          to 256 KiB) holds pseudo-random bytes in odd-numbered runs \
+                          (`SyntheticModel` unless accesses stay strictly inside mapped \
+                          image/stack/scratch and leave that memory untouched)."
                 .to_string(),
         });
     } else {
@@ -1810,6 +1812,7 @@ fn run_ground_truth_suite(
         // once anything it did reads or writes those bytes.
         let touched_seeded = harness.seeded_zero_init()
             && (interp_read_seeded.get()
+                || machine.read_seeded_zero_init
                 || machine
                     .all_writes
                     .keys()

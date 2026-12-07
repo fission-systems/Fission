@@ -267,6 +267,7 @@ pub enum InitialStateDomain {
     Registers,
     MemoryMappingAndPermissions,
     UninitializedBytes,
+    ZeroInitializedImage,
     PointerArguments,
     StackAndReturnAddress,
     AbiPreservedRegisters,
@@ -275,10 +276,11 @@ pub enum InitialStateDomain {
 }
 
 impl InitialStateDomain {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Registers,
         Self::MemoryMappingAndPermissions,
         Self::UninitializedBytes,
+        Self::ZeroInitializedImage,
         Self::PointerArguments,
         Self::StackAndReturnAddress,
         Self::AbiPreservedRegisters,
@@ -292,6 +294,7 @@ impl InitialStateDomain {
             Self::Registers => "registers",
             Self::MemoryMappingAndPermissions => "memory_mapping_and_permissions",
             Self::UninitializedBytes => "uninitialized_bytes",
+            Self::ZeroInitializedImage => "zero_initialized_image",
             Self::PointerArguments => "pointer_arguments",
             Self::StackAndReturnAddress => "stack_and_return_address",
             Self::AbiPreservedRegisters => "abi_preserved_registers",
@@ -350,6 +353,17 @@ impl InitialStatePolicy {
                     summary: "Reads from unmapped addresses return deterministic pseudo-random \
                               memory words rather than faulting; private stack reads before write \
                               trigger `UndefinedRead` / `undefined_frame_read` gating.",
+                },
+                InitialStatePolicyItem {
+                    domain: InitialStateDomain::ZeroInitializedImage,
+                    kind: ConstraintKind::SyntheticAssumption,
+                    summary: "In odd-numbered runs the image's writable zero-initialized bytes \
+                              (section tails past their file bytes, at most 256 KiB, in section \
+                              order) hold deterministic pseudo-random bytes instead of zeros, as \
+                              globals a program has already written do; even runs keep the \
+                              zeros. Not seeded: images without section headers, bytes past the \
+                              cap, TLS and heap zeros, zero bytes inside file-backed data. A run \
+                              that reads or writes seeded bytes is a synthetic-model run.",
                 },
                 InitialStatePolicyItem {
                     domain: InitialStateDomain::PointerArguments,
@@ -415,6 +429,12 @@ impl InitialStatePolicy {
                     summary: "Only baseline mapped image, stack, TLS, and explicitly installed scratch \
                               buffers are readable; private frame reads before write are caught as \
                               undefined reads.",
+                },
+                InitialStatePolicyItem {
+                    domain: InitialStateDomain::ZeroInitializedImage,
+                    kind: ConstraintKind::RealMachineConstraint,
+                    summary: "Zero-initialized image memory holds the zeros the loader maps; it is \
+                              never seeded in strict native runs.",
                 },
                 InitialStatePolicyItem {
                     domain: InitialStateDomain::PointerArguments,
