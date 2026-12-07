@@ -1345,6 +1345,9 @@ mod tests {
                 let (v, t) = eval_expr(f, expr, env);
                 (convert_value(v, t, (*bits, *signed)), (*bits, *signed))
             }
+            PreHirExpr::Const(v, NirType::Int { bits, signed }) => {
+                (mask_bits(*v as u64, *bits), (*bits, *signed))
+            }
             other => panic!("unexpected expression {other:?}"),
         }
     }
@@ -1385,7 +1388,7 @@ mod tests {
     /// Fold, canonicalize, and compare with canonicalizing the unfolded tree on
     /// concrete values. Returns `(mismatches, combinations)`; the fold must
     /// fire in every combination.
-    fn alias_shape_mismatches(steps: &[usize]) -> (Vec<String>, usize) {
+    fn alias_shape_mismatches(steps: &[usize], redefine_root: bool) -> (Vec<String>, usize) {
         // Type slots: the source, then per step (cast type if a cast-copy,
         // then the alias's own type).
         let slots = 1 + steps.iter().map(|layers| 1 + layers).sum::<usize>();
@@ -1422,6 +1425,14 @@ mod tests {
                         slot += 1;
                         body.push(set(&name, rhs));
                         prev = name;
+                        // The root is redefined between the first alias and
+                        // the next: nothing carried over it may survive.
+                        if redefine_root && i == 0 {
+                            body.push(set(
+                                "narrow",
+                                PreHirExpr::Const(0x55, int_ty(tys[0].0, tys[0].1)),
+                            ));
+                        }
                     }
                     locals.push(binding("out", outer, false));
                     body.push(set("out", cast_to(outer, var(&prev))));
@@ -1450,8 +1461,8 @@ mod tests {
         (bad, total)
     }
 
-    fn assert_shape_preserved(steps: &[usize], minimum: usize) {
-        let (bad, total) = alias_shape_mismatches(steps);
+    fn assert_shape_preserved(steps: &[usize], redefine_root: bool, minimum: usize) {
+        let (bad, total) = alias_shape_mismatches(steps, redefine_root);
         assert!(total >= minimum, "{total} combinations");
         assert!(
             bad.is_empty(),
@@ -1463,33 +1474,54 @@ mod tests {
 
     #[test]
     fn folding_a_direct_alias_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[0], 8 * 8 * 8);
+        assert_shape_preserved(&[0], false, 8 * 8 * 8);
     }
 
     #[test]
     fn folding_alias_chains_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[0, 0], 8 * 8 * 8 * 8);
-        assert_shape_preserved(&[0, 0, 0], 8 * 8 * 8 * 8 * 8);
+        assert_shape_preserved(&[0, 0], false, 8 * 8 * 8 * 8);
+        assert_shape_preserved(&[0, 0, 0], false, 8 * 8 * 8 * 8 * 8);
     }
 
     #[test]
     fn folding_a_cast_copy_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[1], 8 * 8 * 8 * 8);
+        assert_shape_preserved(&[1], false, 8 * 8 * 8 * 8);
     }
 
     #[test]
     fn folding_an_alias_then_a_cast_copy_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[0, 1], 8usize.pow(5));
-        assert_shape_preserved(&[1, 0], 8usize.pow(5));
-        assert_shape_preserved(&[1, 1], 8usize.pow(6));
+        assert_shape_preserved(&[0, 1], false, 8usize.pow(5));
+        assert_shape_preserved(&[1, 0], false, 8usize.pow(5));
+        assert_shape_preserved(&[1, 1], false, 8usize.pow(6));
+    }
+
+    /// The root is redefined between two aliases (`x2 = [(C)]narrow;
+    /// narrow = K; x1 = x2; out = (T)x1`): a view over the old root must not
+    /// outlive the alias it was built for.
+    #[test]
+    fn redefining_the_root_between_aliases_keeps_the_canonicalized_value() {
+        assert_shape_preserved(&[0, 0], true, 8usize.pow(4));
+        assert_shape_preserved(&[1, 0], true, 8usize.pow(5));
+    }
+
+    /// `(T)(T)x` is `(T)x`: a destination equal to the cast over it adds no layer.
+    #[test]
+    fn a_cast_equal_to_the_alias_conversion_collapses_to_one_cast() {
+        let r = alias_then_canonicalize(
+            int_ty(32, false),
+            int_ty(16, false),
+            int_ty(32, false),
+            false,
+        );
+        assert_eq!(r.matches("Cast").count(), 1, "{r}");
     }
 
     /// `x = (A)(B)narrow`, with and without an alias on either side.
     #[test]
     fn folding_a_two_layer_cast_copy_preserves_the_canonicalized_value() {
-        assert_shape_preserved(&[2], 8usize.pow(5));
-        assert_shape_preserved(&[2, 0], 8usize.pow(6));
-        assert_shape_preserved(&[0, 2], 8usize.pow(6));
+        assert_shape_preserved(&[2], false, 8usize.pow(5));
+        assert_shape_preserved(&[2, 0], false, 8usize.pow(6));
+        assert_shape_preserved(&[0, 2], false, 8usize.pow(6));
     }
 
     /// The split address computation Glaurung's module doc names:
