@@ -2971,4 +2971,193 @@ mod tests {
         assert_eq!(func.params[0].ty, u32_ty);
         assert_eq!(func.params[1].ty, u32_ty);
     }
+
+    /// Issue #1970: signed 32-bit return narrowing must not rewrite the RHS
+    /// of assignments to 64-bit locals (`xVar2 = (u64)rdi`, `xVar7 = 0xaaaaaaab_u64`)
+    /// into 32-bit signed values, which turned zero-extension into sign-extension
+    /// (`(i32)rdi` and `-1431655765`) ahead of a 64-bit magic-division multiply.
+    #[test]
+    fn signed_return_narrowing_preserves_wide_magic_div_operands() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i64_ty = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let zext_dec = PreHirExpr::Cast {
+            ty: u64_ty.clone(),
+            expr: Box::new(PreHirExpr::Var("rdi".into())),
+        };
+        let magic_const = PreHirExpr::Const(2_863_311_531, u64_ty.clone());
+        let body = vec![
+            make_assign(
+                "rdi",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Sub,
+                    lhs: Box::new(PreHirExpr::Var("param_1".into())),
+                    rhs: Box::new(PreHirExpr::Const(1, i32_ty.clone())),
+                    ty: i32_ty.clone(),
+                },
+            ),
+            make_assign("xVar2", zext_dec.clone()),
+            make_assign("xVar7", magic_const.clone()),
+            make_assign(
+                "xVar7",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Mul,
+                    lhs: Box::new(PreHirExpr::Var("xVar7".into())),
+                    rhs: Box::new(PreHirExpr::Var("xVar2".into())),
+                    ty: i64_ty.clone(),
+                },
+            ),
+            make_assign(
+                "xVar7",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Shr,
+                    lhs: Box::new(PreHirExpr::Var("xVar7".into())),
+                    rhs: Box::new(PreHirExpr::Const(33, i32_ty.clone())),
+                    ty: u64_ty.clone(),
+                },
+            ),
+            make_assign(
+                "uVar43",
+                PreHirExpr::Cast {
+                    ty: i32_ty.clone(),
+                    expr: Box::new(PreHirExpr::Binary {
+                        op: PreHirBinaryOp::Mul,
+                        lhs: Box::new(PreHirExpr::Var("xVar7".into())),
+                        rhs: Box::new(PreHirExpr::Const(3, u64_ty.clone())),
+                        ty: i64_ty.clone(),
+                    }),
+                },
+            ),
+            make_assign(
+                "uVar43",
+                PreHirExpr::Binary {
+                    op: PreHirBinaryOp::Add,
+                    lhs: Box::new(PreHirExpr::Var("uVar43".into())),
+                    rhs: Box::new(PreHirExpr::Const(3, i32_ty.clone())),
+                    ty: i32_ty.clone(),
+                },
+            ),
+            PreHirStmt::Return(
+                Some(PreHirExpr::Cast {
+                    ty: u64_ty.clone(),
+                    expr: Box::new(PreHirExpr::Var("uVar43".into())),
+                }),
+                Default::default(),
+            ),
+        ];
+        let mut func = PreHirFunction {
+            name: "mul3plus".to_owned(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![
+                make_typed_binding("rdi", i32_ty.clone(), NirBindingOrigin::Temp),
+                make_typed_binding("xVar2", i64_ty.clone(), NirBindingOrigin::TempPreserved),
+                make_typed_binding("xVar7", i64_ty, NirBindingOrigin::TempPreserved),
+                make_typed_binding("uVar43", i32_ty.clone(), NirBindingOrigin::Temp),
+            ],
+            return_type: u64_ty,
+            body,
+            ..Default::default()
+        };
+        func.is_64bit = true;
+
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_ty);
+
+        let PreHirStmt::Assign { rhs: x2_rhs, .. } = &func.body[1] else {
+            panic!("expected xVar2 assign, got {:?}", func.body[1]);
+        };
+        assert_eq!(
+            x2_rhs, &zext_dec,
+            "64-bit zero-extension cast must not be narrowed to signed i32"
+        );
+
+        let PreHirStmt::Assign { rhs: x7_rhs, .. } = &func.body[2] else {
+            panic!("expected xVar7 assign, got {:?}", func.body[2]);
+        };
+        assert_eq!(
+            x7_rhs, &magic_const,
+            "64-bit unsigned magic multiplier must not become -1431655765_i32"
+        );
+    }
+
+    /// Issue #1970: when a >32-bit arithmetic op (e.g. 64-bit multiply) sits
+    /// directly inside a narrowed signed-int return expression, its operands
+    /// still contribute bits 32..63 and must keep their 64-bit types/values.
+    #[test]
+    fn signed_return_narrowing_preserves_64bit_mul_expr_operands() {
+        let u64_ty = NirType::Int {
+            bits: 64,
+            signed: false,
+        };
+        let i64_ty = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let i32_ty = NirType::Int {
+            bits: 32,
+            signed: true,
+        };
+        let mul64 = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Mul,
+            lhs: Box::new(PreHirExpr::Const(2_863_311_531, u64_ty.clone())),
+            rhs: Box::new(PreHirExpr::Cast {
+                ty: u64_ty.clone(),
+                expr: Box::new(PreHirExpr::Var("param_1".into())),
+            }),
+            ty: i64_ty,
+        };
+        let mut func = PreHirFunction {
+            name: "inline_mul64_return".to_owned(),
+            params: vec![make_param("param_1", i32_ty.clone())],
+            locals: vec![make_typed_binding(
+                "ret_tmp",
+                i32_ty.clone(),
+                NirBindingOrigin::Temp,
+            )],
+            return_type: u64_ty.clone(),
+            body: vec![
+                make_assign(
+                    "ret_tmp",
+                    PreHirExpr::Cast {
+                        ty: i32_ty.clone(),
+                        expr: Box::new(mul64.clone()),
+                    },
+                ),
+                PreHirStmt::Return(
+                    Some(PreHirExpr::Cast {
+                        ty: u64_ty,
+                        expr: Box::new(PreHirExpr::Var("ret_tmp".into())),
+                    }),
+                    Default::default(),
+                ),
+            ],
+            ..Default::default()
+        };
+        func.is_64bit = true;
+
+        assert!(super::apply_type_inference_pass(&mut func));
+        assert_eq!(func.return_type, i32_ty);
+
+        let PreHirStmt::Assign {
+            rhs: PreHirExpr::Cast { expr: inner, .. },
+            ..
+        } = &func.body[0]
+        else {
+            panic!("expected cast assign, got {:?}", func.body[0]);
+        };
+        assert_eq!(
+            inner.as_ref(),
+            &mul64,
+            "64-bit multiply operands inside narrowed return must stay untouched"
+        );
+    }
 }
