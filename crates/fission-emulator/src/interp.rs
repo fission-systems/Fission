@@ -244,28 +244,28 @@ fn slot_parts(slot: Slot) -> (u8, u64) {
 }
 
 impl crate::pcode::state::MachineState {
-    /// [`Self::compact_load`] for an operand whose kind is known.
+    /// [`Self::compact_load`] for an operand whose kind is known. The slot
+    /// is rebuilt and handed to `compact_load`, so byte order and every
+    /// other rule stay defined there once; with `KIND` a constant the
+    /// match folds away.
     #[inline(always)]
     fn threaded_load<const KIND: u8>(&self, at: u64, size: u8) -> u64 {
-        match KIND {
-            KIND_CONST => at,
-            KIND_REG => crate::pcode::state::le_load(
-                &self.host_reg_file[at as usize..at as usize + usize::from(size)],
-            ),
-            _ => self.unique_file.load(at, usize::from(size)),
-        }
+        let slot = match KIND {
+            KIND_CONST => Slot::Const(at),
+            KIND_REG => Slot::Reg(at as u32),
+            _ => Slot::Uniq(at as u32),
+        };
+        self.compact_load(slot, size)
     }
 
     /// [`Self::compact_store`] for an output whose kind is known.
     #[inline(always)]
     fn threaded_store<const KIND: u8>(&mut self, at: u64, size: u8, value: u64) {
-        match KIND {
-            KIND_REG => crate::pcode::state::le_store(
-                &mut self.host_reg_file[at as usize..at as usize + usize::from(size)],
-                value,
-            ),
-            _ => self.unique_file.store(at, usize::from(size), value),
-        }
+        let slot = match KIND {
+            KIND_REG => Slot::Reg(at as u32),
+            _ => Slot::Uniq(at as u32),
+        };
+        self.compact_store(slot, size, value)
     }
 }
 
@@ -1861,7 +1861,12 @@ mod tests {
             seed
         };
         let sizes = [1u32, 2, 3, 4, 8];
-        for opcode in opcodes {
+        // Both byte orders: register and unique values are kept in the
+        // guest's, so a closure that assumed one would reverse them.
+        for (big_endian, opcode) in [false, true]
+            .into_iter()
+            .flat_map(|be| opcodes.iter().map(move |&op| (be, op)))
+        {
             for _ in 0..300 {
                 let varnode = |allow_const: bool, next: &mut dyn FnMut() -> u64| {
                     let size = sizes[(next() % sizes.len() as u64) as usize];
@@ -1909,6 +1914,7 @@ mod tests {
                 let compact = CompactOp::of(&op, reg, uniq).expect("all operands are compact");
 
                 let mut by_evaluator = MachineState::new();
+                by_evaluator.spaces_layout.big_endian = big_endian;
                 for vn in inputs.iter().filter(|vn| !vn.is_constant) {
                     let bytes: Vec<u8> = (0..vn.size).map(|_| next() as u8).collect();
                     by_evaluator
@@ -1930,7 +1936,10 @@ mod tests {
                 let got = by_compact
                     .read_space(out.space_id, out.offset, out.size as usize)
                     .unwrap();
-                assert_eq!(got, want, "{opcode:?} out={out:?} inputs={inputs:?}");
+                assert_eq!(
+                    got, want,
+                    "{opcode:?} be={big_endian} out={out:?} inputs={inputs:?}"
+                );
                 assert_eq!(by_compact.host_reg_file, by_evaluator.host_reg_file);
                 // The threaded closure, the same as the compact op, unique
                 // table included.
@@ -1939,7 +1948,7 @@ mod tests {
                     .unwrap();
                 assert_eq!(
                     threaded, want,
-                    "threaded {opcode:?} out={out:?} inputs={inputs:?}"
+                    "threaded {opcode:?} be={big_endian} out={out:?} inputs={inputs:?}"
                 );
                 assert_eq!(by_thread.host_reg_file, by_compact.host_reg_file);
                 assert_eq!(
