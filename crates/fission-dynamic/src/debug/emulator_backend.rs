@@ -551,6 +551,10 @@ impl ExecutionBackend for EmulatorBackend {
             .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
         emu.ttd_seek(step)
             .map_err(|e| fission_core::err!(debug, "seek to step {step}: {e}"))?;
+        // Output bytes live in the restored VFS state. Keep the adapter's
+        // event cursor at that state too, or forward replay after a rewind
+        // will skip bytes because the cursor still points into the old future.
+        self.stdout_reported = emu.vfs.file_size(1).unwrap_or(0);
         self.last_outcome = Some(RunOutcome::Stepped);
         Ok(())
     }

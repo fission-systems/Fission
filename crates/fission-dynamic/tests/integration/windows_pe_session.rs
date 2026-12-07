@@ -210,6 +210,42 @@ fn a_session_reports_what_the_program_did() {
     );
 }
 
+#[test]
+fn seeking_back_resets_the_stdout_cursor_for_replayed_output() {
+    use fission_dynamic::debug::types::DebugEvent;
+
+    let mut backend = EmulatorBackend::new();
+    backend.set_ttd_recording(1);
+    backend.launch(&pe_fixture(), &[]).expect("launch");
+    backend.continue_execution().expect("run to exit");
+
+    let mut initial_output = String::new();
+    while let Some(event) = backend.poll_event(0).expect("poll initial run") {
+        if let DebugEvent::OutputString { message } = event {
+            initial_output.push_str(&message);
+        }
+    }
+    assert!(
+        initial_output.contains("hi"),
+        "initial output was {initial_output:?}"
+    );
+
+    backend.seek_step(0).expect("rewind to launch state");
+    assert!(
+        backend.poll_event(0).expect("poll after seek").is_none(),
+        "seeking did not produce guest output"
+    );
+    backend.continue_execution().expect("replay to exit");
+
+    let mut replayed_output = String::new();
+    while let Some(event) = backend.poll_event(0).expect("poll replay") {
+        if let DebugEvent::OutputString { message } = event {
+            replayed_output.push_str(&message);
+        }
+    }
+    assert_eq!(replayed_output, initial_output, "replayed output was lost");
+}
+
 /// A breakpoint and a watchpoint arrive as separate, distinguishable events.
 #[test]
 fn a_watchpoint_is_reported_as_itself() {
