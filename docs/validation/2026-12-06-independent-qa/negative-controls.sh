@@ -85,7 +85,10 @@ CTL = [
     ('loop_O2', 'sum_to', '#1972 fixed by #2043', 'inconclusive'),
     ('loop_Os', 'sum_to', '#1973', 'diverged'),
     ('fib', 'fib_iter', '#1976', 'diverged'),
-    ('names', 'encrypt', '#1962', 'diverged'),
+    # #1962's encrypt was fixed by #2044 (compile-and-run 15/16 -> 0/16 wrong); a
+    # return of the library prototype reads diverged again.
+    ('names', 'encrypt', '#1962 fixed by #2044', 'equivalent'),
+    ('names', 'sign', '#2023', 'diverged'),
     ('umulhi', 'umulhi', '#1964 (verifier false positive)', 'diverged'),
     ('bs16', 'hi_byte', '#1985', 'diverged'),
     ('bs16', 'bswap16', '#1985', 'diverged'),
