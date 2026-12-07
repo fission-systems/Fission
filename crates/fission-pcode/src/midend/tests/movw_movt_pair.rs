@@ -158,3 +158,87 @@ fn returned_movw_movt_pair_is_not_narrowed_to_its_movw_half() {
         "return value was typed from the 16-bit half:\n{code}"
     );
 }
+
+/// KNOWN FAILING (#2060, not fixed by this PR): the pair sits in a loop LATCH
+/// and the loop HEADER reads the register. The latch's `movt` never shares the
+/// movw's name for the header's read (the header is reached through a back
+/// edge, outside what the same-block join proves), so the header loads from the
+/// movw half alone (`rd = 1000`, address 0x3e8) instead of 0x603e8. Same output
+/// on main.
+#[test]
+#[ignore = "#2060: movw/movt pair in a loop latch read by the loop header prints the movw half only"]
+fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
+    let r = rd();
+    let x = uniq(0x900, 4);
+    let c = uniq(0x980, 1);
+    let mut latch = movw_movt(20, 0x3e8, 0x6);
+    latch.push(pcode_op(
+        25,
+        PcodeOpcode::Branch,
+        None,
+        vec![cst(0x2000, 8)],
+    ));
+    let func = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    spill_entry_value(),
+                    pcode_op(
+                        1,
+                        PcodeOpcode::Load,
+                        Some(r.clone()),
+                        vec![cst(0, 8), cst(0x5000, 8)],
+                    ),
+                    pcode_op(2, PcodeOpcode::Branch, None, vec![cst(0x2000, 8)]),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: vec![3, 2],
+                ops: vec![
+                    pcode_op(
+                        10,
+                        PcodeOpcode::Load,
+                        Some(x.clone()),
+                        vec![cst(0, 8), r.clone()],
+                    ),
+                    pcode_op(
+                        11,
+                        PcodeOpcode::Store,
+                        None,
+                        vec![cst(0, 8), cst(0x6000, 8), x.clone()],
+                    ),
+                    pcode_op(
+                        12,
+                        PcodeOpcode::IntEqual,
+                        Some(c.clone()),
+                        vec![x, cst(0, 4)],
+                    ),
+                    pcode_op(13, PcodeOpcode::CBranch, None, vec![cst(0x4000, 8), c]),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 2,
+                start_address: 0x3000,
+                successors: vec![1],
+                ops: latch,
+            },
+            PcodeBasicBlock {
+                index: 3,
+                start_address: 0x4000,
+                successors: vec![],
+                ops: vec![pcode_op(30, PcodeOpcode::Return, None, vec![cst(0, 8)])],
+            },
+        ],
+    };
+    let code = render_mlil_preview(&func, "latch", 0x1000, &preview_options()).expect("render");
+    // 0x603e8 = 394216; the movw half alone is 1000.
+    assert!(
+        code.contains("394216") || code.contains("393216"),
+        "the latch's full value 0x603e8 must reach the header's read, got:\n{code}"
+    );
+}

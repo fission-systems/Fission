@@ -8020,3 +8020,141 @@ fn movt_definition_that_already_has_a_name_is_not_renamed_by_the_join() {
         "a definition that already carries a name must not be renamed"
     );
 }
+
+/// Behaviour-level companion of the test above (#2060, mg `sub_1982c`): a
+/// cross-block reader has already been given the name `r10` for the movt
+/// definition. Lowering the movw/movt block afterwards must still assign
+/// `r10` the full value; before the guard the movt was re-bound to the movw's
+/// temp and no statement assigned `r10`.
+#[test]
+fn movt_definition_a_reader_already_named_is_assigned_under_that_name() {
+    use crate::midend::PreviewBuilder;
+    use crate::midend::builder::materialize::test_support::test_options;
+    use crate::midend::support::RUST_SLEIGH_REGISTER_SPACE_ID;
+    use crate::pcode::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
+    use fission_midend_prehir::{PreHirLValue, PreHirStmt};
+
+    let reg32 = Varnode {
+        space_id: RUST_SLEIGH_REGISTER_SPACE_ID,
+        offset: 0x48,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let tmp = |offset: u64| Varnode {
+        space_id: crate::midend::UNIQUE_SPACE_ID,
+        offset,
+        size: 4,
+        is_constant: false,
+        constant_val: 0,
+    };
+    let op = |seq: u32, opcode, output, inputs| PcodeOp {
+        seq_num: seq,
+        opcode,
+        address: 0x1000 + u64::from(seq),
+        output,
+        inputs,
+        asm_mnemonic: None,
+    };
+    let (hi, shifted, lo, addr) = (tmp(0x100), tmp(0x108), tmp(0x110), tmp(0x118));
+    let pcode = PcodeFunction {
+        blocks: vec![
+            PcodeBasicBlock {
+                index: 0,
+                start_address: 0x1000,
+                successors: vec![1],
+                ops: vec![
+                    op(
+                        0,
+                        PcodeOpcode::IntZExt,
+                        Some(reg32.clone()),
+                        vec![Varnode::constant(0x3e8, 2)],
+                    ),
+                    op(
+                        1,
+                        PcodeOpcode::IntZExt,
+                        Some(hi.clone()),
+                        vec![Varnode::constant(6, 2)],
+                    ),
+                    op(
+                        2,
+                        PcodeOpcode::IntLeft,
+                        Some(shifted.clone()),
+                        vec![hi, Varnode::constant(16, 4)],
+                    ),
+                    op(
+                        3,
+                        PcodeOpcode::IntAnd,
+                        Some(lo.clone()),
+                        vec![reg32.clone(), Varnode::constant(0xffff, 4)],
+                    ),
+                    op(
+                        4,
+                        PcodeOpcode::IntOr,
+                        Some(reg32.clone()),
+                        vec![shifted, lo],
+                    ),
+                    op(
+                        5,
+                        PcodeOpcode::Branch,
+                        None,
+                        vec![Varnode::constant(0x2000, 8)],
+                    ),
+                ],
+            },
+            PcodeBasicBlock {
+                index: 1,
+                start_address: 0x2000,
+                successors: Vec::new(),
+                ops: vec![
+                    op(
+                        6,
+                        PcodeOpcode::IntAdd,
+                        Some(addr.clone()),
+                        vec![reg32.clone(), Varnode::constant(0x10, 4)],
+                    ),
+                    op(
+                        7,
+                        PcodeOpcode::Return,
+                        None,
+                        vec![Varnode::constant(0, 8), addr],
+                    ),
+                ],
+            },
+        ],
+    };
+    let options = test_options();
+    let mut builder = PreviewBuilder::new(&pcode, &options, None);
+    // The reader (block 1) asked for the movt definition first and was named
+    // `r10`: seed that binding for the movt definition (op 4).
+    let name = builder.ensure_live_register_binding("r10", 4);
+    let key = crate::midend::builder::MaterializedVarnodeKey::new(&reg32, &pcode.blocks[0].ops[4]);
+    builder.materialized_vns.insert(key, name);
+    let stmts = builder
+        .lower_block_stmts(&pcode.blocks[0])
+        .expect("lower movw/movt pair");
+    fn r10_assignments(stmt: &PreHirStmt, out: &mut Vec<String>) {
+        match stmt {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(name),
+                rhs,
+                ..
+            } if name == "r10" => out.push(format!("{rhs:?}")),
+            PreHirStmt::Block(inner) => inner.iter().for_each(|s| r10_assignments(s, out)),
+            _ => {}
+        }
+    }
+    let mut rhs_of_r10 = Vec::new();
+    stmts
+        .iter()
+        .for_each(|stmt| r10_assignments(stmt, &mut rhs_of_r10));
+    assert!(
+        !rhs_of_r10.is_empty(),
+        "no statement assigns `r10`, the name its reader holds: {stmts:?}"
+    );
+    // The movt's combined value (`hi | lo`), not the movw half alone.
+    assert!(
+        rhs_of_r10.iter().any(|rhs| rhs.contains("op: Or")),
+        "`r10` is assigned, but not the movt value: {rhs_of_r10:?}"
+    );
+}
