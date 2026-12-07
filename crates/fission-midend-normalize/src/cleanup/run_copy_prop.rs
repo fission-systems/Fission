@@ -179,6 +179,12 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
 
     let mut addr_taken = HashSet::default();
     collect_addr_taken_locals(&func.body, &mut addr_taken);
+    let types: HashMap<String, NirType> = func
+        .params
+        .iter()
+        .chain(func.locals.iter())
+        .map(|b| (b.name.clone(), b.ty.clone()))
+        .collect();
 
     let mut any = false;
     for _ in 0..MAX_ROUNDS {
@@ -190,6 +196,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
             &foldable,
             &addr_taken,
             &reads,
+            &types,
             &mut changed,
         );
         if !changed {
@@ -500,13 +507,43 @@ fn stmt_writes_memory(s: &PreHirStmt) -> bool {
     }
 }
 
-fn subst_expr(e: &mut PreHirExpr, map: &HashMap<String, PreHirExpr>, changed: &mut bool) {
+/// Aliases whose destination is a wider integer than a narrow *unsigned*
+/// source variable: the copy zero-extended, which C's assignment conversion
+/// does implicitly. Maps the destination to the unsigned type of its own
+/// width, so a cast applied to the destination can keep saying
+/// "zero-extended" after the source replaces it.
+type ZextViews = HashMap<String, NirType>;
+
+fn subst_expr(
+    e: &mut PreHirExpr,
+    map: &HashMap<String, PreHirExpr>,
+    views: &ZextViews,
+    changed: &mut bool,
+) {
     if let PreHirExpr::Var(n) = e {
         if let Some(rep) = map.get(n) {
             *e = rep.clone();
             *changed = true;
             return;
         }
+    }
+    // `(T)dst` where `dst = narrow_unsigned_var`: substituting the bare source
+    // leaves `(T)narrow_unsigned_var`. In this IR a widening cast's
+    // destination signedness names the extension, so a signed `T` over an
+    // unsigned source reads as a sign extension of a value the machine
+    // zero-extended (and the late extension canonicalizer rewrites it into
+    // one: `(int)(short)param_1`). Keep the zero extension explicit.
+    if let PreHirExpr::Cast { expr: inner, .. } = e
+        && let PreHirExpr::Var(n) = inner.as_ref()
+        && let Some(rep) = map.get(n)
+        && let Some(view) = views.get(n)
+    {
+        **inner = PreHirExpr::Cast {
+            ty: view.clone(),
+            expr: Box::new(rep.clone()),
+        };
+        *changed = true;
+        return;
     }
     match e {
         PreHirExpr::Var(_)
@@ -517,14 +554,14 @@ fn subst_expr(e: &mut PreHirExpr, map: &HashMap<String, PreHirExpr>, changed: &m
         | PreHirExpr::Unary { expr, .. }
         | PreHirExpr::Load { ptr: expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. } => subst_expr(expr, map, changed),
+        | PreHirExpr::FieldAccess { base: expr, .. } => subst_expr(expr, map, views, changed),
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            subst_expr(lhs, map, changed);
-            subst_expr(rhs, map, changed);
+            subst_expr(lhs, map, views, changed);
+            subst_expr(rhs, map, views, changed);
         }
         PreHirExpr::Index { base, index, .. } => {
-            subst_expr(base, map, changed);
-            subst_expr(index, map, changed);
+            subst_expr(base, map, views, changed);
+            subst_expr(index, map, views, changed);
         }
         PreHirExpr::Select {
             cond,
@@ -532,35 +569,42 @@ fn subst_expr(e: &mut PreHirExpr, map: &HashMap<String, PreHirExpr>, changed: &m
             else_expr,
             ..
         } => {
-            subst_expr(cond, map, changed);
-            subst_expr(then_expr, map, changed);
-            subst_expr(else_expr, map, changed);
+            subst_expr(cond, map, views, changed);
+            subst_expr(then_expr, map, views, changed);
+            subst_expr(else_expr, map, views, changed);
         }
         PreHirExpr::Call { args, .. } => {
             for a in args {
-                subst_expr(a, map, changed);
+                subst_expr(a, map, views, changed);
             }
         }
-        PreHirExpr::AggregateCopy { src, .. } => subst_expr(src, map, changed),
+        PreHirExpr::AggregateCopy { src, .. } => subst_expr(src, map, views, changed),
     }
 }
 
-fn subst_stmt(s: &mut PreHirStmt, map: &HashMap<String, PreHirExpr>, changed: &mut bool) {
+fn subst_stmt(
+    s: &mut PreHirStmt,
+    map: &HashMap<String, PreHirExpr>,
+    views: &ZextViews,
+    changed: &mut bool,
+) {
     match s {
         PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(_) => {}
-                PreHirLValue::Deref { ptr, .. } => subst_expr(ptr, map, changed),
+                PreHirLValue::Deref { ptr, .. } => subst_expr(ptr, map, views, changed),
                 PreHirLValue::Index { base, index, .. } => {
-                    subst_expr(base, map, changed);
-                    subst_expr(index, map, changed);
+                    subst_expr(base, map, views, changed);
+                    subst_expr(index, map, views, changed);
                 }
-                PreHirLValue::FieldAccess { base, .. } => subst_expr(base, map, changed),
+                PreHirLValue::FieldAccess { base, .. } => subst_expr(base, map, views, changed),
             }
-            subst_expr(rhs, map, changed);
+            subst_expr(rhs, map, views, changed);
         }
-        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => subst_expr(e, map, changed),
-        PreHirStmt::VaStart { va_list, .. } => subst_expr(va_list, map, changed),
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => {
+            subst_expr(e, map, views, changed)
+        }
+        PreHirStmt::VaStart { va_list, .. } => subst_expr(va_list, map, views, changed),
         _ => {}
     }
 }
@@ -639,12 +683,43 @@ fn writes_of(s: &PreHirStmt, out: &mut HashSet<String>) {
     }
 }
 
+/// For `dst = src` where `src` is a variable of a narrow unsigned integer type
+/// and `dst` a wider integer: the unsigned type of `dst`'s width, the explicit
+/// spelling of the zero extension the assignment performs. `None` otherwise.
+fn zero_extending_copy_view(
+    dst: &str,
+    rhs: &PreHirExpr,
+    types: &HashMap<String, NirType>,
+) -> Option<NirType> {
+    let PreHirExpr::Var(src) = rhs else {
+        return None;
+    };
+    let (
+        NirType::Int {
+            bits: dst_bits,
+            signed: _,
+        },
+        NirType::Int {
+            bits: src_bits,
+            signed: false,
+        },
+    ) = (types.get(dst)?, types.get(src.as_str())?)
+    else {
+        return None;
+    };
+    (src_bits < dst_bits).then_some(NirType::Int {
+        bits: *dst_bits,
+        signed: false,
+    })
+}
+
 fn run(
     stmts: &mut Vec<PreHirStmt>,
     scratch: &HashSet<String>,
     foldable: &HashSet<String>,
     addr_taken: &HashSet<String>,
     reads: &HashMap<String, usize>,
+    types: &HashMap<String, NirType>,
     changed: &mut bool,
 ) {
     // Recurse first so inner runs are simplified before this one substitutes.
@@ -661,6 +736,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
                 run(
@@ -669,6 +745,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
             }
@@ -682,6 +759,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
             }
@@ -693,6 +771,7 @@ fn run(
                         foldable,
                         addr_taken,
                         reads,
+                        types,
                         changed,
                     );
                 }
@@ -702,6 +781,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
             }
@@ -716,6 +796,7 @@ fn run(
 
     let mut map: HashMap<String, PreHirExpr> = HashMap::default();
     let mut folded: HashSet<String> = HashSet::default();
+    let mut views: ZextViews = HashMap::default();
 
     for i in 0..stmts.len() {
         // Clear the active set at anything that can transfer control or clobber
@@ -737,12 +818,13 @@ fn run(
         if boundary {
             // The statement still gets whatever is already known substituted
             // into the expressions it evaluates, then the set is dropped.
-            subst_stmt(&mut stmts[i], &map, changed);
+            subst_stmt(&mut stmts[i], &map, &views, changed);
             map.clear();
+            views.clear();
             continue;
         }
 
-        subst_stmt(&mut stmts[i], &map, changed);
+        subst_stmt(&mut stmts[i], &map, &views, changed);
 
         // Anything this statement writes invalidates a carried copy that names
         // it, on either side.
@@ -783,7 +865,11 @@ fn run(
             if src_names.contains(dst) {
                 continue; // self-referential
             }
+            views.remove(dst);
             if is_pure_copyable(rhs) {
+                if let Some(view) = zero_extending_copy_view(dst, rhs, types) {
+                    views.insert(dst.clone(), view);
+                }
                 map.insert(dst.clone(), rhs.clone());
             } else if foldable.contains(dst) && reads.get(dst).copied().unwrap_or(0) == 1 {
                 // Single-read expression folding: the one consumer must be in
@@ -962,6 +1048,57 @@ mod tests {
         assert!(propagate_copies_in_runs(&mut f));
         assert_eq!(f.body.len(), 1, "{}", render(&f));
         assert!(render(&f).contains("local_4"));
+    }
+
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    /// `xVar1 = narrow; out = (int)xVar1 >> 8` where `narrow` is a `ushort`:
+    /// `xVar1 = narrow` zero-extends, so after the alias folds the cast must
+    /// still say so. A bare `(int)narrow` reads as a sign extension and the
+    /// late extension canonicalizer turns it into `(int)(short)narrow`,
+    /// which `Sar` then shifts sign bits into.
+    #[test]
+    fn zero_extending_alias_keeps_its_extension_under_a_signed_cast() {
+        let mut xvar = temp("xVar1");
+        xvar.ty = int_ty(32, true);
+        let mut narrow = local("narrow");
+        narrow.ty = int_ty(16, false);
+        let mut out = local("out");
+        out.ty = int_ty(32, true);
+        let sar = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Sar,
+            lhs: Box::new(PreHirExpr::Cast {
+                ty: int_ty(32, true),
+                expr: Box::new(var("xVar1")),
+            }),
+            rhs: Box::new(PreHirExpr::Const(8, int_ty(32, true))),
+            ty: int_ty(32, true),
+        };
+        let mut f = func(
+            vec![xvar, narrow, out],
+            vec![set("xVar1", var("narrow")), set("out", sar)],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        // The late canonicalizer must leave the zero extension alone.
+        crate::cleanup::canonicalize_extension_binding_casts_over_variables(&mut f);
+        let PreHirStmt::Assign { rhs, .. } = &f.body[0] else {
+            panic!("{}", render(&f));
+        };
+        let PreHirExpr::Binary { lhs, .. } = rhs else {
+            panic!("{}", render(&f));
+        };
+        let PreHirExpr::Cast { expr: inner, .. } = lhs.as_ref() else {
+            panic!("{}", render(&f));
+        };
+        match inner.as_ref() {
+            PreHirExpr::Cast { ty, expr: source } => {
+                assert_eq!(*ty, int_ty(32, false), "{}", render(&f));
+                assert_eq!(**source, var("narrow"), "{}", render(&f));
+            }
+            other => panic!("expected an explicit zero extension, got {other:?}"),
+        }
     }
 
     /// The split address computation Glaurung's module doc names:
