@@ -1329,3 +1329,127 @@ fn the_raw_prepass_build_is_not_repaired() {
         "the repaired build differs, so the comparison can fail"
     );
 }
+
+fn var(name: &str) -> PreHirExpr {
+    PreHirExpr::Var(name.to_string())
+}
+
+fn set(name: &str) -> PreHirStmt {
+    PreHirStmt::Assign {
+        lhs: PreHirLValue::Var(name.to_string()),
+        rhs: var("x"),
+        origin: Default::default(),
+    }
+}
+
+fn read(name: &str) -> PreHirStmt {
+    PreHirStmt::Expr(
+        PreHirExpr::Call {
+            target: "sink".to_string(),
+            args: vec![var(name)],
+            ty: NirType::Unknown,
+            origin: Default::default(),
+        },
+        Default::default(),
+    )
+}
+
+fn branch_on_c(then_body: Vec<PreHirStmt>, else_body: Vec<PreHirStmt>) -> PreHirStmt {
+    PreHirStmt::If {
+        cond: var("c"),
+        then_body: std::rc::Rc::new(then_body),
+        else_body: std::rc::Rc::new(else_body),
+        origin: Default::default(),
+    }
+}
+
+#[test]
+fn a_web_name_read_on_a_path_that_does_not_assign_it_is_reported() {
+    use crate::midend::builder::join_web::reads_before_assignment;
+    let mut function = runs(&two_nested_movw_movt_arms()).first;
+    let names = vec!["m".to_string()];
+    let mut check = |body: Vec<PreHirStmt>| {
+        function.body = body;
+        reads_before_assignment(&function, &names)
+    };
+    assert!(!check(vec![set("m"), read("m")]), "assigned, then read");
+    assert!(check(vec![read("m")]), "read, never assigned");
+    assert!(
+        check(vec![branch_on_c(vec![set("m")], vec![]), read("m")]),
+        "assigned on one arm only"
+    );
+    assert!(
+        !check(vec![branch_on_c(vec![set("m")], vec![set("m")]), read("m")]),
+        "assigned on both arms"
+    );
+    assert!(
+        check(vec![
+            PreHirStmt::Goto("L".to_string()),
+            set("m"),
+            PreHirStmt::Label("L".to_string()),
+            read("m"),
+        ]),
+        "a goto jumps over the assignment"
+    );
+    assert!(
+        !check(vec![
+            set("m"),
+            PreHirStmt::While {
+                cond: var("c"),
+                body: std::rc::Rc::new(vec![read("m"), set("m")]),
+                origin: Default::default(),
+            },
+        ]),
+        "assigned before the loop that reads it"
+    );
+    assert!(
+        check(vec![PreHirStmt::While {
+            cond: var("c"),
+            body: std::rc::Rc::new(vec![read("m"), set("m")]),
+            origin: Default::default(),
+        }]),
+        "the first iteration reads it unassigned"
+    );
+}
+
+#[test]
+fn the_post_build_gate_discards_a_rebuild_that_reads_a_web_name_before_assigning_it() {
+    // V9, through `build_hir`: the rebuilt function reads every name it
+    // assigns before its first statement. No name is unassigned (V7 stays
+    // quiet), but the reads precede the writes.
+    let pcode = two_nested_movw_movt_arms();
+    assert_eq!(runs(&pcode).stats.join_web_repaired_count, 1);
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(|hir| {
+            let mut assigned = Vec::new();
+            fn collect(stmts: &[PreHirStmt], out: &mut Vec<String>) {
+                for stmt in stmts {
+                    match stmt {
+                        PreHirStmt::Assign {
+                            lhs: PreHirLValue::Var(name),
+                            ..
+                        } => out.push(name.clone()),
+                        PreHirStmt::If {
+                            then_body,
+                            else_body,
+                            ..
+                        } => {
+                            collect(then_body, out);
+                            collect(else_body, out);
+                        }
+                        PreHirStmt::Block(body) => collect(body, out),
+                        _ => {}
+                    }
+                }
+            }
+            collect(&hir.body, &mut assigned);
+            let reads: Vec<PreHirStmt> = assigned.iter().map(|name| read(name)).collect();
+            hir.body.splice(0..0, reads);
+        }));
+    });
+    let tampered = runs(&pcode);
+    crate::midend::builder::join_web::REBUILD_TAMPER.with(|slot| *slot.borrow_mut() = None);
+    assert_eq!(tampered.stats.join_web_repaired_count, 0);
+    assert_eq!(tampered.stats.join_web_declined_validation_count, 1);
+    assert_eq!(tampered.first, tampered.last);
+}

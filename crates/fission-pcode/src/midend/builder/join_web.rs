@@ -28,6 +28,8 @@
 //! - V6 no read of a web value comes out under a name the old readers used;
 //! - V7 the rebuilt function reads no builder temporary that no statement
 //!   assigns, beyond what the first lowering did (in `build_hir`);
+//! - V9 no path of the rebuilt function reads a web's name before assigning
+//!   it (in `build_hir`, `reads_before_assignment`);
 //! - V8 a web write's register operands read the name their defining write
 //!   was emitted under.
 //!
@@ -205,7 +207,9 @@ pub(super) struct JoinWebState {
     pub(super) placements: Vec<JoinWebPlacement>,
     /// The operation being lowered while `current_lowering_site` is not its
     /// own (the call-argument scan lowers a preceding definition without
-    /// moving the site). Reads are attributed to this site when set.
+    /// moving the site). V5 attributes reads to this site when set; the SSA
+    /// value of the read is still looked up at the lowering site, as the
+    /// other checks do.
     pub(super) operation_site: Option<LoweringSite>,
     /// Rebuild only: every lowered read of a web value that did not come out
     /// as the web's name (V6). Recorded at the one entry point every read
@@ -714,7 +718,7 @@ impl<'a> PreviewBuilder<'a> {
         if vn.is_constant || !is_register_space_id(vn.space_id) {
             return;
         }
-        let read_site = self.join_web.operation_site.or(self.current_lowering_site);
+        let read_site = self.current_lowering_site;
         let storage = SsaStorageKey {
             space_id: vn.space_id,
             offset: vn.offset,
@@ -774,7 +778,10 @@ impl<'a> PreviewBuilder<'a> {
             }
         };
         let placed = self.placement_site;
-        let moved = match (read_site, placed) {
+        // The site the read belongs to for V5: the operation the call-argument
+        // scan is lowering, when it does not move the lowering site itself.
+        let read_for_placement = self.join_web.operation_site.or(read_site);
+        let moved = match (read_for_placement, placed) {
             (None, _) => uses_web.then_some((None, placed)),
             (Some(read), Some(placed)) => (read != placed).then_some((Some(read), Some(placed))),
             (Some(_), None) => None,
@@ -801,6 +808,33 @@ impl<'a> PreviewBuilder<'a> {
         };
         if leaked {
             self.join_web.leaks.push((key, format!("{expr:?}")));
+        }
+    }
+
+    /// Rebuild only: a definition re-evaluated at `use_site` whose expression
+    /// names a web (`lower_def_op_at` reports every one).
+    pub(super) fn note_def_reevaluation(
+        &mut self,
+        def_site: LoweringSite,
+        use_site: LoweringSite,
+        expr: &PreHirExpr,
+    ) {
+        if self.join_web.applied.is_empty() {
+            return;
+        }
+        let mut vars = HashSet::default();
+        Self::collect_var_names_in_expr(expr, &mut vars);
+        for (web, applied) in self.join_web.applied.iter().enumerate() {
+            if vars.contains(&applied.name) {
+                let record = JoinWebPlacement {
+                    read: Some(def_site),
+                    placed: Some(use_site),
+                    web,
+                };
+                if self.join_web.placements.last() != Some(&record) {
+                    self.join_web.placements.push(record);
+                }
+            }
         }
     }
 
@@ -1137,12 +1171,14 @@ impl<'a> PreviewBuilder<'a> {
             let (Some(read), Some(placed)) = (placement.read, placement.placed) else {
                 return Err(join_web_failure_note(Reevaluation, "validate#10"));
             };
-            let Some(web) = applied.get(placement.web) else {
-                return Err(join_web_failure_note(Reevaluation, "validate#10"));
-            };
-            if web.leaves.iter().any(|leaf| {
-                self.join_web_leaf_between(read, placed, *leaf)
-                    || self.join_web_leaf_between(placed, read, *leaf)
+            // Every web's writes count, not only the web the read names: a
+            // write of another web between the two sites moves the same
+            // statements around, and the cross-web case is not proven safe.
+            if applied.iter().any(|web| {
+                web.leaves.iter().any(|leaf| {
+                    self.join_web_leaf_between(read, placed, *leaf)
+                        || self.join_web_leaf_between(placed, read, *leaf)
+                })
             }) {
                 return Err(join_web_failure_note(Reevaluation, "validate#10"));
             }
@@ -1174,6 +1210,251 @@ impl<'a> PreviewBuilder<'a> {
         self.join_web_value_emitted_name(value)
             .is_some_and(|emitted| fresh_temp_prefix(emitted).is_some() && emitted != name)
     }
+}
+
+/// V9: whether some path of `function` reads one of `names` before any
+/// assignment of it. A forward must-assigned analysis over the statements
+/// (structured bodies, labels and gotos), conservative where the shape is
+/// not known: every edge a statement could take is followed, and a read that
+/// some path reaches unassigned counts. The web names are fresh, so nothing
+/// but an assignment initializes them.
+pub(super) fn reads_before_assignment(function: &PreHirFunction, names: &[String]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    if names.len() > 64 {
+        return true;
+    }
+    struct Node {
+        reads: u64,
+        assigns: u64,
+        succs: Vec<usize>,
+    }
+    struct Cfg<'n> {
+        nodes: Vec<Node>,
+        labels: HashMap<String, usize>,
+        names: &'n [String],
+    }
+    impl Cfg<'_> {
+        fn mask(&self, exprs: &[&PreHirExpr]) -> u64 {
+            let mut vars = HashSet::default();
+            for expr in exprs {
+                PreviewBuilder::collect_var_names_in_expr(expr, &mut vars);
+            }
+            self.names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| vars.contains(*name))
+                .fold(0, |acc, (bit, _)| acc | (1 << bit))
+        }
+        fn add(&mut self, reads: u64, assigns: u64, succs: Vec<usize>) -> usize {
+            self.nodes.push(Node {
+                reads,
+                assigns,
+                succs,
+            });
+            self.nodes.len() - 1
+        }
+        fn seq(
+            &mut self,
+            stmts: &[PreHirStmt],
+            next: usize,
+            brk: Option<usize>,
+            cont: Option<usize>,
+        ) -> usize {
+            let mut cur = next;
+            for stmt in stmts.iter().rev() {
+                cur = self.stmt(stmt, cur, brk, cont);
+            }
+            cur
+        }
+        fn stmt(
+            &mut self,
+            stmt: &PreHirStmt,
+            next: usize,
+            brk: Option<usize>,
+            cont: Option<usize>,
+        ) -> usize {
+            match stmt {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
+                    let (mut reads, mut assigns) = (self.mask(&[rhs]), 0);
+                    match lhs {
+                        PreHirLValue::Var(name) => {
+                            if let Some(bit) = self.names.iter().position(|n| n == name) {
+                                assigns = 1 << bit;
+                            }
+                        }
+                        PreHirLValue::Deref { ptr, .. } => reads |= self.mask(&[ptr]),
+                        PreHirLValue::Index { base, index, .. } => {
+                            reads |= self.mask(&[base, index])
+                        }
+                        PreHirLValue::FieldAccess { base, .. } => reads |= self.mask(&[base]),
+                    }
+                    self.add(reads, assigns, vec![next])
+                }
+                PreHirStmt::Expr(expr, _) => {
+                    let reads = self.mask(&[expr]);
+                    self.add(reads, 0, vec![next])
+                }
+                PreHirStmt::VaStart { va_list, .. } => {
+                    let reads = self.mask(&[va_list]);
+                    self.add(reads, 0, vec![next])
+                }
+                PreHirStmt::Return(expr, _) => {
+                    let reads = expr.as_ref().map_or(0, |expr| self.mask(&[expr]));
+                    self.add(reads, 0, Vec::new())
+                }
+                PreHirStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    let then_entry = self.seq(then_body, next, brk, cont);
+                    let else_entry = self.seq(else_body, next, brk, cont);
+                    let reads = self.mask(&[cond]);
+                    self.add(reads, 0, vec![then_entry, else_entry])
+                }
+                PreHirStmt::While { cond, body, .. } => {
+                    let reads = self.mask(&[cond]);
+                    let head = self.add(reads, 0, Vec::new());
+                    let entry = self.seq(body, head, Some(next), Some(head));
+                    self.nodes[head].succs = vec![entry, next];
+                    head
+                }
+                PreHirStmt::DoWhile { body, cond, .. } => {
+                    let reads = self.mask(&[cond]);
+                    let test = self.add(reads, 0, Vec::new());
+                    let entry = self.seq(body, test, Some(next), Some(test));
+                    self.nodes[test].succs = vec![entry, next];
+                    entry
+                }
+                PreHirStmt::For {
+                    init,
+                    cond,
+                    update,
+                    body,
+                    ..
+                } => {
+                    let reads = cond.as_ref().map_or(0, |cond| self.mask(&[cond]));
+                    let test = self.add(reads, 0, Vec::new());
+                    let after_body = match update {
+                        Some(update) => self.stmt(update, test, None, None),
+                        None => test,
+                    };
+                    let entry = self.seq(body, after_body, Some(next), Some(after_body));
+                    self.nodes[test].succs = vec![entry, next];
+                    match init {
+                        Some(init) => self.stmt(init, test, None, None),
+                        None => test,
+                    }
+                }
+                PreHirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    let mut entry = self.seq(default, next, Some(next), cont);
+                    let mut entries = vec![entry];
+                    for case in cases.iter().rev() {
+                        entry = self.seq(&case.body, entry, Some(next), cont);
+                        entries.push(entry);
+                    }
+                    entries.push(next);
+                    let reads = self.mask(&[expr]);
+                    self.add(reads, 0, entries)
+                }
+                PreHirStmt::Block(inner) => self.seq(inner, next, brk, cont),
+                PreHirStmt::Label(name) => {
+                    let node = self.labels.get(name).copied();
+                    match node {
+                        Some(node) => {
+                            self.nodes[node].succs = vec![next];
+                            node
+                        }
+                        None => next,
+                    }
+                }
+                PreHirStmt::Goto(name) => {
+                    let target = self.labels.get(name).copied();
+                    self.add(0, 0, target.into_iter().collect())
+                }
+                PreHirStmt::Break => self.add(0, 0, vec![brk.unwrap_or(next)]),
+                PreHirStmt::Continue => self.add(0, 0, vec![cont.unwrap_or(next)]),
+            }
+        }
+    }
+    fn labels(stmts: &[PreHirStmt], out: &mut Vec<String>) {
+        for stmt in stmts {
+            match stmt {
+                PreHirStmt::Label(name) => out.push(name.clone()),
+                PreHirStmt::Block(body)
+                | PreHirStmt::While { body, .. }
+                | PreHirStmt::DoWhile { body, .. }
+                | PreHirStmt::For { body, .. } => labels(body, out),
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    labels(then_body, out);
+                    labels(else_body, out);
+                }
+                PreHirStmt::Switch { cases, default, .. } => {
+                    for case in cases {
+                        labels(&case.body, out);
+                    }
+                    labels(default, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut cfg = Cfg {
+        nodes: Vec::new(),
+        labels: HashMap::default(),
+        names,
+    };
+    let mut label_names = Vec::new();
+    labels(&function.body, &mut label_names);
+    for name in label_names {
+        let node = cfg.add(0, 0, Vec::new());
+        cfg.labels.insert(name, node);
+    }
+    let exit = cfg.add(0, 0, Vec::new());
+    let entry = cfg.seq(&function.body, exit, None, None);
+    // in[n]: the names assigned on every path from the entry to n.
+    let all = if names.len() == 64 {
+        u64::MAX
+    } else {
+        (1u64 << names.len()) - 1
+    };
+    let mut assigned_in = vec![all; cfg.nodes.len()];
+    assigned_in[entry] = 0;
+    let mut pending = vec![entry];
+    while let Some(node) = pending.pop() {
+        let out = assigned_in[node] | cfg.nodes[node].assigns;
+        for &succ in &cfg.nodes[node].succs {
+            let merged = assigned_in[succ] & out;
+            if merged != assigned_in[succ] {
+                assigned_in[succ] = merged;
+                pending.push(succ);
+            }
+        }
+    }
+    let mut reached = vec![false; cfg.nodes.len()];
+    let mut stack = vec![entry];
+    while let Some(node) = stack.pop() {
+        if std::mem::replace(&mut reached[node], true) {
+            continue;
+        }
+        stack.extend(cfg.nodes[node].succs.iter().copied());
+    }
+    cfg.nodes
+        .iter()
+        .enumerate()
+        .any(|(index, node)| reached[index] && node.reads & !assigned_in[index] != 0)
 }
 
 /// Whether two register storages share a byte.
@@ -1601,7 +1882,28 @@ impl<'a> PreviewBuilder<'a> {
                                 "validate#12",
                             ))
                         } else {
-                            Ok(())
+                            // V9: no path of the rebuilt function reads a
+                            // web's name before assigning it. V7 only sees a
+                            // name nothing assigns; a write that was moved or
+                            // dropped leaves a name assigned somewhere but
+                            // not on the path that reads it.
+                            let names: Vec<String> = fresh
+                                .join_web
+                                .applied
+                                .iter()
+                                .map(|web| web.name.clone())
+                                .collect();
+                                            if reads_before_assignment(second_hir, &names) {
+                                if join_web_diag_enabled() {
+                                    eprintln!("[JOINWEB] a web name is read before it is assigned");
+                                }
+                                Err(join_web_failure_note(
+                                    JoinWebRepairFailure::Validation,
+                                    "validate#15",
+                                ))
+                            } else {
+                                Ok(())
+                            }
                         }
                     })
                 }

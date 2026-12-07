@@ -92,16 +92,27 @@ impl<'a> PreviewBuilder<'a> {
         result
     }
 
-    /// Lower `op` as the definition at `site`. Reads inside it are lowered at
-    /// `site`; the join-web repair (V5) compares that with the site the
-    /// expression is placed at, at the read itself, not here.
+    /// Lower `op` as the definition at `site`, for a use at the enclosing
+    /// lowering site. Reads inside it are lowered at `site`; the join-web
+    /// repair (V5) compares that with the site the expression is placed at,
+    /// at each read (`note_join_web_read_result`). This entry also records
+    /// the definition itself when its expression names a web, which covers a
+    /// web name that reaches the expression through a cached binding instead
+    /// of a read.
     pub(in crate::midend) fn lower_def_op_at(
         &mut self,
         site: LoweringSite,
         op: &PcodeOp,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
-        self.with_lowering_site(site, |this| this.lower_def_op(op, visiting))
+        let use_site = self.current_lowering_site;
+        let result = self.with_lowering_site(site, |this| this.lower_def_op(op, visiting));
+        if let (Ok(expr), Some(use_site)) = (&result, use_site)
+            && use_site != site
+        {
+            self.note_def_reevaluation(site, use_site, expr);
+        }
+        result
     }
 
     fn lower_def_op_inner(
