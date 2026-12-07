@@ -692,6 +692,55 @@ impl Emulator {
         Ok(emu)
     }
 
+    /// Construct an emulator over a memory image that has no file behind it:
+    /// a process snapshot, a memory dump, a region a debugger read.
+    ///
+    /// `state` already holds the image. `language_id` is the Sleigh language
+    /// (`"x86:LE:32:default"`) and `format` the container the process came
+    /// from (`"PE"`, `"ELF"`), which is what picks the calling convention and
+    /// the OS model's width. Nothing else about a binary is needed, and
+    /// nothing in `state` is written: [`Self::new`] patches the import table
+    /// of the binary it is given, which for a snapshot would overwrite slots
+    /// the captured process had already resolved. The OS environment still
+    /// gets its `patch_imports` call (that is where it learns the process's
+    /// width), with a binary that imports nothing.
+    ///
+    /// The program counter is left at 0; the caller sets it.
+    pub fn from_image(
+        state: MachineState,
+        language_id: &str,
+        format: &str,
+        os: Box<dyn OsEnvironment>,
+    ) -> Result<Self> {
+        let bitness: u8 = language_id
+            .split(':')
+            .nth(2)
+            .and_then(|size| size.parse().ok())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "`{language_id}` is not a Sleigh language id (processor:endian:size:variant)"
+                )
+            })?;
+        let binary = fission_loader::loader::LoadedBinaryBuilder::new(
+            "<memory image>".to_string(),
+            fission_loader::loader::DataBuffer::Heap(Vec::new()),
+        )
+        .format(format)
+        .arch_spec(language_id)
+        .is_64bit(bitness == 64)
+        .build()?;
+        let load_spec = binary
+            .load_spec()
+            .ok_or_else(|| anyhow::anyhow!("no load spec for `{language_id}`"))?;
+        let sleigh = RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(load_spec)
+            .map_err(|e| anyhow::anyhow!("no Sleigh frontend for `{language_id}`: {e}"))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("no Sleigh frontend for `{language_id}`"))?;
+        let arch = ArchInfo::from_language_id(language_id, Some(&binary))?;
+        Self::new(state, binary, sleigh, arch, os)
+    }
+
     /// Bump-allocate `size` bytes from the guest heap (extends `brk` as needed).
     ///
     /// Aligns to 16 bytes. `free` is a no-op for this allocator (no reuse).

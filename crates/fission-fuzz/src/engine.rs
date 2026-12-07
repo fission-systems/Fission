@@ -7,7 +7,7 @@
 
 use crate::coverage::GlobalCoverage;
 use crate::harness::{
-    CrashContext, CrashSignature, ExecStatus, Harness, HarnessOptions, HarnessSpec,
+    CrashContext, CrashSignature, ExecStatus, FuzzTarget, Harness, HarnessOptions, HarnessSpec,
 };
 use crate::minimize::minimize;
 use crate::mutate::{havoc, random_input};
@@ -211,9 +211,9 @@ struct Found {
 }
 
 /// The search's state between executions.
-struct Search<'a> {
+struct Search<'a, T: FuzzTarget> {
     config: &'a FuzzConfig,
-    harness: Harness,
+    harness: T,
     rng: Rng,
     global: GlobalCoverage,
     corpus: Vec<Vec<u8>>,
@@ -237,7 +237,7 @@ const AUTO_DICTIONARY_CAP: usize = 256;
 /// Most input positions one comparison operand is replaced at.
 const I2S_POSITIONS: usize = 8;
 
-impl Search<'_> {
+impl<T: FuzzTarget> Search<'_, T> {
     fn search_done(&self) -> bool {
         self.config.stop_on_crash && !self.found.is_empty()
     }
@@ -245,7 +245,7 @@ impl Search<'_> {
     /// Fold one execution's outcome in. Returns whether the input was
     /// admitted to the corpus.
     fn record(&mut self, input: &[u8], status: ExecStatus, is_seed: bool) -> bool {
-        self.instructions += self.harness.last_instructions;
+        self.instructions += self.harness.last_instructions();
         let novelty = self.global.merge(self.harness.edges());
         match status {
             ExecStatus::Ok => {}
@@ -372,6 +372,59 @@ pub fn fuzz(
             cmplog: false,
         },
     )?;
+    run_search(
+        harness,
+        &binary.display().to_string(),
+        spec,
+        config,
+        out_dir,
+    )
+}
+
+/// Fuzz a Windows process snapshot (`FSNP`, see [`crate::winsnap`]): the
+/// same search, report and output directory as [`fuzz`], with the snapshot's
+/// path as `binary` and a `snapshot` harness. `target_modules` and `files`
+/// are [`crate::winsnap::WinSnapOptions`]'s; the snapshot's entry module is
+/// always a target.
+pub fn fuzz_snapshot(
+    snapshot: &Path,
+    target_modules: Vec<String>,
+    files: Vec<(String, Vec<u8>)>,
+    config: &FuzzConfig,
+    out_dir: Option<&Path>,
+) -> Result<FuzzReport> {
+    use crate::winsnap::{SnapImage, WinSnapHarness, WinSnapOptions};
+    let image = SnapImage::load(snapshot)?;
+    let harness = WinSnapHarness::build(
+        &image,
+        &WinSnapOptions {
+            max_inst_per_exec: config.max_inst_per_exec,
+            target_modules,
+            map_size_log2: config.map_size_log2,
+            files,
+        },
+    )?;
+    let spec = HarnessSpec::Snapshot {
+        entry: u64::from(image.entry),
+        target_modules: harness.target_modules().to_vec(),
+    };
+    run_search(
+        harness,
+        &snapshot.display().to_string(),
+        spec,
+        config,
+        out_dir,
+    )
+}
+
+/// The search over one loaded target.
+fn run_search<T: FuzzTarget>(
+    harness: T,
+    binary: &str,
+    spec: HarnessSpec,
+    config: &FuzzConfig,
+    out_dir: Option<&Path>,
+) -> Result<FuzzReport> {
     // Measured from here: loading the image and the Sleigh language is a
     // one-off, not a cost of the search.
     let started = std::time::Instant::now();
@@ -520,7 +573,7 @@ pub fn fuzz(
     let first_crash_at_exec = found.iter().map(|f| f.found_at_exec).min();
     let report = FuzzReport {
         schema: REPORT_SCHEMA,
-        binary: binary.display().to_string(),
+        binary: binary.to_string(),
         harness: spec,
         seed: config.seed,
         feedback: config.feedback,
