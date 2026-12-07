@@ -202,7 +202,8 @@ Attribution of the wrong and crashing builds:
     1. delete the shrink-wrapped `push`, printed as stores through the unassigned `sp` (#2036): crash → 414 of 428 wrong;
     2. widen two `umull`s printed as 32-bit `int` multiplies (#1982): → 210 wrong;
     3. start the tail loop from the main loop's bound, whose value through the join is lost (#2012): → 0 wrong.
-  - Thumb `cont_loop` -O2 also crashes on the `push` (#2036). Its remaining loop shape is not traced.
+  - Thumb `cont_loop` -O2: deleting the `push` stores (#2036) and widening three `umull` products (#1982, one with both operands already `uint`) gives 0 of 428 wrong.
+  - With that, every wrong or crashing ARM32/Thumb build in the sweep is attributed to a filed issue.
 
 Checked against `verify`, which needs #1978's register names fixed (a local rename, not pushed):
 - **23 builds read `equivalent` on 256 of 256 runs while the printed C is wrong (16) or crashes (7).** All are the tree-versus-text gap of #2032.
