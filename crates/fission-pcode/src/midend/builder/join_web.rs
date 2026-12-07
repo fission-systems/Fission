@@ -58,11 +58,20 @@
 //!   served from `terminator_cache` makes no lowering, so a cached condition
 //!   that read a web register when it was lowered is replayed against the
 //!   merge (`terminator_web_reads`).
-//! - not audited: any other emitter that lowers an expression for a statement
-//!   it places outside the lowering site it runs under (loop-carried reload
-//!   emission, call-argument merge promises, edge copies). None of them was
-//!   found to do so for a web register read; the 7-binary and Gate 1 outputs
-//!   hold, but that is evidence, not a proof.
+//! - audited, no bypass found: the other emitters that place a statement
+//!   outside the site they lower under (loop-carried reload emission,
+//!   call-argument merge promises, edge copies). The one product that prints
+//!   prelude text verbatim is the conditional-copy snapshot; the rebuild
+//!   declines when the block touches web storage or holds a leaf, when the
+//!   rebuild's own lowering of the branch reads a web or differs from the
+//!   stored text, and when a conditional-copy branch is never lowered by the
+//!   rebuild at all (`validate#16`).
+//! - assumption: a terminator served from `terminator_cache` is replayed
+//!   against the site that consumes it, but a terminator first lowered at
+//!   depth > 0 is lowered under the outer placement, not its own. The
+//!   cached dispatch expressions (`selector_representatives`,
+//!   `branchind_jump_table_exprs`) are cleared when a rebuild prepares and a
+//!   hit away from the dispatch block declines the rebuild.
 //!
 //! A rebuild that records a violation no later check can clear (a leaked
 //! read, a placement with a write of a web between its two sites) stops
@@ -253,6 +262,9 @@ pub(super) struct JoinWebState {
     /// Blocks whose branch condition, when it was lowered, read a web value:
     /// a cached condition reused at another site carries those reads.
     pub(super) terminator_web_reads: BTreeSet<usize>,
+    /// Rebuild only: blocks whose conditional-copy snapshot condition the
+    /// rebuild's own lowering has checked against the prelude's text.
+    pub(super) conditional_checked: BTreeSet<usize>,
     /// Rebuild only: every lowered read of a web value that did not come out
     /// as the web's name (V6). Recorded at the one entry point every read
     /// goes through, so it does not depend on which fallback produced it.
@@ -1050,18 +1062,19 @@ impl<'a> PreviewBuilder<'a> {
             let mut vars = HashSet::default();
             Self::collect_var_names_in_expr(&condition, &mut vars);
             let reads_web = vars.iter().any(|name| {
-                origins.get(name).is_some_and(|&(offset, size)| {
-                    applied.iter().any(|web| {
-                        storages_overlap(
-                            web.storage,
-                            SsaStorageKey {
-                                space_id: web.storage.space_id,
-                                offset,
-                                size,
-                            },
-                        )
+                applied.iter().any(|web| web.reader_names.contains(name))
+                    || origins.get(name).is_some_and(|&(offset, size)| {
+                        applied.iter().any(|web| {
+                            storages_overlap(
+                                web.storage,
+                                SsaStorageKey {
+                                    space_id: web.storage.space_id,
+                                    offset,
+                                    size,
+                                },
+                            )
+                        })
                     })
-                })
             });
             if holds_leaf || touches_web || reads_web {
                 return join_web_decline_note("prepare#6");
@@ -1070,6 +1083,10 @@ impl<'a> PreviewBuilder<'a> {
         self.terminator_cache.clear();
         self.lowered_block_stmts_cache.clear();
         self.invalidate_materialization_dependent_caches();
+        // Remembered dispatch tables were lowered by the first pass, before
+        // any web was named. Only a rebuild clears them (other callers of the
+        // invalidation keep the remembered table the first pass relies on).
+        self.branchind_jump_table_exprs.clear();
         self.join_web.leaf_sites = applied
             .iter()
             .flat_map(|web| web.leaves.iter())
@@ -1237,6 +1254,19 @@ impl<'a> PreviewBuilder<'a> {
                 if after.get(&key).copied() != Some(&web.name) {
                     return Err(join_web_failure_note(Validation, "validate#3"));
                 }
+            }
+        }
+        // A conditional-copy snapshot prints the prelude's condition text: the
+        // rebuild's own lowering must have checked every such branch (see
+        // `lower_block_terminator`).
+        for (block, _) in self.ssa_conditional_edge_conditions() {
+            let is_branch = self.pcode.blocks.get(block).is_some_and(|pcode_block| {
+                self.block_terminator_index(pcode_block)
+                    .and_then(|index| pcode_block.ops.get(index))
+                    .is_some_and(|op| op.opcode == PcodeOpcode::CBranch)
+            });
+            if is_branch && !self.join_web.conditional_checked.contains(&block) {
+                return Err(join_web_failure_note(Validation, "validate#16"));
             }
         }
         // V3: no reader of a web is left on the fallback.
@@ -1860,6 +1890,17 @@ pub(super) struct JoinWebLeafRead {
     name: String,
 }
 
+#[cfg(test)]
+impl JoinWebLeafRead {
+    pub(super) fn for_test(value: SsaValueId) -> Self {
+        Self {
+            key: (0, 0, 0, 0, 0),
+            value,
+            name: String::new(),
+        }
+    }
+}
+
 // Test seam: edits the rebuilt function before the post-build gate (V7)
 // sees it, so a test can prove the gate is wired into `build_hir`.
 #[cfg(test)]
@@ -1876,7 +1917,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-// Test seam: runs right after so a test can leave counts
+// Test seam: runs right after the first lowering, so a test can leave counts
 // in the per-thread channels the way a real first lowering does.
 #[cfg(test)]
 thread_local! {
@@ -1944,6 +1985,8 @@ impl<'a> PreviewBuilder<'a> {
         }
         own.terminator_web_reads
             .extend(theirs.terminator_web_reads.iter().copied());
+        own.conditional_checked
+            .extend(theirs.conditional_checked.iter().copied());
         own.web_reads = own.web_reads.max(theirs.web_reads);
     }
 

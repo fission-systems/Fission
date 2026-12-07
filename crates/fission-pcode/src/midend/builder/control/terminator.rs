@@ -2618,9 +2618,26 @@ impl<'a> PreviewBuilder<'a> {
         // Cache invalidation does not revoke an emitted edge decision. The
         // actual plan, rather than a cache entry, owns its snapshot identity.
         if let LoweredTerminator::Cond { cond, .. } = &mut lowered
-            && let Some(snapshot) = self.ssa_conditional_snapshot(idx)
+            && let Some(snapshot) = self.ssa_conditional_snapshot(idx).map(str::to_owned)
         {
-            *cond = PreHirExpr::Var(snapshot.to_owned());
+            // The snapshot statement prints the condition the prelude
+            // lowered, before any web was named. A rebuild whose own
+            // lowering of this condition reads a web, or differs from that
+            // text, would emit a stale one.
+            let stale = !self.join_web.applied_is_empty()
+                && (self.join_web.web_reads != web_reads_before
+                    || self.ssa_conditional_edge_condition(idx) != Some(&*cond));
+            *cond = PreHirExpr::Var(snapshot);
+            if !self.join_web.applied_is_empty() {
+                self.join_web.conditional_checked.insert(idx);
+                if stale {
+                    let detail = (idx, "conditional-copy snapshot condition");
+                    self.join_web_abort(
+                        crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                        &detail,
+                    );
+                }
+            }
         }
         // A test, dispatch or return built from this terminator stands for
         // the block's terminating instruction.

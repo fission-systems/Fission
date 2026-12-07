@@ -332,7 +332,7 @@ impl<'a> PreviewBuilder<'a> {
             // the dispatch had, and a dispatch with a selector and no targets
             // lowers to a bare `return`.
             None if self.branchind_jump_table_targets.contains_key(&block_key) => {
-                self.debug_assert_cached_expr_at_own_block(idx);
+                self.guard_cached_expr_at_own_block(idx);
                 self.branchind_jump_table_exprs.get(&block_key).cloned()
             }
             // A relative table (`base + table[idx]`) is not decoded into
@@ -343,7 +343,7 @@ impl<'a> PreviewBuilder<'a> {
             // alone re-lowered the same dispatch without end on a Thumb
             // `table[idx] & ~1` dispatch.
             None if self.pcode_block_has_successors(idx) => {
-                self.debug_assert_cached_expr_at_own_block(idx);
+                self.guard_cached_expr_at_own_block(idx);
                 self.branchind_jump_table_exprs
                     .get(&block_key)
                     .filter(|expr| {
@@ -1176,18 +1176,28 @@ impl<'a> PreviewBuilder<'a> {
 
     /// A cached dispatch expression is returned without lowering, so it
     /// replays none of the join-web reads it made (V5). That is sound only
-    /// while it is consumed at the dispatch block's own terminator: a caller
-    /// elsewhere must replay the reads first.
-    fn debug_assert_cached_expr_at_own_block(&self, idx: usize) {
-        debug_assert!(
-            self.join_web.applied_is_empty()
-                || self
-                    .join_web
-                    .pin
-                    .or(self.placement_site)
-                    .is_none_or(|site| site.block_idx == self.pcode_block_idx(idx)),
-            "a cached dispatch expression is used away from its block"
-        );
+    /// while it is consumed at the dispatch block's own terminator. A rebuild
+    /// that consumes one anywhere else declines (release-active, not a
+    /// debug assertion): the cache is cleared when a rebuild prepares
+    /// (`invalidate_materialization_dependent_caches`), so every entry it
+    /// holds was lowered by the rebuild itself, and a hit away from its block
+    /// is a real, unreplayed read.
+    pub(in crate::midend::builder) fn guard_cached_expr_at_own_block(&mut self, idx: usize) {
+        if self.join_web.applied_is_empty() {
+            return;
+        }
+        let away = self
+            .join_web
+            .pin
+            .or(self.placement_site)
+            .is_some_and(|site| site.block_idx != self.pcode_block_idx(idx));
+        if away {
+            let detail = (idx, "cached dispatch expression used away from its block");
+            self.join_web_abort(
+                crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                &detail,
+            );
+        }
     }
 
     pub(super) fn recover_selector_expr_from_predecessors(
@@ -1197,9 +1207,9 @@ impl<'a> PreviewBuilder<'a> {
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Option<PreHirExpr> {
         let cache_key = (idx, selector_alias.space_id, selector_alias.offset);
-        if let Some(cached) = self.selector_representatives.get(&cache_key) {
-            self.debug_assert_cached_expr_at_own_block(idx);
-            return Some(cached.clone());
+        if let Some(cached) = self.selector_representatives.get(&cache_key).cloned() {
+            self.guard_cached_expr_at_own_block(idx);
+            return Some(cached);
         }
 
         let predecessors = self.predecessors.get(idx)?.clone();

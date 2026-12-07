@@ -187,6 +187,13 @@ impl<'a> PreviewBuilder<'a> {
             .collect()
     }
 
+    pub(super) fn ssa_conditional_edge_condition(&self, block: usize) -> Option<&PreHirExpr> {
+        self.ssa_emission
+            .conditional_edges
+            .get(&block)
+            .map(|copies| &copies.condition)
+    }
+
     #[cfg(test)]
     pub(super) fn insert_test_conditional_edge(&mut self, block: usize, condition: PreHirExpr) {
         self.ssa_emission.conditional_edges.insert(
