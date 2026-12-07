@@ -101,7 +101,8 @@ CTL = [
     # (932/935 -> 0) by compile-and-run; verify reaches only `inconclusive` on the first two.
     ('fib_O2', 'fib_iter', '#1986 fixed by #2058', 'inconclusive'),
     ('w64v.exe', '@0x140001000', '#1987 (bump; PE without symbols)', 'diverged'),
-    ('a64g', 'bump', '#1979', 'diverged'),
+    # #2071 fixed bump (an empty body became the global update; run next to the source, 0 of 64 differ).
+    ('a64g', 'bump', '#1979 fixed by #2071', 'equivalent'),
     ('a64g', 'store_data', '#1980', 'diverged'),
     ('a64g', 'store_bss', '#1981 (blind spot: false pass)', 'equivalent'),
     # #2048 fixed sdiv7 (compile-and-run 199,995/200,000 -> 0 wrong) and char_sign (128/256 -> 0);
