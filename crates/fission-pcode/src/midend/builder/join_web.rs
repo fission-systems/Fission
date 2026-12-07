@@ -19,8 +19,8 @@
 //! component. The rebuild is kept only if the validation holds (V1-V6 in
 //! `validate_join_web_repair` and `prepare_join_web_emission`); otherwise the
 //! function keeps its first lowering, byte for byte.
-use super::*;
 use super::ssa_emission::ssa_piece_type;
+use super::*;
 use fission_midend_core::ir::SsaStorageKey;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -817,7 +817,12 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether some write of a web lies on a path from `def` to `usage`
     /// (conservatively: any loop makes every block reach itself).
-    fn join_web_leaf_between(&self, def: LoweringSite, usage: LoweringSite, leaf: SsaOpSite) -> bool {
+    fn join_web_leaf_between(
+        &self,
+        def: LoweringSite,
+        usage: LoweringSite,
+        leaf: SsaOpSite,
+    ) -> bool {
         let reach = |from: usize, to: usize| -> bool {
             let mut seen = BTreeSet::new();
             let mut pending: Vec<usize> = self.heritage_successors[from].clone();
@@ -971,11 +976,11 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     fn join_web_leaf_name_at(&self, key: JoinReadKey) -> Option<&String> {
-        self.materialized_output_names.iter().find_map(
-            |((block, op, vn), name)| {
+        self.materialized_output_names
+            .iter()
+            .find_map(|((block, op, vn), name)| {
                 ((*block, *op, vn.space_id, vn.offset, vn.size) == key).then_some(name)
-            },
-        )
+            })
     }
 }
 
@@ -991,6 +996,172 @@ fn join_web_failure_note(failure: JoinWebRepairFailure, stage: &str) -> JoinWebR
         eprintln!("[JOINWEB] failure stage={stage} {failure:?}");
     }
     failure
+}
+
+/// `Debug` text of a statement head with every quoted name erased, so two
+/// statements that differ only in names are the same statement.
+fn erase_names(text: String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_name = false;
+    for c in text.chars() {
+        if c == '"' {
+            if !in_name {
+                out.push_str("\"_\"");
+            }
+            in_name = !in_name;
+        } else if !in_name {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The statements of `body` that read a builder temporary no statement
+/// assigns, keyed by the statement with its names erased. A temporary is
+/// "assigned" when it is the target of an assignment, has an initializer,
+/// or has its address taken. Registers and parameters are not temporaries:
+/// the caller supplies them.
+pub(super) fn unassigned_temp_reads(function: &PreHirFunction) -> BTreeMap<String, usize> {
+    fn heads<'s>(
+        body: &'s [PreHirStmt],
+        assigned: &mut BTreeSet<String>,
+        out: &mut Vec<(String, HashSet<String>)>,
+    ) {
+        let read = |exprs: &[&PreHirExpr]| {
+            let mut vars = HashSet::default();
+            for expr in exprs {
+                PreviewBuilder::collect_var_names_in_expr(expr, &mut vars);
+            }
+            vars
+        };
+        for stmt in body {
+            match stmt {
+                PreHirStmt::Assign { lhs, rhs, .. } => {
+                    let mut vars = read(&[rhs]);
+                    match lhs {
+                        PreHirLValue::Var(name) => {
+                            assigned.insert(name.clone());
+                        }
+                        PreHirLValue::Deref { ptr, .. } => vars.extend(read(&[ptr])),
+                        PreHirLValue::Index { base, index, .. } => {
+                            vars.extend(read(&[base, index]))
+                        }
+                        PreHirLValue::FieldAccess { base, .. } => vars.extend(read(&[base])),
+                    }
+                    out.push((erase_names(format!("{lhs:?} = {rhs:?}")), vars));
+                }
+                PreHirStmt::Expr(expr, _) => {
+                    out.push((erase_names(format!("{expr:?}")), read(&[expr])));
+                }
+                PreHirStmt::Return(Some(expr), _) => {
+                    out.push((erase_names(format!("return {expr:?}")), read(&[expr])));
+                }
+                PreHirStmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    out.push((erase_names(format!("if {cond:?}")), read(&[cond])));
+                    heads(then_body, assigned, out);
+                    heads(else_body, assigned, out);
+                }
+                PreHirStmt::While { cond, body, .. } | PreHirStmt::DoWhile { body, cond, .. } => {
+                    out.push((erase_names(format!("while {cond:?}")), read(&[cond])));
+                    heads(body, assigned, out);
+                }
+                PreHirStmt::For {
+                    init,
+                    cond,
+                    update,
+                    body,
+                    ..
+                } => {
+                    if let Some(init) = init {
+                        heads(std::slice::from_ref(init), assigned, out);
+                    }
+                    if let Some(cond) = cond {
+                        out.push((erase_names(format!("for {cond:?}")), read(&[cond])));
+                    }
+                    if let Some(update) = update {
+                        heads(std::slice::from_ref(update), assigned, out);
+                    }
+                    heads(body, assigned, out);
+                }
+                PreHirStmt::Switch {
+                    expr,
+                    cases,
+                    default,
+                    ..
+                } => {
+                    out.push((erase_names(format!("switch {expr:?}")), read(&[expr])));
+                    for case in cases {
+                        heads(&case.body, assigned, out);
+                    }
+                    heads(default, assigned, out);
+                }
+                PreHirStmt::Block(inner) => heads(inner, assigned, out),
+                _ => {}
+            }
+        }
+    }
+    let mut assigned: BTreeSet<String> = function
+        .locals
+        .iter()
+        .chain(&function.params)
+        .filter(|binding| binding.initializer.is_some())
+        .map(|binding| binding.name.clone())
+        .collect();
+    let mut statements = Vec::new();
+    heads(&function.body, &mut assigned, &mut statements);
+    // An address taken may be written through the pointer.
+    let mut taken = HashSet::default();
+    fn address_taken(body: &[PreHirStmt], taken: &mut HashSet<String>) {
+        fn note(expr: &PreHirExpr, taken: &mut HashSet<String>) {
+            let text = format!("{expr:?}");
+            for part in text.split("AddressOfLocal(\"").skip(1) {
+                if let Some(name) = part.split('"').next() {
+                    taken.insert(name.to_string());
+                }
+            }
+        }
+        for stmt in body {
+            match stmt {
+                PreHirStmt::Assign { rhs, .. } => note(rhs, taken),
+                PreHirStmt::Expr(expr, _) => note(expr, taken),
+                PreHirStmt::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
+                    address_taken(then_body, taken);
+                    address_taken(else_body, taken);
+                }
+                PreHirStmt::While { body, .. } | PreHirStmt::DoWhile { body, .. } => {
+                    address_taken(body, taken)
+                }
+                PreHirStmt::For { body, .. } => address_taken(body, taken),
+                PreHirStmt::Switch { cases, default, .. } => {
+                    for case in cases {
+                        address_taken(&case.body, taken);
+                    }
+                    address_taken(default, taken);
+                }
+                PreHirStmt::Block(inner) => address_taken(inner, taken),
+                _ => {}
+            }
+        }
+    }
+    address_taken(&function.body, &mut taken);
+    let mut result = BTreeMap::new();
+    for (text, vars) in statements {
+        if vars.iter().any(|var| {
+            fresh_temp_prefix(var).is_some() && !assigned.contains(var) && !taken.contains(var)
+        }) {
+            *result.entry(text).or_insert(0) += 1;
+        }
+    }
+    result
 }
 
 /// A fresh temporary's prefix, when `name` is one the builder numbered.
@@ -1040,8 +1211,7 @@ impl<'a> PreviewBuilder<'a> {
         let parent = take_register_origins();
         let first = self.build_hir_pass(name, address);
         let first_origins = take_register_origins();
-        let restore = |parent: &HashMap<String, (u64, u32)>,
-                       extra: HashMap<String, (u64, u32)>| {
+        let restore = |parent: &HashMap<String, (u64, u32)>, extra: HashMap<String, (u64, u32)>| {
             for (name, origin) in parent.iter() {
                 record_register_origin(name, origin.0, origin.1);
             }
@@ -1057,15 +1227,38 @@ impl<'a> PreviewBuilder<'a> {
             restore(&parent, first_origins);
             return first;
         };
-        let mut fresh =
-            PreviewBuilder::new_with_binary(self.pcode, self.options, self.binary, self.type_context);
+        let mut fresh = PreviewBuilder::new_with_binary(
+            self.pcode,
+            self.options,
+            self.binary,
+            self.type_context,
+        );
         fresh.join_web.seed = Some(seed.clone());
         let second = fresh.build_hir_pass(name, address);
         let second_origins = take_register_origins();
         let webs = seed.webs.len();
-        let verdict = match &second {
-            Ok(_) => fresh.validate_join_web_repair(&seed),
-            Err(_) => Err(JoinWebRepairFailure::Validation),
+        let verdict = match (&second, &first) {
+            (Ok(second_hir), Ok(first_hir)) => fresh.validate_join_web_repair(&seed).and_then(|()| {
+                // V7: the rebuilt function reads no builder temporary that
+                // no statement assigns, beyond what the first lowering did.
+                // Independent of how a name was produced: a call-argument
+                // plan, a cached expression or a later pass would all show
+                // here.
+                let before = unassigned_temp_reads(first_hir);
+                let after = unassigned_temp_reads(second_hir);
+                if after
+                    .iter()
+                    .any(|(text, count)| before.get(text).is_none_or(|old| old < count))
+                {
+                    if join_web_diag_enabled() {
+                        eprintln!("[JOINWEB] unassigned temporary read in rebuild: {after:?} vs {before:?}");
+                    }
+                    Err(join_web_failure_note(JoinWebRepairFailure::Validation, "validate#12"))
+                } else {
+                    Ok(())
+                }
+            }),
+            _ => Err(JoinWebRepairFailure::Validation),
         };
         match (verdict, second) {
             (Ok(()), Ok(hir)) => {

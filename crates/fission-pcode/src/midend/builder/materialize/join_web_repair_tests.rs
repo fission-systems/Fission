@@ -6,9 +6,11 @@
 //! tests assert on names found in the output, never on a particular name.
 use super::*;
 use crate::PcodeBasicBlock;
-use crate::midend::builder::join_web::{JoinWebDecline, JoinWebRepairFailure, JoinWebSeed};
-use crate::midend::support::LoweringSite;
+use crate::midend::builder::join_web::{
+    JoinWebDecline, JoinWebRepairFailure, JoinWebSeed, unassigned_temp_reads,
+};
 use crate::midend::builder::materialize::test_support::test_options;
+use crate::midend::support::LoweringSite;
 use crate::midend::support::{RUST_SLEIGH_REGISTER_SPACE_ID, RUST_SLEIGH_UNIQUE_SPACE_ID};
 
 const LR: u64 = 0x58;
@@ -33,7 +35,13 @@ fn uniq(offset: u64, size: u32) -> Varnode {
     }
 }
 
-fn mk(seq: u32, address: u64, opcode: PcodeOpcode, out: Option<Varnode>, ins: Vec<Varnode>) -> PcodeOp {
+fn mk(
+    seq: u32,
+    address: u64,
+    opcode: PcodeOpcode,
+    out: Option<Varnode>,
+    ins: Vec<Varnode>,
+) -> PcodeOp {
     PcodeOp {
         seq_num: seq,
         opcode,
@@ -58,8 +66,20 @@ fn blk(index: u32, start: u64, successors: Vec<u32>, ops: Vec<PcodeOp>) -> Pcode
 fn movw_movt(base: u64, target: Varnode, lo: i64, hi: i64) -> Vec<PcodeOp> {
     let seq = (base & 0xfff) as u32;
     vec![
-        mk(seq, base, PcodeOpcode::IntZExt, Some(target.clone()), vec![Varnode::constant(lo, 2)]),
-        mk(seq + 1, base + 4, PcodeOpcode::IntZExt, Some(uniq(0x100 + base, 4)), vec![Varnode::constant(hi, 2)]),
+        mk(
+            seq,
+            base,
+            PcodeOpcode::IntZExt,
+            Some(target.clone()),
+            vec![Varnode::constant(lo, 2)],
+        ),
+        mk(
+            seq + 1,
+            base + 4,
+            PcodeOpcode::IntZExt,
+            Some(uniq(0x100 + base, 4)),
+            vec![Varnode::constant(hi, 2)],
+        ),
         mk(
             seq + 2,
             base + 4,
@@ -85,24 +105,54 @@ fn movw_movt(base: u64, target: Varnode, lo: i64, hi: i64) -> Vec<PcodeOp> {
 }
 
 fn branch(seq: u32, address: u64, target: u64) -> PcodeOp {
-    mk(seq, address, PcodeOpcode::Branch, None, vec![Varnode::constant(target as i64, 8)])
+    mk(
+        seq,
+        address,
+        PcodeOpcode::Branch,
+        None,
+        vec![Varnode::constant(target as i64, 8)],
+    )
 }
 
 fn cbranch(seq: u32, address: u64, target: u64, cond: Varnode) -> PcodeOp {
-    mk(seq, address, PcodeOpcode::CBranch, None, vec![Varnode::constant(target as i64, 8), cond])
+    mk(
+        seq,
+        address,
+        PcodeOpcode::CBranch,
+        None,
+        vec![Varnode::constant(target as i64, 8), cond],
+    )
 }
 
 /// `push {lr}`: the prologue reads the register's entry value.
 fn push_lr_then_branch(cond_target: u64) -> Vec<PcodeOp> {
     vec![
-        mk(40, 0x1000, PcodeOpcode::Store, None, vec![Varnode::constant(3, 8), uniq(0x910, 8), reg(LR)]),
-        mk(41, 0x1000, PcodeOpcode::IntEqual, Some(uniq(0x900, 1)), vec![uniq(0x920, 4), Varnode::constant(0, 4)]),
+        mk(
+            40,
+            0x1000,
+            PcodeOpcode::Store,
+            None,
+            vec![Varnode::constant(3, 8), uniq(0x910, 8), reg(LR)],
+        ),
+        mk(
+            41,
+            0x1000,
+            PcodeOpcode::IntEqual,
+            Some(uniq(0x900, 1)),
+            vec![uniq(0x920, 4), Varnode::constant(0, 4)],
+        ),
         cbranch(42, 0x1000, cond_target, uniq(0x900, 1)),
     ]
 }
 
 fn load_into(seq: u32, address: u64, target: Varnode, source: u64) -> PcodeOp {
-    mk(seq, address, PcodeOpcode::Load, Some(target), vec![Varnode::constant(3, 8), uniq(source, 4)])
+    mk(
+        seq,
+        address,
+        PcodeOpcode::Load,
+        Some(target),
+        vec![Varnode::constant(3, 8), uniq(source, 4)],
+    )
 }
 
 /// The join: a store of `reg(LR)` and a return.
@@ -119,7 +169,13 @@ fn join_block(index: u32, start: u64) -> PcodeBasicBlock {
                 None,
                 vec![Varnode::constant(3, 8), uniq(0x930, 8), reg(LR)],
             ),
-            mk(0x31 + index, start + 4, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)]),
+            mk(
+                0x31 + index,
+                start + 4,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 4)],
+            ),
         ],
     )
 }
@@ -151,7 +207,9 @@ struct Runs {
 fn runs(pcode: &PcodeFunction) -> Runs {
     let options = options();
     let mut first = PreviewBuilder::new_with_binary(pcode, &options, None, None);
-    let first_hir = first.build_hir_pass("join_web", 0x1000).expect("first pass");
+    let first_hir = first
+        .build_hir_pass("join_web", 0x1000)
+        .expect("first pass");
     let mut last = PreviewBuilder::new_with_binary(pcode, &options, None, None);
     let last_hir = last.build_hir("join_web", 0x1000).expect("final pass");
     Runs {
@@ -207,11 +265,28 @@ fn nested_arms(arm_a: Vec<PcodeOp>, arm_b: Vec<PcodeOp>) -> PcodeFunction {
                 0x1100,
                 vec![2, 4],
                 vec![
-                    mk(0x50, 0x1100, PcodeOpcode::IntEqual, Some(uniq(0x908, 1)), vec![uniq(0x928, 4), Varnode::constant(1, 4)]),
+                    mk(
+                        0x50,
+                        0x1100,
+                        PcodeOpcode::IntEqual,
+                        Some(uniq(0x908, 1)),
+                        vec![uniq(0x928, 4), Varnode::constant(1, 4)],
+                    ),
                     cbranch(0x51, 0x1100, 0x4000, uniq(0x908, 1)),
                 ],
             ),
-            blk(2, 0x1200, Vec::new(), vec![mk(0x52, 0x1200, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)])]),
+            blk(
+                2,
+                0x1200,
+                Vec::new(),
+                vec![mk(
+                    0x52,
+                    0x1200,
+                    PcodeOpcode::Return,
+                    None,
+                    vec![Varnode::constant(0, 4)],
+                )],
+            ),
             blk(3, 0x3000, vec![5], arm_a),
             blk(4, 0x4000, vec![5], arm_b),
             join_block(5, 0x6000),
@@ -255,7 +330,10 @@ fn same_block_register_redefinition_reaches_a_join_reader() {
         .lines()
         .filter(|line| line.trim_start().starts_with(&format!("{name} = ")))
         .count();
-    assert!(writes >= 2, "`{name}` is written on every arm, found {writes}:\n{code}");
+    assert!(
+        writes >= 2,
+        "`{name}` is written on every arm, found {writes}:\n{code}"
+    );
 }
 
 #[test]
@@ -289,12 +367,26 @@ fn three_arm_join_before_last_write() -> PcodeFunction {
                 0x4000,
                 vec![4, 5],
                 vec![
-                    mk(50, 0x4000, PcodeOpcode::IntEqual, Some(uniq(0x908, 1)), vec![uniq(0x928, 4), Varnode::constant(1, 4)]),
+                    mk(
+                        50,
+                        0x4000,
+                        PcodeOpcode::IntEqual,
+                        Some(uniq(0x908, 1)),
+                        vec![uniq(0x928, 4), Varnode::constant(1, 4)],
+                    ),
                     cbranch(51, 0x4000, 0x4400, uniq(0x908, 1)),
                 ],
             ),
             blk(4, 0x4200, vec![6], vec![branch(23, 0x4200, 0x5000)]),
-            blk(5, 0x4400, vec![2], vec![load_into(21, 0x4400, reg(LR), 0x944), branch(22, 0x4404, 0x3000)]),
+            blk(
+                5,
+                0x4400,
+                vec![2],
+                vec![
+                    load_into(21, 0x4400, reg(LR), 0x944),
+                    branch(22, 0x4404, 0x3000),
+                ],
+            ),
             blk(6, 0x5000, vec![2], arm_c),
         ],
     }
@@ -327,7 +419,13 @@ fn one_dominating_write() -> PcodeFunction {
     );
     pcode.blocks[0].ops.insert(
         2,
-        mk(10, 0x1000, PcodeOpcode::IntZExt, Some(reg(LR)), vec![Varnode::constant(0x4530, 2)]),
+        mk(
+            10,
+            0x1000,
+            PcodeOpcode::IntZExt,
+            Some(reg(LR)),
+            vec![Varnode::constant(0x4530, 2)],
+        ),
     );
     pcode
 }
@@ -335,7 +433,10 @@ fn one_dominating_write() -> PcodeFunction {
 #[test]
 fn negative_control_one_dominating_write_is_left_byte_equal() {
     let runs = runs(&one_dominating_write());
-    assert_eq!(runs.first, runs.last, "nothing to repair, output must equal main");
+    assert_eq!(
+        runs.first, runs.last,
+        "nothing to repair, output must equal main"
+    );
     assert_eq!(runs.first_stats.join_web_inconsistent_count, 0);
     assert_eq!(runs.stats.join_web_repaired_count, 0);
 }
@@ -382,8 +483,20 @@ fn declined_loop_head_the_phi_is_a_loop_header() {
         0x2000,
         vec![3, 4],
         vec![
-            mk(0x70, 0x2000, PcodeOpcode::Store, None, vec![Varnode::constant(3, 8), uniq(0x930, 8), reg(LR)]),
-            mk(0x71, 0x2000, PcodeOpcode::IntEqual, Some(uniq(0x909, 1)), vec![uniq(0x929, 4), Varnode::constant(2, 4)]),
+            mk(
+                0x70,
+                0x2000,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 8), uniq(0x930, 8), reg(LR)],
+            ),
+            mk(
+                0x71,
+                0x2000,
+                PcodeOpcode::IntEqual,
+                Some(uniq(0x909, 1)),
+                vec![uniq(0x929, 4), Varnode::constant(2, 4)],
+            ),
             cbranch(0x72, 0x2004, 0x4000, uniq(0x909, 1)),
         ],
     );
@@ -393,7 +506,18 @@ fn declined_loop_head_the_phi_is_a_loop_header() {
             blk(1, 0x1004, vec![2], pre),
             header,
             blk(3, 0x3000, vec![2], latch),
-            blk(4, 0x4000, Vec::new(), vec![mk(0x73, 0x4000, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)])]),
+            blk(
+                4,
+                0x4000,
+                Vec::new(),
+                vec![mk(
+                    0x73,
+                    0x4000,
+                    PcodeOpcode::Return,
+                    None,
+                    vec![Varnode::constant(0, 4)],
+                )],
+            ),
         ],
     };
     assert_declined(&pcode, JoinWebDecline::LoopHead);
@@ -404,7 +528,13 @@ fn declined_guarded_write_a_leaf_is_inside_a_same_block_forward_skip() {
     // `it eq; movw.eq lr,#..`: the write is skipped by a branch to a later
     // instruction of the same block.
     let mut arm = vec![
-        mk(0x63, 0x3000, PcodeOpcode::IntEqual, Some(uniq(0x90a, 1)), vec![uniq(0x92a, 4), Varnode::constant(3, 4)]),
+        mk(
+            0x63,
+            0x3000,
+            PcodeOpcode::IntEqual,
+            Some(uniq(0x90a, 1)),
+            vec![uniq(0x92a, 4), Varnode::constant(3, 4)],
+        ),
         cbranch(0x62, 0x3000, 0x3010, uniq(0x90a, 1)),
     ];
     let mut write = movw_movt(0x3004, reg(LR), 0x4530, 6);
@@ -429,7 +559,13 @@ fn declined_partial_width_a_leaf_is_not_one_full_width_piece() {
         constant_val: 0,
     };
     let mut arm = movw_movt(0x3000, reg(LR), 0x4530, 6);
-    arm.push(mk(0x64, 0x3010, PcodeOpcode::Load, Some(wide), vec![Varnode::constant(3, 8), uniq(0x950, 4)]));
+    arm.push(mk(
+        0x64,
+        0x3010,
+        PcodeOpcode::Load,
+        Some(wide),
+        vec![Varnode::constant(3, 8), uniq(0x950, 4)],
+    ));
     arm.push(branch(0x60, 0x3014, 0x6000));
     let pcode = nested_arms(arm, movw_movt_then_join(0x4000, 0x1111, 7));
     assert_declined(&pcode, JoinWebDecline::PartialWidth);
@@ -443,8 +579,15 @@ fn declined_edge_copy_a_phi_operand_is_not_coalesced_with_its_output() {
     let pcode = three_arm_join_before_last_write();
     let options = options();
     let mut builder = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
-    builder.build_hir_pass("join_web", 0x1000).expect("first pass");
-    let web = builder.join_web.webs.first().cloned().expect("a flagged web");
+    builder
+        .build_hir_pass("join_web", 0x1000)
+        .expect("first pass");
+    let web = builder
+        .join_web
+        .webs
+        .first()
+        .cloned()
+        .expect("a flagged web");
     assert_eq!(web.decline, None);
     let ssa = std::rc::Rc::make_mut(&mut builder.scalar_ssa);
     let other = fission_midend_core::ir::SsaHighVariableId(u32::MAX);
@@ -460,7 +603,14 @@ fn declined_edge_copy_a_phi_operand_is_not_coalesced_with_its_output() {
     let phis: std::collections::BTreeSet<_> = web.phis.iter().copied().collect();
     let leaves: std::collections::BTreeSet<_> = web.leaves.iter().copied().collect();
     assert_eq!(
-        builder.join_web_decline_reason(web.storage, &phis, &leaves, false, &web.readers, &phi_by_output),
+        builder.join_web_decline_reason(
+            web.storage,
+            &phis,
+            &leaves,
+            false,
+            &web.readers,
+            &phi_by_output
+        ),
         Some(JoinWebDecline::EdgeCopy)
     );
 }
@@ -481,23 +631,58 @@ fn reevaluated_across_a_later_write() -> PcodeFunction {
         0x5000,
         Vec::new(),
         vec![
-            mk(0x80, 0x5000, PcodeOpcode::Store, None, vec![Varnode::constant(3, 8), uniq(0x930, 8), uniq(0x960, 4)]),
-            mk(0x81, 0x5000, PcodeOpcode::Store, None, vec![Varnode::constant(3, 8), uniq(0x938, 8), reg(LR)]),
-            mk(0x82, 0x5004, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)]),
+            mk(
+                0x80,
+                0x5000,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 8), uniq(0x930, 8), uniq(0x960, 4)],
+            ),
+            mk(
+                0x81,
+                0x5000,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 8), uniq(0x938, 8), reg(LR)],
+            ),
+            mk(
+                0x82,
+                0x5004,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 4)],
+            ),
         ],
     );
     PcodeFunction {
         blocks: vec![
             blk(0, 0x1000, vec![1, 2], entry),
             blk(1, 0x1004, vec![3], arm_a),
-            blk(2, 0x2000, vec![3], vec![load_into(20, 0x2000, reg(LR), 0x940)]),
+            blk(
+                2,
+                0x2000,
+                vec![3],
+                vec![load_into(20, 0x2000, reg(LR), 0x940)],
+            ),
             blk(
                 3,
                 0x3000,
                 vec![4, 5],
                 vec![
-                    mk(0x70, 0x3000, PcodeOpcode::IntAdd, Some(uniq(0x960, 4)), vec![reg(LR), Varnode::constant(4, 4)]),
-                    mk(0x71, 0x3004, PcodeOpcode::IntEqual, Some(uniq(0x90b, 1)), vec![uniq(0x92b, 4), Varnode::constant(5, 4)]),
+                    mk(
+                        0x70,
+                        0x3000,
+                        PcodeOpcode::IntAdd,
+                        Some(uniq(0x960, 4)),
+                        vec![reg(LR), Varnode::constant(4, 4)],
+                    ),
+                    mk(
+                        0x71,
+                        0x3004,
+                        PcodeOpcode::IntEqual,
+                        Some(uniq(0x90b, 1)),
+                        vec![uniq(0x92b, 4), Varnode::constant(5, 4)],
+                    ),
                     cbranch(0x72, 0x3004, 0x4800, uniq(0x90b, 1)),
                 ],
             ),
@@ -513,7 +698,9 @@ fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
     let pcode = reevaluated_across_a_later_write();
     let options = options();
     let mut first = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
-    first.build_hir_pass("join_web", 0x1000).expect("first pass");
+    first
+        .build_hir_pass("join_web", 0x1000)
+        .expect("first pass");
     let seed = first.join_web.repair.take().expect("a repairable web");
     let mut fresh = PreviewBuilder::new_with_binary(&pcode, &options, None, None);
     fresh.join_web.seed = Some(seed.clone());
@@ -526,8 +713,14 @@ fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
     // A definition at the first join (block 3), re-evaluated at the second
     // join (block 6): the later arm's write (block 4) lies between them.
     fresh.join_web.reevaluations.push((
-        LoweringSite { block_idx: 3, op_idx: 0 },
-        LoweringSite { block_idx: 6, op_idx: 1 },
+        LoweringSite {
+            block_idx: 3,
+            op_idx: 0,
+        },
+        LoweringSite {
+            block_idx: 6,
+            op_idx: 1,
+        },
     ));
     assert_eq!(
         fresh.validate_join_web_repair(&seed),
@@ -537,8 +730,14 @@ fn declined_reevaluation_a_definition_reading_the_web_crosses_a_later_write() {
     // of the web between them.
     fresh.join_web.reevaluations.clear();
     fresh.join_web.reevaluations.push((
-        LoweringSite { block_idx: 6, op_idx: 0 },
-        LoweringSite { block_idx: 6, op_idx: 1 },
+        LoweringSite {
+            block_idx: 6,
+            op_idx: 0,
+        },
+        LoweringSite {
+            block_idx: 6,
+            op_idx: 1,
+        },
     ));
     assert_eq!(fresh.validate_join_web_repair(&seed), Ok(()));
 }
@@ -560,7 +759,13 @@ fn exit_join_of_an_accumulating_loop() -> PcodeFunction {
         0x6000,
         vec![6],
         vec![
-            mk(0x30, 0x6000, PcodeOpcode::Store, None, vec![Varnode::constant(3, 8), uniq(0x930, 8), reg(LR)]),
+            mk(
+                0x30,
+                0x6000,
+                PcodeOpcode::Store,
+                None,
+                vec![Varnode::constant(3, 8), uniq(0x930, 8), reg(LR)],
+            ),
             branch(0x31, 0x6004, 0x7000),
         ],
     );
@@ -569,7 +774,13 @@ fn exit_join_of_an_accumulating_loop() -> PcodeFunction {
         0x7000,
         vec![7, 8],
         vec![
-            mk(0x70, 0x7000, PcodeOpcode::IntEqual, Some(uniq(0x909, 1)), vec![uniq(0x929, 4), Varnode::constant(2, 4)]),
+            mk(
+                0x70,
+                0x7000,
+                PcodeOpcode::IntEqual,
+                Some(uniq(0x909, 1)),
+                vec![uniq(0x929, 4), Varnode::constant(2, 4)],
+            ),
             cbranch(0x71, 0x7004, 0x9000, uniq(0x909, 1)),
         ],
     ));
@@ -578,7 +789,13 @@ fn exit_join_of_an_accumulating_loop() -> PcodeFunction {
         0x8000,
         vec![6],
         vec![
-            mk(0x80, 0x8000, PcodeOpcode::IntAdd, Some(reg(LR)), vec![reg(LR), Varnode::constant(1, 4)]),
+            mk(
+                0x80,
+                0x8000,
+                PcodeOpcode::IntAdd,
+                Some(reg(LR)),
+                vec![reg(LR), Varnode::constant(1, 4)],
+            ),
             branch(0x81, 0x8004, 0x7000),
         ],
     ));
@@ -586,7 +803,13 @@ fn exit_join_of_an_accumulating_loop() -> PcodeFunction {
         8,
         0x9000,
         Vec::new(),
-        vec![mk(0x90, 0x9000, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)])],
+        vec![mk(
+            0x90,
+            0x9000,
+            PcodeOpcode::Return,
+            None,
+            vec![Varnode::constant(0, 4)],
+        )],
     ));
     pcode
 }
@@ -595,7 +818,10 @@ fn exit_join_of_an_accumulating_loop() -> PcodeFunction {
 fn declined_loop_head_a_leaf_is_shared_with_a_loop_head_phi_outside_the_web() {
     // The reader is the join, not the loop head: the head's phi is reached
     // only through the class's closure under use.
-    assert_declined(&exit_join_of_an_accumulating_loop(), JoinWebDecline::LoopHead);
+    assert_declined(
+        &exit_join_of_an_accumulating_loop(),
+        JoinWebDecline::LoopHead,
+    );
 }
 
 /// The two-arm join of `two_nested_movw_movt_arms`, whose reader is a call
@@ -608,9 +834,27 @@ fn join_reader_is_a_call_argument() -> PcodeFunction {
         0x6000,
         Vec::new(),
         vec![
-            mk(0x30, 0x6000, PcodeOpcode::Copy, Some(reg(0x20)), vec![reg(LR)]),
-            mk(0x31, 0x6004, PcodeOpcode::Call, None, vec![Varnode::constant(0x7000, 4)]),
-            mk(0x32, 0x6008, PcodeOpcode::Return, None, vec![Varnode::constant(0, 4)]),
+            mk(
+                0x30,
+                0x6000,
+                PcodeOpcode::Copy,
+                Some(reg(0x20)),
+                vec![reg(LR)],
+            ),
+            mk(
+                0x31,
+                0x6004,
+                PcodeOpcode::Call,
+                None,
+                vec![Varnode::constant(0x7000, 4)],
+            ),
+            mk(
+                0x32,
+                0x6008,
+                PcodeOpcode::Return,
+                None,
+                vec![Varnode::constant(0, 4)],
+            ),
         ],
     );
     pcode
@@ -622,7 +866,9 @@ fn rebuilt_builder(pcode: &PcodeFunction) -> (PreviewBuilder<'static>, JoinWebSe
     let options: &'static MlilPreviewOptions = Box::leak(Box::new(options()));
     let pcode: &'static PcodeFunction = Box::leak(Box::new(pcode.clone()));
     let mut first = PreviewBuilder::new_with_binary(pcode, options, None, None);
-    first.build_hir_pass("join_web", 0x1000).expect("first pass");
+    first
+        .build_hir_pass("join_web", 0x1000)
+        .expect("first pass");
     let seed = first.join_web.repair.take().expect("a repairable web");
     let mut fresh = PreviewBuilder::new_with_binary(pcode, options, None, None);
     fresh.join_web.seed = Some(seed.clone());
@@ -642,12 +888,25 @@ fn a_read_of_a_web_value_under_another_name_discards_the_rebuild() {
         "the untouched rebuild validates"
     );
     let reader = fresh.join_web.applied[0].clone();
-    let site = LoweringSite { block_idx: 5, op_idx: 0 };
+    let site = LoweringSite {
+        block_idx: 5,
+        op_idx: 0,
+    };
     fresh.current_lowering_site = Some(site);
     let own_name = Ok(PreHirExpr::Var(reader.name.clone()));
     fresh.note_join_web_read_result(&reg(LR), &own_name);
-    assert!(fresh.join_web.leaks.is_empty(), "the web's own name is no leak");
-    let hardware = Ok(PreHirExpr::Var(reader.reader_names.iter().next().cloned().expect("a reader name")));
+    assert!(
+        fresh.join_web.leaks.is_empty(),
+        "the web's own name is no leak"
+    );
+    let hardware = Ok(PreHirExpr::Var(
+        reader
+            .reader_names
+            .iter()
+            .next()
+            .cloned()
+            .expect("a reader name"),
+    ));
     fresh.note_join_web_read_result(&reg(LR), &hardware);
     assert_eq!(fresh.join_web.leaks.len(), 1, "the hardware name is a leak");
     assert_eq!(
@@ -665,11 +924,60 @@ fn a_synthetic_read_of_the_web_register_under_a_reader_name_is_a_leak() {
     let (mut fresh, _) = rebuilt_builder(&two_nested_movw_movt_arms());
     let reader = fresh.join_web.applied[0].clone();
     // Block 5, op 1 is the return: it does not read `lr`.
-    fresh.current_lowering_site = Some(LoweringSite { block_idx: 5, op_idx: 1 });
-    let hardware = Ok(PreHirExpr::Var(reader.reader_names.iter().next().cloned().expect("a reader name")));
+    fresh.current_lowering_site = Some(LoweringSite {
+        block_idx: 5,
+        op_idx: 1,
+    });
+    let hardware = Ok(PreHirExpr::Var(
+        reader
+            .reader_names
+            .iter()
+            .next()
+            .cloned()
+            .expect("a reader name"),
+    ));
     fresh.note_join_web_read_result(&reg(LR), &hardware);
     assert_eq!(fresh.join_web.leaks.len(), 1);
     let other_register = Ok(PreHirExpr::Var("r9".to_string()));
     fresh.note_join_web_read_result(&reg(0x4c), &other_register);
     assert_eq!(fresh.join_web.leaks.len(), 1, "another register is no leak");
+}
+
+#[test]
+fn a_temporary_read_that_no_statement_assigns_is_reported() {
+    // The rebuild is discarded when it reads a builder temporary nothing
+    // assigns that the first lowering did not.
+    let runs = runs(&two_nested_movw_movt_arms());
+    assert!(
+        unassigned_temp_reads(&runs.last).is_empty(),
+        "the repaired fixture reads only assigned temporaries"
+    );
+    let mut broken = runs.last.clone();
+    broken.body.push(PreHirStmt::Expr(
+        PreHirExpr::Call {
+            target: "sink".to_string(),
+            args: vec![PreHirExpr::Var("uVar9999".to_string())],
+            ty: NirType::Unknown,
+            origin: Default::default(),
+        },
+        Default::default(),
+    ));
+    let reads = unassigned_temp_reads(&broken);
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(
+        reads.keys().all(|text| !text.contains("uVar9999")),
+        "statements are keyed with names erased: {reads:?}"
+    );
+    broken.body.insert(
+        0,
+        PreHirStmt::Assign {
+            lhs: PreHirLValue::Var("uVar9999".to_string()),
+            rhs: PreHirExpr::Const(1, NirType::Unknown),
+            origin: Default::default(),
+        },
+    );
+    assert!(
+        unassigned_temp_reads(&broken).is_empty(),
+        "an assignment initializes it"
+    );
 }
