@@ -1,6 +1,9 @@
 //! Snapshot recorder primitives.
 
-use crate::{ExecutionSnapshot, MemoryDelta, RegisterState, SnapshotStats};
+use crate::{
+    CapabilitySupport, ExecutionSnapshot, MemoryDelta, RegisterState, SnapshotStats,
+    TimelinePositionKind, TraceCompleteness, TtdBackend, TtdCapabilities,
+};
 use fission_core::CONFIG;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
@@ -28,6 +31,7 @@ pub struct TTDRecorder {
     start_time: Option<Instant>,
     max_snapshots: usize,
     prev_registers: Option<RegisterState>,
+    evicted_snapshots: u64,
 }
 
 impl TTDRecorder {
@@ -41,6 +45,7 @@ impl TTDRecorder {
             start_time: None,
             max_snapshots: CONFIG.debug.max_snapshots,
             prev_registers: None,
+            evicted_snapshots: 0,
         }
     }
 
@@ -60,6 +65,7 @@ impl TTDRecorder {
         self.snapshots.clear();
         self.snapshot_steps.clear();
         self.prev_registers = None;
+        self.evicted_snapshots = 0;
     }
 
     /// Stop recording
@@ -86,6 +92,7 @@ impl TTDRecorder {
             && let Some(oldest) = self.snapshots.pop_front()
         {
             self.snapshot_steps.remove(&oldest.step_index);
+            self.evicted_snapshots = self.evicted_snapshots.saturating_add(1);
         }
     }
 
@@ -253,6 +260,11 @@ impl TTDRecorder {
         self.snapshots.len()
     }
 
+    /// Number of snapshots evicted from the front of this bounded history.
+    pub fn evicted_snapshot_count(&self) -> u64 {
+        self.evicted_snapshots
+    }
+
     /// Return the elapsed time since recording started, or `None` if there is no start time.
     pub fn duration(&self) -> Option<std::time::Duration> {
         self.start_time.map(|t| t.elapsed())
@@ -346,7 +358,35 @@ impl TTDRecorder {
         self.current_step = 0;
         self.start_time = None;
         self.prev_registers = None;
+        self.evicted_snapshots = 0;
         self.status = RecordingStatus::Idle;
+    }
+}
+
+impl TtdBackend for TTDRecorder {
+    fn ttd_capabilities(&self) -> TtdCapabilities {
+        TtdCapabilities {
+            position_kind: TimelinePositionKind::BackendDefined,
+            recording: CapabilitySupport::Available,
+            // The recorder can navigate snapshots, but cannot restore a
+            // machine state without an execution backend.
+            seek: CapabilitySupport::Partial,
+            reverse_step: CapabilitySupport::Unsupported,
+            reverse_continue: CapabilitySupport::Unsupported,
+            state_restore: CapabilitySupport::Unsupported,
+            deterministic_replay: CapabilitySupport::Unsupported,
+            memory_history: CapabilitySupport::Available,
+            shadow_history: CapabilitySupport::Available,
+            external_inputs: CapabilitySupport::Unsupported,
+        }
+    }
+
+    fn ttd_completeness(&self) -> TraceCompleteness {
+        TraceCompleteness {
+            retained_range: self.step_range(),
+            retained_snapshots: Some(self.snapshot_count() as u64),
+            evicted_snapshots: Some(self.evicted_snapshots),
+        }
     }
 }
 
@@ -472,6 +512,28 @@ mod tests {
         rec.start_recording();
         record(&mut rec, 1);
         assert_eq!(rec.snapshot_count(), 0);
+        assert_eq!(rec.evicted_snapshot_count(), 0);
+    }
+
+    #[test]
+    fn completeness_reports_front_evictions_and_retained_range() {
+        let mut rec = TTDRecorder::with_max_snapshots(2);
+        rec.start_recording();
+        for step in [0, 4, 9] {
+            record(&mut rec, step);
+        }
+
+        let completeness = rec.ttd_completeness();
+        assert_eq!(completeness.retained_range, Some((4, 9)));
+        assert_eq!(completeness.retained_snapshots, Some(2));
+        assert_eq!(completeness.evicted_snapshots, Some(1));
+        assert_eq!(
+            completeness.emitted_snapshot_history_retained(),
+            Some(false)
+        );
+
+        rec.start_recording();
+        assert_eq!(rec.ttd_completeness().evicted_snapshots, Some(0));
     }
 
     #[test]

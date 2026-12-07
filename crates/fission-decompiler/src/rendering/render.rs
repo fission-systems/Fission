@@ -741,6 +741,54 @@ mod tests {
     use fission_loader::loader::types::{DataBuffer, LoadedBinaryBuilder};
 
     #[test]
+    fn optimizer_preserves_a_lifted_global_write_without_a_reload() {
+        let frontend =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language("x86:LE:64:default")
+                .expect("load x86-64 SLEIGH");
+        let entry = 0x1000;
+        // mov [rip + 0x402ffa], eax; ret
+        let mut pcode = frontend
+            .lift_raw_pcode_function(&[0x89, 0x05, 0xfa, 0x2f, 0x40, 0, 0xc3], entry)
+            .expect("lift global write");
+        let write = pcode.blocks[0].ops[0].clone();
+        assert_eq!(write.opcode, PcodeOpcode::Copy);
+        assert_eq!(write.output.as_ref().unwrap().offset, 0x404000);
+        assert!(pcode.blocks[0].ops.iter().all(|op| {
+            op.inputs
+                .iter()
+                .all(|input| Some(input) != write.output.as_ref())
+        }));
+
+        let options = NirRenderOptions {
+            format: "ELF".into(),
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: fission_pcode::CallingConvention::SystemVAmd64,
+            sections: vec![(0x404000, 0x404004)],
+            global_names: [(0x404000, "counter".into())].into(),
+            ..NirRenderOptions::default()
+        };
+
+        let mut optimizer = optimizer_for_request(
+            &pcode,
+            Some("x86:LE:64:default"),
+            &options,
+            &production_intrinsic_capabilities(),
+        );
+        optimizer.optimize(&mut pcode);
+        assert!(pcode.blocks[0].ops.contains(&write));
+
+        let rendered = fission_pcode::render_nir(&pcode, "store_global", entry, &options)
+            .expect("render optimized p-code");
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.trim_start().starts_with("counter = ")),
+            "{rendered}"
+        );
+    }
+
+    #[test]
     fn render_nir_from_pcode_with_decomp_context_enforces_timeout() {
         let load_spec = BinaryLoadSpec {
             format: "ELF".to_string(),
