@@ -194,7 +194,11 @@ Attribution of the wrong and crashing builds:
 - **#2030 / #1835:** `sw`.
 - **#2034:** A32 -O2 `gcd` (divides by zero after the lost copy).
 - A32 -O2 `many_args` reads its stack arguments through the same unassigned `sp` (#2036, commented).
-- **Not yet traced:** `cont_loop` -O2 (crashes on A32 and Thumb; it declares unassigned `sp`, `lr` and `r4`–`r11` locals, which suggests the #2036 root), `nested` -O2 (A32 and Thumb, the third argument unused), A32 -O0 `short_circuit` and `overflow_add`, and Thumb -O2 `mix64`.
+- Traced afterwards:
+  - `nested` -O2 (A32/Thumb) and A32 -O0 `short_circuit` are #1968. In `nested`, both the constant default and the predicated write are lost.
+  - Thumb -O2 `mix64` is #2029: the `sbc` borrow is compared as `int`. With a `(uint)` cast it is right on 0 of 6828.
+  - A32 -O0 `overflow_add` is a printer precedence bug, filed as **#2037**: `(c ? 0 : 1) ? X : Y` prints as `c ? 0 : 1 ? X : Y`. With the parentheses added it is right on 0 of 3156.
+  - `cont_loop` -O2 crashes on its shrink-wrapped `push`, printed as stores through the unassigned `sp` (#2036). With those deleted it is still wrong on 414 of 428, in the unrolled loop body. That part is not traced.
 
 Checked against `verify`, which needs #1978's register names fixed (a local rename, not pushed):
 - **23 builds read `equivalent` on 256 of 256 runs while the printed C is wrong (16) or crashes (7).** All are the tree-versus-text gap of #2032.
@@ -243,6 +247,7 @@ Checked against `verify`, which needs #1978's register names fixed (a local rena
 | #2034 | P1 (AArch64 label; P0-class) | NIR build, out-of-SSA coalescing | AArch64 gcc -Os `fib_iter`: the rotation `t = a + b; a = b; b = t` coalesces `t` with `b` while the old `b` is live, so `a` gets the new `b` (416 of 428 inputs wrong; `verify` diverged; v0.8.0 the same) |
 | #2035 | P1 | emulator (block translation) | Thumb-2 IT-block instructions run unconditionally: the emulator drops the decoder's `globalset` context commits. Latent behind #1978's register names. With them renamed locally, `call` gives `imin(3,5)` = 5, `iabs(5)` = -5 and `gcd(12,18)` = 12, and 18 of the 21 Thumb functions with an IT block read `diverged` (none `equivalent`) |
 | #2036 | P1 | NIR build / normalize (ARM32 epilogue) | `pop {…, pc}` prints `pc = *(sp + 4)` through an unassigned local `sp` in 40 of 44 non-leaf ARM32/Thumb functions. The compiled pseudocode crashes (`mul64`, `mix64`, `out_param`), and deleting the 4 lines fixes it. `verify` reads 7 of them `equivalent`. v0.8.0 is the same |
+| #2037 | P1 (rare) | HIR printer (`render/printer/ctx_expr.rs`, `plain.rs`) | A `Select` in another `Select`'s condition slot is printed without parentheses, so C re-associates it (`overflow_add` A32 -O0: wrong on 2569 of 3156; right with the parentheses). The tree is right, so `verify` cannot see it. 1 hit in 45 binaries |
 | #2022 | P0 | NIR build | gcc -O2/-O3: an accumulator zeroed above the loop guard (`xor %eax,%eax ; test ; je`, two separate `ret`s) is kept only as the skip path's `return 0`; the loop reads it uninitialized (`popc`, `list_len`, `list_sum`, `sum_rec`). clang's single shared `ret` prints correctly |
 | #2004 | P0 | NIR build (x86-32) | `movsbl` of a `char` stack argument prints as zero-extension (`c < 0` never true) |
 | #2005 | P0 | NIR build (x86-32) | `edx:eax` results: `idiv` remainder printed as `quotient % n`; `int64` return truncated to `int` |
