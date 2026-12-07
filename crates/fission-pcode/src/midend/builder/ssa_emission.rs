@@ -47,6 +47,14 @@ pub(super) struct SsaEmissionPlan {
     pub dead_pieces: BTreeSet<SsaValueId>,
     conditional_edges: BTreeMap<usize, SsaConditionalCopies>,
     transported_phis: BTreeSet<SsaValueId>,
+    /// `x ^ x` reads no value: operand lowering folds it to 0. Set only on the
+    /// second planning attempt (see `prepare_ssa_emission`).
+    zero_idiom_reads_unobservable: bool,
+    /// A storage was left out of the plan only because of such a read.
+    zero_idiom_excluded: std::cell::Cell<bool>,
+    /// The plan was refused because an emitted binding is read where nothing
+    /// assigns it (`ssa_emitted_bindings_are_initialized`).
+    refused_uninitialized: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -184,11 +192,29 @@ impl<'a> PreviewBuilder<'a> {
     }
 
     pub(super) fn prepare_ssa_emission(&mut self) {
-        let mut trial = self.clone();
-        let result = with_isolated_register_origins(|| {
-            Ok::<_, MlilPreviewError>(trial.try_prepare_ssa_emission().then_some(trial))
-        });
-        if let Ok(Some(trial)) = result {
+        // A plan that emits some storages and leaves a neighbour to the legacy
+        // lowering is refused when the emitted names are read on an edge where
+        // nothing assigns them (`ssa_emitted_bindings_are_initialized`): the
+        // legacy names of the excluded storage do not agree with the plan's.
+        // The whole function then stays on the legacy lowering, which loses a
+        // loop-carried value across a join (#1986). If the neighbour was left
+        // out solely because of an `xor r, r` that lowering folds to 0 (no
+        // emitted statement reads it), plan again without that read. A plan
+        // that is accepted, or refused for any other reason, is unchanged.
+        let plan = |this: &Self, zero_idiom_reads_unobservable: bool| {
+            let mut trial = this.clone();
+            trial.ssa_emission.zero_idiom_reads_unobservable = zero_idiom_reads_unobservable;
+            let mut retry = false;
+            let prepared = with_isolated_register_origins(|| {
+                let prepared = trial.try_prepare_ssa_emission();
+                retry = trial.ssa_emission.refused_uninitialized
+                    && trial.ssa_emission.zero_idiom_excluded.get();
+                Ok::<_, MlilPreviewError>(prepared.then_some(trial))
+            });
+            (prepared.ok().flatten(), retry)
+        };
+        let (strict, retry) = plan(self, false);
+        if let Some(trial) = if retry { plan(self, true).0 } else { strict } {
             *self = trial;
         }
     }
@@ -428,6 +454,7 @@ impl<'a> PreviewBuilder<'a> {
                 terminators.push(probe.lower_block_terminator(block.index as usize)?);
             }
             let initialized = probe.ssa_emitted_bindings_are_initialized(&bodies, &terminators);
+            self.ssa_emission.refused_uninitialized = !initialized;
             Ok::<_, MlilPreviewError>(
                 initialized.then(|| probe.ssa_dead_definition_pieces(&bodies, &terminators)),
             )
@@ -713,6 +740,9 @@ impl<'a> PreviewBuilder<'a> {
                             .param_slot_for_varnode(&vn)
                             .is_some_and(|slot| slot < self.named_entry_param_arity())
                     {
+                        if !self.ssa_value_has_observable_use_with(value.id, true) {
+                            self.ssa_emission.zero_idiom_excluded.set(true);
+                        }
                         reject!();
                     }
                     // Named object layouts are still attached to the ABI
@@ -915,13 +945,29 @@ impl<'a> PreviewBuilder<'a> {
     /// way out made the walk enumerate every path instead of every value,
     /// which is exponential in the length of a chain of register swaps.
     fn ssa_value_has_observable_use(&self, value: SsaValueId) -> bool {
-        self.ssa_value_has_observable_use_inner(value, &mut BTreeSet::new())
+        self.ssa_value_has_observable_use_with(
+            value,
+            self.ssa_emission.zero_idiom_reads_unobservable,
+        )
+    }
+
+    fn ssa_value_has_observable_use_with(
+        &self,
+        value: SsaValueId,
+        zero_idiom_unobservable: bool,
+    ) -> bool {
+        self.ssa_value_has_observable_use_inner(
+            value,
+            &mut BTreeSet::new(),
+            zero_idiom_unobservable,
+        )
     }
 
     fn ssa_value_has_observable_use_inner(
         &self,
         value: SsaValueId,
         seen: &mut BTreeSet<SsaValueId>,
+        zero_idiom_unobservable: bool,
     ) -> bool {
         if !seen.insert(value) {
             return false;
@@ -947,13 +993,29 @@ impl<'a> PreviewBuilder<'a> {
                 if self.is_callee_saved_push_store(op) {
                     return false;
                 }
+                // `x ^ x` is the zero idiom: operand lowering folds it to the
+                // constant 0 (`lower_binary_op`), so no emitted statement reads
+                // either operand. Counted as a read, `xor edx, edx` makes the
+                // register look like it carries a caller value in, and its
+                // whole storage is refused.
+                if zero_idiom_unobservable
+                    && op.opcode == PcodeOpcode::IntXor
+                    && op.inputs.len() == 2
+                    && VarnodeKey::from(&op.inputs[0]) == VarnodeKey::from(&op.inputs[1])
+                {
+                    return false;
+                }
                 if matches!(op.opcode, PcodeOpcode::Copy | PcodeOpcode::Cast) {
                     if let Some(outputs) = self.scalar_ssa.operation_outputs.get(&SsaOpSite {
                         block: site.block,
                         op: site.op,
                     }) {
                         return outputs.iter().any(|piece| {
-                            self.ssa_value_has_observable_use_inner(piece.value, seen)
+                            self.ssa_value_has_observable_use_inner(
+                                piece.value,
+                                seen,
+                                zero_idiom_unobservable,
+                            )
                         });
                     }
                 }

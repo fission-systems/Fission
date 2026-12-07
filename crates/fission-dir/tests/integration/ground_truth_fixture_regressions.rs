@@ -78,3 +78,28 @@ fn read_modify_write_low_lane_matches_the_machine() {
         assert!(checked > 0, "{fixture} {address:#x}: no run executed");
     }
 }
+
+/// `fib_iter` (`unrolled_remainder_clang18.c`) as clang 18.1.3 `-O2` unrolls it
+/// by 8 and finishes with a remainder loop counted down from `n & 7` (#1986).
+/// Its loop-carried registers are zeroed or seeded on the `n < 8` path
+/// (`xor edx, edx` names `edx` as an operand), so the HIR read a counter no
+/// statement assigned and a `b` that was never set to 1: `fib_iter(1)` returned
+/// garbage.
+#[test]
+fn unrolled_loop_remainder_carries_its_counter_and_both_values() {
+    let (fixture, address) = ("unrolled_remainder_clang18_x64_o2.elf", 0x1130);
+    let (outcome, checked, planned) = ground_truth_at(fixture, address);
+    assert!(
+        !matches!(
+            outcome,
+            VerifyOutcome::Diverged(_) | VerifyOutcome::Suspect(_)
+        ),
+        "{fixture} {address:#x}: {outcome:?} ({checked}/{planned} runs)"
+    );
+    // A divergence stops the run at the first few counterexamples (8 checked
+    // before the fix); a clean function runs the whole plan.
+    assert!(
+        checked > 8,
+        "{fixture} {address:#x}: only {checked}/{planned} runs executed"
+    );
+}
