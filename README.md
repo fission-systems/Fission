@@ -257,10 +257,17 @@ else needs installing. The server is also in the official
 as `io.github.fission-systems/fission`, and listed on
 [Glama](https://glama.ai/mcp/servers/fission-systems/Fission).
 
-The MCP server is `fission_cli mcp`. It has five tools: `info`,
-`list_functions`, `decompile`, `xrefs` and `verify`. Each one runs the command
-it is named for under `--contract v1` and returns that envelope, so an agent
-gets the same answer the command line gives. To add only the server:
+The MCP server is `fission_cli mcp`. Its tools are the CLI's production commands:
+`info`, `list_functions`, `decompile`, `xrefs`, `verify`, `disassemble`, `read_bytes`,
+`strings`, `search`, `whatis`, `types`, `callgraph`, `leads`, `identify`, `similar`,
+`program_metadata`, `raw_pcode`, `pcode_stages`, `api`, `languages`,
+`resources_status`, `db_query`, `evidence_explain`, `call`, `sandbox`, `fuzz` and
+`patch`. Each one runs the command it is named for under `--contract v1` and
+returns that envelope, so an agent gets the same answer the command line gives.
+`call`, `sandbox` and `fuzz` run guest code only inside Fission's emulator, under
+an instruction budget; `patch` writes a new file and never overwrites one. `debug`,
+`script`, `quotient` and the commands that edit the analysis database stay on the
+command line. To add only the server:
 
 ```bash
 claude mcp add fission -- fission_cli mcp

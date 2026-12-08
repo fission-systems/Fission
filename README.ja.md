@@ -250,7 +250,9 @@ Claude Desktop(または MCP バンドルをインストールできる他のク
 にも掲載されています。
 
 MCP サーバーは `fission_cli mcp` です。ツールは `info`、`list_functions`、
-`decompile`、`xrefs`、`verify` の 5 つで、それぞれ同名のコマンドを
+`decompile`、`xrefs`、`verify` をはじめ `disassemble`、`strings`、`search`、`call`、
+`sandbox`、`fuzz`、`patch` など 27 個で（`call`、`sandbox`、`fuzz` はゲストコードを
+エミュレータ内だけで実行します）、それぞれ同名のコマンドを
 `--contract v1` で実行してその envelope を返すため、エージェントはコマンドラインと
 同じ答えを受け取ります。サーバーだけを追加するには:
 

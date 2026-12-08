@@ -41,10 +41,12 @@ SCHEMA = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schem
 SHORT = "Decompile ELF, PE and Mach-O binaries to C, and check the result by running it."
 LONG = (
     "Fission is an open-source decompiler written in Rust. This extension runs "
-    "`fission_cli mcp`, which gives an agent five read-only tools: info, "
-    "list_functions, decompile, xrefs and verify. verify runs the original "
-    "machine code and the decompiled function in Fission's own emulator on the "
-    "same inputs and reports whether they agree; nothing runs natively. "
+    "`fission_cli mcp`, which gives an agent the CLI's production commands as "
+    "tools: info, list_functions, decompile, xrefs, verify, disassemble, strings, "
+    "search and more, plus call, sandbox and fuzz, which run guest code only in "
+    "Fission's own emulator (verify compares the original machine code with the "
+    "decompiled function on the same inputs); nothing runs natively, and patch "
+    "writes only a new file. "
     "The binary is analysed on your machine and never uploaded."
 )
 # Fixed zip timestamps: the same inputs give the same bytes.

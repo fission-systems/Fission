@@ -84,6 +84,7 @@ pub(crate) fn run(args: &CallArgs) -> Result<()> {
     let image = super::load::load_execution_image(&args.binary, &args.load)?;
     let mut harness = fission_dir::EmulatorHarness::from_binary(image, Some(args.max_inst))
         .context("failed to set up the emulator for this binary")?;
+    harness.set_host_files(args.host_files.into());
     let mut report = json!({
         "address": hex(address),
         "args": args.args.iter().map(|a| hex(*a)).collect::<Vec<_>>(),

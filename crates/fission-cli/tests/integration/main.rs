@@ -52,6 +52,7 @@ mod signature_path_cli;
 mod skill_cli;
 mod string_navigation_cli;
 mod switch_selector_cli;
+mod unlace_processor_smoke_cli;
 mod upx_unpack_cli;
 mod verify_assurance_cli;
 mod verify_embed_parity_cli;
