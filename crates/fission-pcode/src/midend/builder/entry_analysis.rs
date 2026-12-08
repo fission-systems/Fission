@@ -477,22 +477,43 @@ pub(super) fn frame_pointer_holds_frame(
     };
     let is_bare_stack_pointer = |vn: &Varnode| is_stack_pointer(named(vn).as_deref());
     // A value the stack pointer gives the frame pointer: the pointer itself,
-    // the pointer moved by a constant, or the word at the stack top.
-    let from_stack_pointer = |op: &PcodeOp| match op.opcode {
-        PcodeOpcode::Copy => op.inputs.first().is_some_and(is_bare_stack_pointer),
-        PcodeOpcode::IntAdd | PcodeOpcode::IntSub | PcodeOpcode::PtrAdd | PcodeOpcode::PtrSub => {
-            op.inputs.first().is_some_and(is_bare_stack_pointer)
-                && op.inputs.get(1).is_some_and(|amount| amount.is_constant)
+    // the pointer moved by a constant, or the word a `pop` takes off the
+    // stack top. A load from the stack top that leaves the stack pointer
+    // where it was (`mov ebp, [esp]`) reads a word the function may have
+    // put there itself, and is a write like any other.
+    let from_stack_pointer = |block: &crate::pcode::PcodeBasicBlock, op_idx: usize| {
+        let op = &block.ops[op_idx];
+        match op.opcode {
+            PcodeOpcode::Copy => op.inputs.first().is_some_and(is_bare_stack_pointer),
+            PcodeOpcode::IntAdd
+            | PcodeOpcode::IntSub
+            | PcodeOpcode::PtrAdd
+            | PcodeOpcode::PtrSub => {
+                op.inputs.first().is_some_and(is_bare_stack_pointer)
+                    && op.inputs.get(1).is_some_and(|amount| amount.is_constant)
+            }
+            PcodeOpcode::Load => {
+                op.inputs.get(1).is_some_and(is_bare_stack_pointer)
+                    && block.ops.iter().any(|other| {
+                        other.address == op.address
+                            && other.opcode == PcodeOpcode::IntAdd
+                            && other.output.as_ref().is_some_and(is_bare_stack_pointer)
+                            && other.inputs.first().is_some_and(is_bare_stack_pointer)
+                            && other
+                                .inputs
+                                .get(1)
+                                .is_some_and(|amount| amount.is_constant && amount.constant_val > 0)
+                    })
+            }
+            _ => false,
         }
-        PcodeOpcode::Load => op.inputs.get(1).is_some_and(is_bare_stack_pointer),
-        _ => false,
     };
     pcode.blocks.iter().all(|block| {
         block.ops.iter().enumerate().all(|(op_idx, op)| {
             if !op.output.as_ref().is_some_and(is_frame_pointer) {
                 return true;
             }
-            if from_stack_pointer(op) {
+            if from_stack_pointer(block, op_idx) {
                 return true;
             }
             // `pop ebp`: the load lands in a temporary this instruction
@@ -500,19 +521,18 @@ pub(super) fn frame_pointer_holds_frame(
             let (PcodeOpcode::Copy, Some(source)) = (op.opcode, op.inputs.first()) else {
                 return false;
             };
-            block.ops[..op_idx]
-                .iter()
+            (0..op_idx)
                 .rev()
-                .take_while(|earlier| earlier.address == op.address)
-                .find(|earlier| {
-                    earlier.output.as_ref().is_some_and(|output| {
+                .take_while(|&earlier| block.ops[earlier].address == op.address)
+                .find(|&earlier| {
+                    block.ops[earlier].output.as_ref().is_some_and(|output| {
                         output.space_id == source.space_id
                             && output.offset == source.offset
                             && output.size == source.size
                     })
                 })
                 .is_some_and(|definition| {
-                    !is_register_varnode(source) && from_stack_pointer(definition)
+                    !is_register_varnode(source) && from_stack_pointer(block, definition)
                 })
         })
     })
@@ -2693,6 +2713,19 @@ mod tests {
                         ),
                         (PcodeOpcode::Copy, Some(ebp.clone()), vec![tmp(0x500, 4)]),
                     ],
+                ),
+            ),
+            // A stack-top load with no pop: the word stays where it is, and
+            // may be one the function stored there.
+            (
+                "mov ebp, [esp]",
+                one(
+                    0x1100,
+                    vec![(
+                        PcodeOpcode::Load,
+                        Some(ebp.clone()),
+                        vec![imm(3, 4), esp.clone()],
+                    )],
                 ),
             ),
             (
