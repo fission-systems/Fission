@@ -2,7 +2,7 @@
 //! writes the `--contract v1` envelope and exit code.
 
 use super::errors::{self, ErrorKind};
-use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX};
+use super::{CHILD_ENV, CONTRACT_ID, ERROR_RECORD_PREFIX, WARNING_RECORD_PREFIX};
 use crate::cli::build_identity::build_identity;
 use fission_core::resource_manifest::BuildIdentity;
 use serde_json::{Map, Value, json};
@@ -26,6 +26,20 @@ pub fn emit_child_error(error: &anyhow::Error) {
         "message": format!("{error:#}"),
     });
     eprintln!("{ERROR_RECORD_PREFIX}{record}");
+}
+
+/// In the child, report a warning as one machine-readable stderr line the
+/// supervisor moves into the envelope's `warnings`. Outside contract mode it
+/// writes nothing: the caller prints its own `warning:` line for people.
+///
+/// This is how a command whose `data` is an array (`decomp` rows) reaches
+/// `warnings` without a new field in `data`.
+pub(crate) fn emit_child_warning(code: &str, message: &str) {
+    if !is_child() {
+        return;
+    }
+    let record = json!({ "code": code, "message": message });
+    eprintln!("{WARNING_RECORD_PREFIX}{record}");
 }
 
 struct Request {
@@ -192,7 +206,7 @@ fn supervise(request: Request, start: Instant) -> i32 {
     };
 
     let stderr_text = String::from_utf8_lossy(&output.stderr).into_owned();
-    let (record, human_stderr) = split_stderr(&stderr_text);
+    let (record, child_warnings, human_stderr) = split_stderr(&stderr_text);
     if !human_stderr.is_empty() {
         let mut stderr = std::io::stderr().lock();
         let _ = stderr.write_all(human_stderr.as_bytes());
@@ -202,7 +216,13 @@ fn supervise(request: Request, start: Instant) -> i32 {
     if output.status.success() {
         let stdout_text = String::from_utf8_lossy(&output.stdout).into_owned();
         return match parse_stdout(&stdout_text) {
-            Ok(data) => succeed(&command, data, request.fail_on_partial, start),
+            Ok(data) => succeed(
+                &command,
+                data,
+                child_warnings,
+                request.fail_on_partial,
+                start,
+            ),
             Err(message) => fail(
                 &command,
                 "output_not_json",
@@ -227,7 +247,9 @@ fn supervise(request: Request, start: Instant) -> i32 {
         ),
         None => ("unclassified", excerpt_tail(human_stderr.trim())),
     };
-    fail(&command, code, &message, Value::Null, child_exit, start)
+    let mut map = base(&command, false, start);
+    map.insert("warnings".into(), Value::Array(child_warnings));
+    finish_with_error(map, code, &message, Value::Null, child_exit)
 }
 
 /// Run the child with inherited stdio, for `--help` and `--version`.
@@ -245,11 +267,27 @@ fn passthrough(child_args: &[OsString]) -> i32 {
     }
 }
 
-/// Separate the child's machine-readable error line from ordinary stderr.
-fn split_stderr(text: &str) -> (Option<(&'static str, String)>, String) {
+/// Separate the child's machine-readable error line and warning lines from
+/// ordinary stderr. A warning line that does not parse as `{code, message}`
+/// stays in the human text rather than vanishing.
+fn split_stderr(text: &str) -> (Option<(&'static str, String)>, Vec<Value>, String) {
     let mut record = None;
+    let mut warnings = Vec::new();
     let mut human = String::new();
     for line in text.lines() {
+        if let Some(json_text) = line.strip_prefix(WARNING_RECORD_PREFIX) {
+            let parsed = serde_json::from_str::<Value>(json_text)
+                .ok()
+                .and_then(|value| {
+                    let code = value.get("code").and_then(Value::as_str)?;
+                    let message = value.get("message").and_then(Value::as_str)?;
+                    Some(json!({ "code": code, "message": message }))
+                });
+            if let Some(warning) = parsed {
+                warnings.push(warning);
+                continue;
+            }
+        }
         if let Some(json_text) = line.strip_prefix(ERROR_RECORD_PREFIX) {
             if let Ok(value) = serde_json::from_str::<Value>(json_text) {
                 let code = value
@@ -269,7 +307,7 @@ fn split_stderr(text: &str) -> (Option<(&'static str, String)>, String) {
         human.push_str(line);
         human.push('\n');
     }
-    (record, human)
+    (record, warnings, human)
 }
 
 /// Whole-document JSON first; otherwise accept newline-delimited JSON.
@@ -329,10 +367,18 @@ fn data_warnings(data: &Value) -> Vec<Value> {
         .collect()
 }
 
-fn succeed(command: &str, data: Value, fail_on_partial: bool, start: Instant) -> i32 {
+fn succeed(
+    command: &str,
+    data: Value,
+    child_warnings: Vec<Value>,
+    fail_on_partial: bool,
+    start: Instant,
+) -> i32 {
     let counts = batch_counts(&data);
     let mut map = base(command, true, start);
-    map.insert("warnings".into(), Value::Array(data_warnings(&data)));
+    let mut warnings = child_warnings;
+    warnings.extend(data_warnings(&data));
+    map.insert("warnings".into(), Value::Array(warnings));
     map.insert("schema_version".into(), json!(1));
     if let Some((total, failed)) = counts {
         map.insert(
@@ -552,15 +598,37 @@ mod tests {
         let text = format!(
             "[fission] note\n{ERROR_RECORD_PREFIX}{{\"code\":\"input_not_found\",\"message\":\"gone\"}}\n"
         );
-        let (record, human) = split_stderr(&text);
+        let (record, warnings, human) = split_stderr(&text);
         assert_eq!(record, Some(("input_not_found", "gone".to_string())));
+        assert!(warnings.is_empty());
         assert_eq!(human, "[fission] note\n");
+    }
+
+    #[test]
+    fn stderr_warning_records_are_lifted_and_malformed_ones_stay_human() {
+        let text = format!(
+            "warning: 0x1 is in .rodata\n\
+             {WARNING_RECORD_PREFIX}{{\"code\":\"address_not_executable\",\"message\":\"0x1 is in .rodata\"}}\n\
+             {WARNING_RECORD_PREFIX}{{\"code\":\"no_message\"}}\n"
+        );
+        let (record, warnings, human) = split_stderr(&text);
+        assert_eq!(record, None);
+        assert_eq!(
+            warnings,
+            vec![json!({ "code": "address_not_executable", "message": "0x1 is in .rodata" })]
+        );
+        assert_eq!(
+            human,
+            format!(
+                "warning: 0x1 is in .rodata\n{WARNING_RECORD_PREFIX}{{\"code\":\"no_message\"}}\n"
+            )
+        );
     }
 
     #[test]
     fn unknown_record_code_falls_back_to_unclassified() {
         let text = format!("{ERROR_RECORD_PREFIX}{{\"code\":\"made_up\",\"message\":\"x\"}}\n");
-        let (record, _) = split_stderr(&text);
+        let (record, _, _) = split_stderr(&text);
         assert_eq!(record, Some(("unclassified", "x".to_string())));
     }
 
