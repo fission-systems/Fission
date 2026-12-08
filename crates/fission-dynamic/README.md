@@ -15,7 +15,7 @@ cargo test -p fission-dynamic --no-default-features
 
 | Feature | Notes |
 |---------|--------|
-| `interactive_runtime` | Heavy stack (Tokio, plugins, OS helpers). **`nix`** on Linux; **`windows`** on Windows. **`cargo check --features interactive_runtime`** succeeds on macOS (verified in development); expect longer builds. |
+| `interactive_runtime` | Heavy stack (runtime event bus, app context, OS helpers). **`nix`** on Linux; **`windows`** on Windows. **`cargo check --features interactive_runtime`** succeeds on macOS (verified in development); expect longer builds. |
 | `windows_native_debugger` | Enables the live Win32 debugger on Windows (x86-64 processes and x86 processes under WOW64). The feature implies `interactive_runtime`. `fission-cli` turns it on by default; it compiles nothing on other hosts. Windows CI runs `tests/windows_live.rs` against x64 and x86 targets it builds. |
 | `unpacker_runtime` | Intended for **Windows** targets (`windows` sys crates). On **macOS**, `cargo check -p fission-dynamic --features unpacker_runtime` has been observed to succeed (cross-target stubs); Linux/CI should still treat Windows as the primary validation OS for unpack behavior. |
 

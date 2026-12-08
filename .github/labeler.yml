@@ -69,7 +69,6 @@ area:cli:
 area:plugin:
   - changed-files:
       - any-glob-to-any-file:
-          - crates/fission-plugin/**
           - crates/fission-script/**
 
 area:qa:

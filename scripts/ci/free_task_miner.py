@@ -70,11 +70,11 @@ MAX_OPEN_DETERMINISTIC = 3
 # Crates (directory names under crates/; the package name is the same) whose Rust
 # docs are mined, one per run: DOC_CRATES[day of year % len]. Small, with few
 # workspace dependencies, so a cold build stays cheap. Counts of missing_docs
-# warnings when chosen (2026-11): analysis-protocol 34, ttd 30, cspec 43, plugin 4,
+# warnings when chosen (2026-11): analysis-protocol 34, ttd 30, cspec 43,
 # project 74, evidence 128, signatures 189, pcode-ir 221, core 268. Left out on
 # purpose: crates with their own AGENTS.md (solver, analysis-db) and the
 # decompiler core. Append more once these are documented.
-DOC_CRATES = ("fission-analysis-protocol", "fission-ttd", "fission-cspec", "fission-plugin",
+DOC_CRATES = ("fission-analysis-protocol", "fission-ttd", "fission-cspec",
               "fission-project", "fission-evidence", "fission-signatures", "fission-pcode-ir",
               "fission-core")
 CARGO_TIMEOUT = 1500  # seconds, per cargo command

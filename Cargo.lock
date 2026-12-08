@@ -660,7 +660,6 @@ dependencies = [
  "fission-emulator",
  "fission-evidence",
  "fission-loader",
- "fission-plugin",
  "fission-sleigh",
  "fission-ttd",
  "libc",
@@ -669,6 +668,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tracing",
  "windows",
 ]
 
@@ -819,21 +819,6 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "fission-plugin"
-version = "1.1.0"
-dependencies = [
- "anyhow",
- "fission-core",
- "fission-loader",
- "fission-util",
- "libc",
- "serde",
- "serde_json",
- "tracing",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
