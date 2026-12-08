@@ -1704,7 +1704,6 @@
     Script["fission-script&lt;br/&gt;Rhai scripting / read-only automation"]
     Dynamic["fission-dynamic&lt;br/&gt;runtime/debug analysis support"]
     TTD["fission-ttd&lt;br/&gt;time-travel / trace-adjacent support"]
-    Plugin["fission-plugin&lt;br/&gt;contracts, hooks, runtime"]
     Surfaces["CLI + JSON contract / scripts / debugger / reports&lt;br/&gt;consume-only surfaces"]
 
     Loader --&gt; Static
@@ -1714,9 +1713,7 @@
     Script --&gt; Surfaces
     Dynamic --&gt; Decompiler
     TTD --&gt; Dynamic
-    Plugin --&gt; Decompiler
     Decompiler --&gt; Surfaces
-    Plugin --&gt; Surfaces
 
     Surfaces -. "must not reconstruct semantics" .-&gt; Pcode</code></pre>
 <h2 id="end-to-end-product-surface-map">End-to-End Product Surface Map<a class="headerlink" href="#end-to-end-product-surface-map" title="Permanent link">&para;</a></h2>
@@ -1731,10 +1728,8 @@
     Script["fission-script&lt;br/&gt;Rhai / read-only automation"] --&gt; CLI
     Dynamic["fission-dynamic"] --&gt; Decompiler
     TTD["fission-ttd"] --&gt; Dynamic
-    Plugin["fission-plugin"] --&gt; Decompiler
     Decompiler --&gt; CLI["fission-cli"]
-    CLI --&gt; Debug["debug surfaces&lt;br/&gt;script / disasm / xrefs / inventory / triage"]
-    Plugin --&gt; CLI</code></pre>
+    CLI --&gt; Debug["debug surfaces&lt;br/&gt;script / disasm / xrefs / inventory / triage"]</code></pre>
 <h2 id="loader-pipeline">Loader Pipeline<a class="headerlink" href="#loader-pipeline" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
     Detect["detect&lt;br/&gt;format family"] --&gt; Probe["probe/load-spec&lt;br/&gt;architecture + load spec"]

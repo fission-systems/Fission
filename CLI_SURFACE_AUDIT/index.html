@@ -2120,7 +2120,7 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
 <td><code>fission-plugin</code></td>
 <td>whole crate</td>
 <td>dead from the CLI (only <code>PluginAPI</code> impls are in tests; linked through <code>fission-dynamic</code>'s unused <code>app</code>)</td>
-<td>keep pending issues #557/#451</td>
+<td><strong>deleted</strong> 2026-12-08 after <code>v1.0.0</code>; the event bus moved to <code>fission_dynamic::app::events</code>, plugins go through <a href="https://github.com/fission-systems/fission-plugin-api">fission-plugin-api</a> over the CLI contract</td>
 </tr>
 </tbody>
 </table>

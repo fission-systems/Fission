@@ -2435,10 +2435,10 @@ AArch64 natively.</strong></p>
 <li>KDNET depends on a partly undocumented protocol and on crypto code written
   in-house. Both carry review cost, and live testing needs a VM outside per-PR
   CI.</li>
-<li><code>fission-dynamic</code> still depends on <code>fission-plugin</code> through
-  <code>interactive_runtime</code> (<code>crates/fission-dynamic/Cargo.toml:26-31</code>). The
-  planned deletion of that crate after the tag has to remove it from that
-  feature too.</li>
+<li><code>fission-dynamic</code> depended on <code>fission-plugin</code> through
+  <code>interactive_runtime</code> when this ADR was written. The crate has since been
+  removed (#2141), and its event bus now lives in <code>fission-dynamic</code>
+  (<code>src/app/events.rs</code>).</li>
 </ul>
 <h3 id="not-decided-here">Not decided here<a class="headerlink" href="#not-decided-here" title="Permanent link">&para;</a></h3>
 <ul>

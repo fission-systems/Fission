@@ -1692,10 +1692,10 @@
 <td><strong>No <code>unsafe</code>.</strong> The crate is <code>#![cfg_attr(not(test), forbid(unsafe_code))]</code>. Guest bytes are decoded by SLEIGH and executed by the p-code interpreter over <code>MachineState</code>; there is no compiled code, executable memory, or raw-pointer callback.</td>
 </tr>
 <tr>
-<td><strong>Tier 2 (Live Process / Plugin FFI)</strong></td>
-<td><code>crates/fission-dynamic/src/debug/platform/{macos/mach.rs, windows/**, linux/debugger.rs}</code>, <code>crates/fission-plugin/src/plugin/manager/</code></td>
-<td>Active debugging sessions and explicitly loaded plugins</td>
-<td>Native OS debugging APIs (<code>mach</code>, Win32 debug/memory APIs, <code>ptrace</code>), dynamic plugin symbol resolution and C ABI adapters</td>
+<td><strong>Tier 2 (Live Process)</strong></td>
+<td><code>crates/fission-dynamic/src/debug/platform/{macos/mach.rs, windows/**, linux/debugger.rs}</code></td>
+<td>Active debugging sessions</td>
+<td>Native OS debugging APIs (<code>mach</code>, Win32 debug/memory APIs, <code>ptrace</code>)</td>
 </tr>
 <tr>
 <td><strong>Tier 3 (Host CLI / Internal Helpers)</strong></td>
@@ -1713,6 +1713,12 @@ JIT on 2026-12-02, together with the <code>cranelift-*</code> 0.133.1 dependency
 survives is the first one: guest addresses in p-code <code>LOAD</code>/<code>STORE</code> never
 become host pointers; every guest access goes through <code>MachineState</code> and the
 guest page map.</p>
+<p>The in-tree <code>fission-plugin</code> crate (dylib loading, C ABI adapters and the
+external worker; 59 <code>unsafe</code> lines in <code>src/</code>) was removed on 2026-12-08, after
+<code>v1.0.0</code>. No code path loaded a plugin. Plugins now run out of process through
+<a href="https://github.com/fission-systems/fission-plugin-api">fission-plugin-api</a>,
+which talks to Fission only through the CLI JSON contract, so Fission holds no
+plugin FFI. The 237 baseline above predates both removals.</p>
 <h2 id="2-verification-tooling-scope">2. Verification Tooling Scope<a class="headerlink" href="#2-verification-tooling-scope" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Miri</strong>: can run the emulator's pure-Rust paths; the remaining unsafe

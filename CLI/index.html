@@ -3486,6 +3486,19 @@ runs the binary's code, so use this only on binaries you may run.</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-45-1"><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--addr<span class="w"> </span>0x140001000
 </span><span id="__span-45-2"><a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a>fission_cli<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--limit<span class="w"> </span><span class="m">25</span>
 </span></code></pre></div>
+<p>An address that no discovered function starts at is decompiled as
+<code>sub_&lt;addr&gt;</code>. When that address (from <code>--addr</code> or <code>--addresses-file</code>) lies
+outside every executable section -- <code>.rodata</code>, <code>.data</code>, <code>.init_array</code>, or
+a non-allocated ELF section such as <code>.comment</code>, which the loader maps at 0
+-- it is still decompiled, because code in a writable section
+(unpacked or self-modifying) is real code, but the bytes are not known to be
+code. <code>decomp</code> says so: one <code>warning: 0x... is in .rodata (readable, not
+executable), outside every executable section; ...</code> line on stderr, and under
+<code>--contract v1</code> a <code>{"code": "address_not_executable", "message": ...}</code> entry
+in the envelope's <code>warnings</code>. The JSON rows and the exit code are unchanged.
+A binary that marks no section executable (a raw image or format without
+section permissions) is not checked, and an address in no section at all is
+still a failed row.</p>
 <h3 id="main-options">Main options<a class="headerlink" href="#main-options" title="Permanent link">&para;</a></h3>
 <h4 id="-lang-cgorust"><code>--lang &lt;c|go|rust&gt;</code><a class="headerlink" href="#-lang-cgorust" title="Permanent link">&para;</a></h4>
 <p>Selects the language the code is printed in. The default is <code>c</code>, the scored

@@ -1861,7 +1861,9 @@ links. That is the part this change shrinks.</p>
   <code>linux_guest_abi</code> (<code>FISSION_LIB_PATH</code>).</li>
 </ul>
 <p><code>fission-plugin</code> (4 files) was left alone: its security tests set
-host-secret environment variables for worker processes.</p>
+host-secret environment variables for worker processes. (The crate was
+removed on 2026-12-08; its event-bus tests moved to
+<code>crates/fission-dynamic/tests/integration/event_bus.rs</code>.)</p>
 <p>Test names change from <code>&lt;binary&gt; &lt;test&gt;</code> to <code>integration &lt;file&gt;::&lt;test&gt;</code>.
 nextest still runs every test in a process of its own, so the change in
 isolation is only for <code>cargo test</code> users, who now share a process across what

@@ -2171,7 +2171,10 @@ records:</p>
   gate. Binary size, on and off, is in §12.</p>
 <h2 id="10-plugin-points-later">10. Plugin points (later)<a class="headerlink" href="#10-plugin-points-later" title="Permanent link">&para;</a></h2>
 <p>Plugins come through <code>fission-plugin</code>, are data-shaped, and stay off the
-per-execution hot path:</p>
+per-execution hot path. (Update 2026-12-08: the in-tree <code>fission-plugin</code> crate
+was removed after <code>v1.0.0</code>; a plugin point would now go through
+<a href="https://github.com/fission-systems/fission-plugin-api">fission-plugin-api</a>,
+the out-of-process extension protocol over the CLI contract.)</p>
 <ul>
 <li><strong>Custom mutators.</strong> A plugin returns a batch of candidate inputs for a
   given corpus entry. The engine calls it once per scheduling round, not per
