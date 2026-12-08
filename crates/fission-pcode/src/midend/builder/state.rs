@@ -260,13 +260,13 @@ pub(crate) struct PreviewBuilder<'a> {
     /// adjustment and join.
     pub(crate) rsp_frame_coordinate_table: Option<HashMap<LoweringSite, i64>>,
     /// Past the entry block, the stack pointer's coordinate at each op where
-    /// the walk has one, and in the entry block where it rests on an assumed
-    /// pop. See `entry_analysis::infer_block_stack_pointer_table`.
+    /// the walk proves one. See
+    /// `entry_analysis::infer_block_stack_pointer_table`.
     pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
-    /// The sites of `block_stack_pointer_deltas` whose coordinate rests on a
-    /// call's pop the walk assumed: named from it, not proven. See
-    /// `entry_analysis::BlockStackPointerTable`.
-    pub(crate) stack_pointer_assumed_sites: HashSet<LoweringSite>,
+    /// Whether a call whose pop is not proven reaches a stack-pointer read,
+    /// so every site of the function keeps the old reading of the stack
+    /// pointer. See `entry_analysis::unproven_call_pop_reaches_stack_pointer`.
+    pub(crate) stack_pointer_walk_gated: bool,
     /// Blocks two predecessors reach with the stack pointer proven at
     /// different depths, and the blocks past them. See
     /// `entry_analysis::BlockStackPointerTable`.

@@ -587,14 +587,7 @@ impl SightPass<'_, '_> {
             }
         }
         env.stored = env.stored.join(left);
-        // The callee's own body where analyzed, else the cspec's default
-        // prototype. Unlike the coordinate walk, which reads a default pop
-        // only where the caller's code agrees with it, this pass places the
-        // stack pointer by the default as it always has.
-        let purge = match super::callee_stack_frame_of_call(self.builder.type_context, op) {
-            Some(frame) => frame.return_stack_delta,
-            None => self.builder.options.cspec_extrapop,
-        };
+        let purge = super::callee_return_stack_delta(self.builder.type_context, op);
         match purge {
             Some(delta) => self.set_stack_pointer(env, StackRef::At(stack_pointer).shift(delta)),
             None => self.set_stack_pointer(env, StackRef::Unplaced),

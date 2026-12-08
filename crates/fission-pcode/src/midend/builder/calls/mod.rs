@@ -28,10 +28,10 @@ pub(super) fn callee_stack_frame_of_call(
 /// decoded) is `None`: the cspec's default prototype is a default, not a
 /// fact about the callee. Under `x86gcc.cspec` its `extrapop` is the return
 /// address alone, yet an i386 SysV callee returning an aggregate in memory
-/// pops the hidden pointer (`div` through the PLT ends in `ret 4`). The
-/// stack-pointer coordinate walk in `entry_analysis` takes the default only
-/// where the caller's own code does not contradict it;
-/// `stack_address_sight` places the stack pointer by it.
+/// pops the hidden pointer (`div` through the PLT ends in `ret 4`). Read by
+/// `stack_address_sight` and the stack-pointer coordinate walk in
+/// `entry_analysis`, which keeps the old reading in a function where a call
+/// this proves nothing for reaches a stack-pointer read.
 pub(super) fn callee_return_stack_delta(
     type_context: Option<&PreviewTypeContext>,
     op: &PcodeOp,

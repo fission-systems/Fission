@@ -335,12 +335,23 @@ impl<'a> PreviewBuilder<'a> {
         let mut register_param_aliases =
             entry_analysis::collect_entry_register_param_aliases(pcode, &register_namer);
         register_param_aliases.retain(|_, idx| *idx < entry_arity);
+        let stack_pointer_walk_gated = entry_analysis::unproven_call_pop_reaches_stack_pointer(
+            pcode,
+            options,
+            type_context,
+            &heritage_successors,
+        );
         let (
             stack_frame_size,
             entry_frame_pointer_established,
             rbp_frame_bias,
             rsp_prologue_delta_table,
-        ) = entry_analysis::infer_entry_stack_layout(pcode, options, type_context);
+        ) = entry_analysis::infer_entry_stack_layout(
+            pcode,
+            options,
+            type_context,
+            stack_pointer_walk_gated,
+        );
         let frame_pointer_holds_frame = entry_analysis::frame_pointer_holds_frame(pcode, options);
         // `mov rsp, rbp` returns to the frame only while `rbp` holds it: the
         // same fact the block walk and the `[rbp+k]` slots read.
@@ -454,7 +465,7 @@ impl<'a> PreviewBuilder<'a> {
             rsp_prologue_delta_table,
             rsp_frame_coordinate_table,
             block_stack_pointer_deltas: block_stack_pointer_table.deltas,
-            stack_pointer_assumed_sites: block_stack_pointer_table.assumed,
+            stack_pointer_walk_gated,
             stack_pointer_join_conflicts: block_stack_pointer_table.join_conflicts,
             frame_pointer_holds_frame,
             linear_exit_cache: BuilderCacheMap::default(),

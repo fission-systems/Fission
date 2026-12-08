@@ -6,6 +6,8 @@ use crate::midend::builder::entry_analysis::{
 use crate::midend::builder::memory::signed_const_displacement;
 use fission_midend_core::ir::sanitize_c_identifier;
 
+mod unwalked;
+
 fn resolve_add_op_stack_address(
     builder: &PreviewBuilder<'_>,
     add: &PcodeOp,
@@ -1099,14 +1101,11 @@ impl<'a> PreviewBuilder<'a> {
     /// store's resolved stack offset counts from the post-prologue depth;
     /// the two differ by whatever the caller pushed or released since:
     /// `push 3000; push 1; call f` leaves both values below that depth, at
-    /// the two slots the call's own stack pointer starts at. The coordinate
-    /// is the one the stores' offsets were resolved from, so one assumed past
-    /// an earlier call whose pop nothing proves counts too: taken as zero
-    /// there, `mov [esp], eax; call fprintf` after `call __acrt_iob_func`
-    /// read every staged slot as lying off the call's area, and `fprintf`
-    /// lost all its arguments. Zero -- the offsets are used as they are -- where the
-    /// coordinate at the call is not walked at all, and under a convention
-    /// whose call pushes nothing: the
+    /// the two slots the call's own stack pointer starts at. Zero -- the
+    /// offsets are used as they are -- where the coordinate at the call is
+    /// not proven, which is where the stores' offsets keep the old reading
+    /// too ([`Self::proven_stack_pointer_coordinate`]), and under a
+    /// convention whose call pushes nothing: the
     /// caller there writes its outgoing arguments at fixed offsets from a
     /// stack pointer it does not move around a call, and the coordinate a
     /// fixed-frame table gives its calls is no argument base. Subtracted on
@@ -1128,7 +1127,7 @@ impl<'a> PreviewBuilder<'a> {
                 .rposition(|op| op.address != call.address)
                 .map_or(0, |last_other| last_other + 1)
         });
-        self.walked_stack_pointer_coordinate(LoweringSite {
+        self.proven_stack_pointer_coordinate(LoweringSite {
             block_idx: self.lowering_block_index(block),
             op_idx: call_instruction_start,
         })
@@ -1245,6 +1244,9 @@ impl<'a> PreviewBuilder<'a> {
     ) -> Result<Vec<PreHirExpr>, MlilPreviewError> {
         const MAX_STACK_ARGS: usize = 32;
 
+        if self.stack_pointer_walk_gated {
+            return self.recover_x86_32_stack_args_unwalked(block, call_idx);
+        }
         // Prefer ESP-staged [esp+k] (k≥0) for CallInd/Call: gcc -O0 writes
         // args at [esp]/[esp+4] then pushes retaddr. Push-style reverse scan
         // would see only the [esp] store and stop before [esp+4].
@@ -2647,7 +2649,7 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
     ) -> Option<i64> {
-        x86_caller_cleanup_after(block, call_idx, None, |vn| self.is_x86_32_esp(vn))
+        x86_caller_cleanup_after(block, call_idx, |vn| self.is_x86_32_esp(vn))
             .map(|(released, _)| released)
     }
 
@@ -2954,6 +2956,10 @@ impl<'a> PreviewBuilder<'a> {
     /// passes `f(ebp)`, the push scan ending at the load, and the pushes of
     /// 44 and `eax`, which only call setup separates from the call, were
     /// dropped as arguments all the same.
+    ///
+    /// In a function that keeps the old reading of the stack pointer
+    /// (`stack_pointer_walk_gated`), the rule from before the walk
+    /// (`call_recovery::unwalked`).
     pub(in crate::midend::builder) fn store_is_recovered_call_arg(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2964,6 +2970,9 @@ impl<'a> PreviewBuilder<'a> {
         };
         if !self.x86_32_stack_call_args_enabled() {
             return self.x86_64_store_is_pushed_call_argument(block, op_idx);
+        }
+        if self.stack_pointer_walk_gated {
+            return self.x86_32_store_is_recovered_call_arg_unwalked(block, op_idx);
         }
         if op.opcode != PcodeOpcode::Store {
             return false;
@@ -3032,21 +3041,12 @@ impl<'a> PreviewBuilder<'a> {
     /// load before the call at `call_idx`, or the call may be handed its
     /// address ([`Self::x86_32_call_seen_handed_slots`]).
     ///
-    /// A load is compared at the coordinates the block walk has for the two
-    /// ops, proven or resting on a pop it assumed
-    /// ([`Self::walked_stack_pointer_coordinate`]): the ones both slots are
-    /// named from, so a load that names the store's slot reads it. Compared
-    /// at proven coordinates only, a store read back past a call whose pop is
-    /// not proven went as an argument only, and the load was left a slot
-    /// nothing wrote.
-    ///
-    /// The call's sight is asked only where the store and the call are both
-    /// proven, as before: it answers "may" for any address of no known
-    /// place, and kept on that answer at an assumed coordinate, a push in a
-    /// function whose prologue sets `ebp` took the name of the `[ebp-k]`
-    /// local its key shares (`local_20 = uVar312;` overwrote a loop
-    /// counter's `local_20`). `false` where the walk has no coordinate for
-    /// the store: it then goes as the argument it is, as before.
+    /// Compared at the coordinates the block walk proves for the ops
+    /// ([`Self::proven_stack_pointer_coordinate`]), so a load that names the
+    /// store's slot reads it. The call's sight is asked only where the call
+    /// is proven too: it answers "may" for any address of no known place.
+    /// `false` where the walk proves no coordinate for the store: it then
+    /// goes as the argument it is, as before.
     fn x86_32_store_slot_reached_before_call(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -3058,7 +3058,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         let block_idx = self.lowering_block_index(block);
         let coordinate_at = |index: usize| {
-            self.walked_stack_pointer_coordinate(LoweringSite {
+            self.proven_stack_pointer_coordinate(LoweringSite {
                 block_idx,
                 op_idx: index,
             })
@@ -3092,16 +3092,7 @@ impl<'a> PreviewBuilder<'a> {
         }
         // The sight is measured from the call op's own stack pointer, the
         // callee's entry one, below the return address the call pushed.
-        let proven_at = |index: usize| {
-            self.proven_stack_pointer_coordinate(LoweringSite {
-                block_idx,
-                op_idx: index,
-            })
-        };
-        if proven_at(store_idx).is_none() {
-            return false;
-        }
-        let Some(area) = proven_at(call_idx).and_then(|entry| end.checked_sub(entry)) else {
+        let Some(area) = coordinate_at(call_idx).and_then(|entry| end.checked_sub(entry)) else {
             return false;
         };
         area > 0 && self.x86_32_call_seen_handed_slots(block, call_idx, 0, area)
