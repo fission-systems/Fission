@@ -8,6 +8,7 @@ tested on canned JSON:
   draft_notes.py collect --prev v0.3.0 --target <sha> --out prs.json
   draft_notes.py render  --data prs.json --version v0.4.0 --out docs/changelog/v0.4.0.md
   draft_notes.py draft   --version v0.4.0 [--prev TAG] [--target SHA] --out ...
+  draft_notes.py bump    [--version v0.4.0] [--prev TAG | --data prs.json]
 
 What goes where:
 
@@ -20,7 +21,12 @@ What goes where:
 * A PR with no managed label is classified by its conventional title prefix:
   `fix` -> Correctness Fixes, `perf` -> Performance, `docs` -> Documentation,
   `test`/`ci` -> Testing & Infrastructure, `refactor` -> Internal,
-  `feat` -> New Capabilities, and `type!:` -> Breaking Changes.
+  `feat` -> New Capabilities. A `type!:` title is Breaking Changes whatever
+  the labels.
+* The version is checked against the sections (docs/VERSIONING.md, "Bump
+  rule"): a PR under Breaking Changes forces a major release, one under New
+  Capabilities a minor one, anything else a patch. `draft` refuses a smaller
+  version and names the PRs that force the bump; `bump` prints the minimum.
 * Anything else goes under Other and is named in a "needs a label" line, so
   nothing is dropped silently. Bot authors and `skip-changelog` PRs are
   excluded and recorded in a trailing HTML comment.
@@ -157,19 +163,125 @@ def exclusion(pr: dict) -> str | None:
 
 
 def classify(pr: dict) -> tuple[str, str]:
-    """Return (section key, how): how is "label", "prefix" or "unclassified"."""
+    """Return (section key, how): how is "label", "prefix" or "unclassified".
+
+    A `type!:` title marks a breaking change at the Breaking Changes section's
+    own precedence, so it wins over every other label: a `fix!:` PR labelled
+    `bug` is a breaking change, not a fix.
+    """
     labels = set(pr.get("labels", []))
+    m = PREFIX_RE.match(pr.get("title", ""))
     for key, _, section_labels in SECTIONS:
         if labels.intersection(section_labels):
             return key, "label"
-    m = PREFIX_RE.match(pr.get("title", ""))
-    if m:
-        if m.group("bang"):
+        if key == "breaking" and m and m.group("bang"):
             return "breaking", "prefix"
+    if m:
         key = TITLE_PREFIX.get(m.group("type").lower())
         if key:
             return key, "prefix"
     return "other", "unclassified"
+
+
+# ---------------------------------------------------------------- version bump
+
+BUMPS = ("patch", "minor", "major")
+# The bump a section forces (docs/VERSIONING.md, "Bump rule"). Every other
+# section, an unclassified PR and a commit without a PR force a patch.
+SECTION_BUMP = {"breaking": "major", "capabilities": "minor"}
+
+
+def version_parts(version: str) -> tuple[int, int, int, str]:
+    """(major, minor, patch, pre-release suffix) of a SemVer tag or version."""
+    m = SEMVER_RE.match(version.strip())
+    if not m:
+        raise SystemExit(f"draft_notes: {version!r} is not a SemVer version")
+    return int(m.group(1)), int(m.group(2)), int(m.group(3)), (m.group(4) or "")[1:]
+
+
+def required_bump(data: dict) -> tuple[str, list[tuple[dict, str]]]:
+    """The smallest bump the PRs in `data` allow, and the PRs that force it.
+
+    A PR forces the bump of the section `classify` lists it under, so the
+    notes' Breaking Changes and New Capabilities sections are exactly what
+    makes a release major or minor. PRs the notes exclude (bot authors,
+    `skip-changelog`, Release PRs) force nothing. Returns (level, [(pr,
+    section heading)]), the forcing PRs in number order; none for a patch.
+    """
+    headings = {key: heading for key, heading, _ in SECTIONS}
+    level = "patch"
+    forcing: list[tuple[dict, str]] = []
+    for pr in sorted(data.get("pull_requests", []), key=lambda p: p["number"]):
+        if exclusion(pr):
+            continue
+        key, _ = classify(pr)
+        bump = SECTION_BUMP.get(key, "patch")
+        if BUMPS.index(bump) > BUMPS.index(level):
+            level, forcing = bump, []
+        if bump == level and bump != "patch":
+            forcing.append((pr, headings[key]))
+    return level, forcing
+
+
+def minimum_version(previous: str, level: str) -> tuple[int, int, int]:
+    """The smallest MAJOR.MINOR.PATCH a `level` bump from `previous` allows.
+
+    Before 1.0 a breaking change needs only a minor bump (SemVer item 4).
+    After a pre-release `X.Y.Z-rc.N`, its release `X.Y.Z` already carries a
+    bump: a patch-level change allows `X.Y.Z` itself, a minor one does too
+    when `Z` is 0, and a major one when `Y` and `Z` are both 0.
+    """
+    major, minor, patch, pre = version_parts(previous)
+    if level == "major" and major == 0:
+        level = "minor"
+    if pre and (
+        level == "patch"
+        or (level == "minor" and patch == 0)
+        or (level == "major" and minor == 0 and patch == 0)
+    ):
+        return major, minor, patch
+    if level == "major":
+        return major + 1, 0, 0
+    if level == "minor":
+        return major, minor + 1, 0
+    return major, minor, patch + 1
+
+
+def bump_report(data: dict, version: str | None = None) -> tuple[bool, str]:
+    """Check `version` (if given) against the minimum bump since the previous
+    tag. Returns (allowed, report); the report names the PRs that force a
+    minor or major bump. A pre-release is checked on its base version:
+    `v1.1.0-rc.1` needs what `v1.1.0` needs."""
+    level, forcing = required_bump(data)
+    prev = data["previous_tag"]
+    floor = minimum_version(prev, level)
+    floor_tag = "v{}.{}.{}".format(*floor)
+    shown = level
+    if level == "major" and version_parts(prev)[0] == 0:
+        shown = "major, a minor bump before 1.0"
+    lines = [f"Minimum bump from {prev}: {shown} ({floor_tag} or later)."]
+    if forcing:
+        lines.append(f"Forced to {level} by:")
+        lines.extend(f"  #{pr['number']} {pr['title'].strip()} ({heading})" for pr, heading in forcing)
+    if version is None:
+        return True, "\n".join(lines) + "\n"
+    tag = normalize_tag(version)
+    if version_parts(tag)[:3] >= floor:
+        return True, "\n".join(lines + [f"{tag} is allowed."]) + "\n"
+    refusal = [
+        f"draft_notes: refusing {tag}: it is smaller than the minimum bump from {prev}.",
+        *lines,
+        f"Choose {floor_tag} or later, or fix the label or title of a misclassified PR and "
+        'run again (docs/VERSIONING.md, "Bump rule").',
+    ]
+    return False, "\n".join(refusal) + "\n"
+
+
+def check_version(data: dict, version: str) -> None:
+    """Refuse a requested version smaller than the PRs since the previous tag allow."""
+    allowed, report = bump_report(data, version)
+    if not allowed:
+        raise SystemExit(report.rstrip("\n"))
 
 
 # ---------------------------------------------------------------- evidence
@@ -507,9 +619,11 @@ def git(git_dir: Path, *args: str) -> str:
     return run(["git", *args], cwd=git_dir).strip()
 
 
-def previous_tag(git_dir: Path, target: str, version: str) -> str:
-    tag = normalize_tag(version)
-    cmd = ["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "--exclude", tag]
+def previous_tag(git_dir: Path, target: str, version: str | None) -> str:
+    tag = normalize_tag(version) if version else ""
+    cmd = ["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"]
+    if tag:
+        cmd += ["--exclude", tag]
     if "-" not in tag:
         # A final release follows the previous final release, not its rcs.
         cmd += ["--exclude", "v*-*"]
@@ -642,6 +756,16 @@ def main(argv: list[str] | None = None) -> int:
     p_draft.add_argument("--pr-body-out", help="also write the Release PR description")
     p_draft.add_argument("--candidate-out", help="also write the candidate record JSON")
 
+    p_bump = sub.add_parser(
+        "bump",
+        help="print the minimum version bump since the previous tag; with --version, "
+        "exit 1 if that version is smaller",
+    )
+    common_collect(p_bump)
+    p_bump.add_argument("--data", help="collected JSON (default: collect now)")
+    p_bump.add_argument("--prev", help="previous tag (default: nearest older v* tag)")
+    p_bump.add_argument("--version", help="the version to check")
+
     args = parser.parse_args(argv)
     if args.cmd == "render":
         data = json.loads(Path(args.data).read_text(encoding="utf-8"))
@@ -653,10 +777,23 @@ def main(argv: list[str] | None = None) -> int:
         write(args.out, dump(collect(args.repo, args.prev, args.target, git_dir)))
         return 0
 
+    if args.cmd == "bump":
+        if args.data:
+            data = json.loads(Path(args.data).read_text(encoding="utf-8"))
+        else:
+            prev = args.prev or previous_tag(git_dir, args.target, args.version)
+            data = collect(args.repo, prev, args.target, git_dir)
+        allowed, report = bump_report(data, args.version)
+        (sys.stdout if allowed else sys.stderr).write(report)
+        return 0 if allowed else 1
+
     prev = args.prev or previous_tag(git_dir, args.target, args.version)
     data = collect(args.repo, prev, args.target, git_dir)
     if args.data_out:
         write(args.data_out, dump(data))
+    # Before anything is written: a version smaller than the merged PRs allow
+    # (docs/VERSIONING.md, "Bump rule") is refused, naming the PRs.
+    check_version(data, args.version)
     notes = render(data, args.version, read_optional(args.previous_notes))
     write(args.out, notes)
     if args.pr_body_out:
