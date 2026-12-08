@@ -105,7 +105,7 @@ impl Run {
             .vfs
             .files
             .get(&1)
-            .map(|f| f.content.clone())
+            .map(|f| f.content.to_vec())
             .unwrap_or_default()
     }
 }

@@ -102,9 +102,10 @@ pub enum StartConvention {
     Cdecl,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Context {
     registers: RegisterState,
+    last_error: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -127,6 +128,7 @@ enum Status {
     Exited(u32),
 }
 
+#[derive(Clone, Debug)]
 struct Thread {
     handle: u64,
     teb: u64,
@@ -141,7 +143,7 @@ enum Object {
     Thread(u64),
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Debug)]
 pub struct WindowsThreads {
     current: Option<u64>,
     threads: BTreeMap<u64, Thread>,
@@ -159,6 +161,14 @@ pub struct WindowsThreads {
 }
 
 impl WindowsThreads {
+    /// A rough count of the heap the thread table holds.
+    pub fn approx_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.threads.len() * (std::mem::size_of::<Thread>() + 48)
+            + self.objects.len() * (std::mem::size_of::<Object>() + 48)
+            + self.runnable.len() * 8
+    }
+
     /// The thread that is running now.
     pub fn current_tid(&self) -> u64 {
         self.current.unwrap_or(ROOT_TID)
@@ -400,12 +410,13 @@ impl WindowsThreads {
         self.switch(emu)
     }
 
-    /// Complete `api`'s return in the running thread and keep its registers.
+    /// Complete `api`'s return and save the running thread's context.
     fn save_current(&mut self, emu: &mut Emulator, api: &str) -> Result<()> {
         emu.simulate_return_for(api)?;
         let me = self.current_tid();
         let context = Context {
             registers: emu.register_state_at(emu.pc),
+            last_error: emu.win_last_error,
         };
         if let Some(thread) = self.threads.get_mut(&me) {
             thread.context = Some(context);
@@ -491,6 +502,7 @@ impl WindowsThreads {
             .ok_or_else(|| anyhow::anyhow!("thread {tid} has no saved context"))?;
         self.current = Some(tid);
         emu.restore_thread_register_state(&context.registers)?;
+        emu.win_last_error = context.last_error;
         set_segment_base(emu, teb);
         emu.current_tid = tid;
         emu.pc_override = Some(context.registers.pc);
@@ -591,7 +603,10 @@ impl WindowsThreads {
             Thread {
                 handle,
                 teb,
-                context: Some(Context { registers }),
+                context: Some(Context {
+                    registers,
+                    last_error: 0,
+                }),
                 status: if suspended {
                     Status::Suspended
                 } else {

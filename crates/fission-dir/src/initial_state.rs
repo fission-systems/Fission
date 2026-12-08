@@ -34,7 +34,7 @@ pub const DEFAULT_RUNS: usize = 256;
 pub const DEFAULT_SEED: u64 = 0x6b75_6e61_6669_7373;
 
 /// Runs whose every word is an edge value.
-pub const EDGE_RUNS: u32 = 16;
+pub const EDGE_RUNS: u32 = 18;
 
 /// How many runs, from which seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +93,14 @@ const EDGES: [u64; 24] = [
     64,
 ];
 
+/// Which edge value the word `h` picks: reduced in `u64`, so the pick (and
+/// every initial state) is the same on a 32-bit host such as wasm32 as on a
+/// 64-bit one. `(h >> 8) as usize % len` truncated to the low 32 bits first
+/// there, and the same seed and run drew different states.
+fn edge_index(h: u64) -> usize {
+    ((h >> 8) % EDGES.len() as u64) as usize
+}
+
 /// One part of a uniform run: every word the same, or drawn as usual.
 #[derive(Debug, Clone, Copy)]
 enum Uniform {
@@ -102,7 +110,7 @@ enum Uniform {
 use Uniform::{Drawn, Word};
 
 /// The first runs, as (arguments and registers; call results; memory).
-pub const UNIFORM_RUNS: usize = 8;
+pub const UNIFORM_RUNS: usize = 10;
 const UNIFORM: [(Uniform, Uniform, Uniform); UNIFORM_RUNS] = [
     (Word(0), Word(0), Word(0)),
     (Word(u64::MAX), Word(u64::MAX), Word(u64::MAX)),
@@ -112,6 +120,12 @@ const UNIFORM: [(Uniform, Uniform, Uniform); UNIFORM_RUNS] = [
     (Drawn, Word(1), Word(0)),
     (Drawn, Drawn, Word(0)),
     (Drawn, Word(0), Word(u64::MAX)),
+    // The low 32 bits of every slot are zero and the high 32 are not: a
+    // 32-bit parameter that is a count or a flag takes its zero path while a
+    // wider value passes through the same register unmasked. A drawn word
+    // has its low half zero about once in 2^32, so no other run reaches it.
+    (Word(0xffff_ffff_0000_0000), Word(0), Word(0)),
+    (Word(0x0000_0001_0000_0000), Word(0), Word(0)),
 ];
 
 /// In a drawn run, one call result in this many is zero: a null pointer, a
@@ -169,7 +183,7 @@ impl InitialState {
         }
         let edge_run = (UNIFORM_RUNS as u32..EDGE_RUNS).contains(&self.run);
         if edge_run || h.is_multiple_of(8) {
-            EDGES[(h >> 8) as usize % EDGES.len()]
+            EDGES[edge_index(h)]
         } else {
             splitmix(h)
         }
@@ -487,6 +501,17 @@ pub struct InitialStateIdentity {
 mod tests {
     use super::*;
 
+    /// The edge pick reads every bit of the word, not the low 32: `h >> 8`
+    /// here is 2^40, which is 16 mod 24 and would be 0 truncated to a
+    /// 32-bit `usize`. Native, this pins the arithmetic; the wasm32 build
+    /// is checked end to end by `fission-wasm/tests/node/smoke.mjs`, whose
+    /// run counts must equal the native command's.
+    #[test]
+    fn the_edge_pick_does_not_depend_on_the_host_word_size() {
+        assert_eq!(edge_index(1 << 48), 16);
+        assert_eq!(edge_index((1 << 48) | (5 << 8)), (16 + 5) % EDGES.len());
+    }
+
     #[test]
     fn a_run_is_a_pure_function_of_its_seed_and_number() {
         let a = InitialState::new(DEFAULT_SEED, 40);
@@ -551,6 +576,20 @@ mod tests {
             .filter(|&i| EDGES.contains(&late.register_word(i)))
             .count();
         assert!((50..200).contains(&edges), "about one in eight: {edges}");
+    }
+
+    #[test]
+    fn a_uniform_run_leaves_the_low_half_of_a_64_bit_argument_zero_and_the_high_half_not() {
+        let hi_run = (0..UNIFORM_RUNS as u32)
+            .map(|run| InitialState::new(DEFAULT_SEED, run))
+            .find(|s| s.argument_word(0, &NirType::Unknown, 64) == 0xffff_ffff_0000_0000)
+            .expect("a uniform run with only the high half set");
+        for i in 0..4 {
+            let w = hi_run.argument_word(i, &NirType::Unknown, 64);
+            assert_eq!((w as u32, w >> 32), (0, 0xffff_ffff), "slot {i}");
+            // A 32-bit target reads the low half: zero, as the all-zero run.
+            assert_eq!(hi_run.argument_word(i, &NirType::Unknown, 32), 0);
+        }
     }
 
     #[test]

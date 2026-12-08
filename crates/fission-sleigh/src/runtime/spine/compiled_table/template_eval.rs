@@ -47,7 +47,10 @@ fn const_varnode(value: u64, size: u32) -> Varnode {
     Varnode::constant(u64_to_i64_bits(value), size)
 }
 
-fn space_id_const_varnode(space: &CompiledSpaceRef, role: &str) -> Result<Varnode> {
+fn space_id_const_varnode(
+    space: &crate::runtime::spine::RuntimeSpaceRef,
+    role: &str,
+) -> Result<Varnode> {
     let value = i64::try_from(space.index)
         .map_err(|_| anyhow!("{role} space id {} exceeds i64", space.index))?;
     Ok(Varnode::constant(value, 4))
@@ -93,6 +96,33 @@ fn label_id_from_op_tpl(op: &CompiledOpTpl) -> Result<u64> {
         bail!("LABEL template input offset must be a real label id");
     };
     Ok(*value)
+}
+
+fn template_label_span(num_labels: u32, ops: &[CompiledOpTpl]) -> Result<u64> {
+    let mut max_plus_one = u64::from(num_labels);
+    for op in ops {
+        if op.opcode == CompiledOpTplOpcode::Label {
+            let id = label_id_from_op_tpl(op)?;
+            let next = id
+                .checked_add(1)
+                .ok_or_else(|| anyhow!("label id {id} overflows label span"))?;
+            max_plus_one = max_plus_one.max(next);
+        }
+        if matches!(
+            op.opcode,
+            CompiledOpTplOpcode::Branch | CompiledOpTplOpcode::CBranch
+        ) {
+            if let Some(first) = op.inputs.first() {
+                if let Some(id) = relative_label_target(first) {
+                    let next = id
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow!("relative label id {id} overflows label span"))?;
+                    max_plus_one = max_plus_one.max(next);
+                }
+            }
+        }
+    }
+    Ok(max_plus_one)
 }
 
 fn required_const_tpl_u32(value: Option<u64>, role: &str) -> Result<u32> {
@@ -174,6 +204,10 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked(
     let mut emitter =
         CompiledTableEmitter::new(compiled, address, memory_window, memory_base, flow);
     emitter.window_read = window_read;
+    emitter.next_label_base = template_label_span(
+        decoded.constructor_template.num_labels,
+        &decoded.constructor_template.ops,
+    )?;
     // If the template uses InstNext2 (delay-slot architectures), pre-decode the
     // delay-slot instruction to get its actual length.
     if (uses_inst_next2(&decoded.constructor_template.ops)
@@ -182,9 +216,10 @@ pub(super) fn emit_pcode_for_state_with_bytes_tracked(
     {
         emitter.precompute_delay_slot_length(decoded.length)?;
     }
-    let details = RuntimeTemplateEvaluator::new(&mut emitter)
+    let mut details = RuntimeTemplateEvaluator::new(&mut emitter)
         .emit(&compiled.entry_id, decoded)
         .map_err(|err| template_emit_error(compiled, err))?;
+    details.delay_slot_bytes = emitter.delay_slot_bytes;
     Ok((emitter.finish()?, details))
 }
 
@@ -315,11 +350,17 @@ pub(super) struct CompiledTableEmitter<'c> {
     unique_space_index: u64,
     /// Mapping from space index to space reference, derived from `.sla` metadata.
     sla_spaces: std::collections::BTreeMap<u64, CompiledSpaceRef>,
-    /// Label positions: `label_num` → emitter op count at the time the Label was seen.
+    /// Label positions: scoped `label_num` → emitter op count at the time the Label was seen.
     /// Used for `resolveRelatives()` post-processing.
     label_positions: std::collections::BTreeMap<u64, u32>,
+    /// Per-template label base (Ghidra `PcodeCacher` `labelbase`), isolating
+    /// parent constructors, `BUILD` subconstructors, `CROSSBUILD` sections, and
+    /// `DELAYSLOT` targets that each number their own local labels `0..num_labels`.
+    current_label_base: u64,
+    /// Monotonic high-water label id allocated across template scopes in this instruction.
+    next_label_base: u64,
     /// Branch ops whose destination is a p-code-internal label: `(op index,
-    /// label_num)`.
+    /// scoped label_num)`.
     ///
     /// Ghidra's `PcodeCacher` keeps the same list (`label_refs`) and patches
     /// each site in `resolveRelatives()`. Recording the site is the only way
@@ -331,6 +372,10 @@ pub(super) struct CompiledTableEmitter<'c> {
     /// Pre-computed delay slot instruction length in bytes (first slot only).
     /// Used for `InstNext2 = inst_next + delay_slot_length`.
     delay_slot_length: Option<u32>,
+    /// Bytes of delay-slot instructions emitted inline into this instruction's
+    /// p-code (`DelaySlotIndirect`), reported as
+    /// [`RuntimeExecutionDetails::delay_slot_bytes`].
+    delay_slot_bytes: u32,
     flow: FlowEmitOptions,
     /// Ghidra `PcodeEmit.build(construct, secnum)` — named-section pcode uses secnum ≥ 0.
     pcode_build_secnum: i32,
@@ -372,8 +417,11 @@ impl<'c> CompiledTableEmitter<'c> {
             unique_space_index: compiled.sla_unique_space_index,
             sla_spaces: compiled.sla_spaces.clone(),
             label_positions: std::collections::BTreeMap::new(),
+            current_label_base: 0,
+            next_label_base: 0,
             pending_label_refs: Vec::new(),
             delay_slot_length: None,
+            delay_slot_bytes: 0,
             flow,
             pcode_build_secnum: -1,
             in_delay_slot: false,
@@ -422,7 +470,10 @@ impl<'c> CompiledTableEmitter<'c> {
         Ok(())
     }
 
-    fn truncate_to_pointer_size(space: &CompiledSpaceRef, offset: u64) -> Result<u64> {
+    fn truncate_to_pointer_size(
+        space: &crate::runtime::spine::RuntimeSpaceRef,
+        offset: u64,
+    ) -> Result<u64> {
         let bits = space
             .addr_size
             .checked_mul(8)
@@ -438,7 +489,7 @@ impl<'c> CompiledTableEmitter<'c> {
         &mut self,
         tpl: &CompiledVarnodeTpl,
         state: &RuntimeConstructState,
-    ) -> Result<(CompiledSpaceRef, u64)> {
+    ) -> Result<(crate::runtime::spine::RuntimeSpaceRef, u64)> {
         match tpl {
             CompiledVarnodeTpl::Varnode {
                 space: space_tpl,
@@ -491,13 +542,44 @@ impl<'c> CompiledTableEmitter<'c> {
         })
     }
 
+    fn scoped_label(&self, local_label: u64) -> Result<u64> {
+        self.current_label_base
+            .checked_add(local_label)
+            .ok_or_else(|| {
+                anyhow!(
+                    "scoped label overflow: base={}, local={local_label}",
+                    self.current_label_base
+                )
+            })
+    }
+
+    fn with_label_scope<T>(
+        &mut self,
+        num_labels: u32,
+        ops: &[CompiledOpTpl],
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let span = template_label_span(num_labels, ops)?;
+        let base = self.next_label_base;
+        self.next_label_base = base
+            .checked_add(span)
+            .ok_or_else(|| anyhow!("label base allocator overflow"))?;
+        let saved_base = self.current_label_base;
+        self.current_label_base = base;
+        let result = f(self);
+        self.current_label_base = saved_base;
+        result
+    }
+
     /// Remember that the branch just emitted targets a p-code-internal label.
     ///
     /// Called immediately after the emit, so the op index is the last one.
     fn note_label_ref(&mut self, label: Option<u64>) -> Result<()> {
-        let Some(label_num) = label else {
+        let Some(local_label) = label else {
             return Ok(());
         };
+        let label_num = self.scoped_label(local_label)?;
+        self.next_label_base = self.next_label_base.max(label_num.saturating_add(1));
         let op_index = self
             .emitter
             .op_count()?
@@ -579,7 +661,8 @@ impl<'c> CompiledTableEmitter<'c> {
                 // Labels themselves don't emit pcode ops; they are position markers.
                 // Ghidra PcodeCompile::placeLabel encodes the label id in the
                 // first input varnode's offset, with no output varnode.
-                let label_num = label_id_from_op_tpl(op)?;
+                let label_num = self.scoped_label(label_id_from_op_tpl(op)?)?;
+                self.next_label_base = self.next_label_base.max(label_num.saturating_add(1));
                 // Use the emitter's actual op count so even recursively emitted ops
                 // (via BUILD) are accounted for correctly.
                 self.label_positions
@@ -952,7 +1035,6 @@ impl<'c> CompiledTableEmitter<'c> {
                 let unique_seed =
                     RuntimePcodeEmitter::unique_seed_for_address(self.uniq_mask, target_pc);
                 let saved_emit = self.emitter.emit_context();
-                let saved_labels = std::mem::take(&mut self.label_positions);
                 let saved_built = std::mem::take(&mut self.built_operands);
                 let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
                 self.emitter.set_emit_context(target_pc, unique_seed);
@@ -963,15 +1045,16 @@ impl<'c> CompiledTableEmitter<'c> {
                             "crossbuild: named template section {section} missing at target 0x{target_pc:x}"
                         );
                     };
-                    for cop in &named.ops {
-                        self.emit_op_template(&cross_state, cop)?;
-                    }
-                    Ok(())
+                    self.with_label_scope(named.num_labels, &named.ops, |this| {
+                        for cop in &named.ops {
+                            this.emit_op_template(&cross_state, cop)?;
+                        }
+                        Ok(())
+                    })
                 })();
                 self.crossbuild_depth -= 1;
                 self.exported_build_varnodes = saved_exported;
                 self.built_operands = saved_built;
-                self.label_positions = saved_labels;
                 self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
                 emit_result
             }
@@ -1012,19 +1095,21 @@ impl<'c> CompiledTableEmitter<'c> {
                         let unique_seed =
                             RuntimePcodeEmitter::unique_seed_for_address(self.uniq_mask, slot_pc);
                         let saved_emit = self.emitter.emit_context();
-                        let saved_labels = std::mem::take(&mut self.label_positions);
                         let saved_built = std::mem::take(&mut self.built_operands);
                         let saved_exported = std::mem::take(&mut self.exported_build_varnodes);
                         self.emitter.set_emit_context(slot_pc, unique_seed);
-                        let inner = (|| -> Result<()> {
-                            for cop in &slot_state.constructor_template.ops {
-                                self.emit_op_template(&slot_state, cop)?;
-                            }
-                            Ok(())
-                        })();
+                        let inner = self.with_label_scope(
+                            slot_state.constructor_template.num_labels,
+                            &slot_state.constructor_template.ops,
+                            |this| {
+                                for cop in &slot_state.constructor_template.ops {
+                                    this.emit_op_template(&slot_state, cop)?;
+                                }
+                                Ok(())
+                            },
+                        );
                         self.exported_build_varnodes = saved_exported;
                         self.built_operands = saved_built;
-                        self.label_positions = saved_labels;
                         self.emitter.set_emit_context(saved_emit.0, saved_emit.1);
                         inner?;
                         fall_offset = fall_offset
@@ -1033,6 +1118,11 @@ impl<'c> CompiledTableEmitter<'c> {
                         byte_count = byte_count
                             .checked_add(slot_len)
                             .ok_or_else(|| anyhow!("delay slot byte count overflow"))?;
+                    }
+                    // Only the instruction's own delay slot moves its
+                    // fall-through, not one inside a CROSSBUILD target.
+                    if self.crossbuild_depth == 0 {
+                        self.delay_slot_bytes = self.delay_slot_bytes.max(byte_count);
                     }
                     Ok(())
                 })();
@@ -1091,15 +1181,25 @@ impl<'c> CompiledTableEmitter<'c> {
                 if child.constructor_template.ops.is_empty() {
                     self.pcode_build_secnum = build_operand_section_index(operand_index)?;
                     if let Some(Some(named_tpl)) = state.named_templates.get(operand_index) {
-                        for named_op in &named_tpl.ops {
-                            self.emit_op_template(child, named_op)?;
-                        }
+                        self.with_label_scope(named_tpl.num_labels, &named_tpl.ops, |this| {
+                            for named_op in &named_tpl.ops {
+                                this.emit_op_template(child, named_op)?;
+                            }
+                            Ok(())
+                        })?;
                     }
                 } else {
                     self.pcode_build_secnum = -1;
-                    for child_op in &child.constructor_template.ops {
-                        self.emit_op_template(child, child_op)?;
-                    }
+                    self.with_label_scope(
+                        child.constructor_template.num_labels,
+                        &child.constructor_template.ops,
+                        |this| {
+                            for child_op in &child.constructor_template.ops {
+                                this.emit_op_template(child, child_op)?;
+                            }
+                            Ok(())
+                        },
+                    )?;
                 }
                 Ok(child
                     .constructor_template
@@ -1570,15 +1670,19 @@ impl<'c> CompiledTableEmitter<'c> {
         &mut self,
         template: &CompiledSpaceTpl,
         state: &RuntimeConstructState,
-    ) -> Result<CompiledSpaceRef> {
+    ) -> Result<crate::runtime::spine::RuntimeSpaceRef> {
         match template {
-            CompiledSpaceTpl::SpaceRef(space) => Ok(space.clone()),
+            CompiledSpaceTpl::SpaceRef(space) => {
+                Ok(crate::runtime::spine::RuntimeSpaceRef::from_compiled(space))
+            }
             CompiledSpaceTpl::Const(const_tpl) => {
                 let space_id = self.resolve_const_value(const_tpl, state)?;
                 // Look up the space name from the SLA-derived space table instead
                 // of using a hardcoded architecture-specific mapping.
                 if let Some(space_ref) = self.sla_spaces.get(&space_id) {
-                    return Ok(space_ref.clone());
+                    return Ok(crate::runtime::spine::RuntimeSpaceRef::from_compiled(
+                        space_ref,
+                    ));
                 }
                 bail!("SpaceTpl references unknown SLA space id {space_id}")
             }
@@ -1629,7 +1733,8 @@ impl<'c> CompiledTableEmitter<'c> {
                 // with the actual relative op offset after all ops are emitted.
                 // Uses Ghidra's convention: -(label_num + 1) so the value is in the
                 // RELATIVE_LABEL_SENTINEL_THRESHOLD range (large unsigned values).
-                encode_relative_sentinel(*label_num)
+                let scoped = self.scoped_label(*label_num)?;
+                encode_relative_sentinel(scoped)
             }
             CompiledConstTpl::InstNext2 => {
                 // Ghidra: inst_next2 = inst_next + delay_slot_instruction_length.
@@ -1865,10 +1970,14 @@ mod tests {
             pcode_ops: Vec::new(),
             pattern_nodes: Vec::new(),
             sla_spaces: spaces,
+            sla_default_space_index: None,
+            fast_spaces: Default::default(),
             sla_unique_space_index: 0,
             sla_register_space_index: 0,
             sla_uniqbase: 0,
             sla_uniqmask: u64::MAX,
+            sla_alignment: 1,
+            sla_context_flow_mask: Vec::new(),
             userops: std::sync::Arc::new(std::collections::BTreeMap::new()),
         }
     }
@@ -1910,12 +2019,12 @@ mod tests {
             absolute_offset: 0,
             relative_length: 0,
             length: 0,
-            match_trace: RuntimeMatchTrace {
+            match_trace: Some(RuntimeMatchTrace {
                 root_bucket: "test".into(),
                 probes: crate::runtime::spine::RuntimeMatchProbes::default(),
                 leaf_constructor_indexes: Default::default(),
                 matched_leaf_pattern: None,
-            },
+            }),
             replaced_wrapper_patterns: Vec::new(),
         }
     }
@@ -1944,12 +2053,15 @@ mod tests {
             }
             .into(),
             fixed: RuntimeFixedHandle {
-                space: Some(CompiledSpaceRef {
-                    name: space_name.into(),
-                    index: 0,
-                    word_size: 1,
-                    addr_size: 8,
-                }),
+                space: Some(
+                    CompiledSpaceRef {
+                        name: space_name.into(),
+                        index: 0,
+                        word_size: 1,
+                        addr_size: 8,
+                    }
+                    .into(),
+                ),
                 size: 8,
                 offset_offset: offset,
                 ..RuntimeFixedHandle::default()
@@ -2099,12 +2211,13 @@ mod tests {
 
     #[test]
     fn dynamic_space_id_constant_rejects_oversized_metadata() {
-        let space = CompiledSpaceRef {
+        let space: crate::runtime::spine::RuntimeSpaceRef = CompiledSpaceRef {
             name: "oversized".into(),
             index: i64::MAX as u64 + 1,
             word_size: 1,
             addr_size: 8,
-        };
+        }
+        .into();
 
         let err = space_id_const_varnode(&space, "test").expect_err("oversized space id");
 
@@ -2113,12 +2226,13 @@ mod tests {
 
     #[test]
     fn pointer_size_truncation_fails_on_metadata_overflow() {
-        let space = CompiledSpaceRef {
+        let space: crate::runtime::spine::RuntimeSpaceRef = CompiledSpaceRef {
             name: "oversized".into(),
             index: 1,
             word_size: 1,
             addr_size: u32::MAX,
-        };
+        }
+        .into();
 
         let err = CompiledTableEmitter::truncate_to_pointer_size(&space, 0x1234)
             .expect_err("pointer-size overflow must fail closed");
@@ -2130,12 +2244,13 @@ mod tests {
 
     #[test]
     fn pointer_size_truncation_masks_known_widths() {
-        let space = CompiledSpaceRef {
+        let space: crate::runtime::spine::RuntimeSpaceRef = CompiledSpaceRef {
             name: "ram32".into(),
             index: 1,
             word_size: 1,
             addr_size: 4,
-        };
+        }
+        .into();
 
         assert_eq!(
             CompiledTableEmitter::truncate_to_pointer_size(&space, 0x1_0000_1234).unwrap(),
@@ -2160,26 +2275,35 @@ mod tests {
             CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
         let mut state = minimal_construct_state();
         let mut handle = test_handle("ram", 0x20);
-        handle.fixed.space = Some(CompiledSpaceRef {
-            name: "ram".into(),
-            index: 1,
-            word_size: 1,
-            addr_size: 8,
-        });
-        handle.fixed.offset_space = Some(CompiledSpaceRef {
-            name: "register".into(),
-            index: 2,
-            word_size: 1,
-            addr_size: 8,
-        });
+        handle.fixed.space = Some(
+            CompiledSpaceRef {
+                name: "ram".into(),
+                index: 1,
+                word_size: 1,
+                addr_size: 8,
+            }
+            .into(),
+        );
+        handle.fixed.offset_space = Some(
+            CompiledSpaceRef {
+                name: "register".into(),
+                index: 2,
+                word_size: 1,
+                addr_size: 8,
+            }
+            .into(),
+        );
         handle.fixed.offset_offset = 0x30;
         handle.fixed.offset_size = 8;
-        handle.fixed.temp_space = Some(CompiledSpaceRef {
-            name: "unique".into(),
-            index: 3,
-            word_size: 1,
-            addr_size: 8,
-        });
+        handle.fixed.temp_space = Some(
+            CompiledSpaceRef {
+                name: "unique".into(),
+                index: 3,
+                word_size: 1,
+                addr_size: 8,
+            }
+            .into(),
+        );
         handle.fixed.temp_offset = 0x100;
         handle.fixed.fixable = true;
         state.handles.push(handle);
@@ -2360,21 +2484,27 @@ mod tests {
             CompiledTableEmitter::new(&compiled, 0x1000, &[], 0x1000, FlowEmitOptions::default());
         let mut state = minimal_construct_state();
         let mut handle = test_handle("data", 0x20);
-        handle.fixed.space = Some(data_space);
-        handle.fixed.offset_space = Some(CompiledSpaceRef {
-            name: "register".into(),
-            index: 2,
-            word_size: 1,
-            addr_size: 4,
-        });
+        handle.fixed.space = Some(data_space.into());
+        handle.fixed.offset_space = Some(
+            CompiledSpaceRef {
+                name: "register".into(),
+                index: 2,
+                word_size: 1,
+                addr_size: 4,
+            }
+            .into(),
+        );
         handle.fixed.offset_offset = 0x10;
         handle.fixed.offset_size = 4;
-        handle.fixed.temp_space = Some(CompiledSpaceRef {
-            name: "unique".into(),
-            index: 3,
-            word_size: 1,
-            addr_size: 4,
-        });
+        handle.fixed.temp_space = Some(
+            CompiledSpaceRef {
+                name: "unique".into(),
+                index: 3,
+                word_size: 1,
+                addr_size: 4,
+            }
+            .into(),
+        );
         handle.fixed.temp_offset = 0x200;
         handle.fixed.fixable = true;
         state.handles.push(handle);
@@ -2423,12 +2553,15 @@ mod tests {
                 FlowEmitOptions::default(),
             );
             let mut non_mem_state = state.clone();
-            non_mem_state.handles[0].fixed.space = Some(CompiledSpaceRef {
-                name: name.into(),
-                index,
-                word_size: 1,
-                addr_size: 4,
-            });
+            non_mem_state.handles[0].fixed.space = Some(
+                CompiledSpaceRef {
+                    name: name.into(),
+                    index,
+                    word_size: 1,
+                    addr_size: 4,
+                }
+                .into(),
+            );
             assert!(non_mem_emitter
                 .dynamic_memory_target(&out_tpl, &non_mem_state)
                 .unwrap()

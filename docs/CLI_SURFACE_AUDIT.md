@@ -25,7 +25,8 @@ DWARF source lines in `disasm --json` and `whatis`, PE Rich/CodeView/TLS facts
 in `info --identity --json`, `db watch`, `sandbox --snapshot-out`,
 `--ttd-read`, `--sym-explore --find/--avoid`, `--interp`/`--dynlink`/
 `--timeout-ms`, `debug session` `back-step`/`seek`, `quotient
---conflict-budget`, and warnings for the parsed-but-ignored `decomp` flags.
+--conflict-budget`, and warnings for the parsed-but-ignored `decomp` flags
+(those flags were removed outright before 1.0, 2026-12-05).
 They are not repeated below.
 
 ## Commands
@@ -74,7 +75,7 @@ machine code (emulator) and proves or refutes PreHIR/HIR equivalence
 | Solver `eval`/`min`/`max`/`is_true` | `fission-solver` | internal (`min`/`max` via `quotient`) | keep internal: no expression syntax on the command line |
 | SMT-LIB 2 export | `fission-solver` `smtlib` | internal (tests, `validate`) | wire later as `verify --emit-smt DIR` once the symbolic tier exposes its queries |
 | `Timeline`, `rr::RRDebugger`, `enumerate_processes` | `fission-dynamic` | dead from the CLI | keep: rr is untested against a real `rr`; revisit with a test, not delete, because they are platform backends |
-| Windows forensics, process dump, anti-debug | `fission-dynamic` | internal (`windows_native_debugger`, tests) | keep internal: Windows-only feature, not ported |
+| Windows forensics, process dump, anti-debug | `fission-dynamic` | internal (`windows_native_debugger`, tests) | keep internal: the live debugger ships, these helpers are not wired to a command |
 | `app` module, `runtime_status` | `fission-dynamic` | dead | **delete** candidate |
 | `EvidenceLedger::record`/`history` (claim status) | `fission-evidence` | internal (tests) | keep internal until a review workflow exists |
 | `fission-causal` | whole crate | internal (tests, example) | keep internal: its AGENTS.md forbids production dependents until an ADR adopts it |
@@ -146,7 +147,9 @@ Production reads only (test-only variables omitted).
   time with "Debugger support is not compiled into this build";
   `script run --emulator` has no `machine`. `sandbox`, `verify`, `call`,
   `quotient` and `evidence` do not depend on a feature.
-- `softfloat` and `windows_native_debugger` are never enabled by the CLI.
+- Guest floating point is always the pure-Rust softfloat (#1930); the
+  `softfloat` feature of `fission-emulator` is a no-op kept for CI. `windows_native_debugger` is a CLI
+  default since the 1.0 Windows debugger work (it compiles nothing off Windows).
 
 ## Docs drift
 

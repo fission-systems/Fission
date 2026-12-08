@@ -64,6 +64,8 @@ THRESHOLD = 0.03
 # Peak RSS of one valgrind run was at most 3.05 GB (warm-ups, which compile
 # the SLEIGH frontend); a 4-vCPU runner has ~14.3 GiB available.
 RUN_MEMORY = 3.5 * 2**30
+# Lines of a failed run's stderr kept in the error.
+STDERR_LINES = 20
 
 
 def default_jobs() -> int:
@@ -87,13 +89,21 @@ def instructions(cli: Path, binary: Path, resources: Path, cache: Path | None = 
     with tempfile.TemporaryDirectory() as temp:
         out = Path(temp) / "cachegrind.out"
         decompiled = Path(temp) / "decompiled.json"
-        with open(decompiled, "wb") as stdout:
-            subprocess.run(
+        errors = Path(temp) / "stderr.txt"
+        with open(decompiled, "wb") as stdout, open(errors, "wb") as stderr:
+            result = subprocess.run(
                 ["valgrind", "--tool=cachegrind", "--cache-sim=no", f"--cachegrind-out-file={out}",
                  str(cli), "--resource-root", str(resources), "--no-db", "decomp", str(binary),
                  "--all", "--limit", str(LIMIT), "--timeout-ms", "0", "--json", "--no-header",
                  "--no-warnings"],
-                stdout=stdout, stderr=subprocess.DEVNULL, env=env, check=True, timeout=3600,
+                stdout=stdout, stderr=stderr, env=env, check=False, timeout=3600,
+            )
+        if result.returncode != 0:
+            # The CLI's own error is the only clue to why a run failed; a bare
+            # exit status left three red nights with nothing to act on.
+            tail = errors.read_bytes().decode("utf-8", "replace").splitlines()[-STDERR_LINES:]
+            raise RuntimeError(
+                f"{cli} on {binary.name} exited with {result.returncode}:\n" + "\n".join(tail)
             )
         require_complete(decompiled.read_bytes(), binary)
         for line in out.read_text().splitlines():

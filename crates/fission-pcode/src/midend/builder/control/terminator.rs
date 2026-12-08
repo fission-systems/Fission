@@ -392,11 +392,13 @@ impl<'a> PreviewBuilder<'a> {
         // The same lookup an ordinary `call` uses: an ELF PLT stub is named by
         // `call_targets` / `iat_target_refs`, not always by `call_target_refs`, so
         // asking only the latter left `jmp puts@plt` as an opaque indirect branch.
-        let resolved_target =
-            sanitize_c_identifier(&super::super::dynamic_guards::resolve_call_target_address(
-                target_addr,
-                self.type_context,
-            )?);
+        let resolved_target = match super::super::dynamic_guards::resolve_call_target_address(
+            target_addr,
+            self.type_context,
+        ) {
+            Some(symbol) => sanitize_c_identifier(&symbol),
+            None => self.unnamed_function_entry_call_target_name(target_addr)?,
+        };
         // The tail call's arguments are set up before the epilogue, in this
         // block or in the single predecessor that falls into it, and
         // `recover_tail_call_args` checks for exactly that. It used to run
@@ -411,6 +413,43 @@ impl<'a> PreviewBuilder<'a> {
             args,
             ty: NirType::Unknown,
         })
+    }
+
+    /// The callee name of a jump to `target_addr` when that address is the
+    /// exact entry of a function the loader knows but no symbol names: the
+    /// name a direct `CALL` to the same address prints under.
+    ///
+    /// Function entries without a name stay out of `call_target_refs`, so a
+    /// stripped binary's `jmp helper` found no identity above and fell back to
+    /// the address lowered as a value. That value is the function's global
+    /// name (`sub_<address>`), which no tail-call recovery reads, so the
+    /// transfer left as an indirect jump through a data global: the target
+    /// printed as a cast function pointer with its arguments dropped, and the
+    /// function gained a bogus `sub_<address>` variable declaration. A direct
+    /// jump to a proven function entry outside this function is a tail call
+    /// to it, on every ISA. Ambiguous identities stay unresolved.
+    fn unnamed_function_entry_call_target_name(&mut self, target_addr: u64) -> Option<String> {
+        if self
+            .type_context
+            .is_some_and(|ctx| ctx.ambiguous_call_targets.contains(&target_addr))
+        {
+            return None;
+        }
+        self.binary?.function_at_exact(target_addr)?;
+        self.telemetry
+            .call_targets
+            .call_target_unresolved_sub_fallback_count += 1;
+        // `global_names` is where a direct call's address operand gets its
+        // name, so both sites print one name; it falls back to
+        // `sub_<address>` the same way.
+        Some(
+            self.options
+                .global_names
+                .get(&target_addr)
+                .filter(|name| sanitize_c_identifier(name) == **name)
+                .cloned()
+                .unwrap_or_else(|| format!("sub_{target_addr:x}")),
+        )
     }
 
     fn recover_tail_call_args(
@@ -822,13 +861,11 @@ impl<'a> PreviewBuilder<'a> {
         !self.side_effect_consumes_primary_return_register_before(block, term_idx)
     }
 
-    fn return_join_source_register(&self, return_idx: usize) -> Option<Varnode> {
-        let pcode_idx = self.pcode_block_idx(return_idx);
-        let block = self.pcode.blocks.get(pcode_idx)?;
-        let term_idx = self.block_terminator_index(block)?;
-        if block.ops[term_idx].opcode != PcodeOpcode::Return {
-            return None;
-        }
+    fn return_join_source_register(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        term_idx: usize,
+    ) -> Option<Varnode> {
         let (mut cursor_idx, mut cursor_vn) =
             self.last_primary_return_def_after_barrier(block, term_idx)?;
         loop {
@@ -998,8 +1035,31 @@ impl<'a> PreviewBuilder<'a> {
         pred_idx: usize,
         return_idx: usize,
     ) -> Result<Option<PreHirExpr>, MlilPreviewError> {
+        let return_pcode_idx = self.pcode_block_idx(return_idx);
+        let Some(return_block) = self.pcode.blocks.get(return_pcode_idx) else {
+            return Ok(None);
+        };
+        let Some(return_term_idx) = self.block_terminator_index(return_block) else {
+            return Ok(None);
+        };
+        // The caller may replace the entire incoming edge with a return.
+        // Recovering its value does not account for effects in the destination.
+        if return_block.ops[return_term_idx].opcode != PcodeOpcode::Return
+            || self
+                .last_call_barrier(return_block, return_term_idx)
+                .is_some()
+            || return_block.ops[..return_term_idx].iter().any(|op| {
+                op.opcode == PcodeOpcode::Store
+                    || op
+                        .output
+                        .as_ref()
+                        .is_some_and(|output| self.output_is_mapped_global_memory(output))
+            })
+        {
+            return Ok(None);
+        }
         if self.options.is_64bit
-            && let Some(source_vn) = self.return_join_source_register(return_idx)
+            && let Some(source_vn) = self.return_join_source_register(return_block, return_term_idx)
         {
             let pred_pcode_idx = self.pcode_block_idx(pred_idx);
             let Some(pred_block) = self.pcode.blocks.get(pred_pcode_idx).cloned() else {
@@ -1053,17 +1113,6 @@ impl<'a> PreviewBuilder<'a> {
         let pred_term_idx = self
             .block_terminator_index(&pred_block)
             .unwrap_or(pred_block.ops.len());
-        let return_pcode_idx = self.pcode_block_idx(return_idx);
-        if let Some(return_block) = self.pcode.blocks.get(return_pcode_idx)
-            && let Some(return_term_idx) = self.block_terminator_index(return_block)
-            && self
-                .side_effect_consumes_primary_return_register_before(return_block, return_term_idx)
-            && self
-                .last_primary_return_def_after_barrier(return_block, return_term_idx)
-                .is_none()
-        {
-            return Ok(None);
-        }
         if let Some(expr) =
             self.lower_primary_return_expr_from_block(pred_pcode_idx, &pred_block, pred_term_idx)?
         {
@@ -1725,19 +1774,21 @@ impl<'a> PreviewBuilder<'a> {
             },
             |this| this.lower_wrapped_varnode(&branch_op.inputs[1], &mut HashSet::default()),
         )?;
-        let default_expr = self.with_lowering_site(
+        let default_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: branch_block_idx,
                 op_idx: default_op_idx,
             },
-            |this| this.lower_def_op(&branch_block.ops[default_op_idx], &mut HashSet::default()),
+            &branch_block.ops[default_op_idx],
+            &mut HashSet::default(),
         )?;
-        let alt_expr = self.with_lowering_site(
+        let alt_expr = self.lower_def_op_at(
             LoweringSite {
                 block_idx: copy_idx,
                 op_idx: 0,
             },
-            |this| this.lower_def_op(&copy_block.ops[0], &mut HashSet::default()),
+            &copy_block.ops[0],
+            &mut HashSet::default(),
         )?;
 
         Ok(Some(vec![
@@ -1862,8 +1913,11 @@ impl<'a> PreviewBuilder<'a> {
         idx: usize,
     ) -> Result<LoweredTerminator, MlilPreviewError> {
         if let Some(cached) = self.terminator_cache.get(&idx) {
-            return Ok(cached.clone());
+            let cached = cached.clone();
+            self.replay_terminator_web_reads(idx);
+            return Ok(cached);
         }
+        let web_reads_before = self.join_web.web_reads;
 
         let pcode_idx = self.pcode_block_idx(idx);
         let block = &self.pcode.blocks[pcode_idx];
@@ -2564,15 +2618,72 @@ impl<'a> PreviewBuilder<'a> {
         // Cache invalidation does not revoke an emitted edge decision. The
         // actual plan, rather than a cache entry, owns its snapshot identity.
         if let LoweredTerminator::Cond { cond, .. } = &mut lowered
-            && let Some(snapshot) = self.ssa_conditional_snapshot(idx)
+            && let Some(snapshot) = self.ssa_conditional_snapshot(idx).map(str::to_owned)
         {
-            *cond = PreHirExpr::Var(snapshot.to_owned());
+            // The snapshot statement prints the condition the prelude
+            // lowered, before any web was named. A rebuild whose own
+            // lowering of this condition reads a web, or differs from that
+            // text, would emit a stale one.
+            let stale = !self.join_web.applied_is_empty()
+                && (self.join_web.web_reads != web_reads_before
+                    || self.ssa_conditional_edge_condition(idx) != Some(&*cond));
+            *cond = PreHirExpr::Var(snapshot);
+            if !self.join_web.applied_is_empty() {
+                self.join_web.conditional_checked.insert(idx);
+                if stale {
+                    let detail = (idx, "conditional-copy snapshot condition");
+                    self.join_web_abort(
+                        crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                        &detail,
+                    );
+                }
+            }
         }
         // A test, dispatch or return built from this terminator stands for
         // the block's terminating instruction.
         lowered.fill_origin(self.block_terminator_origin(idx));
+        if self.join_web.web_reads != web_reads_before {
+            self.join_web.terminator_web_reads.insert(idx);
+        }
         self.terminator_cache.insert(idx, lowered.clone());
         Ok(lowered)
+    }
+
+    /// A terminator served from `terminator_cache` was lowered at its own
+    /// branch; reused anywhere else it carries the web reads it made then
+    /// (V5). The placement is the pin or the outermost site being lowered; a
+    /// hit with no placement at all (a top-level call) places nothing and is
+    /// not recorded.
+    pub(in crate::midend::builder) fn replay_terminator_web_reads(&mut self, idx: usize) {
+        if !self.join_web.terminator_web_reads.contains(&idx) {
+            return;
+        }
+        let Some(placed) = self.join_web.pin.or(self.placement_site) else {
+            return;
+        };
+        let pcode_idx = self.pcode_block_idx(idx);
+        let term_idx = self
+            .pcode
+            .blocks
+            .get(pcode_idx)
+            .and_then(|block| self.block_terminator_index(block));
+        let record = crate::midend::builder::join_web::JoinWebPlacement {
+            read: term_idx.map(|op_idx| LoweringSite {
+                block_idx: pcode_idx,
+                op_idx,
+            }),
+            placed: Some(placed),
+            web: 0,
+        };
+        if record.read != record.placed {
+            if self.join_web_placement_declines(&record) {
+                self.join_web_abort(
+                    crate::midend::builder::join_web::JoinWebRepairFailure::Reevaluation,
+                    &record,
+                );
+            }
+            self.join_web.placements.push(record);
+        }
     }
 
     pub(in crate::midend::builder) fn lower_cbranch_condition_for_block(
@@ -2584,7 +2695,9 @@ impl<'a> PreviewBuilder<'a> {
                 cond, true_target, ..
             } = cached
             {
-                return Some((*true_target, cond.clone()));
+                let result = (*true_target, cond.clone());
+                self.replay_terminator_web_reads(idx);
+                return Some(result);
             }
         }
         let block = self.pcode.blocks.get(idx)?;

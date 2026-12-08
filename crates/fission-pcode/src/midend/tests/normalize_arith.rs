@@ -3057,3 +3057,41 @@ fn normalize_conditional_const_branch_write_invalidates_eq_env_after_join() {
         "stale eq binding must not survive a branch write, got {rhs:?}"
     );
 }
+
+/// `addsd xmm0, xmm0` doubles a `double`. Expression normalization rewrote
+/// every `x + x` into `x << 1`, which on a floating-point value is not C and,
+/// read as a bit shift, not a doubling.
+#[test]
+fn a_floating_point_value_added_to_itself_is_not_printed_as_a_shift() {
+    let xmm0 = reg(0x1200, 8);
+    let doubled = uniq(0x300, 8);
+    let func = PcodeFunction {
+        blocks: vec![PcodeBasicBlock {
+            index: 0,
+            start_address: 0x2000,
+            successors: vec![],
+            ops: vec![
+                PcodeOp {
+                    seq_num: 0,
+                    opcode: PcodeOpcode::FloatAdd,
+                    address: 0x2000,
+                    output: Some(doubled.clone()),
+                    inputs: vec![xmm0.clone(), xmm0],
+                    asm_mnemonic: None,
+                },
+                PcodeOp {
+                    seq_num: 1,
+                    opcode: PcodeOpcode::Return,
+                    address: 0x2004,
+                    output: None,
+                    inputs: vec![cst(0, 8), doubled],
+                    asm_mnemonic: None,
+                },
+            ],
+        }],
+    };
+
+    let code = render_mlil_preview(&func, "double_it", 0x2000, &preview_options())
+        .expect("preview render");
+    assert!(!code.contains("<<"), "{code}");
+}

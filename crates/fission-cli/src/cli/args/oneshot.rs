@@ -34,16 +34,11 @@ pub struct OneShotArgs {
     pub pcode_topology_instruction_limit: usize,
     pub pcode_topology_strict_indirect_stop: bool,
     pub count: usize,
-    pub compiler_id: Option<String>,
-    pub profile: Option<String>,
-    /// Deprecated and ignored: there is a single output surface (HIR).
-    pub layer: Option<String>,
     /// `decomp --lang`: the syntax the output surface is printed in.
     pub output_language: fission_decompiler::OutputLanguage,
     /// Also capture/emit the pre-structuring snapshot carried by the typed
     /// render result (`decomp --prehir`).
     pub prehir: bool,
-    pub engine: Option<String>,
     pub output: Option<PathBuf>,
     pub json: bool,
     pub verbose: bool,
@@ -71,7 +66,6 @@ pub struct OneShotArgs {
     pub timeout_ms: Option<u64>,
     /// `decomp --work-limit` overrides, in command-line order.
     pub work_limits: Vec<super::WorkLimitFlag>,
-    pub format: Option<String>,
     pub preview_candidate_inventory: bool,
     pub preview_candidate_limit: Option<usize>,
     pub preview_candidate_scan_batch: bool,
@@ -126,6 +120,9 @@ pub struct OneShotArgs {
     /// Force a specific SLEIGH language ID instead of auto-detecting one
     /// (global `--language` flag, canonical parser only).
     pub language_override: Option<String>,
+    /// Global `--library-path` directories, searched for the DLLs a PE imports
+    /// from (canonical parser only).
+    pub library_paths: Vec<PathBuf>,
     /// `--base`: load the file as a raw image mapped here.
     pub raw_base: Option<u64>,
     /// `--entry`: the raw image's entry point (defaults to `raw_base`).
@@ -137,6 +134,23 @@ pub struct OneShotArgs {
     pub no_analysis_db: bool,
     /// `--no-unpack`: analyse a packed file's own bytes.
     pub no_unpack: bool,
+}
+
+impl OneShotArgs {
+    /// The global flags that decide which program is loaded; see
+    /// `oneshot::load`.
+    pub fn load_flags(&self) -> super::GlobalLoadFlags {
+        super::GlobalLoadFlags {
+            language: self.language_override.clone(),
+            arch: self.arch.clone(),
+            member: self.member.clone(),
+            raw_base: self.raw_base,
+            raw_entry: self.raw_entry,
+            library_paths: self.library_paths.clone(),
+            analysis_db: self.analysis_db.clone(),
+            no_analysis_db: self.no_analysis_db,
+        }
+    }
 }
 
 impl Default for OneShotArgs {
@@ -171,12 +185,8 @@ impl Default for OneShotArgs {
             pcode_topology_instruction_limit: 512,
             pcode_topology_strict_indirect_stop: false,
             count: 20,
-            compiler_id: None,
-            profile: None,
-            layer: None,
             output_language: fission_decompiler::OutputLanguage::C,
             prehir: false,
-            engine: None,
             output: None,
             json: false,
             verbose: false,
@@ -201,7 +211,6 @@ impl Default for OneShotArgs {
             include_nonuser_functions: false,
             timeout_ms: None,
             work_limits: Vec::new(),
-            format: None,
             preview_candidate_inventory: false,
             preview_candidate_limit: None,
             preview_candidate_scan_batch: false,
@@ -234,6 +243,7 @@ impl Default for OneShotArgs {
             similar_index: None,
             similar_update_index: None,
             language_override: None,
+            library_paths: Vec::new(),
             raw_base: None,
             raw_entry: None,
             analysis_db: None,

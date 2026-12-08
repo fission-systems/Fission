@@ -6,7 +6,9 @@ use std::process::ExitStatus;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_family = "wasm"))]
 const NIR_WORKER_BIN_NAME: &str = "fission_nir_worker";
+#[cfg(not(target_family = "wasm"))]
 const LEGACY_PREVIEW_WORKER_BIN_NAME: &str = "fission_preview_worker";
 const NIR_WORKER_MIN_TIMEOUT_MS: u64 = 1_000;
 
@@ -35,6 +37,17 @@ pub(crate) fn nir_worker_timeout_ms(timeout_ms: Option<u64>) -> u64 {
     configured.max(NIR_WORKER_MIN_TIMEOUT_MS)
 }
 
+/// A wasm module has no processes to start: every render runs in process,
+/// and nothing is looked up to find a worker that cannot exist. A target
+/// cfg rather than a cargo feature, because features unify across the
+/// dependency graph and any crate asking for the default would switch
+/// workers back on for the module.
+#[cfg(target_family = "wasm")]
+fn resolve_nir_worker_path() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn resolve_nir_worker_path() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("FISSION_NIR_WORKER") {
         let path = PathBuf::from(path);
@@ -71,6 +84,8 @@ pub(crate) enum WorkerFailureKind {
     TransferTimeout,
     ExecutionTimeout,
     Cancelled,
+    // Only the unix supervisor writes the request on its own thread.
+    #[cfg_attr(not(unix), allow(dead_code))]
     WriteFailed,
     CrashedWorker,
     ProtocolFailure,
@@ -2181,21 +2196,17 @@ const ORPHANED_WORKER_EXIT_CODE: libc::c_int = 75;
 pub fn exit_when_supervisor_dies() {
     #[cfg(unix)]
     {
-        // SAFETY: getppid has no preconditions and cannot fail.
-        let current = unsafe { libc::getppid() };
+        let current = std::os::unix::process::parent_id();
         let expected = std::env::var(WORKER_PARENT_PID_ENV)
             .ok()
-            .and_then(|pid| pid.parse::<libc::pid_t>().ok())
+            .and_then(|pid| pid.parse::<u32>().ok())
             .unwrap_or(current);
         #[cfg(target_os = "linux")]
         // SAFETY: PR_SET_PDEATHSIG takes a signal number; no pointers involved.
         unsafe {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         }
-        let orphaned = move || {
-            // SAFETY: as above.
-            unsafe { libc::getppid() != expected }
-        };
+        let orphaned = move || std::os::unix::process::parent_id() != expected;
         // Covers a supervisor that died before this point (including before
         // PR_SET_PDEATHSIG was armed).
         if orphaned() {

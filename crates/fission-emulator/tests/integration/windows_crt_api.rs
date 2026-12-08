@@ -1200,7 +1200,7 @@ fn fseek_past_eof_allows_positioning_and_write_zero_pads() {
     // File content should now be "hello\0\0\0\0\0end" (13 bytes)
     let fd = 3; // first opened file
     let content = emu.vfs.files.get(&fd).unwrap().content.clone();
-    assert_eq!(content, b"hello\0\0\0\0\0end");
+    assert_eq!(content.as_slice(), b"hello\0\0\0\0\0end");
 
     assert_eq!(call(&mut emu, "fclose", &[stream]), 0);
 }
@@ -1487,4 +1487,161 @@ fn an_impossible_allocation_is_null() {
     let ok = call(&mut emu, "calloc", &[0x10, 0x10]);
     assert_ne!(ok, 0);
     assert_eq!(read_back(&mut emu, ok, 0x100), vec![0u8; 0x100]);
+}
+
+// ── Win32 file handles ──────────────────────────────────────────────────────
+
+const GENERIC_READ: u64 = 0x8000_0000;
+const GENERIC_WRITE: u64 = 0x4000_0000;
+const CREATE_NEW: u64 = 1;
+const CREATE_ALWAYS: u64 = 2;
+const OPEN_EXISTING: u64 = 3;
+const FILE_BEGIN: u64 = 0;
+const FILE_END: u64 = 2;
+/// `GetStdHandle`'s argument for standard input, `(DWORD)-10`.
+const STD_INPUT: u64 = 0xFFFF_FFF6;
+
+fn create_file(emu: &mut Emulator, name: u64, access: u64, disposition: u64) -> u64 {
+    call(emu, "CreateFileA", &[name, access, 0, 0, disposition, 0, 0])
+}
+
+/// `ReadFile` into `SCRATCH + 0x1000`; answers what it returned and the
+/// bytes it says it read.
+fn read_file(emu: &mut Emulator, handle: u64, count: u64) -> (u64, Vec<u8>) {
+    let buffer = SCRATCH + 0x1000;
+    let read = SCRATCH + 0x1800;
+    let ok = call(emu, "ReadFile", &[handle, buffer, count, read, 0]);
+    let n = u32::from_le_bytes(read_back(emu, read, 4).try_into().expect("u32"));
+    (ok, read_back(emu, buffer, n as usize))
+}
+
+/// A path the VFS holds opens as that file: `ReadFile` on the handle reads
+/// the file's bytes, not standard input, and moves through it.
+#[test]
+fn create_file_reads_the_file_the_path_names_and_not_stdin() {
+    let mut emu = windows_emulator();
+    emu.seed_stdin(b"from stdin");
+    emu.vfs.path_seeds.insert(
+        "input.bin".into(),
+        std::sync::Arc::new(b"file bytes".to_vec()),
+    );
+    let name = plant(&mut emu, SCRATCH, "input.bin");
+
+    let handle = create_file(&mut emu, name, GENERIC_READ, OPEN_EXISTING);
+    assert_ne!(handle, u64::MAX, "error {}", emu.win_last_error);
+    assert_eq!(read_file(&mut emu, handle, 4), (1, b"file".to_vec()));
+    assert_eq!(read_file(&mut emu, handle, 64), (1, b" bytes".to_vec()));
+    // End of file: success, nothing read.
+    assert_eq!(read_file(&mut emu, handle, 64), (1, Vec::new()));
+
+    assert_eq!(call(&mut emu, "GetFileSize", &[handle, 0]), 10);
+    let size = SCRATCH + 0x1900;
+    assert_eq!(call(&mut emu, "GetFileSizeEx", &[handle, size]), 1);
+    assert_eq!(read_back(&mut emu, size, 8), 10u64.to_le_bytes());
+
+    // Back four bytes from the end, then read what is there.
+    let back = (-4i32) as u32 as u64;
+    assert_eq!(
+        call(&mut emu, "SetFilePointer", &[handle, back, 0, FILE_END]),
+        6
+    );
+    assert_eq!(read_file(&mut emu, handle, 64), (1, b"ytes".to_vec()));
+    let position = SCRATCH + 0x1a00;
+    assert_eq!(
+        call(
+            &mut emu,
+            "SetFilePointerEx",
+            &[handle, 5, position, FILE_BEGIN]
+        ),
+        1
+    );
+    assert_eq!(read_back(&mut emu, position, 8), 5u64.to_le_bytes());
+    assert_eq!(read_file(&mut emu, handle, 64), (1, b"bytes".to_vec()));
+
+    // Standard input is still standard input.
+    let stdin = call(&mut emu, "GetStdHandle", &[STD_INPUT]);
+    assert_eq!(read_file(&mut emu, stdin, 64), (1, b"from stdin".to_vec()));
+
+    // Closed, the handle names nothing.
+    assert_eq!(call(&mut emu, "CloseHandle", &[handle]), 1);
+    assert_eq!(read_file(&mut emu, handle, 4).0, 0);
+    assert_eq!(emu.win_last_error, 6, "ERROR_INVALID_HANDLE");
+}
+
+/// A path nobody seeded does not exist: opening it for reading fails with
+/// `ERROR_FILE_NOT_FOUND` rather than reading as an empty file, and the
+/// failure is the invalid handle, not a handle that reads stdin.
+#[test]
+fn create_file_on_a_missing_path_fails_with_file_not_found() {
+    let mut emu = windows_emulator();
+    emu.seed_stdin(b"from stdin");
+    let name = plant(&mut emu, SCRATCH, "missing.bin");
+    assert_eq!(
+        create_file(&mut emu, name, GENERIC_READ, OPEN_EXISTING),
+        u64::MAX
+    );
+    assert_eq!(emu.win_last_error, 2, "ERROR_FILE_NOT_FOUND");
+    assert_eq!(read_file(&mut emu, u64::MAX, 4).0, 0);
+    assert_eq!(emu.win_last_error, 6, "ERROR_INVALID_HANDLE");
+
+    // The wide entry point takes the same path through the VFS.
+    let wide: Vec<u8> = "missing.bin\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let space = emu.state.ram_space();
+    emu.state
+        .write_space(space, SCRATCH + 0x100, &wide)
+        .expect("plant");
+    let handle = call(
+        &mut emu,
+        "CreateFileW",
+        &[SCRATCH + 0x100, GENERIC_READ, 0, 0, OPEN_EXISTING, 0, 0],
+    );
+    assert_eq!(handle, u64::MAX);
+    assert_eq!(emu.win_last_error, 2);
+}
+
+/// A file created for writing takes the bytes written to it and gives them
+/// back; one opened for reading only refuses writes; `CREATE_NEW` refuses a
+/// path that exists; `CREATE_ALWAYS` empties one.
+#[test]
+fn create_file_writes_read_back_and_dispositions_are_honoured() {
+    let mut emu = windows_emulator();
+    let name = plant(&mut emu, SCRATCH, "out.bin");
+    let handle = create_file(&mut emu, name, GENERIC_READ | GENERIC_WRITE, CREATE_NEW);
+    assert_ne!(handle, u64::MAX, "error {}", emu.win_last_error);
+    let data = plant(&mut emu, SCRATCH + 0x200, "written");
+    let written = SCRATCH + 0x1900;
+    assert_eq!(
+        call(&mut emu, "WriteFile", &[handle, data, 7, written, 0]),
+        1
+    );
+    assert_eq!(read_back(&mut emu, written, 4), 7u32.to_le_bytes());
+    assert_eq!(
+        call(&mut emu, "SetFilePointer", &[handle, 0, 0, FILE_BEGIN]),
+        0
+    );
+    assert_eq!(read_file(&mut emu, handle, 64), (1, b"written".to_vec()));
+
+    emu.vfs
+        .path_seeds
+        .insert("seeded.bin".into(), std::sync::Arc::new(b"old".to_vec()));
+    let seeded = plant(&mut emu, SCRATCH + 0x300, "seeded.bin");
+    assert_eq!(
+        create_file(&mut emu, seeded, GENERIC_WRITE, CREATE_NEW),
+        u64::MAX
+    );
+    assert_eq!(emu.win_last_error, 80, "ERROR_FILE_EXISTS");
+
+    let read_only = create_file(&mut emu, seeded, GENERIC_READ, OPEN_EXISTING);
+    assert_eq!(
+        call(&mut emu, "WriteFile", &[read_only, data, 7, written, 0]),
+        0
+    );
+    assert_eq!(emu.win_last_error, 5, "ERROR_ACCESS_DENIED");
+
+    let truncated = create_file(&mut emu, seeded, GENERIC_READ, CREATE_ALWAYS);
+    assert_eq!(emu.win_last_error, 183, "ERROR_ALREADY_EXISTS");
+    assert_eq!(call(&mut emu, "GetFileSize", &[truncated, 0]), 0);
 }

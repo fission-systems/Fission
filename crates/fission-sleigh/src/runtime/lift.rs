@@ -799,6 +799,57 @@ struct Dispatch {
     /// The stride the table load was indexed by, carried past the load so the
     /// reader can insist it matches the entry width.
     table_scale: Option<u64>,
+    /// The block input the index came from: the one register this value read
+    /// that neither the block nor its entry state fixes. A table read is
+    /// bounded by a compare on it, and the reader needs to know which.
+    index_source: Option<VarnodeKey>,
+    /// Width in bytes of the load that read the table entry.
+    entry_width: Option<u32>,
+    /// How the loaded entry was widened before use: `Some(true)` sign-,
+    /// `Some(false)` zero-extended. A narrow entry means nothing without it.
+    entry_signed: Option<bool>,
+    /// What the loaded entry was multiplied by before the base was added back
+    /// (`add x, base, w, lsl #2` scales a byte entry by four).
+    entry_scale: Option<u64>,
+    /// Produced by something the reader does not model: an `and`, a partial
+    /// read it cannot place, a load from an unknown address. As an index it
+    /// is still an index -- scaled, it starts a fresh stride -- but as an
+    /// *addend* it is an unknown amount, never zero. Without this flag a
+    /// default value meant both "nothing was added" and "something was",
+    /// and `target = entry + base + (x & 0xf0)` read as `entry + base`.
+    opaque: bool,
+}
+
+impl Dispatch {
+    /// A value nothing is known about.
+    fn opaque() -> Self {
+        Dispatch {
+            opaque: true,
+            ..Dispatch::default()
+        }
+    }
+
+    /// A constant and nothing else: no index, no loaded entry.
+    fn is_plain_constant(&self) -> bool {
+        self.added_const.is_some()
+            && self.table.is_none()
+            && self.index_source.is_none()
+            && self.index_scale.is_none()
+            && !self.opaque
+    }
+}
+
+/// `(space, offset, size)` of a varnode, small enough to keep `Dispatch` `Copy`.
+type VarnodeKey = (u64, u64, u32);
+
+fn varnode_key(vn: &Varnode) -> VarnodeKey {
+    (vn.space_id, vn.offset, vn.size)
+}
+
+fn overlaps(a: VarnodeKey, b: VarnodeKey) -> bool {
+    a.0 == b.0
+        && a.1 < b.1.saturating_add(u64::from(b.2))
+        && b.1 < a.1.saturating_add(u64::from(a.2))
 }
 
 /// Symbolically evaluate a block forward and report what its `BranchInd` jumps
@@ -813,102 +864,241 @@ struct Dispatch {
 /// its depth limit. Evaluating in order resolves each temporary at the moment
 /// it is written, so the aliasing never arises.
 fn dispatch_at_branch(ops: &[PcodeOp]) -> Option<Dispatch> {
-    let mut env: HashMap<Varnode, Dispatch> = HashMap::new();
-    let read = |env: &HashMap<Varnode, Dispatch>, vn: &Varnode| -> Dispatch {
+    dispatch_at_branch_with(ops, None, &|_| None)
+}
+
+/// [`dispatch_at_branch`], with what the block's inputs hold on entry.
+///
+/// `entry_value` answers for a varnode the block reads before writing any
+/// byte of it: the constant it holds on every path into the block, or `None`.
+/// A compiler hoists a jump table's address out of the loop that dispatches
+/// through it (`lea rdx,[rip+TABLE]` before the loop, `movsxd r,[rdx+i*4];
+/// add r,rdx; jmp r` inside), and the block-local evaluation alone then sees
+/// an unknown register where the table's address is.
+///
+/// `little_endian`, when given, also lets a read of the low bytes of a loaded
+/// table entry keep the entry: AArch64 widens an `ldrh` into `x2` and then
+/// reads `w2`'s low half for `sxth`. Which bytes are the low ones depends on
+/// the byte order, so without it a partial read knows nothing.
+fn dispatch_at_branch_with(
+    ops: &[PcodeOp],
+    little_endian: Option<bool>,
+    entry_value: &dyn Fn(&Varnode) -> Option<u64>,
+) -> Option<Dispatch> {
+    let mut env: HashMap<VarnodeKey, Dispatch> = HashMap::new();
+    // Every write so far, in order: a read sees the last write that touched
+    // any of its bytes, and an entry value is only the value of storage no op
+    // before the read has touched.
+    let mut written: Vec<VarnodeKey> = Vec::new();
+    let read = |env: &HashMap<VarnodeKey, Dispatch>, written: &[VarnodeKey], vn: &Varnode| {
         if let Some(value) = const_value(vn) {
             return Dispatch {
                 added_const: Some(value),
                 ..Dispatch::default()
             };
         }
-        env.get(vn).copied().unwrap_or_default()
+        let key = varnode_key(vn);
+        let Some(last) = written.iter().rev().find(|w| overlaps(**w, key)).copied() else {
+            if let Some(value) = entry_value(vn) {
+                return Dispatch {
+                    added_const: Some(value),
+                    ..Dispatch::default()
+                };
+            }
+            return Dispatch {
+                index_source: Some(key),
+                ..Dispatch::default()
+            };
+        };
+        let value = env.get(&last).copied().unwrap_or_default();
+        if last == key {
+            return value;
+        }
+        // The low bytes of a widened table entry are still the entry, as long
+        // as none of its own bytes are cut off. Nothing else survives a
+        // partial read: an address cut short is some other number.
+        let low_part = match little_endian {
+            Some(true) => key.1 == last.1,
+            Some(false) => {
+                key.1.checked_add(u64::from(key.2)) == last.1.checked_add(u64::from(last.2))
+            }
+            None => false,
+        };
+        let contained = key.1 >= last.1
+            && key.1.saturating_add(u64::from(key.2)) <= last.1.saturating_add(u64::from(last.2));
+        match value.entry_width {
+            Some(width)
+                if low_part
+                    && contained
+                    && value.table.is_some()
+                    && value.added_const.is_none()
+                    && value.entry_scale.is_none()
+                    && key.2 >= width =>
+            {
+                Dispatch {
+                    // Cut back to its own width, the entry's earlier widening
+                    // no longer says how it will be widened next.
+                    entry_signed: (key.2 > width).then_some(value.entry_signed).flatten(),
+                    ..value
+                }
+            }
+            _ => Dispatch::opaque(),
+        }
     };
+    // An unknown with nothing known about it: an index, before any scaling.
+    let bare_unknown =
+        |d: &Dispatch| d.added_const.is_none() && d.table.is_none() && d.index_scale.is_none();
 
     for op in ops {
         if op.opcode == PcodeOpcode::BranchInd {
-            return op.inputs.first().map(|target| read(&env, target));
+            return op.inputs.first().map(|target| read(&env, &written, target));
         }
         let Some(output) = &op.output else {
             continue;
         };
         let value = match op.opcode {
-            PcodeOpcode::Copy | PcodeOpcode::Cast | PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
-                op.inputs
+            PcodeOpcode::Copy | PcodeOpcode::Cast => op
+                .inputs
+                .first()
+                .map(|input| read(&env, &written, input))
+                .unwrap_or_default(),
+            PcodeOpcode::IntZExt | PcodeOpcode::IntSExt => {
+                let mut value = op
+                    .inputs
                     .first()
-                    .map(|input| read(&env, input))
-                    .unwrap_or_default()
+                    .map(|input| read(&env, &written, input))
+                    .unwrap_or_default();
+                // The first widening of a loaded entry, before it is scaled,
+                // is how the entry is read: `movsxd` signed, `ldrb` unsigned.
+                if value.table.is_some()
+                    && value.entry_signed.is_none()
+                    && value.entry_scale.is_none()
+                {
+                    value.entry_signed = Some(op.opcode == PcodeOpcode::IntSExt);
+                }
+                value
             }
             PcodeOpcode::IntAdd if op.inputs.len() == 2 => {
-                let lhs = read(&env, &op.inputs[0]);
-                let rhs = read(&env, &op.inputs[1]);
-                Dispatch {
-                    added_const: match (lhs.added_const, rhs.added_const) {
-                        (Some(a), Some(b)) => Some(a.wrapping_add(b)),
-                        (Some(a), None) => Some(a),
-                        (None, Some(b)) => Some(b),
-                        (None, None) => None,
-                    },
-                    table: lhs.table.or(rhs.table),
-                    index_scale: lhs.index_scale.or(rhs.index_scale),
-                    table_scale: lhs.table_scale.or(rhs.table_scale),
+                let lhs = read(&env, &written, &op.inputs[0]);
+                let rhs = read(&env, &written, &op.inputs[1]);
+                // The side that carries the loaded entry carries its facts.
+                let (entry, other) = if lhs.table.is_some() {
+                    (lhs, rhs)
+                } else {
+                    (rhs, lhs)
+                };
+                // Once an entry is loaded, the only thing a dispatch adds to
+                // it is the constant its displacements are from. Anything
+                // else -- an unknown register, a masked value, a second load
+                // -- is an amount the table does not say, and the target is
+                // unknown.
+                if lhs.opaque || rhs.opaque || entry.table.is_some() && !other.is_plain_constant() {
+                    Dispatch::opaque()
+                } else {
+                    Dispatch {
+                        added_const: match (lhs.added_const, rhs.added_const) {
+                            (Some(a), Some(b)) => Some(a.wrapping_add(b)),
+                            (Some(a), None) => Some(a),
+                            (None, Some(b)) => Some(b),
+                            (None, None) => None,
+                        },
+                        table: lhs.table.or(rhs.table),
+                        // `[base + index]` with no multiply is a stride of one.
+                        index_scale: lhs.index_scale.or(rhs.index_scale).or_else(|| {
+                            (bare_unknown(&lhs) && lhs.index_source.is_some()
+                                || bare_unknown(&rhs) && rhs.index_source.is_some())
+                            .then_some(1)
+                        }),
+                        table_scale: lhs.table_scale.or(rhs.table_scale),
+                        index_source: match (lhs.index_source, rhs.index_source) {
+                            (Some(a), None) | (None, Some(a)) => Some(a),
+                            (Some(a), Some(b)) if a == b => Some(a),
+                            _ => None,
+                        },
+                        entry_width: entry.entry_width,
+                        entry_signed: entry.entry_signed,
+                        entry_scale: entry.entry_scale,
+                        opaque: false,
+                    }
                 }
             }
             // Scaling appears even when it scales by one: an `[base + index*1]`
             // address lifts to an `IntMult` by the constant 1, and treating
             // that as opaque hid the table's address behind an unknown -- which
             // is what it did on `BZ2_decompress`.
-            PcodeOpcode::IntMult if op.inputs.len() == 2 => {
-                let lhs = read(&env, &op.inputs[0]);
-                let rhs = read(&env, &op.inputs[1]);
+            PcodeOpcode::IntMult | PcodeOpcode::IntLeft if op.inputs.len() == 2 => {
+                let lhs = read(&env, &written, &op.inputs[0]);
+                let rhs = read(&env, &written, &op.inputs[1]);
+                let factor = |value: u64| match op.opcode {
+                    PcodeOpcode::IntMult => Some(value),
+                    _ => (value <= 6).then(|| 1u64 << value),
+                };
                 match (lhs.added_const, rhs.added_const) {
                     (Some(a), Some(b)) => Dispatch {
-                        added_const: Some(a.wrapping_mul(b)),
+                        added_const: match op.opcode {
+                            PcodeOpcode::IntMult => Some(a.wrapping_mul(b)),
+                            _ => (b < 64).then(|| a.wrapping_shl(b as u32)),
+                        },
                         ..Dispatch::default()
                     },
+                    // A loaded value scaled by a constant is one of two
+                    // things, and only what follows says which: an entry
+                    // scaled before the base is added back
+                    // (`add x, BASE, w, lsl #2`), or an index read from memory
+                    // and scaled into the next table's address (`movzx eax,
+                    // byte [rdi+0x28]; jmp [TABLE + rax*8]`). Carry both; the
+                    // next load starts a fresh value from the index stride.
+                    (None, Some(k)) if lhs.table.is_some() && lhs.entry_scale.is_none() => {
+                        Dispatch {
+                            entry_scale: factor(k),
+                            index_scale: match op.opcode {
+                                PcodeOpcode::IntMult => Some(k),
+                                _ => factor(k),
+                            },
+                            ..lhs
+                        }
+                    }
                     // An unknown scaled by a constant is an index, and its
                     // stride is what tells a table read apart from a plain
                     // pointer load: `mov rax,[rip+X]; jmp rax` has a constant
                     // address and no index at all, and used to pass as a
                     // two-case table whenever `.rodata` at X happened to hold
                     // two values pointing into the function.
-                    (Some(scale), None) | (None, Some(scale)) => Dispatch {
-                        index_scale: Some(scale),
+                    (None, Some(k)) => Dispatch {
+                        index_scale: match op.opcode {
+                            PcodeOpcode::IntMult => Some(k),
+                            _ => factor(k).map(|f| lhs.index_scale.unwrap_or(1).wrapping_mul(f)),
+                        },
+                        index_source: lhs.index_source,
                         ..Dispatch::default()
                     },
-                    (None, None) => Dispatch::default(),
-                }
-            }
-            // Index scaling via shift (e.g. `index << 2` for 4-byte entries,
-            // `index << 3` for 8-byte entries) is common across ARM, MIPS,
-            // RISC-V, and x86 jump table dispatches.
-            PcodeOpcode::IntLeft if op.inputs.len() == 2 => {
-                let lhs = read(&env, &op.inputs[0]);
-                let rhs = read(&env, &op.inputs[1]);
-                match (lhs.added_const, rhs.added_const) {
-                    (Some(val), Some(shift)) => Dispatch {
-                        added_const: (shift < 64).then(|| val.wrapping_shl(shift as u32)),
+                    (Some(k), None) if op.opcode == PcodeOpcode::IntMult => Dispatch {
+                        index_scale: Some(k),
+                        index_source: rhs.index_source,
                         ..Dispatch::default()
                     },
-                    (None, Some(shift)) if shift < 64 => Dispatch {
-                        index_scale: (shift <= 6)
-                            .then(|| lhs.index_scale.unwrap_or(1).wrapping_shl(shift as u32)),
-                        ..Dispatch::default()
-                    },
-                    _ => Dispatch::default(),
+                    _ => Dispatch::opaque(),
                 }
             }
             // `Load`'s first input is the space id, the second the address.
             PcodeOpcode::Load if op.inputs.len() == 2 => {
-                let addr = read(&env, &op.inputs[1]);
-                Dispatch {
-                    table: addr.added_const,
-                    table_scale: addr.index_scale,
-                    ..Dispatch::default()
+                let addr = read(&env, &written, &op.inputs[1]);
+                if addr.opaque {
+                    Dispatch::opaque()
+                } else {
+                    Dispatch {
+                        table: addr.added_const,
+                        table_scale: addr.index_scale,
+                        index_source: addr.index_source,
+                        entry_width: Some(output.size),
+                        ..Dispatch::default()
+                    }
                 }
             }
-            _ => Dispatch::default(),
+            _ => Dispatch::opaque(),
         };
-        env.insert(output.clone(), value);
+        written.push(varnode_key(output));
+        env.insert(varnode_key(output), value);
     }
     None
 }
@@ -940,7 +1130,51 @@ pub fn resolve_indirect_branch_targets(
     memory_context: &DecodeMemoryContext,
     little_endian: bool,
 ) -> BTreeMap<u64, Vec<u64>> {
-    const MAX_JUMP_TABLE_CASES: u64 = 4096;
+    resolve_indirect_branch_dispatches(
+        function,
+        entry_address,
+        bytes,
+        memory_context,
+        little_endian,
+    )
+    .into_iter()
+    .map(|(source, dispatch)| (source, dispatch.targets))
+    .collect()
+}
+
+/// One dispatch whose table [`resolve_indirect_branch_dispatches`] read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDispatch {
+    /// The table's distinct in-function targets, in table order.
+    pub targets: Vec<u64>,
+    /// Whether the table was found with facts about the rest of the CFG --
+    /// a constant flowing in from another block, or the bound a predecessor's
+    /// range check puts on the index -- rather than from the dispatch block
+    /// alone. Such a fact holds for the CFG the resolver was shown, and the
+    /// decode loop shows it a CFG that is missing every edge it has not found
+    /// yet, so the caller re-checks these once the CFG is complete.
+    pub depends_on_cfg: bool,
+}
+
+/// [`resolve_indirect_branch_targets`], saying for each dispatch whether its
+/// answer rests on facts from outside the dispatch block.
+///
+/// A dispatch block is read on its own first, exactly as it always was. Only
+/// when that finds no table does the reader look further: at the constants
+/// every path into the block agrees on (conditional constant propagation over
+/// the decoded CFG, `fission_pcode_ir`'s analysis), which is where a table
+/// address hoisted out of a loop lives; and, for an entry narrower than four
+/// bytes, at the range check that guards the index. A byte entry can only be
+/// read against a proven bound: every byte value points somewhere near the
+/// base, so "read until a target leaves the function" -- what ends a 4- or
+/// 8-byte table -- would never end it.
+pub fn resolve_indirect_branch_dispatches(
+    function: &PcodeFunction,
+    entry_address: u64,
+    bytes: &[u8],
+    memory_context: &DecodeMemoryContext,
+    little_endian: bool,
+) -> BTreeMap<u64, ResolvedDispatch> {
     // Keyed by the `BranchInd` instruction's own address, not flattened, so
     // the caller can wire each dispatch's *own* targets as its CFG successors
     // (`attach_inferred_indirect_edges`) rather than only seeding the decode
@@ -953,12 +1187,16 @@ pub fn resolve_indirect_branch_targets(
     // instructions but the emitted C still had 4 blocks and one straight-line
     // concatenation of every case, because the fixed point only ever called
     // this for its *flat* return value, never to attach edges.
-    let mut found: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    let mut found: BTreeMap<u64, ResolvedDispatch> = BTreeMap::new();
+    let mut cfg_facts: Option<Option<DispatchCfgFacts<'_>>> = None;
+    let table = TableWindow {
+        entry_address,
+        bytes,
+        memory_context,
+        little_endian,
+    };
 
-    for block in &function.blocks {
-        let Some(value) = dispatch_at_branch(&block.ops) else {
-            continue;
-        };
+    for (block_idx, block) in function.blocks.iter().enumerate() {
         let Some(source) = block
             .ops
             .iter()
@@ -968,10 +1206,75 @@ pub fn resolve_indirect_branch_targets(
         else {
             continue;
         };
-        // The table's own address, from the load the dispatch reads it with.
-        let Some(table_base) = value.table else {
+        let Some(local) = dispatch_at_branch(&block.ops) else {
             continue;
         };
+        if let Some(targets) = table.read_address_or_displacement_table(local) {
+            found.insert(
+                source,
+                ResolvedDispatch {
+                    targets,
+                    depends_on_cfg: false,
+                },
+            );
+            continue;
+        }
+        let Some(facts) = cfg_facts
+            .get_or_insert_with(|| DispatchCfgFacts::new(function, little_endian))
+            .as_ref()
+        else {
+            continue;
+        };
+        let Some(value) = dispatch_at_branch_with(&block.ops, Some(little_endian), &|vn| {
+            facts.constant_at_entry(block_idx, vn)
+        }) else {
+            continue;
+        };
+        let targets = table.read_address_or_displacement_table(value).or_else(|| {
+            let cases = facts.guard_case_count(block_idx, value.index_source?)?;
+            table.read_narrow_scaled_table(value, cases)
+        });
+        if let Some(targets) = targets {
+            found.insert(
+                source,
+                ResolvedDispatch {
+                    targets,
+                    depends_on_cfg: true,
+                },
+            );
+        }
+    }
+    found
+}
+
+/// Where a post-decode table read may look.
+struct TableWindow<'a> {
+    entry_address: u64,
+    bytes: &'a [u8],
+    memory_context: &'a DecodeMemoryContext,
+    little_endian: bool,
+}
+
+impl TableWindow<'_> {
+    fn targets_function(&self, target: u64) -> bool {
+        internal_byte_offset(self.entry_address, self.bytes.len(), target).is_some()
+    }
+
+    /// A table of 4- or 8-byte absolute addresses, or of displacements from
+    /// the constant the dispatch adds back, read until a target leaves the
+    /// function.
+    fn read_address_or_displacement_table(&self, value: Dispatch) -> Option<Vec<u64>> {
+        const MAX_JUMP_TABLE_CASES: u64 = 4096;
+        if value.opaque {
+            return None;
+        }
+        // The table's own address, from the load the dispatch reads it with.
+        let table_base = value.table?;
+        // A scaled entry is the narrow-table shape; this reader adds entries
+        // to the base as they are.
+        if value.entry_scale.is_some_and(|scale| scale != 1) {
+            return None;
+        }
         // What entries are displacements *from*: the constant the dispatch adds
         // back, when it adds one. GCC uses the table's own address. Absent
         // means the entries are absolute addresses.
@@ -980,54 +1283,279 @@ pub fn resolve_indirect_branch_targets(
         // The stride the dispatch indexed by *is* the entry width. Trying
         // both widths and keeping whichever produced two plausible targets is
         // how a run of unrelated `.rodata` gets accepted as a table.
-        let Some(entry_width) = value
+        let entry_width = value
             .table_scale
             .filter(|scale| *scale == 4 || *scale == 8)
-            .and_then(|scale| usize::try_from(scale).ok())
-        else {
-            continue;
-        };
-        for entry_width in [entry_width] {
-            let Some(entry_width_u64) = u64_from_usize(entry_width) else {
-                continue;
+            .and_then(|scale| usize::try_from(scale).ok())?;
+        let entry_width_u64 = u64_from_usize(entry_width)?;
+        let mut targets = Vec::new();
+        for ordinal in 0..MAX_JUMP_TABLE_CASES {
+            let Some(entry_addr) = ordinal
+                .checked_mul(entry_width_u64)
+                .and_then(|delta| table_base.checked_add(delta))
+            else {
+                break;
             };
-            let mut targets = Vec::new();
-            for ordinal in 0..MAX_JUMP_TABLE_CASES {
-                let Some(entry_addr) = ordinal
-                    .checked_mul(entry_width_u64)
-                    .and_then(|delta| table_base.checked_add(delta))
-                else {
-                    break;
-                };
-                let Some(raw) = readonly_bytes_at(memory_context, entry_addr, entry_width) else {
-                    break;
-                };
-                let target = match displacement_base {
-                    Some(base) => read_signed_entry(raw, little_endian)
-                        .and_then(|disp| add_signed_base(base, disp)),
-                    None => read_unsigned_entry(raw, little_endian),
-                };
-                let Some(target) = target else {
-                    break;
-                };
-                // A target outside the function is how a table ends: the bytes
-                // after it are some other table, or not a table at all.
-                if internal_byte_offset(entry_address, bytes.len(), target).is_none() {
-                    break;
-                }
-                if !targets.contains(&target) {
-                    targets.push(target);
-                }
-            }
-            // One entry proves nothing -- any four readable bytes that happen
-            // to point into the function would pass.
-            if targets.len() >= 2 {
-                found.entry(source).or_default().extend(targets);
+            let Some(raw) = readonly_bytes_at(self.memory_context, entry_addr, entry_width) else {
+                break;
+            };
+            let target = match displacement_base {
+                Some(base) => read_signed_entry(raw, self.little_endian)
+                    .and_then(|disp| add_signed_base(base, disp)),
+                None => read_unsigned_entry(raw, self.little_endian),
+            };
+            let Some(target) = target else {
+                break;
+            };
+            // A target outside the function is how a table ends: the bytes
+            // after it are some other table, or not a table at all.
+            if !self.targets_function(target) {
                 break;
             }
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
         }
+        // One entry proves nothing -- any four readable bytes that happen
+        // to point into the function would pass.
+        (targets.len() >= 2).then_some(targets)
     }
-    found
+
+    /// A table of 1- or 2-byte entries, each widened as the dispatch widens
+    /// it, scaled, and added to the dispatch's base: `cases` entries, the
+    /// count the index's range check proves. Every entry must land in the
+    /// function; one that does not means this is not the table it looks like.
+    fn read_narrow_scaled_table(&self, value: Dispatch, cases: u64) -> Option<Vec<u64>> {
+        if value.opaque {
+            return None;
+        }
+        let table_base = value.table?;
+        let width = value
+            .entry_width
+            .filter(|width| *width == 1 || *width == 2)?;
+        // Indexed by its own width: entry `i` is at `table + i * width`.
+        if value.table_scale != Some(u64::from(width)) {
+            return None;
+        }
+        let signed = value.entry_signed?;
+        let base = value.added_const?;
+        let scale = i128::from(value.entry_scale.unwrap_or(1));
+        let width_usize = usize::try_from(width).ok()?;
+        let mut targets = Vec::new();
+        for ordinal in 0..cases {
+            let entry_addr = table_base.checked_add(ordinal.checked_mul(u64::from(width))?)?;
+            let raw = readonly_bytes_at(self.memory_context, entry_addr, width_usize)?;
+            let unsigned = match (raw, self.little_endian) {
+                ([b], _) => u64::from(*b),
+                ([a, b], true) => u64::from(u16::from_le_bytes([*a, *b])),
+                ([a, b], false) => u64::from(u16::from_be_bytes([*a, *b])),
+                _ => return None,
+            };
+            let entry = if signed {
+                let shift = 64 - 8 * width;
+                i128::from(((unsigned << shift) as i64) >> shift)
+            } else {
+                i128::from(unsigned)
+            };
+            let target = add_signed_base(base, entry.checked_mul(scale)?)?;
+            if !self.targets_function(target) {
+                return None;
+            }
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+        (targets.len() >= 2).then_some(targets)
+    }
+}
+
+/// CFG-wide facts a dispatch may need, computed once per resolver pass and
+/// only when some dispatch block on its own was not enough.
+struct DispatchCfgFacts<'a> {
+    function: &'a PcodeFunction,
+    analysis: fission_pcode_ir::pcode::optimizer::passes::ConditionalConstantAnalysis,
+    constants: fission_pcode_ir::pcode::optimizer::passes::ConditionalConstFacts,
+    order: fission_pcode_ir::pcode::optimizer::passes::ByteOrder,
+    /// Per block, the block its terminating branch's explicit target names.
+    branch_target: Vec<Option<usize>>,
+    layout: Vec<Option<usize>>,
+    predecessors: Vec<Vec<usize>>,
+}
+
+impl<'a> DispatchCfgFacts<'a> {
+    fn new(function: &'a PcodeFunction, little_endian: bool) -> Option<Self> {
+        use fission_pcode_ir::block_cfg::{
+            block_terminator_op, build_address_to_index_map, build_layout_fallthrough_map,
+            build_predecessor_index_map, build_successor_index_map, resolve_branch_target_index,
+        };
+        use fission_pcode_ir::pcode::optimizer::passes::{
+            AnalysisOutcome, ByteOrder, ConditionalConstConfig, ConditionalConstantAnalysis,
+        };
+        let order = if little_endian {
+            ByteOrder::Little
+        } else {
+            ByteOrder::Big
+        };
+        let analysis = ConditionalConstantAnalysis::new(ConditionalConstConfig {
+            byte_order: order,
+            ..ConditionalConstConfig::default()
+        });
+        let constants = analysis.analyze(function);
+        if constants.outcome != AnalysisOutcome::Converged {
+            return None;
+        }
+        let address_to_index = build_address_to_index_map(function);
+        let layout = build_layout_fallthrough_map(function);
+        let successors = build_successor_index_map(function, &address_to_index, &layout);
+        let predecessors = build_predecessor_index_map(&successors);
+        let branch_target = function
+            .blocks
+            .iter()
+            .enumerate()
+            .map(|(idx, block)| {
+                let term = block_terminator_op(block)?;
+                resolve_branch_target_index(
+                    function,
+                    &address_to_index,
+                    idx,
+                    term,
+                    term.inputs.first()?,
+                )
+            })
+            .collect();
+        Some(Self {
+            function,
+            analysis,
+            constants,
+            order,
+            branch_target,
+            layout,
+            predecessors,
+        })
+    }
+
+    fn constant_at_entry(&self, block_idx: usize, vn: &Varnode) -> Option<u64> {
+        self.constants.constant_at_entry(block_idx, vn, self.order)
+    }
+
+    /// How many table entries the range check guarding `index` proves can be
+    /// read: `n` when the dispatch block is entered for exactly the index
+    /// values `0..n`.
+    ///
+    /// The check is the conditional branch that ends the dispatch block's
+    /// only predecessor, one edge into the dispatch and the other elsewhere.
+    /// Rather than recognise the flag arithmetic each ISA lifts a compare to,
+    /// the condition is *evaluated*: the ops after the predecessor's last
+    /// write to the index run from a state holding only the index, once per
+    /// value. A check that reads anything else is unknown and proves nothing.
+    /// Values `0..=4096` are tried exhaustively and a spread of large and
+    /// sign-boundary values after them, so a signed compare (which admits
+    /// "negative" indices) is refused rather than read as a bound.
+    fn guard_case_count(&self, dispatch_idx: usize, index: VarnodeKey) -> Option<u64> {
+        use fission_pcode_ir::block_cfg::block_terminator_op;
+        const EXHAUSTIVE: u64 = 4096;
+        let [guard_idx] = self.predecessors.get(dispatch_idx)?.as_slice() else {
+            return None;
+        };
+        let guard = self.function.blocks.get(*guard_idx)?;
+        let term = block_terminator_op(guard)?;
+        if term.opcode != PcodeOpcode::CBranch || term.inputs.len() != 2 {
+            return None;
+        }
+        let term_pos = guard.ops.iter().position(|op| std::ptr::eq(op, term))?;
+        let taken = self.branch_target.get(*guard_idx).copied().flatten();
+        let fallthrough = self.layout.get(*guard_idx).copied().flatten();
+        let dispatch_on_taken = match (
+            taken == Some(dispatch_idx),
+            fallthrough == Some(dispatch_idx),
+        ) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => return None,
+        };
+        let mut start = guard.ops[..term_pos]
+            .iter()
+            .rposition(|op| {
+                op.output
+                    .as_ref()
+                    .is_some_and(|out| overlaps(varnode_key(out), index))
+            })
+            .map_or(0, |last_write| last_write + 1);
+        let mut seed = Varnode {
+            space_id: index.0,
+            offset: index.1,
+            size: index.2,
+            is_constant: false,
+            constant_val: 0,
+        };
+        // An index the guard block last wrote by widening a narrower value
+        // (`x16 = zext(w16 - 0x61)`) holds only what that value can: seeding
+        // the wide register freely would hand the compare `0x1_0000_0000`,
+        // whose low half passes a 32-bit range check. Seed the value being
+        // widened instead, and evaluate from the widening on.
+        while let Some(at) = start.checked_sub(1) {
+            let widen = &guard.ops[at];
+            let widens_seed = matches!(
+                widen.opcode,
+                PcodeOpcode::IntZExt | PcodeOpcode::IntSExt | PcodeOpcode::Copy
+            ) && widen.output.as_ref() == Some(&seed);
+            match widen.inputs.as_slice() {
+                [source] if widens_seed && !source.is_constant && source.size <= seed.size => {
+                    seed = source.clone();
+                    start = at;
+                }
+                _ => break,
+            }
+        }
+        let ops = &guard.ops[start..term_pos];
+        let size_mask = if seed.size >= 8 {
+            u64::MAX
+        } else {
+            (1u64 << (8 * seed.size)) - 1
+        };
+        let enters_dispatch = |value: u64| -> Option<bool> {
+            let cond = self.analysis.value_after_ops(
+                self.function,
+                ops,
+                &[(seed.clone(), value & size_mask)],
+                &term.inputs[1],
+            )?;
+            Some((cond != 0) == dispatch_on_taken)
+        };
+        // The values that enter the dispatch must be exactly `0..cases`.
+        let mut cases = None;
+        for value in 0..=EXHAUSTIVE {
+            match (enters_dispatch(value)?, cases) {
+                (true, None) => {}
+                (false, None) => cases = Some(value),
+                (true, Some(_)) => return None,
+                (false, Some(_)) => {}
+            }
+        }
+        let cases = cases?;
+        let high = size_mask >> 1;
+        for value in [
+            EXHAUSTIVE + 1,
+            0xffff,
+            0x1_0000,
+            0x7fff_ffff,
+            0x8000_0000,
+            0xffff_ffff,
+            0x1_0000_0000,
+            high,
+            high.wrapping_add(1),
+            size_mask,
+            size_mask.wrapping_sub(1),
+        ] {
+            // A sample the seed's width folds back into the range already
+            // tried says nothing new.
+            let value = value & size_mask;
+            if value > EXHAUSTIVE && enters_dispatch(value)? {
+                return None;
+            }
+        }
+        (cases >= 2).then_some(cases)
+    }
 }
 
 /// Wires each `BranchInd` at a key address in `inferred_edges` to the block
@@ -1101,6 +1629,118 @@ pub fn attach_inferred_indirect_edges(
         }
         if !own.is_empty() {
             block.successors = own;
+        }
+    }
+}
+
+/// Re-read every dispatch in `cfg_dependent` on `final_function` with all of
+/// `discovered_edges` wired. They stand only together: when the function has
+/// an indirect branch that is not in `discovered_edges`, or any of them no
+/// longer reads the same, all of them are removed from `discovered_edges`.
+/// With no final decode there is no complete CFG to check against, so they
+/// are all removed too. Returns the removed sources.
+///
+/// Removing a dispatch from the map only stops *these* edges being attached.
+/// Its targets are still decode entries, and the CFG builder wires every
+/// `BranchInd` to the union of those, so the caller must also drop the
+/// targets nothing else claims and [`detach_indirect_edges`] the dispatch.
+pub fn confirm_cfg_dependent_dispatches(
+    final_function: Option<&PcodeFunction>,
+    discovered_edges: &mut BTreeMap<u64, Vec<u64>>,
+    cfg_dependent: &std::collections::BTreeSet<u64>,
+    entry_address: u64,
+    bytes: &[u8],
+    memory_context: &DecodeMemoryContext,
+    little_endian: bool,
+) -> std::collections::BTreeSet<u64> {
+    if cfg_dependent.is_empty() {
+        return std::collections::BTreeSet::new();
+    }
+    // A constant at a block's entry is the value on every path the CFG shows.
+    // An indirect branch whose own targets were not resolved is a path it does
+    // not show: the CFG builder wires it to the union of every indirect target
+    // in the function, but its real targets may be elsewhere, write the base
+    // and loop back. So with one in the function no outside fact holds.
+    let confirmed = final_function
+        .filter(|function| unresolved_indirect_branches(function, discovered_edges).is_empty())
+        .map(|function| {
+            let mut complete = function.clone();
+            attach_inferred_indirect_edges(&mut complete, discovered_edges);
+            resolve_indirect_branch_dispatches(
+                &complete,
+                entry_address,
+                bytes,
+                memory_context,
+                little_endian,
+            )
+        });
+    let as_set = |targets: &[u64]| {
+        targets
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let every_one_holds = cfg_dependent.iter().all(|source| {
+        confirmed
+            .as_ref()
+            .and_then(|confirmed| confirmed.get(source))
+            .zip(discovered_edges.get(source))
+            .is_some_and(|(again, found)| as_set(&again.targets) == as_set(found))
+    });
+    if every_one_holds {
+        return std::collections::BTreeSet::new();
+    }
+    // The check read every table on a CFG carrying all of these edges. Once
+    // one of them is wrong its dispatch's targets are unknown, which is the
+    // unresolved branch above: the others' entry constants were read on a
+    // CFG missing that dispatch's real paths, so none of them holds either.
+    for source in cfg_dependent {
+        discovered_edges.remove(source);
+    }
+    cfg_dependent.clone()
+}
+
+/// The `BranchInd` sources in `function` whose own targets are not in
+/// `resolved`: each is wired to the function-wide union of indirect targets,
+/// which says nothing about where it really goes.
+pub fn unresolved_indirect_branches(
+    function: &PcodeFunction,
+    resolved: &BTreeMap<u64, Vec<u64>>,
+) -> std::collections::BTreeSet<u64> {
+    function
+        .blocks
+        .iter()
+        .filter_map(|block| {
+            block
+                .ops
+                .iter()
+                .rev()
+                .find(|op| op.opcode == PcodeOpcode::BranchInd)
+                .map(|op| op.address)
+        })
+        .filter(|source| !resolved.contains_key(source))
+        .collect()
+}
+
+/// Leave the dispatches at `sources` with no successors: their targets are
+/// not known, so they must not inherit the function-wide union of indirect
+/// targets the CFG builder gives every `BranchInd`.
+pub fn detach_indirect_edges(
+    function: &mut PcodeFunction,
+    sources: &std::collections::BTreeSet<u64>,
+) {
+    if sources.is_empty() {
+        return;
+    }
+    for block in &mut function.blocks {
+        let dispatches = block
+            .ops
+            .iter()
+            .rev()
+            .find(|op| op.opcode == PcodeOpcode::BranchInd)
+            .is_some_and(|op| sources.contains(&op.address));
+        if dispatches {
+            block.successors.clear();
         }
     }
 }
@@ -1686,6 +2326,7 @@ impl RuntimeSleighFrontend {
         let mut inferred_indirect_edges = BTreeMap::<u64, Vec<u64>>::new();
         let mut template_source_counts = BTreeMap::<String, usize>::new();
         let base_context_override = initial_context_override;
+        let flow_masks = self.flowing_context_masks();
         let mut context_overrides = BTreeMap::<u64, PackedContextOverride>::new();
         if let Some(override_bits) = initial_context_override {
             context_overrides.insert(entry_address, override_bits);
@@ -1695,10 +2336,8 @@ impl RuntimeSleighFrontend {
         let mut stop_reason = DecodeStopReason::InputExhausted;
 
         while let Some(current) = queue.pop_front() {
-            let context_override = match (
-                base_context_override,
-                context_overrides.get(&current).copied(),
-            ) {
+            let pending_at_current = context_overrides.get(&current).copied();
+            let context_override = match (base_context_override, pending_at_current) {
                 (Some(base), Some(pending)) => Some(base.merge_override(pending)),
                 (Some(base), None) => Some(base),
                 (None, Some(pending)) => Some(pending),
@@ -1809,57 +2448,66 @@ impl RuntimeSleighFrontend {
             let cbranch_exits_to_fallthrough =
                 instruction_cbranch_exits_to_fallthrough(&ins_ops, fallthrough);
 
-            for (target_addr, word_index, mask, value) in &details.pending_context_commits {
-                let entry = context_overrides.entry(*target_addr).or_default();
-                let old_entry = *entry;
-                entry.merge_commit_word(*word_index, *mask, *value)?;
-                if *entry != old_entry {
-                    if !queue.contains(target_addr) {
-                        queue.push_back(*target_addr);
+            let mut next_flowing = pending_at_current.and_then(|p| p.retain_flow_mask(flow_masks));
+            for &(target_addr, word_index, mask, value) in &details.pending_context_commits {
+                if target_addr == current {
+                    let flow_word = flow_masks.get(word_index as usize).copied().unwrap_or(0);
+                    let flow_mask = mask & flow_word;
+                    if flow_mask != 0 {
+                        let entry = next_flowing.get_or_insert_with(PackedContextOverride::default);
+                        entry.merge_commit_word(word_index, flow_mask, value)?;
                     }
                 }
             }
 
+            // Flowing context at a join. One address decodes under one
+            // context, so predecessors that flow different values for the same
+            // bit cannot all be honoured. The rule: each predecessor's flowed
+            // bits are merged into the target's override as that predecessor
+            // is processed (queue order from the entry, so deterministic); a
+            // bit two predecessors disagree on takes the value of the one
+            // processed last, and a change re-queues the target so it is
+            // decoded again under the merged context (at most 16 decodes per
+            // address). A predecessor that flows nothing leaves the target's
+            // flowed bits as they are. Pinned by
+            // `flowing_context_conflict_at_a_join_takes_the_last_predecessor`.
+            let mut propagate_edge = |target: u64, queue: &mut VecDeque<u64>| {
+                if let Some(flow) = next_flowing {
+                    let entry = context_overrides.entry(target).or_default();
+                    let old_entry = *entry;
+                    *entry = entry.merge_override(flow);
+                    if *entry != old_entry && !queue.contains(&target) {
+                        queue.push_back(target);
+                    }
+                }
+                enqueue_internal_target(queue, entry_address, bytes.len(), target);
+            };
+
             match last_opcode {
                 Some(PcodeOpcode::Branch) => {
                     if let Some(target) = direct_target {
-                        enqueue_internal_target(&mut queue, entry_address, bytes.len(), target);
+                        propagate_edge(target, &mut queue);
                     }
                     if cbranch_exits_to_fallthrough {
-                        enqueue_internal_target(
-                            &mut queue,
-                            entry_address,
-                            bytes.len(),
-                            fallthrough,
-                        );
+                        propagate_edge(fallthrough, &mut queue);
                     }
                 }
                 Some(PcodeOpcode::CBranch) => {
                     if let Some(target) = direct_target {
-                        enqueue_internal_target(&mut queue, entry_address, bytes.len(), target);
+                        propagate_edge(target, &mut queue);
                     }
-                    enqueue_internal_target(&mut queue, entry_address, bytes.len(), fallthrough);
+                    propagate_edge(fallthrough, &mut queue);
                 }
                 Some(PcodeOpcode::Return) => {
                     if cbranch_exits_to_fallthrough {
-                        enqueue_internal_target(
-                            &mut queue,
-                            entry_address,
-                            bytes.len(),
-                            fallthrough,
-                        );
+                        propagate_edge(fallthrough, &mut queue);
                     } else if stop_reason != DecodeStopReason::IndirectBranchHalt {
                         stop_reason = DecodeStopReason::TerminalControlFlow;
                     }
                 }
                 Some(PcodeOpcode::BranchInd) => {
                     if cbranch_exits_to_fallthrough {
-                        enqueue_internal_target(
-                            &mut queue,
-                            entry_address,
-                            bytes.len(),
-                            fallthrough,
-                        );
+                        propagate_edge(fallthrough, &mut queue);
                     }
                     if contract.stop_at_indirect_branch {
                         if !cbranch_exits_to_fallthrough {
@@ -1881,14 +2529,31 @@ impl RuntimeSleighFrontend {
                             inferred_indirect_edges.insert(current, inferred_targets.clone());
                         }
                         for target in inferred_targets {
-                            enqueue_internal_target(&mut queue, entry_address, bytes.len(), target);
+                            propagate_edge(target, &mut queue);
                         }
                     }
                 }
                 _ if !terminal => {
-                    enqueue_internal_target(&mut queue, entry_address, bytes.len(), fallthrough);
+                    propagate_edge(fallthrough, &mut queue);
                 }
                 _ => {}
+            }
+
+            // Apply explicit target commits after flowing edge propagation so a
+            // commit directly targeting `fallthrough` (e.g. `globalset(inst_next, ...)`)
+            // or a jump target overrides any previously flowed bits.
+            for (target_addr, word_index, mask, value) in &details.pending_context_commits {
+                if *target_addr == current {
+                    continue;
+                }
+                let entry = context_overrides.entry(*target_addr).or_default();
+                let old_entry = *entry;
+                entry.merge_commit_word(*word_index, *mask, *value)?;
+                if *entry != old_entry {
+                    if !queue.contains(target_addr) {
+                        queue.push_back(*target_addr);
+                    }
+                }
             }
 
             decoded.insert(current, ins_ops);
@@ -2195,6 +2860,10 @@ mod scaled_offset_table_tests {
         assert!(scaled_offset_table_targets(table, 0x8028164, &bytes, true, 256).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "lift_dispatch_cfg_tests.rs"]
+mod dispatch_cfg_tests;
 
 #[cfg(test)]
 mod dispatch_tests {

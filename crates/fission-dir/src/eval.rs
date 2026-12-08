@@ -391,6 +391,10 @@ macro_rules! define_interp {
                 /// Calls made so far, in order. Behind a cell because
                 /// evaluating an expression is otherwise read-only.
                 calls: RefCell<Vec<CallEvent>>,
+                /// The returned value is not part of what this run observes
+                /// (the function is declared `void`): a `return e` whose `e`
+                /// makes no call is not evaluated, and none yields a value.
+                discard_return: bool,
                 /// Statements left to execute before this call gives up.
                 ///
                 /// A decompiled body is not a program anyone has checked
@@ -690,81 +694,37 @@ macro_rules! define_interp {
             /// target still bails -- a small, fixed, well-known whitelist
             /// of *pure* intrinsics, not general interprocedural support.
             fn is_modeled_intrinsic(target: &str) -> bool {
-                matches!(target, "__carry" | "__scarry" | "__sborrow" | "__popcount")
+                crate::scalar_semantics::Intrinsic::from_target(target).is_some()
             }
 
+            /// The pure flag intrinsics, by the shared contract
+            /// ([`crate::scalar_semantics::Intrinsic`]): operands at the first
+            /// operand's width.
             fn eval_builtin_call(
                 target: &str,
                 args: &[$Expr],
                 ty: &NirType,
                 env: &Env,
             ) -> Result<Value> {
-                match target {
-                    "__carry" | "__scarry" | "__sborrow" => {
-                        anyhow::ensure!(args.len() == 2, "interp: {target} needs 2 args");
-                        let l = eval_expr(&args[0], env)?;
-                        let r = eval_expr(&args[1], env)?;
-                        let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
-                        let flag = match target {
-                            "__carry" => unsigned_add_carries(l, r, bits),
-                            "__scarry" => signed_add_overflows(l, r, bits),
-                            "__sborrow" => signed_sub_overflows(l, r, bits),
-                            _ => unreachable!(),
-                        };
-                        Ok(normalize(bool_to_raw(flag), ty))
-                    }
-                    "__popcount" => {
-                        anyhow::ensure!(args.len() == 1, "interp: __popcount needs 1 arg");
-                        let v = eval_expr(&args[0], env)?;
-                        let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
-                        let count = unsigned_masked(v, bits).count_ones() as i64;
-                        Ok(normalize(count, ty))
-                    }
-                    other => bail!(
-                        "interp: unsupported call target '{other}' -- only the pure x86-flag \
+                let Some(op) = crate::scalar_semantics::Intrinsic::from_target(target) else {
+                    bail!(
+                        "interp: unsupported call target '{target}' -- only the pure x86-flag \
                          intrinsics (__carry/__scarry/__sborrow/__popcount) are modeled, see \
                          module docs"
-                    ),
-                }
-            }
-
-            /// Unsigned carry-out of `l + r` at `bits` width (`INT_CARRY`'s
-            /// definition: CF after an unsigned add) -- computed in `u128`
-            /// to sidestep width-64 wraparound edge cases entirely rather
-            /// than reasoning about it bitwise.
-            fn unsigned_add_carries(l: i64, r: i64, bits: u32) -> bool {
-                let mask = if bits >= 64 {
-                    u64::MAX
-                } else {
-                    (1u64 << bits) - 1
+                    );
                 };
-                let sum = unsigned_masked(l, bits) as u128 + unsigned_masked(r, bits) as u128;
-                sum > mask as u128
-            }
-
-            /// Signed overflow of `l + r` at `bits` width (`INT_SCARRY`'s
-            /// definition: OF after a signed add), via `i128` arithmetic
-            /// against the true signed range for `bits`.
-            fn signed_add_overflows(l: i64, r: i64, bits: u32) -> bool {
-                let (min, max) = signed_range(bits);
-                let sum = sign_extend_i128(l, bits) + sign_extend_i128(r, bits);
-                sum < min || sum > max
-            }
-
-            /// Signed overflow of `l - r` at `bits` width (`INT_SBORROW`'s
-            /// definition: OF after a signed subtract / `cmp`).
-            fn signed_sub_overflows(l: i64, r: i64, bits: u32) -> bool {
-                let (min, max) = signed_range(bits);
-                let diff = sign_extend_i128(l, bits) - sign_extend_i128(r, bits);
-                diff < min || diff > max
-            }
-
-            fn signed_range(bits: u32) -> (i128, i128) {
-                if bits >= 64 {
-                    (i64::MIN as i128, i64::MAX as i128)
-                } else {
-                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-                }
+                anyhow::ensure!(
+                    args.len() == op.arity(),
+                    "interp: {target} needs {} arg(s)",
+                    op.arity()
+                );
+                let l = eval_expr(&args[0], env)?;
+                let r = match args.get(1) {
+                    Some(arg) => eval_expr(arg, env)?,
+                    None => 0,
+                };
+                let bits = width_of(infer_ty(&args[0], env)?).clamp(1, 64);
+                Ok(normalize(op.apply(l as u64, r as u64, bits) as i64, ty))
             }
 
             fn sign_extend_i128(raw: i64, bits: u32) -> i128 {
@@ -1097,6 +1057,14 @@ macro_rules! define_interp {
                     $Stmt::Label(_) => Ok(Flow::Normal),
                     $Stmt::Goto(label) => Ok(Flow::Goto(label.as_str())),
                     $Stmt::Return(expr, _) => match expr {
+                        Some(e) if env.discard_return => {
+                            // Calls are effects the machine makes whatever
+                            // the value is used for; a bare read is not.
+                            if expr_has_call(e) {
+                                eval_expr(e, env)?;
+                            }
+                            Ok(Flow::Return(None))
+                        }
                         Some(e) => Ok(Flow::Return(Some(eval_expr(e, env)?))),
                         None => Ok(Flow::Return(None)),
                     },
@@ -1164,6 +1132,28 @@ macro_rules! define_interp {
                 bound: &[(String, Value)],
             ) -> Result<Option<Value>> {
                 interpret_inner(body, params, locals, args, image, bound)
+            }
+
+            /// Whether evaluating `e` can make a call.
+            fn expr_has_call(e: &$Expr) -> bool {
+                match e {
+                    $Expr::Call { .. } => true,
+                    $Expr::Unary { expr, .. } | $Expr::Cast { expr, .. } => expr_has_call(expr),
+                    $Expr::Binary { lhs, rhs, .. } => expr_has_call(lhs) || expr_has_call(rhs),
+                    $Expr::Select {
+                        cond,
+                        then_expr,
+                        else_expr,
+                        ..
+                    } => expr_has_call(cond) || expr_has_call(then_expr) || expr_has_call(else_expr),
+                    $Expr::Load { ptr, .. } => expr_has_call(ptr),
+                    $Expr::PtrOffset { base, .. } | $Expr::FieldAccess { base, .. } => {
+                        expr_has_call(base)
+                    }
+                    $Expr::Index { base, index, .. } => expr_has_call(base) || expr_has_call(index),
+                    $Expr::AggregateCopy { src, .. } => expr_has_call(src),
+                    _ => false,
+                }
             }
 
             fn collect_expr_reads(
@@ -1349,6 +1339,116 @@ macro_rules! define_interp {
                 addressed
             }
 
+            /// Every declared local the body reads and nothing assigns or
+            /// initializes: its value can only come from outside the tree.
+            pub fn read_unassigned_locals(func: &$Function) -> Vec<String> {
+                let mut reads: Vec<String> = Vec::new();
+                let mut assigned: Vec<String> = Vec::new();
+                let mut addressed: Vec<String> = Vec::new();
+                for stmt in &func.body {
+                    collect_stmt_names(stmt, &mut reads, &mut assigned, &mut addressed);
+                }
+                for init in func.locals.iter().filter_map(|l| l.initializer.as_ref()) {
+                    collect_expr_reads(init, &mut reads, &mut addressed);
+                }
+                func.locals
+                    .iter()
+                    .filter(|l| l.initializer.is_none())
+                    .map(|l| &l.name)
+                    .filter(|name| reads.contains(name) && !assigned.contains(name))
+                    .cloned()
+                    .collect()
+            }
+
+            /// Whether the body uses the address of a local as anything but
+            /// the whole of a call argument: added to, indexed, dereferenced,
+            /// stored or cast. A pointer so used can reach the frame bytes
+            /// beside the local it started from, which the tree then names as
+            /// separate locals.
+            pub fn local_addresses_reach_frame(body: &[$Stmt], locals: &[$Binding]) -> bool {
+                fn expr(e: &$Expr, whole_call_arg: bool) -> bool {
+                    match e {
+                        $Expr::AddressOfLocal(_) => !whole_call_arg,
+                        $Expr::Unary { expr: inner, .. } | $Expr::Cast { expr: inner, .. } => {
+                            expr(inner, false)
+                        }
+                        $Expr::Binary { lhs, rhs, .. } => expr(lhs, false) || expr(rhs, false),
+                        $Expr::Select {
+                            cond,
+                            then_expr,
+                            else_expr,
+                            ..
+                        } => expr(cond, false) || expr(then_expr, false) || expr(else_expr, false),
+                        $Expr::Call { args, .. } => args.iter().any(|arg| expr(arg, true)),
+                        $Expr::Load { ptr, .. } => expr(ptr, false),
+                        $Expr::PtrOffset { base, .. } | $Expr::FieldAccess { base, .. } => {
+                            expr(base, false)
+                        }
+                        $Expr::Index { base, index, .. } => expr(base, false) || expr(index, false),
+                        $Expr::AggregateCopy { src, .. } => expr(src, false),
+                        _ => false,
+                    }
+                }
+                fn stmts(body: &[$Stmt]) -> bool {
+                    body.iter().any(stmt)
+                }
+                fn stmt(s: &$Stmt) -> bool {
+                    match s {
+                        $Stmt::Assign { lhs, rhs, .. } => {
+                            expr(rhs, false)
+                                || match lhs {
+                                    $LValue::Var(_) => false,
+                                    $LValue::Deref { ptr, .. } => expr(ptr, false),
+                                    $LValue::Index { base, index, .. } => {
+                                        expr(base, false) || expr(index, false)
+                                    }
+                                    $LValue::FieldAccess { base, .. } => expr(base, false),
+                                }
+                        }
+                        $Stmt::Expr(e, _) => expr(e, false),
+                        $Stmt::Block(inner) => stmts(inner),
+                        $Stmt::Switch {
+                            expr: scrutinee,
+                            cases,
+                            default,
+                            ..
+                        } => {
+                            expr(scrutinee, false)
+                                || cases.iter().any(|c| stmts(&c.body))
+                                || stmts(default)
+                        }
+                        $Stmt::If {
+                            cond,
+                            then_body,
+                            else_body,
+                            ..
+                        } => expr(cond, false) || stmts(then_body) || stmts(else_body),
+                        $Stmt::While { cond, body, .. } | $Stmt::DoWhile { body, cond, .. } => {
+                            expr(cond, false) || stmts(body)
+                        }
+                        $Stmt::For {
+                            init,
+                            cond,
+                            update,
+                            body,
+                            ..
+                        } => {
+                            init.as_deref().is_some_and(stmt)
+                                || cond.as_ref().is_some_and(|c| expr(c, false))
+                                || update.as_deref().is_some_and(stmt)
+                                || stmts(body)
+                        }
+                        $Stmt::Return(Some(e), _) => expr(e, false),
+                        _ => false,
+                    }
+                }
+                stmts(body)
+                    || locals
+                        .iter()
+                        .filter_map(|l| l.initializer.as_ref())
+                        .any(|init| expr(init, false))
+            }
+
             /// Every name the body reads or assigns.
             pub fn mentioned_names(func: &$Function) -> Vec<String> {
                 let mut reads: Vec<String> = Vec::new();
@@ -1402,6 +1502,29 @@ macro_rules! define_interp {
                 args: &[i64],
                 world: &World<'_>,
             ) -> Result<Run> {
+                run_observing(body, params, locals, args, world, true)
+            }
+
+            /// As [`interpret`] for a function whose returned value nobody
+            /// observes (declared `void`): what it does, not what it hands
+            /// back. Returns `None` when it finishes.
+            pub fn interpret_discarding_return(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                args: &[i64],
+            ) -> Result<Option<Value>> {
+                Ok(run_observing(body, params, locals, args, &World::default(), false)?.ret)
+            }
+
+            fn run_observing(
+                body: &[$Stmt],
+                params: &[$Binding],
+                locals: &[$Binding],
+                args: &[i64],
+                world: &World<'_>,
+                observe_return: bool,
+            ) -> Result<Run> {
                 let image = world.image;
                 let bound = world.bound;
                 anyhow::ensure!(
@@ -1429,6 +1552,7 @@ macro_rules! define_interp {
                     no_return_sites: world.no_return_sites,
                     local_addresses: world.local_addresses,
                     calls: RefCell::new(Vec::new()),
+                    discard_return: !observe_return,
                     fuel: STEP_FUEL,
                 };
                 // Machine state first, so a real declaration below wins.
@@ -1527,15 +1651,21 @@ define_interp!(
 pub use hir::addressed_locals as hir_addressed_locals;
 pub use hir::free_names as hir_free_names;
 pub use hir::interpret as interpret_hir;
+pub use hir::interpret_discarding_return as interpret_hir_discarding_return;
 pub use hir::interpret_with_memory as interpret_hir_with_memory;
 pub use hir::interpret_with_state as interpret_hir_with_state;
+pub use hir::local_addresses_reach_frame as hir_local_addresses_reach_frame;
 pub use hir::mentioned_names as hir_mentioned_names;
+pub use hir::read_unassigned_locals as hir_read_unassigned_locals;
 pub use hir::run as run_hir;
 pub use prehir::addressed_locals as prehir_addressed_locals;
 pub use prehir::free_names as prehir_free_names;
 pub use prehir::interpret as interpret_prehir;
+pub use prehir::interpret_discarding_return as interpret_prehir_discarding_return;
 pub use prehir::interpret_with_memory as interpret_prehir_with_memory;
 pub use prehir::interpret_with_state as interpret_prehir_with_state;
+pub use prehir::local_addresses_reach_frame as prehir_local_addresses_reach_frame;
+pub use prehir::read_unassigned_locals as prehir_read_unassigned_locals;
 pub use prehir::run as run_prehir;
 
 #[cfg(test)]
@@ -1855,7 +1985,9 @@ mod tests {
 #[cfg(test)]
 mod world_tests {
     use super::*;
-    use fission_midend_core::ir::{CallOrigin, HirExpr, HirLValue, HirStmt, NirBinding, NirType};
+    use fission_midend_core::ir::{
+        CallOrigin, HirExpr, HirFunction, HirLValue, HirStmt, NirBinding, NirType,
+    };
 
     fn u32_ty() -> NirType {
         NirType::Int {
@@ -2583,6 +2715,84 @@ mod world_tests {
                 NirType::Bool,
             ),
             Some(0)
+        );
+    }
+
+    /// `bump(&x)` hands a callee the whole object; `*(&x + i)` can name any
+    /// byte beside it. Only the second makes the locals around `x` part of
+    /// the frame the tree reads.
+    #[test]
+    fn an_address_that_is_not_a_whole_call_argument_reaches_the_frame() {
+        let addr = || HirExpr::AddressOfLocal("x".to_string());
+        let call = HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "bump".to_string(),
+                args: vec![addr()],
+                ty: u32_ty(),
+            },
+            Default::default(),
+        );
+        assert!(!hir_local_addresses_reach_frame(&[call], &[local("x")]));
+
+        let indexed = HirStmt::Return(
+            Some(HirExpr::Load {
+                ptr: Box::new(add(addr(), var("i"), u32_ty())),
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        );
+        assert!(hir_local_addresses_reach_frame(&[indexed], &[local("x")]));
+
+        let stored = assign("p", addr());
+        assert!(hir_local_addresses_reach_frame(&[stored], &[local("x")]));
+    }
+
+    /// A declared local the body reads and never assigns holds a value from
+    /// outside the tree; one it assigns first, or declares with a value, does
+    /// not.
+    #[test]
+    fn a_local_only_read_is_read_unassigned() {
+        let func = HirFunction {
+            name: "f".to_string(),
+            params: vec![],
+            locals: vec![local("never"), local("first")],
+            body: vec![
+                assign("first", HirExpr::Const(1, u32_ty())),
+                HirStmt::Return(
+                    Some(add(var("never"), var("first"), u32_ty())),
+                    Default::default(),
+                ),
+            ],
+            ..HirFunction::default()
+        };
+        assert_eq!(hir_read_unassigned_locals(&func), vec!["never".to_string()]);
+    }
+
+    /// `return rax;` in a function nobody reads a result from: the register
+    /// is not evaluated, so one nothing bound is no error; a call in the
+    /// returned expression still happens.
+    #[test]
+    fn a_returned_value_nobody_observes_is_not_evaluated() {
+        let read = [HirStmt::Return(Some(var("rax")), Default::default())];
+        assert!(interpret_hir(&read, &[], &[], &[]).is_err());
+        assert_eq!(
+            interpret_hir_discarding_return(&read, &[], &[], &[]).expect("value is discarded"),
+            None
+        );
+
+        let call = [HirStmt::Return(
+            Some(HirExpr::Call {
+                origin: None,
+                target: "user_op".to_string(),
+                args: vec![],
+                ty: u32_ty(),
+            }),
+            Default::default(),
+        )];
+        assert!(
+            interpret_hir_discarding_return(&call, &[], &[], &[]).is_err(),
+            "the call is still made, and a stub-less call is refused"
         );
     }
 }

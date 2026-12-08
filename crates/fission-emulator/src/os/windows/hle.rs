@@ -1,6 +1,7 @@
 use crate::core::Emulator;
 use crate::os::env::{HleResult, OsEnvironment};
 use crate::os::windows::crt_data::CrtGlobals;
+use crate::os::windows::files;
 use crate::os::windows::heap::DummyHeap;
 use crate::os::windows::imports::{ImportTable, SharedImportTable};
 use crate::os::windows::threads::{StartConvention, WindowsThreads};
@@ -175,7 +176,82 @@ impl Default for WindowsEnv {
     }
 }
 
+/// Everything [`WindowsEnv`] holds that a run changes: the heap, the import
+/// table (`GetProcAddress` adds trampolines), `_initterm` re-entry cursors,
+/// the CRT data page's addresses and the cooperative threads. A TTD seek
+/// puts all of it back, so a replayed `HeapAlloc` returns the pointer the
+/// straight run got and a replayed thread switch picks the same thread.
+#[derive(Debug)]
+struct WindowsEnvSnapshot {
+    heap: DummyHeap,
+    imports: ImportTable,
+    initterm: Vec<InitTermCall>,
+    crt_globals: Option<CrtGlobals>,
+    threads: WindowsThreads,
+}
+
 impl OsEnvironment for WindowsEnv {
+    fn capture_concolic_state(
+        &self,
+    ) -> Result<Option<std::sync::Arc<dyn std::any::Any + Send + Sync>>> {
+        Ok(Some(std::sync::Arc::new(WindowsEnvSnapshot {
+            heap: self.heap.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            imports: self
+                .imports
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            initterm: self
+                .initterm
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+            crt_globals: *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()),
+            threads: self
+                .threads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        })))
+    }
+
+    fn concolic_state_bytes(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> usize {
+        snapshot
+            .downcast_ref::<WindowsEnvSnapshot>()
+            .map_or(0, |saved| {
+                std::mem::size_of::<WindowsEnvSnapshot>()
+                    + saved.heap.allocations.len() * 48
+                    + saved.imports.approx_bytes()
+                    + saved.initterm.len() * std::mem::size_of::<InitTermCall>()
+                    + saved.threads.approx_bytes()
+            })
+    }
+
+    fn describe_concolic_state(&self, snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
+        match snapshot.downcast_ref::<WindowsEnvSnapshot>() {
+            Some(saved) => format!("{saved:?}"),
+            None => "mismatched snapshot type".to_string(),
+        }
+    }
+
+    fn restore_concolic_state(
+        &self,
+        snapshot: Option<&(dyn std::any::Any + Send + Sync)>,
+    ) -> Result<()> {
+        let Some(any) = snapshot else {
+            anyhow::bail!("missing WindowsEnv state snapshot during restore");
+        };
+        let Some(saved) = any.downcast_ref::<WindowsEnvSnapshot>() else {
+            anyhow::bail!("mismatched OS state snapshot type for WindowsEnv");
+        };
+        *self.heap.lock().unwrap_or_else(|e| e.into_inner()) = saved.heap.clone();
+        *self.imports.lock().unwrap_or_else(|e| e.into_inner()) = saved.imports.clone();
+        *self.initterm.lock().unwrap_or_else(|e| e.into_inner()) = saved.initterm.clone();
+        *self.crt_globals.lock().unwrap_or_else(|e| e.into_inner()) = saved.crt_globals;
+        *self.threads.lock().unwrap_or_else(|e| e.into_inner()) = saved.threads.clone();
+        Ok(())
+    }
+
     fn patch_imports(&self, state: &mut MachineState, binary: &LoadedBinary) -> Result<()> {
         // The data page has to exist before the IAT is written, because some
         // of those slots point into it.
@@ -272,9 +348,20 @@ impl OsEnvironment for WindowsEnv {
                 emu.write_return_val(1)?;
             }
             "WriteConsoleA" => handle_write_console_a(emu)?,
-            "WriteFile" => handle_write_file(emu)?,
+            "WriteFile" => match files::file_argument(emu)? {
+                Some(fd) => files::write_file(emu, fd)?,
+                None => handle_write_file(emu)?,
+            },
             "WriteConsoleW" => handle_write_console_w(emu)?,
-            "ReadConsoleA" | "ReadFile" => handle_read_console_a(emu)?,
+            "ReadConsoleA" => handle_read_console_a(emu)?,
+            "ReadFile" => {
+                let handle = emu.read_arg(0)?;
+                match files::descriptor_for_handle(emu, handle) {
+                    Some(fd) => files::read_file(emu, fd)?,
+                    None if is_console_or_stdout_handle(handle) => handle_read_console_a(emu)?,
+                    None => files::bad_handle(emu)?,
+                }
+            }
             "ReadConsoleW" => handle_read_console_w(emu)?,
             "AllocConsole" | "AttachConsole" | "FreeConsole" => {
                 emu.write_return_val(1)?;
@@ -284,9 +371,22 @@ impl OsEnvironment for WindowsEnv {
             }
             "CreateFileA" => handle_create_file_a(emu)?,
             "CreateFileW" => handle_create_file_w(emu)?,
-            "GetFileSize" | "GetFileSizeEx" => {
-                emu.write_return_val(0)?;
-            }
+            "GetFileSize" => match files::file_argument(emu)? {
+                Some(fd) => files::get_file_size(emu, fd)?,
+                None => emu.write_return_val(0)?,
+            },
+            "GetFileSizeEx" => match files::file_argument(emu)? {
+                Some(fd) => files::get_file_size_ex(emu, fd)?,
+                None => emu.write_return_val(0)?,
+            },
+            "SetFilePointer" => match files::file_argument(emu)? {
+                Some(fd) => files::set_file_pointer(emu, fd)?,
+                None => files::set_file_pointer_bad_handle(emu, false)?,
+            },
+            "SetFilePointerEx" => match files::file_argument(emu)? {
+                Some(fd) => files::set_file_pointer_ex(emu, fd)?,
+                None => files::set_file_pointer_bad_handle(emu, true)?,
+            },
             "GetStartupInfoA" => handle_get_startup_info_a(emu)?,
             "GetStartupInfoW" => handle_get_startup_info_w(emu)?,
             "GetACP" | "GetOEMCP" => {
@@ -520,9 +620,10 @@ impl OsEnvironment for WindowsEnv {
                     .lock_threads()
                     .wait(emu, func_name, vec![handle], false, timeout);
             }
-            "CloseHandle" => {
-                emu.write_return_val(1)?;
-            }
+            "CloseHandle" => match files::file_argument(emu)? {
+                Some(fd) => files::close_file(emu, fd)?,
+                None => emu.write_return_val(1)?,
+            },
             "GetCurrentProcess" => {
                 emu.write_return_val(!0u64)?;
             } // pseudo -1
@@ -1144,7 +1245,7 @@ fn handle_write_file(emu: &mut Emulator) -> Result<()> {
     let p_written = emu.read_arg(3)?;
     let _overlapped = emu.read_arg(4).unwrap_or(0);
 
-    if !is_console_or_stdout_handle(h) && h != 0x50000000 && h != 0x50000001 {
+    if !is_console_or_stdout_handle(h) {
         // Unknown disk handle — still attempt a best-effort write to host for debugging.
         tracing::debug!(
             "WriteFile: non-std handle 0x{:X}, treating as console-like",
@@ -1359,11 +1460,7 @@ fn handle_create_file_a(emu: &mut Emulator) -> Result<()> {
     } else {
         read_string(emu, name_ptr)?
     };
-    tracing::info!("CreateFileA(\"{}\")", name);
-    // Return a pseudo handle
-    emu.win_last_error = 0;
-    emu.write_return_val(0x50000000)?;
-    Ok(())
+    files::create_file(emu, &name, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE)
 }
 
 fn handle_create_file_w(emu: &mut Emulator) -> Result<()> {
@@ -1373,10 +1470,7 @@ fn handle_create_file_w(emu: &mut Emulator) -> Result<()> {
     } else {
         read_wide_string(emu, name_ptr)?
     };
-    tracing::info!("CreateFileW(\"{}\")", name);
-    emu.win_last_error = 0;
-    emu.write_return_val(0x50000001)?;
-    Ok(())
+    files::create_file(emu, &name, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE)
 }
 
 fn handle_rtl_zero_memory(emu: &mut Emulator) -> Result<()> {
@@ -2804,7 +2898,7 @@ mod guest_size_tests {
         handle_write_console_w(&mut emu).expect("WriteConsoleW");
         assert_eq!(emu.read_register_u64("rax").unwrap(), 1);
         assert_eq!(emu.state.read_space(ram, written, 4).unwrap(), [2, 0, 0, 0]);
-        assert_eq!(emu.vfs.files[&1].content, b"hi");
+        assert_eq!(emu.vfs.files[&1].content.as_slice(), b"hi");
     }
 }
 
@@ -3084,5 +3178,77 @@ mod win32_abi_tests {
             "heap allocation 0x{ptr:x} collided with image_info path region"
         );
         assert!(emu.state.page_map.is_mapped(ptr));
+    }
+}
+
+#[cfg(test)]
+mod concolic_state_tests {
+    use super::*;
+
+    /// What a TTD seek relies on for a Windows guest: put the environment back
+    /// and the same calls give the same answers. The allocator cursor, the
+    /// `_initterm` cursors and the thread table all moved in between.
+    #[test]
+    fn a_restored_windows_environment_repeats_its_allocations_and_cursors() {
+        let env = WindowsEnv::new();
+        let saved = env
+            .capture_concolic_state()
+            .expect("capture")
+            .expect("a Windows snapshot");
+
+        let first = env.heap.lock().unwrap().alloc(48);
+        let second = env.heap.lock().unwrap().alloc(48);
+        assert_ne!(first, second);
+        env.initterm.lock().unwrap().push(InitTermCall {
+            cursor: 1,
+            end: 2,
+            caller_return: 3,
+            entry_sp: 4,
+        });
+        env.imports.lock().unwrap().clear();
+
+        env.restore_concolic_state(Some(&*saved)).expect("restore");
+        assert_eq!(
+            env.heap.lock().unwrap().alloc(48),
+            first,
+            "a replayed HeapAlloc returned another pointer"
+        );
+        assert!(
+            env.initterm.lock().unwrap().is_empty(),
+            "an _initterm cursor from the abandoned future survived"
+        );
+    }
+
+    /// The byte budget sees what a Windows snapshot holds, and a content
+    /// fingerprint tells two heaps apart (an opaque "has state" did not).
+    #[test]
+    fn a_windows_snapshot_reports_its_size_and_content() {
+        let env = WindowsEnv::new();
+        let empty = env.capture_concolic_state().unwrap().unwrap();
+        for _ in 0..1000 {
+            env.heap.lock().unwrap().alloc(48);
+        }
+        let full = env.capture_concolic_state().unwrap().unwrap();
+        assert!(
+            env.concolic_state_bytes(&*full) >= env.concolic_state_bytes(&*empty) + 1000 * 32,
+            "1000 allocations were not counted"
+        );
+        assert_ne!(
+            env.describe_concolic_state(&*empty),
+            env.describe_concolic_state(&*full)
+        );
+        assert_eq!(
+            env.describe_concolic_state(&*full),
+            env.describe_concolic_state(&*env.capture_concolic_state().unwrap().unwrap()),
+            "the same state fingerprints differently"
+        );
+    }
+
+    #[test]
+    fn another_environments_snapshot_is_refused() {
+        let env = WindowsEnv::new();
+        let foreign: std::sync::Arc<dyn std::any::Any + Send + Sync> = std::sync::Arc::new(0u32);
+        assert!(env.restore_concolic_state(Some(&*foreign)).is_err());
+        assert!(env.restore_concolic_state(None).is_err());
     }
 }

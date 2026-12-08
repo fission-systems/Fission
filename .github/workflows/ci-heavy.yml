@@ -88,13 +88,20 @@ jobs:
         with:
           tool: nextest
       - name: Check Win32 debugger and CLI feature builds
+        shell: bash
         run: |
+          set -euo pipefail
           cargo check --locked -p fission-dynamic --features windows_native_debugger
-          cargo check --locked -p fission-cli --features windows_native_debugger
+          cargo check --locked -p fission-cli
       - name: Run native debugger tests
+        # bash, not PowerShell: PowerShell takes the last command's status.
+        # The i686 target is for `windows_live`'s x86 (WOW64) targets.
+        shell: bash
         run: |
+          set -euo pipefail
+          rustup target add i686-pc-windows-msvc
           cargo nextest run --locked -p fission-dynamic --features windows_native_debugger
-          cargo nextest run --locked --no-tests=fail -p fission-cli --features windows_native_debugger --test debug_session_cli -E 'test(windows_native_)'
+          cargo nextest run --locked --no-tests=fail -p fission-cli --test debug_session_cli -E 'test(windows_native_)'
 
   build-macos-heavy:
     name: Heavy Build (macOS)

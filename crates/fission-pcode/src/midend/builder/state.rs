@@ -88,6 +88,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// it tries.
     pub(crate) scalar_ssa: std::rc::Rc<NirScalarSsa>,
     pub(super) ssa_emission: super::ssa_emission::SsaEmissionPlan,
+    /// Issue #2060: observation of join readers that took the hardware-name
+    /// fallback (see `join_web.rs`).
+    pub(super) join_web: super::join_web::JoinWebState,
     pub(crate) successors: Vec<Vec<usize>>,
     pub(crate) predecessors: Vec<Vec<usize>>,
     pub(crate) reachability_cache: RefCell<BuilderCacheMap<(usize, usize, usize), bool>>,
@@ -160,6 +163,10 @@ pub(crate) struct PreviewBuilder<'a> {
     pub(crate) load_address_bindings: HashSet<String>,
     pub(crate) load_value_bindings: HashSet<String>,
     pub(crate) explicit_merge_bindings: HashMap<(usize, VarnodeKey), String>,
+    /// Writes that reach an exact call's argument register together with
+    /// other writes, to be emitted under one variable. See
+    /// [`CallArgumentMergePlan`].
+    pub(crate) call_argument_merges: CallArgumentMergePlan,
     pub(crate) call_result_bindings: HashMap<LoweringSite, String>,
     /// ABI type selected for each output-less call. Raw p-code models calls as
     /// control transfers, so the result type is carried beside the binding
@@ -200,6 +207,10 @@ pub(crate) struct PreviewBuilder<'a> {
     /// first use.
     pub(crate) register_param_use_index:
         std::cell::OnceCell<std::rc::Rc<super::memory::param_width_evidence::SsaUseIndex>>,
+    /// What each call's callee can be handed of this function's stack, for
+    /// the x86-32 argument walk; built on first use.
+    pub(crate) x86_32_call_sights_cache:
+        std::cell::OnceCell<std::rc::Rc<super::calls::stack_address_sight::CallSights>>,
     pub(crate) entry_arity: usize,
     /// Declaration-level fixed prefix for a variadic function, cached from
     /// the type context so register lowering does not repeatedly walk hints.
@@ -268,6 +279,12 @@ pub(crate) struct PreviewBuilder<'a> {
     /// lowered again, so a second decode finds no bound and gives up.
     pub(crate) branchind_jump_table_targets:
         HashMap<u64, (Vec<u64>, Vec<(i64, u64)>, usize, &'static str)>,
+    /// Constants every path into each block agrees on (conditional constant
+    /// propagation over this function's p-code), computed on first use: only
+    /// a dispatch whose own block does not name its table asks. `Some(None)`
+    /// once the analysis ran and gave nothing usable.
+    pub(crate) dispatch_entry_constants:
+        Option<Option<fission_pcode_ir::pcode::optimizer::passes::ConditionalConstFacts>>,
     pub(crate) active_trace_id: Option<u64>,
     pub(crate) last_trace_id: Option<u64>,
     pub(crate) next_trace_id: u64,
@@ -275,6 +292,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// bound the selector; a re-entry for the same block gets no bound.
     pub(crate) branchind_bound_probes: HashSet<usize>,
     pub(crate) lowering_site_depth: usize,
+    /// The outermost site being lowered: the site the lowered expression is
+    /// placed at, whatever nested sites its operands are lowered at.
+    pub(crate) placement_site: Option<LoweringSite>,
     pub(in crate::midend::builder) materialize_owner_repartition:
         RefCell<super::materialize::MaterializeOwnerRepartition>,
     pub(crate) current_stack_home_ptr: Option<Varnode>,
@@ -390,6 +410,47 @@ pub(crate) struct PreviewBuilder<'a> {
     /// definition explicit.
     pub(crate) explicit_def_sites:
         Option<std::collections::HashSet<fission_midend_core::ir::SsaOpSite>>,
+}
+
+/// The writes of an argument register that meet at an exact call, grouped
+/// so that every group is emitted under one variable.
+///
+/// A call whose callee is proven to read a register reads it whatever number
+/// of writes reaches it. With one write the argument is that write's value;
+/// with several it is the register's value at the join, which has no
+/// expression of its own: each write must assign one variable, and the call
+/// reads that. Structuring may lower the call before some of the writes, so
+/// the plan is settled before lowering starts, and a call that reads a
+/// group's variable *promises* that every write of the group is emitted
+/// under it; the promise is checked once the body is lowered (see
+/// `lower_body_keeping_call_argument_promises`). Names are given when first
+/// needed, so a plan that never fires renames nothing.
+#[derive(Debug, Clone)]
+pub(crate) struct CallArgumentMergePlan {
+    /// Definition site `(block, op)` -> group.
+    pub(crate) groups: HashMap<(usize, usize), usize>,
+    /// The variable each group is emitted under, once one is needed.
+    pub(crate) names: HashMap<usize, String>,
+    /// Groups a call read through their variable.
+    pub(crate) promised: std::collections::BTreeSet<usize>,
+    /// Writes emitted under a name of their own and copied into their
+    /// group's variable right after.
+    pub(crate) copied: std::collections::BTreeSet<(usize, usize)>,
+    /// Whether a call may read a group's variable before every write of the
+    /// group has been emitted under it.
+    pub(crate) promises_allowed: bool,
+}
+
+impl Default for CallArgumentMergePlan {
+    fn default() -> Self {
+        Self {
+            groups: HashMap::default(),
+            names: HashMap::default(),
+            promised: std::collections::BTreeSet::new(),
+            copied: std::collections::BTreeSet::new(),
+            promises_allowed: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -79,7 +79,7 @@ fn optimize_pcode_with_backup(
     Ok(())
 }
 
-fn parse_nir_worker_pcode(pcode_json: &str) -> Result<PcodeFunction, String> {
+pub(super) fn parse_nir_worker_pcode(pcode_json: &str) -> Result<PcodeFunction, String> {
     let pcode = match serde_json::from_str::<PcodeFunction>(pcode_json) {
         Ok(native) => native,
         Err(native_err) => PcodeFunction::from_json(pcode_json).map_err(|legacy_err| {
@@ -741,6 +741,54 @@ mod tests {
     use fission_loader::loader::types::{DataBuffer, LoadedBinaryBuilder};
 
     #[test]
+    fn optimizer_preserves_a_lifted_global_write_without_a_reload() {
+        let frontend =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language("x86:LE:64:default")
+                .expect("load x86-64 SLEIGH");
+        let entry = 0x1000;
+        // mov [rip + 0x402ffa], eax; ret
+        let mut pcode = frontend
+            .lift_raw_pcode_function(&[0x89, 0x05, 0xfa, 0x2f, 0x40, 0, 0xc3], entry)
+            .expect("lift global write");
+        let write = pcode.blocks[0].ops[0].clone();
+        assert_eq!(write.opcode, PcodeOpcode::Copy);
+        assert_eq!(write.output.as_ref().unwrap().offset, 0x404000);
+        assert!(pcode.blocks[0].ops.iter().all(|op| {
+            op.inputs
+                .iter()
+                .all(|input| Some(input) != write.output.as_ref())
+        }));
+
+        let options = NirRenderOptions {
+            format: "ELF".into(),
+            is_64bit: true,
+            pointer_size: 8,
+            calling_convention: fission_pcode::CallingConvention::SystemVAmd64,
+            sections: vec![(0x404000, 0x404004)],
+            global_names: [(0x404000, "counter".into())].into(),
+            ..NirRenderOptions::default()
+        };
+
+        let mut optimizer = optimizer_for_request(
+            &pcode,
+            Some("x86:LE:64:default"),
+            &options,
+            &production_intrinsic_capabilities(),
+        );
+        optimizer.optimize(&mut pcode);
+        assert!(pcode.blocks[0].ops.contains(&write));
+
+        let rendered = fission_pcode::render_nir(&pcode, "store_global", entry, &options)
+            .expect("render optimized p-code");
+        assert!(
+            rendered
+                .lines()
+                .any(|line| line.trim_start().starts_with("counter = ")),
+            "{rendered}"
+        );
+    }
+
+    #[test]
     fn render_nir_from_pcode_with_decomp_context_enforces_timeout() {
         let load_spec = BinaryLoadSpec {
             format: "ELF".to_string(),
@@ -1183,6 +1231,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn production_optimizer_keeps_mask_on_lifted_aarch64_call_result() {
+        const LANGUAGE: &str = "AARCH64:LE:64:v8A";
+        const ENTRY: u64 = 0x1000;
+        // Save LR, set x0 to zero, call a leaf, mask its result, and store it.
+        let machine_code = [
+            0xfd, 0x7b, 0xbf, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0x00, 0x00, 0x80, 0xd2, 0x05, 0x00,
+            0x00, 0x94, 0x01, 0x1c, 0x40, 0x92, 0x41, 0x00, 0x00, 0xf9, 0xfd, 0x7b, 0xc1, 0xa8,
+            0xc0, 0x03, 0x5f, 0xd6,
+        ];
+        let mut pcode = fission_sleigh::runtime::RuntimeSleighFrontend::new_for_language(LANGUAGE)
+            .expect("AArch64 runtime frontend")
+            .lift_raw_pcode_function(&machine_code, ENTRY)
+            .expect("lift AArch64 call");
+        let reads_call_result = |function: &PcodeFunction| {
+            function
+                .blocks
+                .iter()
+                .flat_map(|block| &block.ops)
+                .any(|op| op.address == ENTRY + 16 && op.opcode == PcodeOpcode::IntAnd)
+        };
+        assert!(reads_call_result(&pcode));
+        let binary = test_binary_with_code("call_result_a64.elf", LANGUAGE, machine_code.to_vec());
+        let options = nir_options_with_recovery(&binary, false, false);
+        optimizer_for_request(
+            &pcode,
+            Some(LANGUAGE),
+            &options,
+            &production_intrinsic_capabilities(),
+        )
+        .optimize(&mut pcode);
+        assert!(reads_call_result(&pcode), "{pcode:#?}");
     }
 
     #[test]

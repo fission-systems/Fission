@@ -38,7 +38,30 @@ pub static TARGET: Target = Target {
     repeats,
     mask,
     extra,
+    directed_prefix,
+    directed_len: 16,
 };
+
+/// Bytes before a root-table pattern for the constructor-directed search:
+/// SLEIGH reads operand size, REX and VEX/EVEX fields into context through
+/// prefix constructors, so a constructor that needs one is reached through
+/// its prefix (SDM Vol. 2A, 2.1-2.3 and 2.7). No FS/GS override: the
+/// harness skips those (`skip`), and the first encoding found is the one kept.
+fn directed_prefix(next: &mut dyn FnMut() -> u64) -> Vec<u8> {
+    const LEGACY: [u8; 6] = [0x66, 0xF2, 0xF3, 0xF0, 0x67, 0x2E];
+    let mut b = Vec::new();
+    for _ in 0..next() % 3 {
+        b.push(LEGACY[(next() % 6) as usize]);
+    }
+    match next() % 8 {
+        0..=2 => {}
+        3 | 4 => b.push(0x40 | (next() & 0xF) as u8),
+        5 => b.extend_from_slice(&[0xC5, next() as u8]),
+        6 => b.extend_from_slice(&[0xC4, next() as u8, next() as u8]),
+        _ => b.extend_from_slice(&[0x62, next() as u8, next() as u8, next() as u8]),
+    }
+    b
+}
 
 const CF: u8 = 1 << 0;
 const PF: u8 = 1 << 1;
@@ -333,6 +356,22 @@ const CURATED: &[(&str, &[u8])] = &[
         &[0xf2, 0x48, 0x0f, 0x2a, 0x06],
     ),
     ("cvtss2sd xmm0, dword ptr [rsi]", &[0xf3, 0x0f, 0x5a, 0x06]),
+    // Scalar VEX float-to-integer conversions (#1396): write only a GPR and
+    // leave upper YMM/ZMM halves untouched.
+    ("vcvtss2si eax, xmm1", &[0xc4, 0xe1, 0x7a, 0x2d, 0xc1]),
+    ("vcvtss2si rax, xmm1", &[0xc4, 0xe1, 0xfa, 0x2d, 0xc1]),
+    ("vcvttss2si eax, xmm1", &[0xc4, 0xe1, 0x7a, 0x2c, 0xc1]),
+    ("vcvttss2si rax, xmm1", &[0xc4, 0xe1, 0xfa, 0x2c, 0xc1]),
+    ("vcvtsd2si eax, xmm1", &[0xc4, 0xe1, 0x7b, 0x2d, 0xc1]),
+    ("vcvtsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2d, 0xc1]),
+    ("vcvttsd2si eax, xmm1", &[0xc4, 0xe1, 0x7b, 0x2c, 0xc1]),
+    ("vcvttsd2si rax, xmm1", &[0xc4, 0xe1, 0xfb, 0x2c, 0xc1]),
+    // #1809: FMA lifts as a separate multiply and add. Curated so that the
+    // pull-request run reproduces it whatever the directed search picks.
+    (
+        "vfmsubadd213ps xmm2, xmm6, xmm9",
+        &[0xc4, 0xc2, 0x49, 0xa7, 0xd1],
+    ),
     ("minss xmm0, xmm1", &[0xf3, 0x0f, 0x5d, 0xc1]),
     ("maxss xmm0, xmm1", &[0xf3, 0x0f, 0x5f, 0xc1]),
     ("minsd xmm0, xmm1", &[0xf2, 0x0f, 0x5d, 0xc1]),
@@ -704,6 +743,43 @@ fn random_insn(rng: &mut Rng) -> Vec<u8> {
     b
 }
 
+/// Whether any op reads register bytes in `lo..hi`.
+fn reads_registers(ops: &[fission_pcode_ir::ir::PcodeOp], rs: u64, lo: u64, hi: u64) -> bool {
+    ops.iter().flat_map(|op| &op.inputs).any(|v| {
+        !v.is_constant && v.space_id == rs && v.offset < hi && v.offset + u64::from(v.size) > lo
+    })
+}
+
+/// Whether every effect of `ops` is a register write above the low 128
+/// bits of XMM0-15 (the bytes [16, 64) of each 64-byte ZMM slot at 0x1200):
+/// no memory store, and at least one such write.
+fn writes_only_upper_lanes(ops: &[fission_pcode_ir::ir::PcodeOp], rs: u64) -> bool {
+    use fission_pcode_ir::ir::PcodeOpcode;
+    let upper = |o: &fission_pcode_ir::ir::Varnode| {
+        o.space_id == rs
+            && (0..16u64).any(|n| {
+                let slot = 0x1200 + 64 * n;
+                o.offset >= slot + 16 && o.offset + u64::from(o.size) <= slot + 64
+            })
+    };
+    let mut any = false;
+    for op in ops {
+        if matches!(op.opcode, PcodeOpcode::Store | PcodeOpcode::CallOther) {
+            return false;
+        }
+        match &op.output {
+            Some(o) if o.space_id == rs => {
+                if !upper(o) {
+                    return false;
+                }
+                any = true;
+            }
+            _ => {}
+        }
+    }
+    any
+}
+
 /// Instructions that cannot be compared, by mnemonic: they read host state
 /// Fission cannot share (time, identity, randomness, TLS bases, descriptor
 /// tables), change process state the harness depends on (FS/GS bases, TF/AC
@@ -820,9 +896,9 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
     while i < bytes.len() && (0x40..=0x4F).contains(&bytes[i]) {
         i += 1;
     }
+    // VEX and EVEX are compared when they read only XMM0-15 (below): the
+    // harness carries XMM0-15, not YMM/ZMM upper halves or the opmasks.
     match bytes.get(i) {
-        // VEX and EVEX touch YMM/ZMM state the harness does not carry.
-        Some(0xC4 | 0xC5 | 0x62) => return Some("vex/evex".into()),
         Some(0x8F) if bytes.get(i + 1).is_some_and(|m| (m >> 3) & 7 != 0) => {
             return Some("xop".into());
         }
@@ -856,12 +932,30 @@ fn skip(bytes: &[u8], lifted: &Lifted, fission: &FissionMachine) -> Option<Strin
     {
         return Some("segment".into());
     }
-    // Upper YMM/ZMM halves and AVX-512 mask registers.
+    // Writes only to the upper YMM/ZMM halves of XMM0-15 (VZEROUPPER):
+    // nothing the harness carries changes, so comparing the case would count
+    // the constructor as compared with nothing observed.
+    if writes_only_upper_lanes(&lifted.ops, rs) {
+        return Some("upper lanes only".into());
+    }
+    // Upper YMM/ZMM halves of XMM0-15: a read needs state the harness does
+    // not carry; a write is the zeroing VEX.128/EVEX.128 do above the
+    // destination (SDM Vol. 1, 14.1.2), which the CPU does too and nothing
+    // reads back. XMM16-31 and the AVX-512 opmasks K0-K7 (offset 2100) are
+    // not carried at all.
     for n in 0..32u64 {
         let slot = 0x1200 + 64 * n;
-        if touches_registers(&lifted.ops, rs, slot + 16, slot + 64, false) {
+        let hit = if n < 16 {
+            reads_registers(&lifted.ops, rs, slot + 16, slot + 64)
+        } else {
+            touches_registers(&lifted.ops, rs, slot, slot + 64, false)
+        };
+        if hit {
             return Some("ymm/zmm".into());
         }
+    }
+    if touches_registers(&lifted.ops, rs, 2100, 2100 + 8 * 8, false) {
+        return Some("opmask".into());
     }
     // Control, debug, bound and shadow-stack registers.
     if touches_registers(&lifted.ops, rs, 0x300, 0x800, false) {
@@ -953,12 +1047,10 @@ fn operand_value(op: &str, input: &CpuState) -> Option<u64> {
 }
 
 fn mask(bytes: &[u8], lifted: &Lifted, input: &CpuState) -> Mask {
-    let mn = lifted
-        .mnemonic
-        .split_whitespace()
-        .last()
-        .unwrap_or("")
-        .to_string();
+    // The spec prints a LOCK/REP prefix as a suffix (`OR.LOCK`, `CMPSB.REPE`);
+    // the undefined-flag rules are the base instruction's.
+    let last = lifted.mnemonic.split_whitespace().last().unwrap_or("");
+    let mn = last.split('.').next().unwrap_or(last).to_string();
     let ops = operands(lifted);
     let width = dest_width(&ops);
     let count = || -> Option<u64> {
@@ -1090,6 +1182,10 @@ fn extra() -> Vec<(&'static str, u64)> {
     vec![
         // IF is always set in user mode; PUSHF stores it.
         ("IF", 1),
+        // AC is clear in a user process (Linux starts it so, and the harness
+        // denies POPF). Reset it per case: STAC sets it in Fission while the
+        // CPU faults, and PUSHF would store the stale bit in a later case.
+        ("AC", 0),
         ("CS", u64::from(cs)),
         ("SS", u64::from(ss)),
         ("DS", u64::from(ds)),
@@ -1099,5 +1195,34 @@ fn extra() -> Vec<(&'static str, u64)> {
 
 #[cfg(not(target_arch = "x86_64"))]
 fn extra() -> Vec<(&'static str, u64)> {
-    vec![("IF", 1)]
+    vec![("IF", 1), ("AC", 0)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skip_reason(hex: &str) -> Option<String> {
+        let machine = crate::coverage::lift_only_machine(&TARGET);
+        let bytes = crate::parse_hex(hex).expect("hex");
+        let lifted = machine
+            .lift(&bytes, crate::coverage::LIFT_ONLY_PC)
+            .expect("lifts");
+        skip(&bytes, &lifted, &machine)
+    }
+
+    /// VZEROUPPER changes only the upper YMM halves the harness does not
+    /// carry: recorded as skipped, not as a compared constructor.
+    #[test]
+    fn vzeroupper_is_skipped_as_unobservable() {
+        assert_eq!(skip_reason("c5f877").as_deref(), Some("upper lanes only"));
+    }
+
+    /// A VEX.128 op also zeroes the upper half, but its XMM result is
+    /// observed, so it is compared.
+    #[test]
+    fn vex128_with_an_observed_result_is_compared() {
+        // vaddps xmm0, xmm1, xmm2
+        assert_eq!(skip_reason("c5f058c2"), None);
+    }
 }

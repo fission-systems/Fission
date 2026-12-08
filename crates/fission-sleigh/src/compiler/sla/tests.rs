@@ -6,18 +6,13 @@ use flate2::write::ZlibEncoder;
 use flate2::Compression;
 use std::io::Write;
 
-/// A compiled `.sla` from the committed `utils/sleigh-specs/compiled/` tree.
-/// Missing is a broken checkout, so it fails rather than skipping.
+/// A language's compiled `.sla`, as production resolves it (compiled from the
+/// spec source and checked against `compiled.sha256`). Failing to resolve is
+/// a broken checkout, so it fails rather than skipping.
 fn packaged_sla_path(processor: &str, name: &str) -> PathBuf {
-    let path = crate::compiler::sleigh_compiled_root()
-        .join(processor)
-        .join(name);
-    assert!(
-        path.is_file(),
-        "{} is committed under utils/ and must be present",
-        path.display()
-    );
-    path
+    let entry = name.strip_suffix(".sla").unwrap_or(name);
+    crate::compiler::sla_for_language(processor, entry)
+        .unwrap_or_else(|e| panic!("{processor}/{name}: {e:#}"))
 }
 
 #[test]
@@ -955,9 +950,7 @@ fn debug_aarch64_rm_gpr64_operand_symbol_shape() {
 fn x86_64_sla_userops_include_syscall() {
     use crate::compiler::sla::load_construct_templates_from_sla;
     use std::path::PathBuf;
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../utils/sleigh-specs/compiled/x86/x86-64.sla");
-    assert!(path.is_file(), "missing committed {}", path.display());
+    let path = packaged_sla_path("x86", "x86-64.sla");
     let lib = load_construct_templates_from_sla(&path).expect("load x86-64.sla");
     assert!(
         !lib.userops.is_empty(),
@@ -1000,7 +993,7 @@ fn sla_carries_the_context_fields_the_runtime_resolves_by_name() {
     const WANTED: [&str; 4] = ["TMode", "T", "ISA_MODE", "LowBitCodeMode"];
 
     let specs = crate::compiler::discover_all_entry_specs()
-        .expect("entry specs from the committed utils/sleigh-specs");
+        .expect("entry specs from the committed spec tree");
 
     let mut checked = 0usize;
     for entry in specs.iter().filter(|e| e.entry_id.starts_with("ARM")) {
@@ -1041,15 +1034,25 @@ fn sla_carries_the_context_fields_the_runtime_resolves_by_name() {
     );
 }
 
+/// Shards of [`sla_context_field_names_shard`]. Each entry's `.sla` is
+/// compiled on first use; on a cold cache one test compiling all 381 of them
+/// took 86 s of nextest's 120 s on a CI runner, so the walk is split.
+const CONTEXT_NAME_SHARDS: usize = 4;
+
 /// Names come from the symbol-table *header* pass, which nothing read before.
-#[test]
-fn sla_context_field_names_are_never_empty() {
+/// Checks every `shard`-th entry; returns how many context fields it saw.
+fn sla_context_field_names_shard(shard: usize) -> usize {
     use crate::compiler::packaged_sla_for_entry_spec;
 
     let specs = crate::compiler::discover_all_entry_specs()
-        .expect("entry specs from the committed utils/sleigh-specs");
+        .expect("entry specs from the committed spec tree");
     let mut with_fields = 0usize;
-    for entry in specs.iter() {
+    for entry in specs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| i % CONTEXT_NAME_SHARDS == shard)
+        .map(|(_, entry)| entry)
+    {
         let Ok(Some(sla_path)) = packaged_sla_for_entry_spec(&entry.path) else {
             continue;
         };
@@ -1066,10 +1069,32 @@ fn sla_context_field_names_are_never_empty() {
             with_fields += 1;
         }
     }
+    // The unsharded test required more than 500 in the whole corpus. Shards
+    // run as separate processes and cannot add their counts up, so each must
+    // reach its share of that floor: four shards over 125 is over 500.
+    const CORPUS_FLOOR: usize = 500;
     assert!(
-        with_fields > 500,
-        "expected the full corpus, got {with_fields}"
+        with_fields > CORPUS_FLOOR / CONTEXT_NAME_SHARDS,
+        "shard {shard} saw {with_fields} context fields, under its share of {CORPUS_FLOOR}"
     );
+    with_fields
+}
+
+#[test]
+fn sla_context_field_names_are_never_empty_0() {
+    sla_context_field_names_shard(0);
+}
+#[test]
+fn sla_context_field_names_are_never_empty_1() {
+    sla_context_field_names_shard(1);
+}
+#[test]
+fn sla_context_field_names_are_never_empty_2() {
+    sla_context_field_names_shard(2);
+}
+#[test]
+fn sla_context_field_names_are_never_empty_3() {
+    sla_context_field_names_shard(3);
 }
 
 /// The bit ranges decoded from the `.sla` must equal the ones the `.slaspec`
@@ -1083,7 +1108,7 @@ fn sla_context_bit_ranges_match_the_compiled_frontend() {
     use crate::compiler::{compile_frontend_for_entry_spec, packaged_sla_for_entry_spec};
 
     let specs = crate::compiler::discover_all_entry_specs()
-        .expect("entry specs from the committed utils/sleigh-specs");
+        .expect("entry specs from the committed spec tree");
 
     let mut compared = 0usize;
     let mut fields_checked = 0usize;

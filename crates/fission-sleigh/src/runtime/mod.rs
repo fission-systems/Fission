@@ -1,4 +1,5 @@
 mod address_state;
+mod constructor_coverage;
 mod decode;
 #[cfg(test)]
 mod decode_depth_tests;
@@ -14,8 +15,12 @@ mod intrinsics;
 mod lift;
 mod packed_decode;
 mod raw_decode_seed;
+pub use decode::{Resync, ResyncSweep, UndecodedRange};
 pub use instruction_reuse::{InstructionRecords, InstructionReuse};
-pub use lift::{attach_inferred_indirect_edges, resolve_indirect_branch_targets};
+pub use lift::{
+    attach_inferred_indirect_edges, confirm_cfg_dependent_dispatches, detach_indirect_edges,
+    resolve_indirect_branch_dispatches, resolve_indirect_branch_targets, ResolvedDispatch,
+};
 pub use packed_decode::PackedDecodedPcodeFunction;
 pub use raw_decode_seed::RawDecodeSeed;
 #[cfg(test)]
@@ -28,7 +33,7 @@ mod thumb_semantics_tests;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use fission_core::architecture::BinaryLoadSpec;
 use fission_pcode_ir::{PcodeBasicBlock, PcodeFunction, PcodeOp, PcodeOpcode, Varnode};
 use serde::{Deserialize, Serialize};
@@ -37,6 +42,9 @@ use crate::compiler::{
     compile_frontend_for_entry_spec, discover_all_entry_specs, CompiledFrontend, EntrySpec,
 };
 pub use crate::packed_context::PackedContextOverride;
+pub use constructor_coverage::{
+    all_constructors, ConstructorKey, ConstructorTracer, DirectedSearch, ROOT_TABLE,
+};
 
 static RUNTIME_ARTIFACT_FAILURE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -64,7 +72,8 @@ pub use function::{
     build_instruction_cfg_snapshot,
 };
 pub use intrinsics::{
-    build_default_intrinsic_registry, AARCH64_CRC32C_POLY, AARCH64_CRC32_POLY, X86_CRC32_POLY,
+    build_default_intrinsic_registry, is_supervisor_call_userop, AARCH64_CRC32C_POLY,
+    AARCH64_CRC32_POLY, X86_CRC32_POLY,
 };
 pub use registry::{
     CompiledRuntimeRegistry, ExecutionEngineKey, ProcessorDescriptor, RuntimeEntrySelection,
@@ -95,13 +104,28 @@ fn compute_sla_spec_version(bytes: &[u8]) -> String {
 
 /// Which `.sla` a cached [`SlaRuntimeMaps`] was parsed from: its resolved
 /// path -- so a different resource root is a different entry -- and the
-/// file's length and modification time, so a file replaced in place is
-/// parsed again rather than served stale.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// checked image itself, by identity. The resolver keeps one image per entry
+/// for the process ([`crate::compiler::VerifiedSla`]), and the key holds it,
+/// so the address cannot be reused by another image.
+#[derive(Clone)]
 struct SlaIdentity {
     path: std::path::PathBuf,
-    len: u64,
-    modified: Option<std::time::SystemTime>,
+    image: std::sync::Arc<[u8]>,
+}
+
+impl PartialEq for SlaIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path && std::sync::Arc::ptr_eq(&self.image, &other.image)
+    }
+}
+
+impl Eq for SlaIdentity {}
+
+impl std::hash::Hash for SlaIdentity {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.path.hash(state);
+        (std::sync::Arc::as_ptr(&self.image) as *const u8 as usize).hash(state);
+    }
 }
 
 /// Parsed `.sla` tables, per file. Parsing one costs a few hundred
@@ -124,24 +148,56 @@ static SLA_RUNTIME_MAP_PARSES: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 fn sla_runtime_maps(load_spec: &BinaryLoadSpec) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
-    sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())
+    sla_runtime_maps_logged(load_spec.pair.language_id.as_str())
 }
 
-fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
+/// [`sla_runtime_maps_for_language`] for the `Option` APIs: a failure is
+/// logged (once per language and process) rather than silently reported as
+/// "no tables". `None` without a log line means the language has no compiled
+/// form at all.
+fn sla_runtime_maps_logged(language_id: &str) -> Option<std::sync::Arc<SlaRuntimeMaps>> {
+    match sla_runtime_maps_for_language(language_id) {
+        Ok(maps) => maps,
+        Err(e) => {
+            static LOGGED: std::sync::Mutex<BTreeSet<String>> =
+                std::sync::Mutex::new(BTreeSet::new());
+            if LOGGED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(language_id.to_string())
+            {
+                tracing::error!("no SLEIGH register/userop tables for {language_id}: {e:#}");
+            }
+            None
+        }
+    }
+}
+
+/// The `.sla` tables for `language_id`: `Ok(None)` when no runtime entry
+/// matches the language or the entry has no compiled form, an error when one
+/// should exist but could not be compiled, read or decoded.
+fn sla_runtime_maps_for_language(
+    language_id: &str,
+) -> Result<Option<std::sync::Arc<SlaRuntimeMaps>>> {
     use crate::compiler::{
-        packaged_sla_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
+        packaged_sla_image_for_entry_spec, sla::load_construct_templates_from_sla_bytes,
     };
 
-    let entry = crate::compiler::runtime_entry_specs()
-        .ok()?
+    let entries = crate::compiler::runtime_entry_specs()?;
+    let Some(entry) = entries
         .iter()
-        .find(|e| frontend::entry_matches_language_name(e, language_id))?;
-    let path = packaged_sla_for_entry_spec(&entry.path).ok()??;
-    let metadata = std::fs::metadata(&path).ok()?;
+        .find(|e| frontend::entry_matches_language_name(e, language_id))
+    else {
+        return Ok(None);
+    };
+    let Some(sla) = packaged_sla_image_for_entry_spec(&entry.path)
+        .with_context(|| format!("resolve the .sla of {}", entry.path.display()))?
+    else {
+        return Ok(None);
+    };
     let identity = SlaIdentity {
-        path,
-        len: metadata.len(),
-        modified: metadata.modified().ok(),
+        path: sla.path.clone(),
+        image: sla.image.clone(),
     };
 
     let cache = SLA_RUNTIME_MAPS.get_or_init(Default::default);
@@ -150,14 +206,14 @@ fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<Sla
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .get(&identity)
     {
-        return Some(maps.clone());
+        return Ok(Some(maps.clone()));
     }
 
-    // One read feeds both the version fingerprint and the table decode.
-    let sla_bytes = std::fs::read(&identity.path).ok()?;
-    let spec_version = compute_sla_spec_version(&sla_bytes);
-    let library = load_construct_templates_from_sla_bytes(&identity.path, &sla_bytes).ok()?;
-    drop(sla_bytes);
+    // The checked bytes feed both the version fingerprint and the table
+    // decode; the cached file is not read again.
+    let spec_version = compute_sla_spec_version(&sla.image);
+    let library = load_construct_templates_from_sla_bytes(&sla.path, &sla.image)
+        .with_context(|| format!("decode {}", sla.path.display()))?;
     #[cfg(test)]
     SLA_RUNTIME_MAP_PARSES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let maps = std::sync::Arc::new(SlaRuntimeMaps {
@@ -174,27 +230,52 @@ fn sla_runtime_maps_for_language(language_id: &str) -> Option<std::sync::Arc<Sla
         userops: library.userops,
         spec_version,
     });
-    Some(
+    Ok(Some(
         cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .entry(identity)
             .or_insert(maps)
             .clone(),
-    )
+    ))
 }
 
 /// Extract the register name → (offset, size) map for the given `BinaryLoadSpec`.
 ///
-/// Reads the checked-in packaged `.sla` file (Ghidra's canonical `ELEM_VARNODE_SYM` table)
-/// from `utils/sleigh-specs/compiled/` and converts it into the flat register map.
+/// Reads the language's `.sla` (Ghidra's canonical `ELEM_VARNODE_SYM` table, compiled from
+/// the spec source; see `packaged_sla_for_entry_spec`) and converts it into the flat register map.
 /// The parse is cached per `.sla` file for the life of the process.
 ///
-/// Returns `None` if the SLA file is unavailable or the library cannot be decoded.
+/// Returns `None` when the language has no compiled form, and also, after
+/// logging the error, when its `.sla` could not be compiled, read or decoded;
+/// [`try_register_map_for_load_spec`] keeps the two apart.
 pub fn register_map_for_load_spec(
     load_spec: &BinaryLoadSpec,
 ) -> Option<std::collections::HashMap<String, (u64, u64, u32)>> {
     Some(sla_runtime_maps(load_spec)?.registers.clone())
+}
+
+/// [`register_map_for_load_spec`] for callers that need the table: `Ok(None)`
+/// only when the language has no compiled form, an error when its `.sla`
+/// could not be compiled, read or decoded.
+pub fn try_register_map_for_load_spec(
+    load_spec: &BinaryLoadSpec,
+) -> Result<Option<std::collections::HashMap<String, (u64, u64, u32)>>> {
+    Ok(
+        sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())?
+            .map(|maps| maps.registers.clone()),
+    )
+}
+
+/// [`userop_map_for_load_spec`] for callers that need the table, with the
+/// same `Ok(None)` / error split as [`try_register_map_for_load_spec`].
+pub fn try_userop_map_for_load_spec(
+    load_spec: &BinaryLoadSpec,
+) -> Result<Option<std::collections::BTreeMap<u32, String>>> {
+    Ok(
+        sla_runtime_maps_for_language(load_spec.pair.language_id.as_str())?
+            .map(|maps| maps.userops.clone()),
+    )
 }
 
 /// Extract the Sleigh USEROP id → name table for the given `BinaryLoadSpec`.
@@ -229,7 +310,7 @@ pub fn intrinsic_registry_for_language(
     language_id: &str,
     backend: &fission_pcode_ir::BackendIntrinsicCapabilities,
 ) -> Option<fission_pcode_ir::IntrinsicRegistry> {
-    let maps = sla_runtime_maps_for_language(language_id)?;
+    let maps = sla_runtime_maps_logged(language_id)?;
     let scope = fission_pcode_ir::IntrinsicScope::new(language_id, maps.spec_version.as_str());
     Some(build_default_intrinsic_registry(
         scope,
@@ -327,6 +408,12 @@ pub struct RuntimeExecutionDetails {
     /// `Arc`, matching `CompiledFrontend::userops` -- see its doc comment.
     #[serde(default)]
     pub userops: std::sync::Arc<std::collections::BTreeMap<u32, String>>,
+    /// Bytes of the delay-slot instructions whose p-code this instruction's
+    /// p-code includes (SLEIGH `delayslot`: MIPS, SH, MicroBlaze, SPARC...).
+    /// The instruction falls through to `address + length + delay_slot_bytes`,
+    /// as Ghidra's fall-through offset does; 0 without a delay slot.
+    #[serde(default)]
+    pub delay_slot_bytes: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -516,6 +603,122 @@ pub fn is_terminal_control_flow(opcode: PcodeOpcode) -> bool {
 }
 
 #[cfg(test)]
+mod table_failure_tests {
+    use super::*;
+    use crate::compiler::discovery::EnvVarGuard;
+
+    /// A spec root holding only the 6502 sources, copied from the checkout,
+    /// as the process's spec root, with a scratch cache. nextest runs each
+    /// test in its own process.
+    fn scratch_6502_root() -> (Scratch6502, std::path::PathBuf) {
+        let scratch = fission_util::tempdir::tempdir().unwrap();
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
+        let copy = scratch.path().join("specs");
+        let languages = copy.join("languages/6502");
+        std::fs::create_dir_all(&languages).unwrap();
+        for file in std::fs::read_dir(checkout.join("languages/6502")).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), languages.join(file.file_name())).unwrap();
+        }
+        std::fs::copy(
+            checkout.join("ghidra_language_manifest.json"),
+            copy.join("ghidra_language_manifest.json"),
+        )
+        .unwrap();
+        let guards = [
+            EnvVarGuard::set("FISSION_SLEIGH_SPEC_DIR", &copy),
+            EnvVarGuard::set("FISSION_SLEIGH_CACHE_DIR", scratch.path().join("cache")),
+        ];
+        (Scratch6502 { guards, scratch }, languages)
+    }
+
+    /// The scratch tree and the environment pointing at it; dropping it puts
+    /// the environment back (guards first) and removes the tree.
+    struct Scratch6502 {
+        #[allow(dead_code)]
+        guards: [EnvVarGuard; 2],
+        #[allow(dead_code)]
+        scratch: fission_util::tempdir::TempDir,
+    }
+
+    /// What is parsed is the image that was checked: replacing the cached
+    /// file after the check (a damaged cache, another process, an attacker
+    /// with a window) changes nothing, because no consumer reads the file
+    /// again. The replacement is a valid image of another language (65C02),
+    /// so a consumer that re-read the file would parse it without error.
+    #[test]
+    fn a_cached_sla_replaced_after_its_check_is_not_what_gets_parsed() {
+        let (_scratch, languages) = scratch_6502_root();
+        let spec = languages.join("6502.slaspec");
+        let checked = crate::compiler::require_packaged_sla_image_for_entry_spec(&spec).unwrap();
+        let other = crate::compiler::require_packaged_sla_image_for_entry_spec(
+            &languages.join("65c02.slaspec"),
+        )
+        .unwrap();
+        assert_ne!(checked.image, other.image);
+        std::fs::write(&checked.path, &*other.image).unwrap();
+
+        // The compiler's frontend.
+        let frontend = crate::compiler::compile_frontend_for_entry_spec(&spec).unwrap();
+        let expected = crate::compiler::compile_frontend_for_entry_spec_from_source(&spec).unwrap();
+        assert!(
+            frontend == expected,
+            "the frontend was built from the replaced file"
+        );
+
+        // The runtime's frontend sources.
+        let sources = crate::compiler::frontend_sources(&spec).unwrap();
+        assert!(
+            sources.sla().unwrap().1 == &checked.image[..],
+            "the frontend sources hold the replaced file"
+        );
+
+        // The runtime's register and userop tables.
+        let maps = sla_runtime_maps_for_language("6502:LE:16:default")
+            .unwrap()
+            .expect("6502 tables");
+        assert_eq!(
+            maps.spec_version,
+            compute_sla_spec_version(&checked.image),
+            "the runtime tables were parsed from the replaced file"
+        );
+    }
+
+    /// A `.sla` that should exist but cannot be produced is an error for the
+    /// table APIs that need it (and logged, then `None`, for the `Option`
+    /// ones), never a silent "no tables". Negative control: a language of
+    /// the same tree whose source is intact gets its table.
+    ///
+    /// Points the process's spec root at a copy of the 6502 sources in which
+    /// 6502.slaspec is edited, so it no longer compiles to the digest compiled
+    /// into the binary. nextest runs each test in its own process.
+    #[test]
+    fn a_sla_that_cannot_be_produced_is_an_error_not_missing_tables() {
+        let (_scratch, languages) = scratch_6502_root();
+
+        // Negative control first: with the source intact, 65C02 (which
+        // includes 6502.slaspec) resolves and has a table.
+        let intact = BinaryLoadSpec::new("ELF", 0, "65C02:LE:16:default", "gcc", "unit-test");
+        let registers = try_register_map_for_load_spec(&intact)
+            .expect("65c02 resolves")
+            .expect("65c02 has a table");
+        assert!(!registers.is_empty());
+
+        let slaspec = languages.join("6502.slaspec");
+        let mut text = std::fs::read_to_string(&slaspec).unwrap();
+        text.push_str("\ndefine pcodeop fission_test_only_edit;\n");
+        std::fs::write(&slaspec, text).unwrap();
+        let broken = BinaryLoadSpec::new("ELF", 0, "6502:LE:16:default", "gcc", "unit-test");
+        let err = try_register_map_for_load_spec(&broken).expect_err("a broken .sla is an error");
+        std::env::remove_var("FISSION_SLEIGH_SPEC_DIR");
+        std::env::remove_var("FISSION_SLEIGH_CACHE_DIR");
+        assert!(format!("{err:#}").contains("pins 6502/6502"), "{err:#}");
+        assert!(try_userop_map_for_load_spec(&broken).is_err());
+        assert!(register_map_for_load_spec(&broken).is_none());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     /// The cached `.sla` tables are the ones a fresh parse produces, and a
     /// second request parses nothing.
@@ -655,7 +858,7 @@ mod tests {
     #[test]
     fn runtime_registry_discovers_all_variants() {
         let registry = CompiledRuntimeRegistry::discover().expect("discover runtime registry");
-        assert_eq!(registry.frontends().len(), 150);
+        assert_eq!(registry.frontends().len(), 394);
         let x86_64 = registry.lookup("x86-64").expect("x86-64 registered");
         assert_eq!(x86_64.status, RuntimeFrontendStatus::ExecutableCandidate);
         assert_eq!(x86_64.processor, "x86");
@@ -683,13 +886,97 @@ mod tests {
             .map(|descriptor| descriptor.ghidra_processor.as_str())
             .collect::<BTreeSet<_>>();
 
-        assert_eq!(manifest_processors.len(), 39);
+        assert_eq!(manifest_processors.len(), 177);
         assert_eq!(registry_processors, manifest_processors);
-        // All 150 variants are promoted to ExecutableCandidate.
-        assert!(registry
+        let executable_candidates = registry
             .frontends()
             .iter()
-            .all(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate));
+            .filter(|frontend| frontend.status == RuntimeFrontendStatus::ExecutableCandidate)
+            .count();
+        let compile_only = registry.frontends().len() - executable_candidates;
+        assert_eq!(executable_candidates, 172);
+        assert_eq!(compile_only, 222);
+
+        for language_id in [
+            "s390x:BE:64:default",
+            "21264:LE:64:unix",
+            "MicroBlaze:BE:32:default",
+            "nios2:LE:32:R1",
+            "RX:LE:32:RXv3",
+            "sh3:LE:32:default",
+            "Allegrex:LE:32:default",
+            "r5900:LE:32:default",
+            "VAX:LE:32:default",
+            "lanai:BE:32:default",
+            "Wasm:LE:32:default",
+            "sBPF:LE:64:v2",
+            "xCORE:LE:32:XS3",
+            "EBC:LE:64:default",
+            "AMDGPU:LE:64:GFX10",
+            "CSKY:LE:32:v2",
+            "CSKY:BE:32:v1",
+            "Blackfin:LE:32:default",
+            "RL78:LE:16:default",
+            "PRU:LE:32:v4",
+            "M32R:BE:32:default",
+            "SPU:BE:32:default",
+        ] {
+            let frontend = RuntimeSleighFrontend::new_for_language(language_id)
+                .unwrap_or_else(|e| panic!("expected promoted language {language_id}: {e}"));
+            assert_eq!(
+                frontend.status(),
+                RuntimeFrontendStatus::ExecutableCandidate,
+                "{language_id} must be ExecutableCandidate"
+            );
+        }
+
+        for compile_only_id in [
+            "TC32:LE:32:default",
+            "CIL:LE:64:default",
+            // Imported processors whose engine fixes landed with Wave 2, but
+            // that no committed oracle runs yet.
+            "65816:LE:16:default",
+            "EVM:BE:32:Cancun",
+            "Rabbit2000:LE:16:default",
+            "pdk13:LE:16:default",
+            // Promoted without a committed oracle, then returned.
+            "MMIX:BE:64:default",
+            "STM8:BE:16:default",
+            "PDP-11:LE:16:default",
+            "SM83:LE:16:default",
+            // Siblings of a promoted entry that no oracle has run.
+            "21264:LE:64:nt",
+            "21064:LE:64:unix",
+            "MicroBlaze:BE:64:default",
+            "MicroBlaze:LE:32:default",
+            "nios2:BE:32:R1",
+            "RX:LE:32:RXv1",
+            "sh3:BE:32:default",
+            "sh2e:BE:32:default",
+            "sBPF:LE:64:v1",
+            "xCORE:LE:32:XS1",
+            "EBC:LE:32:default",
+            "AMDGPU:LE:64:GFX9",
+            "CSKY:LE:32:v1",
+            "PRU:LE:32:v0",
+            "RL78:LE:16:S2",
+            // No provenance in the Unlace snapshot (PROVENANCE.md): stays
+            // compile-only whatever the oracle shows.
+            "ARC:LE:32:ARCv2",
+            "ARC:BE:32:ARCompact",
+            "xCORE:LE:32:XS2",
+        ] {
+            let entry = registry
+                .frontends()
+                .iter()
+                .find(|entry| entry.language_ids.iter().any(|id| id == compile_only_id))
+                .unwrap_or_else(|| panic!("expected compile-only entry for {compile_only_id}"));
+            assert_eq!(
+                entry.status,
+                RuntimeFrontendStatus::RegisteredCompileOnly,
+                "{compile_only_id} must remain RegisteredCompileOnly"
+            );
+        }
     }
 
     #[test]
@@ -1732,6 +2019,29 @@ mod tests {
             ops.iter().any(|op| op.opcode == PcodeOpcode::IntAdd),
             "expected MIPS addu to emit INT_ADD; ops={ops:?}"
         );
+    }
+
+    /// A delay-slot branch reports its slot's bytes, so a caller steps past
+    /// the slot on fall-through; a plain instruction reports none.
+    #[test]
+    fn mips32_be_branch_reports_its_delay_slot_bytes() {
+        let frontend = RuntimeSleighFrontend::new_for_language("MIPS:BE:32:default")
+            .expect("MIPS32 BE runtime");
+        // beq zero, zero, +8 ; addiu v0, zero, 1 (the slot)
+        let branch = [0x10, 0x00, 0x00, 0x02, 0x24, 0x02, 0x00, 0x01];
+        let (_, length, details) = frontend
+            .decode_and_lift_with_context_override(&branch, 0x400000, None)
+            .expect("MIPS32 BE beq lifts");
+        assert_eq!(length, 4, "the branch alone");
+        assert_eq!(details.delay_slot_bytes, 4, "the slot's addiu");
+
+        // addu v0, a0, a1
+        let plain = [0x00, 0x85, 0x10, 0x21, 0x00, 0x00, 0x00, 0x00];
+        let (_, length, details) = frontend
+            .decode_and_lift_with_context_override(&plain, 0x400000, None)
+            .expect("MIPS32 BE addu lifts");
+        assert_eq!(length, 4);
+        assert_eq!(details.delay_slot_bytes, 0);
     }
 
     #[test]
@@ -3073,5 +3383,347 @@ mod tests {
             lifted.function.blocks[0].successors.is_empty(),
             "expected exit block without successors"
         );
+    }
+
+    fn compile_test_frontend_by_language(language_id: &str) -> CompiledFrontend {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|entry| entry.language_ids.iter().any(|id| id == language_id))
+            .unwrap_or_else(|| panic!("missing entry spec for {language_id}"));
+        crate::compiler::compile_frontend_for_entry_spec(&entry.path)
+            .unwrap_or_else(|err| panic!("compile frontend for {language_id}: {err:#}"))
+    }
+
+    #[test]
+    fn flowthru_export_constructors_preserve_memory_dereference_and_passthrough() {
+        // VAX: `movl #0x818203ff, (R3)` writes memory via R3 (`M1_4` passthrough + starred store)
+        // and `cvtbl 2(R3), R0` reads memory via starred `R1_1: M1_1 { export *:1 M1_1; }`.
+        let vax = compile_test_frontend_by_language("VAX:LE:32:default");
+        let (_, vax_store_ops, store_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &vax,
+                &[0xd0, 0x8f, 0xff, 0x03, 0x82, 0x81, 0x63],
+                0x207,
+                None,
+            )
+            .expect("lift VAX movl #imm, (R3)");
+        assert_eq!(store_len, 7);
+        assert!(
+            vax_store_ops
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::Store),
+            "VAX movl #imm, (R3) must emit STORE; ops={vax_store_ops:?}"
+        );
+
+        let (_, vax_load_ops, load_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &vax,
+                &[0x98, 0xa3, 0x02, 0x50],
+                0x20e,
+                None,
+            )
+            .expect("lift VAX cvtbl 2(R3), R0");
+        assert_eq!(load_len, 4);
+        assert!(
+            vax_load_ops.iter().any(|op| op.opcode == PcodeOpcode::Load
+                && op.output.as_ref().is_some_and(|o| o.size == 1)),
+            "VAX cvtbl 2(R3), R0 must emit 1-byte LOAD; ops={vax_load_ops:?}"
+        );
+
+        // Rabbit: `ld de, (0x2000)` uses starred `mAbs2` over `aAbs { export *[const]:2 imm16; }`,
+        // producing a static RAM-space COPY from offset 0x2000 (not const 0x2000).
+        let rabbit = compile_test_frontend_by_language("Rabbit2000:LE:16:default");
+        let rabbit_ram = rabbit
+            .sla_default_cur_space_index()
+            .expect("rabbit ram space");
+        let (_, rabbit_load_ops, rabbit_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &rabbit,
+                &[0xed, 0x5b, 0x00, 0x20],
+                0x108,
+                None,
+            )
+            .expect("lift Rabbit ld de, (0x2000)");
+        assert_eq!(rabbit_len, 4);
+        assert!(
+            rabbit_load_ops.iter().any(|op| {
+                op.opcode == PcodeOpcode::Copy
+                    && op.inputs.first().is_some_and(|v| {
+                        !v.is_constant
+                            && v.space_id == rabbit_ram
+                            && v.offset == 0x2000
+                            && v.size == 2
+                    })
+            }),
+            "Rabbit ld de, (0x2000) must read RAM offset 0x2000; ops={rabbit_load_ops:?}"
+        );
+
+        // x86-64 passthrough (`mov eax, dword ptr [rbx + 0x10]`): unstarred dynamic handle preserved.
+        let x64 = compile_test_frontend_by_language("x86:LE:64:default");
+        let (_, x64_load_ops, x64_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &x64,
+                &[0x8b, 0x43, 0x10],
+                0x1000,
+                None,
+            )
+            .expect("lift x86-64 mov eax, [rbx+0x10]");
+        assert_eq!(x64_len, 3);
+        assert!(
+            x64_load_ops.iter().any(|op| op.opcode == PcodeOpcode::Load),
+            "x86-64 memory operand must preserve LOAD; ops={x64_load_ops:?}"
+        );
+    }
+
+    #[test]
+    fn wordsize_two_default_space_scales_inst_start_and_inst_next_in_pattern_expressions() {
+        let pdk = compile_test_frontend_by_language("pdk13:LE:16:default");
+        assert_eq!(pdk.sla_default_space_word_size(), 2);
+
+        // `dzsn 0x11` (`d1 08` in LE 16-bit word order) at byte address 0xc (word address 6);
+        // length 2 bytes -> word_next = 7, skiptgt = word 8 = byte 0x10.
+        let (_, dzsn_ops, dzsn_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &pdk,
+                &[0xd1, 0x08],
+                0xc,
+                None,
+            )
+            .expect("lift PDK13 dzsn 0x11");
+        assert_eq!(dzsn_len, 2);
+        let skip_branch = dzsn_ops
+            .iter()
+            .find(|op| op.opcode == PcodeOpcode::Branch)
+            .expect("PDK dzsn emits Branch to skiptgt");
+        assert_eq!(
+            skip_branch.inputs[0].offset, 0x10,
+            "PDK skiptgt at byte 0xc (word 6) must target byte 0x10 (word 8); ops={dzsn_ops:?}"
+        );
+
+        // `goto 0x4` (`1804` LE -> [0x04, 0x18]) at byte address 0xe (word 7) -> word 4 = byte 0x8.
+        let (_, goto_ops, goto_len, _) =
+            crate::runtime::spine::compiled_table::decode_instruction_and_lift_with_context_override(
+                &pdk,
+                &[0x04, 0x18],
+                0xe,
+                None,
+            )
+            .expect("lift PDK13 goto 0x4");
+        assert_eq!(goto_len, 2);
+        let goto_branch = goto_ops
+            .iter()
+            .find(|op| op.opcode == PcodeOpcode::Branch)
+            .expect("PDK goto emits Branch");
+        assert_eq!(
+            goto_branch.inputs[0].offset, 0x8,
+            "PDK goto 0x4 must target byte 0x8; ops={goto_ops:?}"
+        );
+    }
+
+    #[test]
+    fn flowing_context_conflict_at_a_join_takes_the_last_predecessor() {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+            .expect("missing 65816 entry spec");
+        let compiled =
+            crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+        let wdc = RuntimeSleighFrontend {
+            language: "65816:LE:16:default".to_string(),
+            entry,
+            status: RuntimeFrontendStatus::ExecutableCandidate,
+            engine: Some(ExecutionEngineKey::CompiledTable),
+            compiled: Some(std::sync::Arc::new(compiled)),
+        };
+        //   0x200: e2 30     SEP #$30   flows ctx_MF=1
+        //   0x202: 90 03     BCC 0x207  join path A: ctx_MF=1
+        //   0x204: c2 30     REP #$30   flows ctx_MF=0
+        //   0x206: ea        NOP        join path B: ctx_MF=0
+        //   0x207: a9 34 12  LDA #imm   2 bytes under ctx_MF=1, 3 under 0
+        //   0x20a: 60 60     RTS
+        let bytes = [
+            0xe2, 0x30, 0x90, 0x03, 0xc2, 0x30, 0xea, 0xa9, 0x34, 0x12, 0x60, 0x60,
+        ];
+        let lifted = wdc
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                0x200,
+                DecodeContract::decomp_function(32),
+                &DecodeMemoryContext::default(),
+                None,
+            )
+            .expect("lift 65816 CFG");
+        // The branch target is queued before the fall-through, so path A is
+        // processed first and path B, through REP and NOP, last: its
+        // ctx_MF=0 wins and the join decodes as a 16-bit LDA.
+        assert_eq!(lifted.instruction_lengths.get(&0x206).copied(), Some(1));
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x207).copied(),
+            Some(3),
+            "the last predecessor's flowed ctx_MF=0 decides the join"
+        );
+        assert_eq!(lifted.instruction_lengths.get(&0x20a).copied(), Some(1));
+        // The 2-byte decode from path A does not survive as a second
+        // instruction stream.
+        assert!(!lifted.instruction_lengths.contains_key(&0x209));
+    }
+
+    #[test]
+    fn flowing_context_commits_propagate_across_65816_sep_and_rep_without_leaking_noflow() {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+            .expect("missing 65816 entry spec");
+        let compiled =
+            crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+        let wdc = RuntimeSleighFrontend {
+            language: "65816:LE:16:default".to_string(),
+            entry,
+            status: RuntimeFrontendStatus::ExecutableCandidate,
+            engine: Some(ExecutionEngineKey::CompiledTable),
+            compiled: Some(std::sync::Arc::new(compiled)),
+        };
+        assert!(
+            wdc.flowing_context_masks().first().copied().unwrap_or(0) != 0,
+            "65816 ctx_MF/ctx_XF must appear in flowing context masks"
+        );
+
+        // Stream:
+        //   0x200: e2 30       SEP #$30  (sets flowing ctx_MF=1, ctx_XF=1 via InstStart)
+        //   0x202: a9 20       LDA #$20  (8-bit immediate, length 2)
+        //   0x204: 18          CLC       (length 1)
+        //   0x205: 69 15       ADC #$15  (8-bit immediate, length 2)
+        //   0x207: c2 30       REP #$30  (clears flowing ctx_MF=0, ctx_XF=0 via InstStart)
+        //   0x209: a9 34 12    LDA #$1234 (16-bit immediate, length 3)
+        let bytes = [
+            0xe2, 0x30, 0xa9, 0x20, 0x18, 0x69, 0x15, 0xc2, 0x30, 0xa9, 0x34, 0x12,
+        ];
+        let linear = wdc
+            .decode_window(&bytes, 0x200, 16)
+            .expect("decode 65816 linear stream");
+        let linear_lens: Vec<usize> = linear.iter().map(|i| i.length).collect();
+        assert_eq!(linear_lens, vec![2, 2, 1, 2, 2, 3], "linear={linear:?}");
+
+        let lifted = wdc
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                0x200,
+                DecodeContract::decomp_function(16),
+                &DecodeMemoryContext::default(),
+                None,
+            )
+            .expect("lift 65816 CFG");
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x202).copied(),
+            Some(2),
+            "LDA #$20 after SEP #$30 must decode as 2 bytes"
+        );
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x205).copied(),
+            Some(2),
+            "ADC #$15 must retain flowed 8-bit ctx_MF=1"
+        );
+        assert_eq!(
+            lifted.instruction_lengths.get(&0x209).copied(),
+            Some(3),
+            "LDA #$1234 after REP #$30 must decode as 3 bytes"
+        );
+
+        // Negative control: ARM Thumb IT block sets `condit` (noflow); it must apply at 0x1002
+        // and must NOT flow past 0x1002 to 0x1004.
+        let arm = RuntimeSleighFrontend::new_for_language("ARM8m_le").expect("ARM8m_le");
+        let thumb_entry = arm.normalize_low_bit_code_address(0x1001);
+        // 0x1000: 88 bf (it hi), 0x1002: 08 44 (add r0, r1), 0x1004: 08 44 (add r0, r1)
+        let thumb_bytes = [0x88, 0xbf, 0x08, 0x44, 0x08, 0x44];
+        let thumb_lifted = arm
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &thumb_bytes,
+                thumb_entry.address,
+                DecodeContract::decomp_function(16),
+                &DecodeMemoryContext::default(),
+                thumb_entry.context_override,
+            )
+            .expect("lift Thumb IT");
+        let thumb_ops: Vec<_> = thumb_lifted
+            .function
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .collect();
+        assert!(
+            thumb_ops
+                .iter()
+                .any(|op| op.address == 0x1002 && op.opcode == PcodeOpcode::CBranch),
+            "IT target 0x1002 must be predicated with CBranch; ops={thumb_ops:?}"
+        );
+        assert!(
+            !thumb_ops
+                .iter()
+                .any(|op| op.address == 0x1004 && op.opcode == PcodeOpcode::CBranch),
+            "noflow IT condit must not leak to 0x1004; ops={thumb_ops:?}"
+        );
+    }
+
+    #[test]
+    fn build_subconstructor_labels_do_not_collide_with_parent_labels() {
+        let entries = crate::compiler::discover_all_entry_specs().expect("discover entry specs");
+        let entry = entries
+            .into_iter()
+            .find(|e| e.language_ids.iter().any(|id| id == "65816:LE:16:default"))
+            .expect("missing 65816 entry spec");
+        let compiled =
+            crate::compiler::compile_frontend_for_entry_spec(&entry.path).expect("compile 65816");
+        let wdc = RuntimeSleighFrontend {
+            language: "65816:LE:16:default".to_string(),
+            entry,
+            status: RuntimeFrontendStatus::ExecutableCandidate,
+            engine: Some(ExecutionEngineKey::CompiledTable),
+            compiled: Some(std::sync::Arc::new(compiled)),
+        };
+        // 0x200: e2 30   SEP #$30 (8-bit M/X)
+        // 0x202: 65 10   ADC <$10 (RefDP subtable + ADC parent constructor both use local labels 0/1)
+        let bytes = [0xe2, 0x30, 0x65, 0x10];
+        let lifted = wdc
+            .lift_raw_pcode_function_with_context_and_memory_context(
+                &bytes,
+                0x200,
+                DecodeContract::decomp_function(16),
+                &DecodeMemoryContext::default(),
+                None,
+            )
+            .expect("lift SEP + ADC dp");
+        let adc_ops: Vec<_> = lifted
+            .function
+            .blocks
+            .iter()
+            .flat_map(|b| b.ops.iter())
+            .filter(|op| op.address == 0x202)
+            .collect();
+        let load_idx = adc_ops
+            .iter()
+            .position(|op| op.opcode == PcodeOpcode::Load)
+            .unwrap_or_else(|| panic!("expected Load in ADC dp; ops={adc_ops:?}"));
+        assert!(
+            adc_ops[load_idx + 1..]
+                .iter()
+                .any(|op| op.opcode == PcodeOpcode::IntAdd),
+            "expected ADC addition after RefDP Load; ops={adc_ops:?}"
+        );
+        // No relative branch inside RefDP (before Load) may jump past Load into parent ADC labels.
+        for (idx, op) in adc_ops.iter().enumerate() {
+            if idx < load_idx
+                && matches!(op.opcode, PcodeOpcode::Branch | PcodeOpcode::CBranch)
+                && op.inputs.first().is_some_and(|v| v.is_constant)
+            {
+                let target = idx as i64 + op.inputs[0].constant_val;
+                assert!(
+                    target <= load_idx as i64,
+                    "RefDP internal label branch at op {idx} jumped past Load ({load_idx}) to {target}; ops={adc_ops:?}"
+                );
+            }
+        }
     }
 }

@@ -114,6 +114,22 @@ pub trait OsEnvironment: Send + Sync {
         Ok(None)
     }
 
+    /// A rough count of the heap bytes a snapshot [`Self::capture_concolic_state`]
+    /// produced holds, for the TTD runtime byte budget. An estimate (entries
+    /// times a typical entry size), not an allocator measurement; an
+    /// environment with no private state holds none.
+    fn concolic_state_bytes(&self, _snapshot: &(dyn std::any::Any + Send + Sync)) -> usize {
+        0
+    }
+
+    /// The content of a snapshot [`Self::capture_concolic_state`] produced,
+    /// as deterministic text, for tests that compare two machines. An
+    /// environment with private state overrides it; the default says only
+    /// that the snapshot is opaque.
+    fn describe_concolic_state(&self, _snapshot: &(dyn std::any::Any + Send + Sync)) -> String {
+        "opaque".to_string()
+    }
+
     /// Restore private OS-layer mutable state from a snapshot produced by
     /// [`Self::capture_concolic_state`].
     fn restore_concolic_state(
@@ -132,16 +148,13 @@ pub trait OsEnvironment: Send + Sync {
 /// "syscall", which the last two do not, so those architectures could not make
 /// a syscall at all.
 ///
-/// It lives here so a static report and the router read the same list. They
-/// were separate for exactly one revision, and the report answered
-/// "`software_interrupt`: nothing answers this" about a name the router had
-/// been handling all along.
+/// The list itself is [`fission_sleigh::runtime::is_supervisor_call_userop`],
+/// so a static report, the router and the decompiler read the same one. The
+/// report and the router were separate for exactly one revision, and the
+/// report answered "`software_interrupt`: nothing answers this" about a name
+/// the router had been handling all along.
 pub fn is_syscall_userop(name: &str) -> bool {
-    name == "sysenter"
-        || name == "CallSupervisor"
-        || name == "software_interrupt"
-        || name.eq_ignore_ascii_case("syscall")
-        || name.contains("syscall")
+    fission_sleigh::runtime::is_supervisor_call_userop(name)
 }
 
 /// A `CALLOTHER` that is processor semantics rather than an OS service.

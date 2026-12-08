@@ -276,9 +276,26 @@ pub fn lower_linear_body_with_depth_detailed(
                         next_idx,
                     )));
                 }
+                // An empty forwarding block may stand for the whole path to
+                // `exit` only when the rest of that path prints nothing
+                // either: the result carries no `goto`, so whatever
+                // `next_idx` and its successors do before the exit would be
+                // dropped from this path. A forwarding block in front of a
+                // block with real work goes through the inline rule below.
                 if body.is_empty()
                     && host.is_trivial_forwarding_block(idx, next_idx)
                     && linear_exit_with_budget(host, next_idx, budget.as_deref_mut())? == Some(exit)
+                    && matches!(
+                        lower_linear_body_cached(
+                            host,
+                            next_idx,
+                            exit,
+                            depth + 1,
+                            budget.as_deref_mut(),
+                            region_recovery,
+                        )?,
+                        LinearBodyLoweringOutcome::Lowered((ref rest, _)) if rest.is_empty()
+                    )
                 {
                     return Ok(LinearBodyLoweringOutcome::Lowered((
                         Rc::new(body),
@@ -915,12 +932,21 @@ pub fn lower_conditional_tail(
             ) => {
                 // An arm that lowered to nothing is the join itself, so
                 // this is a one-armed `if` and resumes there, whatever the
-                // other arm reported.
-                let skip_to = if then_body.is_empty() || else_body.is_empty() {
-                    skip_past_one_armed_if(exit, origin_idx, then_skip.max(else_skip))
-                } else {
-                    then_skip.max(else_skip)
+                // other arm reported. An arm that does work and then runs
+                // into the join reports the join too, and is no different:
+                // the join is not the `if`'s to own while the other arm's
+                // `return` is laid out beyond it. Without this the join (a
+                // loop header, in the unroll-by-2 pre-step shape) was handed
+                // to the `if` and printed nowhere.
+                let reaches_join = |body: &Rc<Vec<PreHirStmt>>, arm_skip: usize| {
+                    body.is_empty() || exit == LinearExit::Join(arm_skip)
                 };
+                let skip_to =
+                    if reaches_join(&then_body, then_skip) || reaches_join(&else_body, else_skip) {
+                        skip_past_one_armed_if(exit, origin_idx, then_skip.max(else_skip))
+                    } else {
+                        then_skip.max(else_skip)
+                    };
                 Ok(ConditionalTailLoweringResult::Lowered((
                     PreHirStmt::If {
                         origin,
@@ -1374,6 +1400,10 @@ mod tests {
         resource_usage: std::rc::Rc<fission_midend_core::ir::ResourceUsage>,
         start_addrs: Vec<u64>,
         terminators: Vec<LoweredTerminator>,
+        /// Each block's lowered statements; empty when not given.
+        stmts: Vec<Vec<PreHirStmt>>,
+        /// `(idx, next_idx)` pairs `is_trivial_forwarding_block` accepts.
+        trivial_forwards: HashSet<(usize, usize)>,
     }
 
     impl MockDiamondExitHost {
@@ -1405,6 +1435,8 @@ mod tests {
                 options: fission_midend_core::ir::MlilPreviewOptions::default(),
                 work_counter: std::rc::Rc::new(std::cell::Cell::new(0)),
                 resource_usage: std::rc::Rc::new(Default::default()),
+                stmts: vec![Vec::new(); n],
+                trivial_forwards: HashSet::default(),
                 start_addrs,
                 terminators,
             }
@@ -1515,8 +1547,8 @@ mod tests {
         fn pcode_block_idx(&self, idx: usize) -> usize {
             idx
         }
-        fn lower_block_stmts(&mut self, _: usize) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
-            Ok(Vec::new())
+        fn lower_block_stmts(&mut self, idx: usize) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+            Ok(self.stmts[idx].clone())
         }
         fn lower_block_terminator(
             &mut self,
@@ -1632,8 +1664,8 @@ mod tests {
         ) -> bool {
             false
         }
-        fn is_trivial_forwarding_block(&self, _: usize, _: usize) -> bool {
-            false
+        fn is_trivial_forwarding_block(&self, idx: usize, next_idx: usize) -> bool {
+            self.trivial_forwards.contains(&(idx, next_idx))
         }
         fn is_trivial_linear_tail(&self, _: usize) -> bool {
             false
@@ -1907,5 +1939,79 @@ mod tests {
         let exit = linear_exit_from(&mut host, 0, &mut visited, 0, None).expect("diamond exit");
         assert_eq!(exit, Some(LinearExit::Return));
         assert!(visited.is_empty());
+    }
+
+    fn assign(name: &str, value: i64) -> PreHirStmt {
+        PreHirStmt::Assign {
+            origin: Default::default(),
+            lhs: fission_midend_prehir::PreHirLValue::Var(name.to_string()),
+            rhs: PreHirExpr::Const(
+                value,
+                fission_midend_core::ir::NirType::Int {
+                    bits: 32,
+                    signed: false,
+                },
+            ),
+        }
+    }
+
+    /// `if (c) { x = 2 } else { goto L; L: x = 1 }; return` with the `goto`
+    /// alone in its block, the shape a branch to the next instruction leaves
+    /// (AArch64 `tbz` followed by `b .+4`):
+    ///
+    /// 0: if (c) goto 3          (false: 1)
+    /// 1: goto 2                 (trivial forwarding block)
+    /// 2: x = 1; goto 4
+    /// 3: x = 2; goto 4
+    /// 4: return
+    fn forwarding_arm_host(arm_work: Vec<PreHirStmt>) -> MockDiamondExitHost {
+        let mut host = MockDiamondExitHost::new(
+            vec![0x1000, 0x1010, 0x1020, 0x1030, 0x1040],
+            vec![vec![3, 1], vec![2], vec![4], vec![4], vec![]],
+            vec![
+                LoweredTerminator::Cond {
+                    origin: Default::default(),
+                    cond: PreHirExpr::Var("c".to_string()),
+                    true_target: 0x1030,
+                    false_target: Some(0x1010),
+                },
+                LoweredTerminator::Goto(0x1020),
+                LoweredTerminator::Goto(0x1040),
+                LoweredTerminator::Goto(0x1040),
+                LoweredTerminator::Return(None, Default::default()),
+            ],
+        );
+        host.stmts[2] = arm_work;
+        host.stmts[3] = vec![assign("x", 2)];
+        host.trivial_forwards.insert((1, 2));
+        host
+    }
+
+    /// The arm that starts at the forwarding block runs block 2 before the
+    /// join, so its body has to hold block 2's work. Stopping at block 2 with
+    /// an empty body (and no `goto`) made the arm look effect-free, and the
+    /// short-circuit `or` rule then printed `if (c) { x = 2 }` with no else:
+    /// on the other path `x` was never assigned.
+    #[test]
+    fn a_forwarding_block_in_front_of_real_work_keeps_that_work_in_the_body() {
+        let mut host = forwarding_arm_host(vec![assign("x", 1)]);
+        let (body, skip_to) = lower_linear_body(&mut host, 1, LinearExit::Join(4))
+            .expect("lowering succeeds")
+            .expect("the arm lowers to the join");
+        assert_eq!(body.as_slice(), &[assign("x", 1)]);
+        assert_eq!(skip_to, 4);
+    }
+
+    /// Control: when nothing on the path past the forwarding block prints
+    /// anything, the arm is still an empty body that stops at the forwarded
+    /// block, as before.
+    #[test]
+    fn a_forwarding_block_in_front_of_an_empty_path_is_still_an_empty_arm() {
+        let mut host = forwarding_arm_host(Vec::new());
+        let (body, skip_to) = lower_linear_body(&mut host, 1, LinearExit::Join(4))
+            .expect("lowering succeeds")
+            .expect("the arm lowers to the join");
+        assert!(body.is_empty());
+        assert_eq!(skip_to, 2);
     }
 }

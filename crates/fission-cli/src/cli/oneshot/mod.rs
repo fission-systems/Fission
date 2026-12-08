@@ -14,6 +14,7 @@ mod debug_decomp;
 #[cfg(feature = "debugger")]
 mod debug_session;
 mod disasm;
+pub mod embed;
 mod evidence;
 mod fid;
 mod function_select;
@@ -24,6 +25,7 @@ mod identify;
 mod inventory;
 mod languages;
 mod leads;
+mod load;
 mod lookup;
 mod nir_stats;
 mod patch;
@@ -33,6 +35,7 @@ mod pcode_topology;
 mod quotient;
 mod raw_pcode;
 mod rust_decomp;
+#[cfg(feature = "script")]
 mod script;
 mod search;
 mod similar;
@@ -67,141 +70,14 @@ use similar::run_similar;
 use strings::print_strings;
 use xrefs::run_xrefs;
 
-use crate::cli::args::{
-    LegacyInvocationKind, OneShotArgs, ParsedInvocation, ParsedOneShotArgs, parse_oneshot_args,
-};
+use crate::cli::args::{OneShotArgs, ParsedInvocation, parse_oneshot_args};
 use anyhow::{Context, Result};
 use fission_loader::loader::LoadedBinary;
 use fission_static::analysis::discover_functions_with_runtime;
+#[cfg(feature = "script")]
 use script::execute_script;
 use std::fs;
 use std::io;
-
-/// Force `binary`'s SLEIGH language to `language_id`, bypassing the usual
-/// ELF/PE/Mach-O `.opinion`-based auto-detection entirely.
-///
-/// Most of Fission's ~130 lift-ready languages (see `fission-sleigh`'s
-/// runtime-readiness audit -- 100% of constructor templates covered)
-/// describe raw-firmware/embedded targets (8-bit MCUs, legacy ISA variants)
-/// that never carry an ELF/PE/Mach-O header to auto-detect from -- same as
-/// in Ghidra itself, where these need to be picked from a language list,
-/// not inferred. This is that manual picker for the CLI.
-fn language_descriptor(
-    language_id: &str,
-) -> Result<fission_core::architecture::ArchitectureDescriptor> {
-    let known = fission_core::architecture::known_language_ids()
-        .map_err(|e| anyhow::anyhow!("failed to load SLEIGH language manifest: {e}"))?;
-    if !known.contains(language_id) {
-        let prefix = language_id.split(':').next().unwrap_or(language_id);
-        let mut suggestions: Vec<&String> =
-            known.iter().filter(|id| id.starts_with(prefix)).collect();
-        suggestions.sort();
-        anyhow::bail!(
-            "unknown --language `{language_id}` (not a lift-ready SLEIGH language id).{}",
-            if suggestions.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "\nDid you mean one of:\n  {}",
-                    suggestions
-                        .iter()
-                        .take(15)
-                        .map(|s| s.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\n  ")
-                )
-            }
-        );
-    }
-
-    let parts: Vec<&str> = language_id.split(':').collect();
-    let [processor, endian, size, variant] = parts[..] else {
-        anyhow::bail!(
-            "malformed --language id `{language_id}` (expected processor:endian:size:variant)"
-        );
-    };
-    let bitness: u8 = size.parse().map_err(|_| {
-        anyhow::anyhow!("malformed --language id `{language_id}`: size `{size}` is not a number")
-    })?;
-
-    let endian_word = match endian {
-        "LE" | "le" => "little",
-        "BE" | "be" => "big",
-        other => other,
-    };
-    Ok(fission_core::architecture::ArchitectureDescriptor {
-        processor: processor.to_string(),
-        endian: endian_word.to_string(),
-        bitness,
-        variant: variant.to_string(),
-        abi: None,
-        raw_machine: "cli-language-override".to_string(),
-    })
-}
-
-fn apply_language_override(binary: &mut LoadedBinary, language_id: &str) -> Result<()> {
-    let architecture = language_descriptor(language_id)?;
-    binary.load_spec = Some(fission_core::architecture::BinaryLoadSpec::new(
-        binary.format.clone(),
-        binary.image_base,
-        language_id,
-        "default",
-        "cli-language-override",
-    ));
-    binary.arch_spec = language_id.to_string();
-    binary.is_64bit = architecture.bitness == 64;
-    binary.architecture = Some(architecture);
-    Ok(())
-}
-
-/// `BinaryLoadSpec::source` of a binary whose format took `--language` while
-/// loading (Intel HEX, S-record), as opposed to one relabelled after.
-const CLI_LOAD_LANGUAGE_SOURCE: &str = "cli-language";
-
-/// Load `data` as a raw image mapped at `base`: one executable section
-/// holding the whole file, one function at `entry`. A raw image carries no
-/// header, so the language is the caller's to give.
-fn load_raw_image(
-    data: Vec<u8>,
-    path: String,
-    base: u64,
-    entry: Option<u64>,
-    language_id: Option<&str>,
-) -> Result<LoadedBinary> {
-    let language_id = language_id.ok_or_else(|| {
-        anyhow::anyhow!(
-            "--base loads the file as a raw image, which says nothing about what it holds; \
-             give --language too (`fission_cli languages` lists the IDs)"
-        )
-    })?;
-    let architecture = language_descriptor(language_id)?;
-    let entry = entry.unwrap_or(base);
-    let end = base.checked_add(data.len() as u64).ok_or_else(|| {
-        anyhow::anyhow!("--base 0x{base:x} plus the file's size overflows the address space")
-    })?;
-    anyhow::ensure!(
-        (base..end).contains(&entry),
-        "--entry 0x{entry:x} is outside the image (0x{base:x}..0x{end:x})"
-    );
-    let hint = fission_loader::loader::formats::raw::RawLoadHint {
-        image_base: base,
-        entry_point: entry,
-        architecture,
-        load_spec: fission_core::architecture::BinaryLoadSpec::new(
-            "Raw Binary",
-            base,
-            language_id,
-            "default",
-            "cli-raw-load",
-        ),
-    };
-    fission_loader::loader::formats::raw::BinaryLoader::parse_with_hint(
-        fission_loader::loader::DataBuffer::Heap(data),
-        path,
-        hint,
-    )
-    .map_err(|err| anyhow::anyhow!("failed to load raw image: {err}"))
-}
 
 /// Print a one-time stderr warning when the DIE detection engine
 /// (`fission_loader::detect`, backed by the full DIE corpus compiled in from
@@ -216,54 +92,6 @@ fn load_raw_image(
 /// with no indication why. Low-confidence hits are suppressed here (kept
 /// for `info --detections`'s more exhaustive listing) since a single weak
 /// indicator isn't worth interrupting every run for.
-/// Where this invocation's analysis database lives, unless it was told not to
-/// have one.
-pub(crate) fn analysis_db_path(
-    binary_path: &std::path::Path,
-    explicit: Option<&std::path::Path>,
-    disabled: bool,
-) -> Option<std::path::PathBuf> {
-    if disabled {
-        return None;
-    }
-    Some(match explicit {
-        Some(path) => path.to_path_buf(),
-        None => fission_project::Project::default_path(binary_path),
-    })
-}
-
-/// Read the analysis database and put its decisions onto the binary.
-///
-/// A database for a *different* binary is an error rather than a shrug: its
-/// names would land on whatever happens to live at those addresses and the
-/// result would read like analysis. A missing one is the ordinary case and
-/// says nothing.
-fn apply_analysis_db(cli: &OneShotArgs, binary: &mut LoadedBinary) -> Result<()> {
-    let Some(path) = analysis_db_path(&cli.binary, cli.analysis_db.as_deref(), cli.no_analysis_db)
-    else {
-        return Ok(());
-    };
-    let Some(project) =
-        fission_project::Project::read(&path).map_err(|e| anyhow::anyhow!("{e}"))?
-    else {
-        return Ok(());
-    };
-    let report = project
-        .apply(binary)
-        .map_err(|e| anyhow::anyhow!("{e} (database: {})", path.display()))?;
-    if cli.verbose && report.total_applied() > 0 {
-        eprintln!(
-            "[*] {} decision(s) ({} name(s), {} signature(s), {} comment(s)) from {}",
-            report.total_applied(),
-            report.names_applied,
-            report.signatures_applied,
-            report.comments_applied,
-            path.display()
-        );
-    }
-    Ok(())
-}
-
 fn warn_if_packed_or_protected(binary: &LoadedBinary) {
     let detection = fission_loader::detect(binary);
     let hits: Vec<&fission_loader::Detection> = detection
@@ -335,6 +163,18 @@ fn run() -> Result<()> {
     fission_core::resource_roots::validate_user_signature_dirs()
         .map_err(|message| anyhow::anyhow!(message))?;
     match parsed {
+        ParsedInvocation::ResourcesNotices { json } => {
+            match crate::cli::resources::print_resources_notices(json) {
+                Err(error)
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|err| err.kind() == io::ErrorKind::BrokenPipe) =>
+                {
+                    Ok(())
+                }
+                other => other,
+            }
+        }
         ParsedInvocation::ResourcesStatus { json, verbose } => {
             let mut logging_options =
                 fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
@@ -356,6 +196,15 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(not(feature = "script"))]
+        ParsedInvocation::Script(invocation) => {
+            let _ = invocation;
+            anyhow::bail!(
+                "Script support is not compiled into this build. \
+                 Rebuild with --features script."
+            );
+        }
+        #[cfg(feature = "script")]
         ParsedInvocation::Script(invocation) => {
             let mut logging_options =
                 fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
@@ -396,6 +245,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Verify(args) => run_verify(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
         ParsedInvocation::Skill => crate::cli::skill::run_skill(),
+        ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
         ParsedInvocation::Quotient(args) => quotient::run(&args),
@@ -407,16 +257,12 @@ fn run() -> Result<()> {
     }
 }
 
-fn run_oneshot_inner(parsed: ParsedOneShotArgs) -> Result<()> {
-    let cli = parsed.args;
+fn run_oneshot_inner(cli: OneShotArgs) -> Result<()> {
     let mut logging_options =
         fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
     logging_options.level = if cli.verbose { "info" } else { "warn" }.to_string();
     logging_options.include_span_events = cli.verbose;
     fission_core::logging::init_with_options(logging_options);
-    if let Some(kind) = parsed.legacy_warning {
-        emit_legacy_deprecation_warning(kind, &cli);
-    }
     if cli.verbose {
         tracing::info!(binary = %cli.binary.display(), "initialized one-shot CLI");
     }
@@ -445,8 +291,6 @@ fn run_oneshot_inner(parsed: ParsedOneShotArgs) -> Result<()> {
 /// emulator and/or solver per function and is meant for targeted
 /// investigation, not a per-commit gate.
 fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
-    use crate::cli::args::VerifyTierArg;
-
     let mut logging_options =
         fission_core::logging::LoggingOptions::from_config(&fission_core::CONFIG.logging);
     let batch = args.addr.is_none();
@@ -455,235 +299,73 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
     logging_options.level = if batch { "error" } else { "warn" }.to_string();
     fission_core::logging::init_with_options(logging_options);
 
-    let binary = crate::cli::unpack::load_analysed(&args.binary)?;
-    let facts =
-        fission_static::analysis::decomp::facts::FactStore::from_binary_without_signature_matches(
-            &binary,
-        );
-
-    let functions = if let Some(addr) = args.addr {
-        vec![fission_loader::loader::FunctionInfo {
-            name: args.name.clone(),
-            address: addr,
-            ..Default::default()
-        }]
-    } else if let Some(path) = &args.addresses_file {
-        function_select::select_functions_from_addresses_file(&binary, path)
-            .with_context(|| format!("failed to read {}", path.display()))?
-    } else {
-        function_select::select_batch_functions(&binary, false, None).functions
+    let mut binary = load::load_program(&load::LoadRequest {
+        path: &args.binary,
+        flags: &args.load,
+        unpack: true,
+        archive_listing: false,
+        verbose: false,
+    })?
+    .program()?
+    .binary;
+    discover_functions_with_runtime(&mut binary);
+    // The decisions `decomp` shows (names, signatures, types) land on the
+    // decompiler's tree only. The oracle below reads the image as loaded,
+    // so a decision cannot change what the function is checked against.
+    load::apply_analysis_db(&args.binary, &args.load, false, &mut binary)?;
+    let selection = OneShotArgs {
+        address: args.addr,
+        decomp_all: batch,
+        addresses_file: args.addresses_file.clone(),
+        ..OneShotArgs::default()
     };
+    let mut functions = rust_decomp::collect_target_functions(&selection, &binary)
+        .with_context(|| match &args.addresses_file {
+            Some(path) => format!("failed to read {}", path.display()),
+            None => "failed to select functions to verify".to_string(),
+        })?
+        .functions;
+    if let Some(addr) = args.addr {
+        if functions.is_empty() {
+            functions.push(fission_loader::loader::FunctionInfo {
+                address: addr,
+                ..Default::default()
+            });
+        }
+        if !args.name.is_empty() {
+            functions[0].name.clone_from(&args.name);
+        }
+    }
+    // Like decomp, select from the full inventory and build render facts
+    // from the view that excludes starts inferred solely by scanning.
+    let binary = binary.without_scan_inferred_functions();
+    let facts = rust_decomp::shared_fact_store(&binary, batch || functions.len() > 1, false);
 
-    let run_concrete = matches!(args.tier, VerifyTierArg::Concrete | VerifyTierArg::All);
-    let run_ground_truth = matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All);
-    let run_symbolic = matches!(args.tier, VerifyTierArg::Symbolic | VerifyTierArg::All);
+    let mut harness = verify_harness(&args, || {
+        load::load_execution_image(&args.binary, &args.load)
+    });
 
-    // One emulator per binary: building it loads the whole image, and every
-    // call restores the same baseline, so functions cannot see each other.
-    let mut harness = if run_ground_truth || args.cross_check_oracle {
-        Some(
-            fission_dir::EmulatorHarness::build(&args.binary, Some(args.max_inst))
-                .map_err(|err| err.to_string()),
-        )
-    } else {
-        None
-    };
-
-    let mut counts: std::collections::BTreeMap<(String, String), usize> = Default::default();
-    let mut reasons: std::collections::BTreeMap<(String, String), usize> = Default::default();
-    let mut kill_total = fission_dir::mutate::KillMatrix::default();
-    let mut oracle_totals = OracleCrossTotals::default();
+    let mut totals = VerifyTotals::default();
     for func in &functions {
-        let mut out = serde_json::Map::new();
-        if batch {
-            out.insert("address".into(), format!("0x{:x}", func.address).into());
-            out.insert("name".into(), func.name.clone().into());
-        }
-        let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
-        match fission_dir::decompile_one(&binary, &facts, func) {
-            Err(err) => {
-                if !batch {
-                    return Err(err).with_context(|| {
-                        format!("failed to decompile function at 0x{:x}", func.address)
-                    });
-                }
-                tiers.push((
-                    "decompile",
-                    "error".into(),
-                    err.to_string(),
-                    err.to_string(),
-                    serde_json::json!({}),
-                ));
-            }
-            Ok(pair) => {
-                if run_concrete {
-                    let samples = fission_dir::default_samples(pair.hir.params.len());
-                    let report =
-                        fission_dir::diff_prehir_hir_detailed(&pair.prehir, &pair.hir, &samples);
-                    tiers.push((
-                        "concrete",
-                        report.outcome.category().into(),
-                        concrete_diff_detail(&report),
-                        concrete_diff_reason(&report),
-                        concrete_diff_fields(&report),
-                    ));
-                }
-                if let Some(harness) = harness.as_mut() {
-                    match harness {
-                        Ok(harness) => {
-                            let plan = ground_truth_plan(&args);
-                            let grounding =
-                                fission_dir::Grounding::for_function(&binary, func.address, &pair);
-                            let report = fission_dir::check_ground_truth_report(
-                                harness,
-                                func.address,
-                                &pair.prehir,
-                                &pair.hir,
-                                &plan,
-                                &grounding,
-                            );
-                            let outcome = &report.outcome;
-                            tiers.push((
-                                "ground_truth",
-                                outcome.category().into(),
-                                format!("{outcome:?}"),
-                                verify_outcome_reason(outcome),
-                                ground_truth_report_fields(&report),
-                            ));
-                        }
-                        Err(err) => tiers.push((
-                            "ground_truth",
-                            "harness".into(),
-                            format!("EmulatorSetupFailed({err})"),
-                            format!("emulator setup failed: {err}"),
-                            serde_json::json!({}),
-                        )),
-                    }
-                }
-                if run_symbolic {
-                    let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
-                        &pair.prehir,
-                        &pair.hir,
-                        symbolic_options(&args),
-                    );
-                    let assurance = symbolic_assurance_fields(&report);
-                    let (category, desc, reason, mut fields) = match report.outcome {
-                        fission_dir::symbolic::SymbolicOutcome::Equivalent => (
-                            "equivalent",
-                            "Equivalent (proved, Unsat)".to_string(),
-                            String::new(),
-                            serde_json::json!({ "proved": true }),
-                        ),
-                        fission_dir::symbolic::SymbolicOutcome::Diverged(cx) => (
-                            "diverged",
-                            format!("Diverged (solver counterexample args={:?})", cx.args),
-                            "solver counterexample".to_string(),
-                            serde_json::json!({
-                                "counterexamples": [{
-                                    // Numbers, as the ground-truth tier's are.
-                                    "args": cx.args,
-                                    "arg_widths": cx.arg_widths,
-                                }],
-                            }),
-                        ),
-                        fission_dir::symbolic::SymbolicOutcome::Unsupported(reason) => (
-                            "unsupported",
-                            format!("Unsupported({reason})"),
-                            reason.to_string(),
-                            serde_json::json!({}),
-                        ),
-                        fission_dir::symbolic::SymbolicOutcome::Inconclusive { reason } => (
-                            "inconclusive",
-                            format!("Inconclusive({reason})"),
-                            reason,
-                            serde_json::json!({}),
-                        ),
-                    };
-                    if let serde_json::Value::Object(map) = &mut fields {
-                        map.insert("assurance".into(), assurance);
-                    }
-                    tiers.push(("symbolic", category.into(), desc, reason, fields));
-                }
-                if args.mutate {
-                    let matrix = verify_mutation_matrix(
-                        &args,
-                        &binary,
-                        func.address,
-                        &pair,
-                        &tiers,
-                        harness.as_mut(),
-                    );
-                    out.insert("mutation".into(), kill_matrix_fields(&matrix));
-                    kill_total.merge(&matrix);
-                }
-            }
-        }
-        if args.cross_check_oracle {
-            let fields = match harness.as_mut() {
-                Some(Ok(harness)) => {
-                    match fission_dir::oracle_cross::cross_check_oracles(
-                        harness,
-                        &binary,
-                        func.address,
-                        &ground_truth_plan(&args),
-                    ) {
-                        Ok(report) => {
-                            oracle_totals.add(&report);
-                            oracle_cross_fields(&report)
-                        }
-                        Err(err) => {
-                            oracle_totals.add_setup_error();
-                            serde_json::json!({ "category": "setup_error", "reason": err })
-                        }
-                    }
-                }
-                Some(Err(err)) => {
-                    serde_json::json!({ "category": "harness", "reason": err.clone() })
-                }
-                None => serde_json::json!({ "category": "harness", "reason": "no emulator" }),
-            };
-            if !batch && !args.json {
-                eprintln!("oracle_cross: {fields}");
-            }
-            out.insert("oracle_cross".into(), fields);
-        }
-        let mut structured = serde_json::Map::new();
-        for (tier, category, desc, reason, fields) in tiers {
-            let mut tier_obj = serde_json::Map::new();
-            tier_obj.insert("category".into(), category.clone().into());
-            tier_obj.insert("detail".into(), desc.clone().into());
-            tier_obj.insert("reason".into(), reason.clone().into());
-            if let serde_json::Value::Object(fields) = fields {
-                tier_obj.extend(fields);
-            }
-            *counts
-                .entry((tier.to_string(), category.clone()))
-                .or_default() += 1;
-            if batch {
-                if category != "equivalent" {
-                    *reasons
-                        .entry((tier.to_string(), verify_reason_key(&reason)))
-                        .or_default() += 1;
-                }
-                out.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
-            } else {
-                report_tier(tier, &desc, args.json, &mut out);
-                structured.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
-            }
-        }
-        if !batch && args.json {
-            // The per-tier strings above are the original single-function
-            // shape and stay as they are; the same results as fields live
-            // under `tiers`.
-            out.insert("tiers".into(), serde_json::Value::Object(structured));
-        }
-        if args.json || batch {
-            out.insert("seed".into(), args.seed.into());
-        }
+        let out = verify_function_value(
+            &args,
+            &binary,
+            &facts,
+            func,
+            batch,
+            &mut harness,
+            &mut totals,
+        )?;
         if batch || args.json {
             println!("{}", serde_json::Value::Object(out));
         }
     }
+    let VerifyTotals {
+        counts,
+        reasons,
+        kill: kill_total,
+        oracle: oracle_totals,
+    } = totals;
 
     if batch {
         eprintln!("verified {} functions", functions.len());
@@ -704,6 +386,255 @@ fn run_verify(args: crate::cli::args::VerifyArgs) -> Result<()> {
         oracle_totals.print();
     }
     Ok(())
+}
+
+/// Whether `args` asks for a tier that runs on the emulator harness.
+pub(super) fn verify_needs_harness(args: &crate::cli::args::VerifyArgs) -> bool {
+    use crate::cli::args::VerifyTierArg;
+    matches!(args.tier, VerifyTierArg::GroundTruth | VerifyTierArg::All) || args.cross_check_oracle
+}
+
+/// The emulator the ground-truth tier and the oracle cross-check run on, when
+/// `args` asks for either. One per binary: building it loads the whole image,
+/// and every call restores the same baseline, so functions cannot see each
+/// other. `image` reads the binary as given, not unpacked.
+pub(super) fn verify_harness(
+    args: &crate::cli::args::VerifyArgs,
+    image: impl FnOnce() -> Result<LoadedBinary>,
+) -> Option<std::result::Result<fission_dir::EmulatorHarness, String>> {
+    if !verify_needs_harness(args) {
+        return None;
+    }
+    let harness = image()
+        .and_then(|binary| fission_dir::EmulatorHarness::from_binary(binary, Some(args.max_inst)));
+    Some(harness.map_err(|err| err.to_string()))
+}
+
+/// What `verify` adds up over a batch, for the summary on stderr.
+#[derive(Default)]
+pub(super) struct VerifyTotals {
+    counts: std::collections::BTreeMap<(String, String), usize>,
+    reasons: std::collections::BTreeMap<(String, String), usize>,
+    kill: fission_dir::mutate::KillMatrix,
+    oracle: OracleCrossTotals,
+}
+
+/// Verify one function and build the object `verify --json` prints for it.
+///
+/// `run_verify` prints what this returns; the embedder
+/// (`embed::Program::verify`) returns it, so both report the same payload.
+/// Text output (`--json` off) is printed here as the tiers finish. A
+/// decompile failure is an error for a single function and a `decompile`
+/// tier row in a batch.
+pub(super) fn verify_function_value(
+    args: &crate::cli::args::VerifyArgs,
+    binary: &LoadedBinary,
+    facts: &fission_static::analysis::decomp::facts::FactStore,
+    func: &fission_loader::loader::FunctionInfo,
+    batch: bool,
+    harness: &mut Option<std::result::Result<fission_dir::EmulatorHarness, String>>,
+    totals: &mut VerifyTotals,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    use crate::cli::args::VerifyTierArg;
+    let run_concrete = matches!(args.tier, VerifyTierArg::Concrete | VerifyTierArg::All);
+    let run_symbolic = matches!(args.tier, VerifyTierArg::Symbolic | VerifyTierArg::All);
+    let mut out = serde_json::Map::new();
+    if batch {
+        out.insert("address".into(), format!("0x{:x}", func.address).into());
+        out.insert("name".into(), func.name.clone().into());
+    }
+    let mut tiers: Vec<(&str, String, String, String, serde_json::Value)> = Vec::new();
+    let named_func = rust_decomp::with_render_name(func);
+    match fission_dir::decompile_one(binary, facts, &named_func) {
+        Err(err) => {
+            if !batch {
+                return Err(err).with_context(|| {
+                    format!("failed to decompile function at 0x{:x}", func.address)
+                });
+            }
+            tiers.push((
+                "decompile",
+                "error".into(),
+                err.to_string(),
+                err.to_string(),
+                serde_json::json!({}),
+            ));
+        }
+        Ok(pair) => {
+            if run_concrete {
+                let samples = fission_dir::default_samples(pair.hir.params.len());
+                let report = fission_dir::diff_prehir_hir_declared(
+                    &pair.prehir,
+                    &pair.hir,
+                    &samples,
+                    pair.debug_info_declares_void,
+                );
+                tiers.push((
+                    "concrete",
+                    report.outcome.category().into(),
+                    concrete_diff_detail(&report),
+                    verify_outcome_reason(&report.outcome),
+                    concrete_diff_fields(&report),
+                ));
+            }
+            if let Some(harness) = harness.as_mut() {
+                match harness {
+                    Ok(harness) => {
+                        let plan = ground_truth_plan(&args);
+                        let grounding =
+                            fission_dir::Grounding::for_function(&binary, func.address, &pair);
+                        let report = fission_dir::check_ground_truth_report(
+                            harness,
+                            func.address,
+                            &pair.prehir,
+                            &pair.hir,
+                            &plan,
+                            &grounding,
+                        );
+                        let outcome = &report.outcome;
+                        tiers.push((
+                            "ground_truth",
+                            outcome.category().into(),
+                            format!(
+                                "{outcome:?} ({}/{} checked)",
+                                report.denominators.checked_runs, report.denominators.planned_runs
+                            ),
+                            verify_outcome_reason(outcome),
+                            ground_truth_report_fields(&report),
+                        ));
+                    }
+                    Err(err) => tiers.push((
+                        "ground_truth",
+                        "harness".into(),
+                        format!("EmulatorSetupFailed({err})"),
+                        format!("emulator setup failed: {err}"),
+                        serde_json::json!({}),
+                    )),
+                }
+            }
+            if run_symbolic {
+                let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
+                    &pair.prehir,
+                    &pair.hir,
+                    symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
+                );
+                let assurance = symbolic_assurance_fields(&report);
+                let (category, desc, reason, mut fields) = match report.outcome {
+                    fission_dir::symbolic::SymbolicOutcome::Equivalent => (
+                        "equivalent",
+                        "Equivalent (proved, Unsat)".to_string(),
+                        String::new(),
+                        serde_json::json!({ "proved": true }),
+                    ),
+                    fission_dir::symbolic::SymbolicOutcome::Diverged(cx) => (
+                        "diverged",
+                        format!("Diverged (solver counterexample args={:?})", cx.args),
+                        "solver counterexample".to_string(),
+                        serde_json::json!({
+                            "counterexamples": [{
+                                // Numbers, as the ground-truth tier's are.
+                                "args": cx.args,
+                                "arg_widths": cx.arg_widths,
+                            }],
+                        }),
+                    ),
+                    fission_dir::symbolic::SymbolicOutcome::Unsupported(reason) => (
+                        "unsupported",
+                        format!("Unsupported({reason})"),
+                        reason.to_string(),
+                        serde_json::json!({}),
+                    ),
+                    fission_dir::symbolic::SymbolicOutcome::Inconclusive { reason } => (
+                        "inconclusive",
+                        format!("Inconclusive({reason})"),
+                        reason,
+                        serde_json::json!({}),
+                    ),
+                };
+                if let serde_json::Value::Object(map) = &mut fields {
+                    map.insert("assurance".into(), assurance);
+                }
+                tiers.push(("symbolic", category.into(), desc, reason, fields));
+            }
+            if args.mutate {
+                let matrix = verify_mutation_matrix(
+                    &args,
+                    &binary,
+                    func.address,
+                    &pair,
+                    &tiers,
+                    harness.as_mut(),
+                );
+                out.insert("mutation".into(), kill_matrix_fields(&matrix));
+                totals.kill.merge(&matrix);
+            }
+        }
+    }
+    if args.cross_check_oracle {
+        let fields = match harness.as_mut() {
+            Some(Ok(harness)) => {
+                match fission_dir::oracle_cross::cross_check_oracles(
+                    harness,
+                    &binary,
+                    func.address,
+                    &ground_truth_plan(&args),
+                ) {
+                    Ok(report) => {
+                        totals.oracle.add(&report);
+                        oracle_cross_fields(&report)
+                    }
+                    Err(err) => {
+                        totals.oracle.add_setup_error();
+                        serde_json::json!({ "category": "setup_error", "reason": err })
+                    }
+                }
+            }
+            Some(Err(err)) => {
+                serde_json::json!({ "category": "harness", "reason": err.clone() })
+            }
+            None => serde_json::json!({ "category": "harness", "reason": "no emulator" }),
+        };
+        if !batch && !args.json {
+            eprintln!("oracle_cross: {fields}");
+        }
+        out.insert("oracle_cross".into(), fields);
+    }
+    let mut structured = serde_json::Map::new();
+    for (tier, category, desc, reason, fields) in tiers {
+        let mut tier_obj = serde_json::Map::new();
+        tier_obj.insert("category".into(), category.clone().into());
+        tier_obj.insert("detail".into(), desc.clone().into());
+        tier_obj.insert("reason".into(), reason.clone().into());
+        if let serde_json::Value::Object(fields) = fields {
+            tier_obj.extend(fields);
+        }
+        *totals
+            .counts
+            .entry((tier.to_string(), category.clone()))
+            .or_default() += 1;
+        if batch {
+            if category != "equivalent" {
+                *totals
+                    .reasons
+                    .entry((tier.to_string(), verify_reason_key(&reason)))
+                    .or_default() += 1;
+            }
+            out.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
+        } else {
+            report_tier(tier, &desc, args.json, &mut out);
+            structured.insert(tier.to_string(), serde_json::Value::Object(tier_obj));
+        }
+    }
+    if !batch && args.json {
+        // The per-tier strings above are the original single-function
+        // shape and stay as they are; the same results as fields live
+        // under `tiers`.
+        out.insert("tiers".into(), serde_json::Value::Object(structured));
+    }
+    if args.json || batch {
+        out.insert("seed".into(), args.seed.into());
+    }
+    Ok(out)
 }
 
 /// `--mutate`: run every tier that called this function equivalent again on
@@ -733,10 +664,15 @@ fn verify_mutation_matrix(
 
     let samples = fission_dir::default_samples(pair.hir.params.len());
     let mut concrete = |hir: &HirFunction| {
-        fission_dir::diff_prehir_hir_detailed(&pair.prehir, hir, &samples)
-            .outcome
-            .category()
-            .to_string()
+        fission_dir::diff_prehir_hir_declared(
+            &pair.prehir,
+            hir,
+            &samples,
+            pair.debug_info_declares_void,
+        )
+        .outcome
+        .category()
+        .to_string()
     };
 
     let plan = ground_truth_plan(args);
@@ -770,7 +706,7 @@ fn verify_mutation_matrix(
         let report = fission_dir::symbolic::check_symbolic_equivalence_with_options(
             &pair.prehir,
             hir,
-            symbolic_options(args),
+            symbolic_options(args, if binary.is_64bit { 64 } else { 32 }),
         );
         match report.outcome {
             fission_dir::symbolic::SymbolicOutcome::Equivalent => "equivalent",
@@ -964,8 +900,11 @@ fn ground_truth_plan(args: &crate::cli::args::VerifyArgs) -> fission_dir::RunPla
 }
 
 /// The symbolic tier's options, from the command line.
+/// `pointer_bits`: the binary's pointer width, the width the decompiler
+/// itself reads pointers at (`LoadedBinary::is_64bit`).
 fn symbolic_options(
     args: &crate::cli::args::VerifyArgs,
+    pointer_bits: u32,
 ) -> fission_dir::symbolic::SymbolicVerificationOptions {
     use crate::cli::args::VerifyReturnModeArg;
     use fission_dir::symbolic::ReturnComparisonMode;
@@ -977,6 +916,7 @@ fn symbolic_options(
         },
         solver_check_lowered_paths: args.check_paths,
         check_leaf_reachability: args.check_reachability,
+        pointer_bits: Some(pointer_bits),
         ..Default::default()
     }
 }
@@ -1055,6 +995,7 @@ fn ground_truth_report_fields(report: &fission_dir::GroundTruthReport) -> serde_
         _ => serde_json::Map::new(),
     };
     let d = &report.denominators;
+    obj.insert("checked".into(), d.checked_runs.into());
     obj.insert(
         "denominators".into(),
         serde_json::json!({
@@ -1106,23 +1047,13 @@ fn concrete_diff_detail(report: &fission_dir::ConcreteDiffReport) -> String {
             c.agreed, c.requested, c.symmetric_errors
         ),
         fission_dir::ConcreteDiffStatus::Diverged => format!(
-            "Diverged ({} divergent out of {} requested samples; {} asymmetric errors, {} symmetric errors)",
-            c.divergent, c.requested, c.asymmetric_errors, c.symmetric_errors
+            "Diverged ({} divergent, {}/{} comparable samples; {} asymmetric errors, {} symmetric errors)",
+            c.divergent, c.comparable, c.requested, c.asymmetric_errors, c.symmetric_errors
         ),
         fission_dir::ConcreteDiffStatus::NoComparableEvidence => format!(
             "NoComparableEvidence (0/{} comparable samples; {} symmetric errors)",
             c.requested, c.symmetric_errors
         ),
-    }
-}
-
-fn concrete_diff_reason(report: &fission_dir::ConcreteDiffReport) -> String {
-    match report.status {
-        fission_dir::ConcreteDiffStatus::PartialSampledAgreement => format!(
-            "partial sampled agreement: {} of {} samples failed symmetrically",
-            report.counts.symmetric_errors, report.counts.requested
-        ),
-        _ => verify_outcome_reason(&report.outcome),
     }
 }
 
@@ -1148,6 +1079,7 @@ fn concrete_diff_fields(report: &fission_dir::ConcreteDiffReport) -> serde_json:
         serde_json::json!(report.status.as_str()),
     );
     obj.insert("proved".into(), serde_json::json!(false));
+    obj.insert("checked".into(), report.counts.comparable.into());
     obj.insert(
         "samples".into(),
         serde_json::json!({
@@ -1165,8 +1097,8 @@ fn concrete_diff_fields(report: &fission_dir::ConcreteDiffReport) -> serde_json:
 }
 
 /// A tier's outcome as fields, so a caller does not have to parse the
-/// `Debug` text in `detail`: how many inputs agreed, and each input that did
-/// not, with every side's result.
+/// `Debug` text in `detail`: the input count and each counterexample with
+/// every side's result.
 fn verify_outcome_fields(outcome: &fission_dir::VerifyOutcome) -> serde_json::Value {
     fn divergence(d: &fission_dir::Divergence) -> serde_json::Value {
         serde_json::json!({
@@ -1324,8 +1256,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
 
     // Parse binary using fission-loader
     crate::cli::unpack::require_runtime_resources()?;
-    let binary = fission_loader::loader::LoadedBinary::from_file(binary_path)
-        .with_context(|| format!("failed to read binary at {}", binary_path.display()))?;
+    let binary = load::load_execution_image(binary_path, &args.load)?;
 
     let mut state = fission_emulator::MachineState::new();
 
@@ -1358,6 +1289,11 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
                 &process_args,
             )?);
         }
+        // A flat image (raw, Intel HEX, S-record, UF2) has no loader of its own:
+        // its sections are the image.
+        fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+            fission_emulator::loader::map_binary_to_state(&mut state, &binary)?
+        }
         fmt => anyhow::bail!("Unsupported binary format for sandbox loader: {}", fmt),
     }
 
@@ -1384,6 +1320,9 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     let os: Box<dyn fission_emulator::OsEnvironment> = match binary.format.as_str() {
         "PE" => Box::new(fission_emulator::WindowsEnv::new()),
         "ELF" | "ELF64" => Box::new(fission_emulator::LinuxEnv::new()),
+        fmt if fission_emulator::os::is_flat_image_format(fmt) => {
+            Box::new(fission_emulator::os::BareMetalEnv::new())
+        }
         fmt => anyhow::bail!("Unsupported binary format for sandbox: {}", fmt),
     };
 
@@ -1481,6 +1420,14 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         outcome?;
     }
 
+    // How the run ended. A seek restores the machine to an earlier step,
+    // exit and halt state and the guest's output included, but the report's
+    // top-level `exit_code`, `halt_requested` and `guest_output` describe the
+    // run; the machine at the sought step is `ttd_state`.
+    let run_halt_requested = emu.halt_requested;
+    let run_exit_code = emu.exit_code;
+    let run_guest_vfs = args.ttd_seek.map(|_| emu.vfs.clone());
+
     let mut ttd_state = None;
     if let Some(seek_step) = args.ttd_seek {
         tracing::info!("Seeking to TTD step {} after execution", seek_step);
@@ -1532,7 +1479,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fission_emulator::SandboxMetricsReport::from_run_quality(
             binary_label.clone(),
             emu.binary.format.clone(),
-            emu.halt_requested,
+            run_halt_requested,
             emu.pc,
             emu.metrics.clone(),
             Some((max_events, max_kinds, max_hle, max_unk)),
@@ -1541,7 +1488,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
         fission_emulator::SandboxMetricsReport::from_run(
             binary_label.clone(),
             emu.binary.format.clone(),
-            emu.halt_requested,
+            run_halt_requested,
             emu.pc,
             emu.metrics.clone(),
             None,
@@ -1565,12 +1512,12 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     } else {
         report
     };
-    if let Some(code) = emu.exit_code {
+    if let Some(code) = run_exit_code {
         tracing::info!("Guest exited with code {code}");
     }
     let report = report
-        .with_exit_code(emu.exit_code)
-        .with_guest_output(&emu.vfs);
+        .with_exit_code(run_exit_code)
+        .with_guest_output(run_guest_vfs.as_ref().unwrap_or(&emu.vfs));
     let report = match symbolic_report {
         Some(symbolic) => report.with_symbolic(symbolic),
         None => report,
@@ -1641,6 +1588,58 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     Ok(())
 }
 
+/// Returns whether this one-shot command reads `binary.functions` or
+/// `binary.function_at*` and therefore requires SLEIGH function discovery.
+///
+/// Mirrors the exact dispatch order of `execute_command`, conservatively
+/// returning `true` for any command that reads discovered functions or falls
+/// through to disassembly/decompilation.
+fn command_needs_function_discovery(cli: &OneShotArgs) -> bool {
+    if cli.info {
+        return true;
+    }
+    if cli.sections {
+        return false;
+    }
+    if cli.imports
+        || cli.exports
+        || cli.xrefs_cmd
+        || cli.callgraph_cmd
+        || matches!(&cli.lookup, Some(LookupQuery::Whatis { .. }))
+    {
+        return true;
+    }
+    if matches!(&cli.lookup, Some(LookupQuery::Types { .. })) {
+        return false;
+    }
+    if cli.identify_cmd
+        || cli.similar_cmd
+        || cli.list
+        || cli.preview_candidate_inventory
+        || cli.preview_candidate_scan_batch
+        || cli.emit_function_facts_inventory
+        || cli.emit_program_metadata
+    {
+        return true;
+    }
+    if cli.patch.is_some() {
+        return false;
+    }
+    if let Some(query) = &cli.search {
+        return query.with_xrefs;
+    }
+    if cli.hex_addr.is_some() {
+        return false;
+    }
+    if cli.strings.is_some() {
+        return cli.strings_xrefs || cli.strings_context;
+    }
+    if cli.disasm.is_some() || cli.disasm_function.is_some() {
+        return true;
+    }
+    true
+}
+
 fn execute_command(cli: &OneShotArgs) -> Result<()> {
     if cli.verbose {
         eprintln!("[*] Loading binary: {}", cli.binary.display());
@@ -1652,187 +1651,51 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
         cli.binary.display()
     );
 
-    let binary_data = fs::read(&cli.binary)
-        .with_context(|| format!("failed to read binary `{}`", cli.binary.display()))?;
-
-    // A universal file holds several architectures, and every later command
-    // sees only the one taken here. The inventory is read before slicing so
-    // `info` can report what the file carries, not just what was picked.
-    let universal = fission_loader::loader::macho::universal_slices(&binary_data);
-    let binary_data = match cli.arch.as_deref() {
-        Some(arch) => {
-            let range = fission_loader::loader::macho::universal_slice_range(&binary_data, arch)
-                .ok_or_else(|| {
-                    let carried: Vec<&str> =
-                        universal.iter().map(|slice| slice.arch.as_str()).collect();
-                    if carried.is_empty() {
-                        anyhow::anyhow!(
-                            "`{}` is not a universal binary; --arch has nothing to choose from",
-                            cli.binary.display()
-                        )
-                    } else {
-                        anyhow::anyhow!(
-                            "`{}` carries {}, not `{arch}`",
-                            cli.binary.display(),
-                            carried.join(", ")
-                        )
-                    }
-                })?;
-            binary_data[range].to_vec()
-        }
-        None => binary_data,
-    };
-
-    // An `ar` archive holds object files, not a program: `--member` picks the
-    // one every later command sees, exactly as `--arch` picks a slice. A
-    // universal static library is an archive per slice; without `--arch` the
-    // member comes from the slice the loader would have preferred.
-    let archive_bytes = if cli.arch.is_none() && !universal.is_empty() {
-        fission_loader::loader::macho::default_universal_slice_range(&binary_data)
-            .map(|range| &binary_data[range])
-            .filter(|slice| fission_loader::loader::containers::archive::is_archive(slice))
-    } else {
-        Some(binary_data.as_slice())
-            .filter(|bytes| fission_loader::loader::containers::archive::is_archive(bytes))
-    };
-    let mut archive_member = None;
-    let binary_data = match (archive_bytes, cli.member.as_deref()) {
-        (Some(archive), Some(selector)) => {
-            let member =
-                fission_loader::loader::containers::archive::select_archive_member(archive, selector)
-                    .map_err(|err| {
-                        anyhow::Error::from(err).context(format!(
-                            "failed to select member `{selector}` of `{}` (`fission_cli info` on the archive lists its members)",
-                            cli.binary.display()
-                        ))
-                    })?;
-            let bytes = archive[member.range()].to_vec();
-            archive_member = Some(member);
-            bytes
-        }
-        (Some(archive), None) if cli.info => {
-            let members = fission_loader::loader::containers::archive::archive_members(archive)
-                .map_err(|err| {
-                    anyhow::Error::from(err)
-                        .context(format!("failed to read archive `{}`", cli.binary.display()))
-                })?
-                .unwrap_or_default();
+    let program = match load::load_program(&load::LoadRequest {
+        path: &cli.binary,
+        flags: &cli.load_flags(),
+        // `patch` edits the file's own bytes, so it always sees them as they are.
+        unpack: !cli.no_unpack && cli.patch.is_none(),
+        archive_listing: cli.info,
+        verbose: cli.verbose,
+    })? {
+        load::Loaded::Program(program) => *program,
+        load::Loaded::ArchiveListing {
+            members,
+            universal,
+            size,
+        } => {
             return Ok(print_archive_info(
                 &cli.binary,
                 &members,
                 &universal,
-                archive.len(),
+                size,
                 cli.json,
             )?);
         }
-        (Some(_), None) => anyhow::bail!(
-            "`{}` is an ar archive of object files; pick one with --member <NAME> (`fission_cli info {}` lists them)",
-            cli.binary.display(),
-            cli.binary.display()
-        ),
-        (None, Some(_)) => anyhow::bail!(
-            "`{}` is not an ar archive; --member has nothing to choose from",
-            cli.binary.display()
-        ),
-        (None, None) => binary_data,
     };
-
-    anyhow::ensure!(
-        cli.raw_entry.is_none() || cli.raw_base.is_some(),
-        "--entry only applies to a raw image; give --base too"
-    );
-
-    // A file carrying a packer Fission can undo statically is analysed as the
-    // program it carries, not as its unpacking stub. Nothing is executed and
-    // the file on disk is never written: the rebuilt image lives in memory,
-    // and the loaded binary records where it came from. `patch` edits the
-    // file's own bytes, so it always sees them as they are.
-    let (binary_data, unpacked_from) =
-        if cli.raw_base.is_none() && !cli.no_unpack && cli.patch.is_none() {
-            crate::cli::unpack::unpack_for_analysis(binary_data, &cli.binary)
-        } else {
-            (binary_data, None)
-        };
-    crate::cli::unpack::require_runtime_resources()?;
-    let mut binary = match cli.raw_base {
-        Some(base) => load_raw_image(
-            binary_data.clone(),
-            cli.binary.to_string_lossy().to_string(),
-            base,
-            cli.raw_entry,
-            cli.language_override.as_deref(),
-        )?,
-        None => {
-            let path = cli.binary.to_string_lossy().to_string();
-            let loaded = match cli.language_override.as_deref() {
-                // Formats that name no processor (Intel HEX, S-record) take
-                // the language at load time; every other format ignores it
-                // and is relabelled below.
-                Some(language_id) => LoadedBinary::from_bytes_with_language(
-                    binary_data.clone(),
-                    path,
-                    &fission_loader::loader::pipeline::ExplicitLanguage {
-                        language_id: language_id.to_string(),
-                        architecture: language_descriptor(language_id)?,
-                        source: CLI_LOAD_LANGUAGE_SOURCE.to_string(),
-                    },
-                ),
-                None => LoadedBinary::from_bytes(binary_data.clone(), path),
-            };
-            loaded.map_err(|err| {
-                let hint = if cli.language_override.is_some() {
-                    " (to read it as a raw image, give --base <ADDR>)"
-                } else if err.to_string().contains("LoadSpecNotFound") {
-                    " (the file names no processor: give --language, \
-                     `fission_cli languages` lists the IDs)"
-                } else {
-                    ""
-                };
-                // Context, not a new message: the contract classifier finds
-                // the loader's `FissionError` in the chain.
-                anyhow::Error::from(err).context(format!(
-                    "failed to parse binary `{}`{hint}",
-                    cli.binary.display()
-                ))
-            })?
-        }
-    };
-
-    binary.unpacked_from = unpacked_from;
-
-    // A raw image and a format that took the language at load time already
-    // carry it, with their own provenance; relabelling would overwrite that.
-    let language_taken_at_load = binary
-        .load_spec()
-        .is_some_and(|spec| spec.source == CLI_LOAD_LANGUAGE_SOURCE);
-    if let Some(language_id) = cli
-        .language_override
-        .as_deref()
-        .filter(|_| cli.raw_base.is_none() && !language_taken_at_load)
-    {
-        apply_language_override(&mut binary, language_id)?;
-        if cli.verbose {
-            eprintln!("[*] Forced SLEIGH language: {language_id}");
-        }
-    }
-
-    // Section file offsets index the loaded data. For every container format
-    // that is the file (or the universal slice) itself; an Intel HEX or
-    // S-record file is decoded into a different image, and the commands below
-    // that read bytes by file offset must read that image, not the text.
-    let loaded_bytes_are_the_file = binary.data.as_slice() == binary_data.as_slice();
-    let binary_data = if loaded_bytes_are_the_file {
-        binary_data
-    } else {
-        binary.data.as_slice().to_vec()
-    };
+    let load::LoadedProgram {
+        mut binary,
+        binary_data,
+        universal,
+        archive_member,
+        loaded_bytes_are_the_file,
+    } = program;
 
     // The one function discovery. Every command that reads the function table
     // reads the table this builds, so `list`, `decomp --all`, `callgraph`,
     // `xrefs` and the rest cannot disagree about which functions exist.
-    // `disasm --addr` reads no function table, so on a language where nothing
-    // else it reads comes from discovery it is not run (#1724).
-    if is_plain_disasm_at_address(cli) && !disasm_needs_function_discovery(&binary) {
+    // Commands that operate purely on raw sections, strings (without xrefs),
+    // hex, bytes/text search (without xrefs), patches, or preloaded types skip
+    // discovery, and plain `disasm --addr` skips it on languages without a
+    // low-bit code mode (#1724).
+    if !command_needs_function_discovery(cli) {
+        if cli.verbose {
+            eprintln!(
+                "[*] SLEIGH function discovery: skipped (command operates without discovered function table)"
+            );
+        }
+    } else if is_plain_disasm_at_address(cli) && !disasm_needs_function_discovery(&binary) {
         if cli.verbose {
             eprintln!(
                 "[*] SLEIGH function discovery: skipped (disasm at an address reads nothing it builds on this language)"
@@ -1866,7 +1729,7 @@ fn execute_command(cli: &OneShotArgs) -> Result<()> {
     // anything reads it. Everything downstream -- listing, decompiling,
     // disassembling -- goes through this same `LoadedBinary`, so a chosen
     // name reaches all of them from here and nowhere else.
-    apply_analysis_db(cli, &mut binary)?;
+    load::apply_analysis_db(&cli.binary, &cli.load_flags(), cli.verbose, &mut binary)?;
 
     warn_if_packed_or_protected(&binary);
 
@@ -2084,6 +1947,7 @@ fn is_plain_disasm_at_address(cli: &OneShotArgs) -> bool {
         json: defaults.json,
         verbose: defaults.verbose,
         language_override: None,
+        library_paths: Vec::new(),
         arch: None,
         member: None,
         raw_base: None,
@@ -2112,155 +1976,10 @@ fn disasm_needs_function_discovery(binary: &LoadedBinary) -> bool {
     }
 }
 
-fn emit_legacy_deprecation_warning(kind: LegacyInvocationKind, cli: &OneShotArgs) {
-    let binary = cli.binary.display();
-    let replacement = match kind {
-        LegacyInvocationKind::Info => {
-            if cli.sections {
-                format!("fission_cli info {binary} --sections")
-            } else if cli.imports {
-                format!("fission_cli info {binary} --imports")
-            } else if cli.exports {
-                format!("fission_cli info {binary} --exports")
-            } else {
-                format!("fission_cli info {binary}")
-            }
-        }
-        LegacyInvocationKind::List => format!("fission_cli list {binary}"),
-        LegacyInvocationKind::Disasm => {
-            if let Some(addr) = cli.disasm_function {
-                format!("fission_cli disasm {binary} --addr 0x{addr:x} --function")
-            } else if let Some(addr) = cli.disasm {
-                format!("fission_cli disasm {binary} --addr 0x{addr:x}")
-            } else {
-                format!("fission_cli disasm {binary} --addr <ADDR>")
-            }
-        }
-        LegacyInvocationKind::Decomp => {
-            if cli.decomp_all {
-                if let Some(limit) = cli.decomp_limit {
-                    format!("fission_cli decomp {binary} --all --limit {limit}")
-                } else {
-                    format!("fission_cli decomp {binary} --all")
-                }
-            } else if let Some(addr) = cli.address {
-                format!("fission_cli decomp {binary} --addr 0x{addr:x}")
-            } else {
-                format!("fission_cli decomp {binary} --addr <ADDR>")
-            }
-        }
-    };
-
-    eprintln!(
-        "warning: legacy flat CLI syntax is deprecated; use canonical subcommand syntax `{replacement}` instead"
-    );
-}
-
+/// No one-shot action was selected. Every canonical subcommand sets one, so
+/// this prints the parser's own help rather than a hand-kept copy of it.
 fn print_help() {
-    println!("Fission CLI - headless-first binary analysis and decompilation");
-    println!();
-    println!("Usage:");
-    println!("  fission_cli info <binary> [--sections|--imports|--exports] [--json]");
-    println!("  fission_cli list <binary> [--json]");
-    println!("  fission_cli disasm <binary> --addr <ADDR> [--count N] [--function] [--json]");
-    println!("  fission_cli raw-pcode <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli pcode-stages <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli nir-stats <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli pcode-topology <binary> --addr <ADDR> [--json]");
-    println!("  fission_cli decomp <binary> (--addr <ADDR> | --all) [OPTIONS]");
-    println!("  fission_cli strings <binary> [--min-len N] [--json]");
-    println!(
-        "  fission_cli xrefs <binary> [--json] [--no-disassembly] [--pcode] [--function ADDR]"
-    );
-    println!("  fission_cli callgraph <binary> [--json]");
-    println!(
-        "  fission_cli leads <binary> [--sink NAME[:SLOTS]] [--source NAME[:ret|:outN]] [--json]"
-    );
-    println!("  fission_cli inventory <SUBCOMMAND> <binary> [OPTIONS]");
-    println!("  fission_cli script check --script <FILE>");
-    println!("  fission_cli script run <binary> --script <FILE> [--json]");
-    println!("  fission_cli debug capabilities [--json]");
-    println!("  fission_cli debug --emulator capabilities [--json]");
-    println!("  fission_cli debug init <path> [args...] [--json]");
-    println!("  fission_cli debug attach <PID> [--json]");
-    println!("  fission_cli debug detach");
-    println!("  fission_cli debug continue | pause | stop");
-    println!("  fission_cli debug step | step-over | step-out | skip");
-    println!("  fission_cli debug bp <addr> [--json]");
-    println!("  fission_cli debug rmbp <addr> [--json]");
-    println!("  fission_cli debug bpenable <addr> | bpdisable <addr> | bplist [--json]");
-    println!("  fission_cli debug hwbp <addr> [--kind execute|write|read-write] [--json]");
-    println!(
-        "  fission_cli debug membp <addr> --size <N> [--kind read|write|execute|access] [--json]"
-    );
-    println!("  fission_cli debug rmmembp <addr> [--json]");
-    println!("  fission_cli debug dllbp <name> | rmdllbp <name>");
-    println!("  fission_cli debug exbp <code> | rmexbp <code>");
-    println!("  fission_cli debug regs | setreg <name> <hex-value> [--json]");
-    println!("  fission_cli debug getflag <name> | setflag <name> <true|false> [--json]");
-    println!("  fission_cli debug read <addr> --size <N> [--json]");
-    println!("  fission_cli debug write <addr> <hex-data> [--json]");
-    println!("  fission_cli debug alloc <size> [--addr <hex>] [--json]");
-    println!("  fission_cli debug free <addr> [--json]");
-    println!("  fission_cli debug getprotect <addr> [--json]");
-    println!("  fission_cli debug setprotect <addr> <size> <protect-u32> [--json]");
-    println!(
-        "  fission_cli debug stack-peek [--offset <N>] | stack-pop | stack-push <value> [--json]"
-    );
-    println!("  fission_cli debug find <start> <size> <hex-pattern> [--json]");
-    println!("  fission_cli debug exports <base-addr> | imports <base-addr> [--json]");
-    println!("  fission_cli debug modules | threads | switch-thread <tid>");
-    println!("  fission_cli debug event");
-    println!();
-    println!("Commands:");
-    println!("  info       Show binary metadata and inventory views");
-    println!("  list       List discovered functions");
-    println!("  disasm     Disassemble instructions or full functions");
-    println!("  raw-pcode  Emit Rust-Sleigh raw p-code");
-    println!("  pcode-stages  Emit Rust-Sleigh/NIR stage diagnostics");
-    println!("  nir-stats  Emit canonical NirBuildStats telemetry");
-    println!("  pcode-topology  Emit raw p-code block topology");
-    println!("  decomp     Decompile one function or all discovered functions");
-    println!("  strings    Extract strings");
-    println!("  xrefs      Canonical xref index (loader + optional disassembly/p-code)");
-    println!("  callgraph  Call graph from xref analysis");
-    println!("  leads      Source-to-sink call leads with argument provenance");
-    println!("  inventory  Operator-oriented inventory and batch emitters");
-    println!("  script     Rhai automation against read-only binary inventory");
-    println!(
-        "  debug      Headless emulation and platform-native debugger operations; run debug capabilities"
-    );
-    println!();
-    println!("Decomp options:");
-    println!("      --profile <P>          balanced|quality|speed|nir");
-    println!("      --engine <E>           auto|nir|rust-sleigh");
-    println!("      --compiler-id <ID>     Override compiler ABI hint");
-    println!("      --timeout-ms <MS>      Per-function timeout");
-    println!("      --output <FILE>        Write results to file");
-    println!("      --json                 JSON output format");
-    println!("      --verbose              Show detailed progress");
-    println!("      --no-header            Suppress function header comments");
-    println!("      --ghidra-compat        Suppress headers/warnings + strip inferred structs");
-    println!("      --no-warnings          Suppress WARNING/NOTICE lines");
-    println!("      --benchmark            Add timing metadata to JSON output");
-    println!();
-    println!("Examples:");
-    println!("  fission_cli info app.exe");
-    println!("  fission_cli list app.exe");
-    println!("  fission_cli disasm app.exe --addr 0x140001000");
-    println!("  fission_cli raw-pcode app.exe --addr 0x140001000");
-    println!("  fission_cli pcode-stages app.exe --addr 0x140001000 --json");
-    println!("  fission_cli nir-stats app.exe --addr 0x140001000 --json");
-    println!("  fission_cli pcode-topology app.exe --addr 0x140001000");
-    println!("  fission_cli decomp app.exe --addr 0x140001000");
-    println!("  fission_cli decomp app.exe --all --limit 10");
-    println!(
-        "  fission_cli inventory function-facts app.exe --output-jsonl rows.jsonl --summary-json summary.json"
-    );
-    println!();
-    println!(
-        "Legacy flat invocations still work during the transition, but now emit deprecation warnings and normalize into the canonical subcommand path."
-    );
+    let _ = crate::cli::args::canonical_clap_command().print_help();
 }
 
 #[cfg(test)]
@@ -2337,7 +2056,9 @@ mod verify_fields_tests {
                 )]),
                 asymmetric_error_reasons: BTreeMap::new(),
             },
-            outcome: VerifyOutcome::Equivalent { checked: 3 },
+            outcome: VerifyOutcome::Inconclusive {
+                reason: "partial sampled agreement".to_string(),
+            },
         };
         assert!(partial.counts.reconciles());
         let fields = super::concrete_diff_fields(&partial);
@@ -2352,7 +2073,6 @@ mod verify_fields_tests {
             fields["samples"]["symmetric_error_reasons"]["division_or_modulo_by_zero"],
             2
         );
-        assert!(super::concrete_diff_reason(&partial).contains("2 of 5"));
         assert!(super::concrete_diff_detail(&partial).contains("PartialSampledAgreement"));
 
         let empty = ConcreteDiffReport {
@@ -2457,6 +2177,150 @@ mod verify_fields_tests {
             1
         );
     }
+
+    #[test]
+    fn command_needs_function_discovery_skips_pure_byte_and_section_commands() {
+        let base = super::OneShotArgs::default();
+        assert!(super::command_needs_function_discovery(&base));
+
+        let info = super::OneShotArgs {
+            info: true,
+            sections: true,
+            ..base.clone()
+        };
+        assert!(super::command_needs_function_discovery(&info));
+
+        for skipped in [
+            super::OneShotArgs {
+                sections: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                hex_addr: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                lookup: Some(super::LookupQuery::Types {
+                    source: None,
+                    name: None,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                search: Some(super::SearchQuery {
+                    bytes: None,
+                    text: Some("hello".into()),
+                    value: None,
+                    value_size: 0,
+                    sections: Vec::new(),
+                    limit: 10,
+                    with_xrefs: false,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                patch: Some(super::PatchRequest {
+                    address: 0x1000,
+                    bytes: Some("90".into()),
+                    nop: None,
+                    output: None,
+                    force: false,
+                }),
+                ..base.clone()
+            },
+        ] {
+            assert!(
+                !super::command_needs_function_discovery(&skipped),
+                "expected no discovery for {skipped:?}"
+            );
+        }
+
+        for required in [
+            super::OneShotArgs {
+                imports: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                exports: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                list: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                xrefs_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                callgraph_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                identify_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                similar_cmd: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                lookup: Some(super::LookupQuery::Whatis { address: 0x1000 }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                strings_xrefs: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                strings: Some(4),
+                strings_context: true,
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                search: Some(super::SearchQuery {
+                    bytes: Some("90".into()),
+                    text: None,
+                    value: None,
+                    value_size: 0,
+                    sections: Vec::new(),
+                    limit: 10,
+                    with_xrefs: true,
+                }),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                raw_pcode: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                disasm: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                disasm_function: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                address: Some(0x1000),
+                ..base.clone()
+            },
+            super::OneShotArgs {
+                decomp_all: true,
+                ..base.clone()
+            },
+        ] {
+            assert!(
+                super::command_needs_function_discovery(&required),
+                "expected discovery for {required:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2466,7 +2330,7 @@ mod disasm_discovery_tests {
 
     fn parsed(args: &[&str]) -> OneShotArgs {
         match parse_oneshot_args_from(std::iter::once("fission_cli").chain(args.iter().copied())) {
-            ParsedInvocation::OneShot(parsed) => parsed.args,
+            ParsedInvocation::OneShot(args) => args,
             _ => panic!("not a one-shot invocation: {args:?}"),
         }
     }

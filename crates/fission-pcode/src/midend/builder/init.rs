@@ -265,11 +265,18 @@ impl<'a> PreviewBuilder<'a> {
         }
         let address_to_index = build_address_to_index_map(pcode);
         let block_target_keys = build_block_target_keys(pcode);
-        let target_key_to_index = block_target_keys
+        let target_key_to_index: HashMap<u64, usize> = block_target_keys
             .iter()
             .enumerate()
             .map(|(idx, key)| (*key, idx))
             .collect();
+        // The inverse map silently keeps the last duplicate, so the keys must
+        // be pairwise distinct (`build_block_target_keys` guarantees it).
+        debug_assert_eq!(
+            target_key_to_index.len(),
+            block_target_keys.len(),
+            "block target keys must be unique"
+        );
         let layout_fallthrough = build_layout_fallthrough_map(pcode);
         let mut successors =
             build_successor_index_map(pcode, &address_to_index, &layout_fallthrough);
@@ -346,6 +353,7 @@ impl<'a> PreviewBuilder<'a> {
             pcode,
             options,
             type_context,
+            &heritage_successors,
             stack_frame_size,
             entry_frame_pointer_established.then_some(rbp_frame_bias),
         );
@@ -385,6 +393,7 @@ impl<'a> PreviewBuilder<'a> {
             heritage_idom,
             scalar_ssa: std::rc::Rc::new(scalar_ssa),
             ssa_emission: super::ssa_emission::SsaEmissionPlan::default(),
+            join_web: super::join_web::JoinWebState::default(),
             successors,
             predecessors,
             reachability_cache: std::cell::RefCell::new(BuilderCacheMap::default()),
@@ -413,6 +422,7 @@ impl<'a> PreviewBuilder<'a> {
             load_address_bindings: HashSet::default(),
             load_value_bindings: HashSet::default(),
             explicit_merge_bindings: HashMap::default(),
+            call_argument_merges: super::state::CallArgumentMergePlan::default(),
             call_result_bindings: HashMap::default(),
             call_result_types: HashMap::default(),
             selector_representatives: BuilderCacheMap::default(),
@@ -428,6 +438,7 @@ impl<'a> PreviewBuilder<'a> {
             ),
             register_param_consumed_cache: std::cell::RefCell::new(HashMap::default()),
             register_param_use_index: std::cell::OnceCell::new(),
+            x86_32_call_sights_cache: std::cell::OnceCell::new(),
             entry_arity,
             declared_variadic_fixed_arity,
             suppress_entry_register_params: false,
@@ -448,10 +459,12 @@ impl<'a> PreviewBuilder<'a> {
             global_entry_read_names: HashSet::default(),
             branchind_bound_probes: HashSet::default(),
             branchind_jump_table_targets: HashMap::default(),
+            dispatch_entry_constants: None,
             active_trace_id: None,
             last_trace_id: None,
             next_trace_id: 1,
             lowering_site_depth: 0,
+            placement_site: None,
             materialize_owner_repartition: std::cell::RefCell::new(
                 super::materialize::MaterializeOwnerRepartition::default(),
             ),

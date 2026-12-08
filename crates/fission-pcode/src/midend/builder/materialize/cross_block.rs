@@ -11,7 +11,7 @@ impl<'a> PreviewBuilder<'a> {
         pred_idx: usize,
         output: &Varnode,
     ) -> Option<(usize, u64, usize, u32, bool, usize, String)> {
-        let mut best_prior_def: Option<(usize, u64, usize, u32, bool, usize, String)> = None;
+        let mut best_prior_def: Option<(usize, u64, usize, u32, bool, usize)> = None;
         // Every candidate asks for reachability + shortest distance to the same
         // block, so one backward BFS from `pred_idx` answers all candidates
         // instead of re-running a forward BFS per candidate block.
@@ -49,7 +49,6 @@ impl<'a> PreviewBuilder<'a> {
                 candidate_op.seq_num,
                 dominates,
                 distance,
-                Self::format_incoming_value(candidate_op),
             );
             let replace = match &best_prior_def {
                 None => true,
@@ -65,7 +64,21 @@ impl<'a> PreviewBuilder<'a> {
                 best_prior_def = Some(candidate);
             }
         }
-        best_prior_def
+        best_prior_def.map(
+            |(candidate_idx, start_addr, op_idx, seq_num, dominates, distance)| {
+                let formatted =
+                    Self::format_incoming_value(&self.pcode.blocks[candidate_idx].ops[op_idx]);
+                (
+                    candidate_idx,
+                    start_addr,
+                    op_idx,
+                    seq_num,
+                    dominates,
+                    distance,
+                    formatted,
+                )
+            },
+        )
     }
 
     fn block_lies_on_path_slice(
@@ -76,6 +89,13 @@ impl<'a> PreviewBuilder<'a> {
     ) -> bool {
         self.block_can_reach(start_idx, block_idx, target_idx)
             && self.block_can_reach(block_idx, target_idx, target_idx)
+    }
+
+    fn op_is_call_or_store(op: &PcodeOp) -> bool {
+        matches!(
+            op.opcode,
+            PcodeOpcode::Call | PcodeOpcode::CallInd | PcodeOpcode::CallOther | PcodeOpcode::Store
+        )
     }
 
     fn path_slice_has_output_redefinition(
@@ -98,13 +118,13 @@ impl<'a> PreviewBuilder<'a> {
             if idx == start_idx || idx == target_idx {
                 continue;
             }
-            if !self.block_lies_on_path_slice(start_idx, idx, target_idx) {
-                continue;
-            }
             let Some(block) = self.pcode.blocks.get(idx) else {
                 continue;
             };
-            if Self::first_output_redefinition_in_block_from(block, 0, output).is_some() {
+            // Check local redefinition before paying two CFG reachability queries.
+            if Self::first_output_redefinition_in_block_from(block, 0, output).is_some()
+                && self.block_lies_on_path_slice(start_idx, idx, target_idx)
+            {
                 return true;
             }
         }
@@ -121,36 +141,25 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         };
         let start_search_idx = start_op_idx.map_or(0, |idx| idx + 1);
-        if start_block.ops.iter().skip(start_search_idx).any(|op| {
-            matches!(
-                op.opcode,
-                PcodeOpcode::Call
-                    | PcodeOpcode::CallInd
-                    | PcodeOpcode::CallOther
-                    | PcodeOpcode::Store
-            )
-        }) {
+        if start_block
+            .ops
+            .iter()
+            .skip(start_search_idx)
+            .any(Self::op_is_call_or_store)
+        {
             return true;
         }
         for idx in 0..self.pcode.blocks.len() {
             if idx == start_idx || idx == target_idx {
                 continue;
             }
-            if !self.block_lies_on_path_slice(start_idx, idx, target_idx) {
-                continue;
-            }
             let Some(block) = self.pcode.blocks.get(idx) else {
                 continue;
             };
-            if block.ops.iter().any(|op| {
-                matches!(
-                    op.opcode,
-                    PcodeOpcode::Call
-                        | PcodeOpcode::CallInd
-                        | PcodeOpcode::CallOther
-                        | PcodeOpcode::Store
-                )
-            }) {
+            // Check local call/store op before paying two CFG reachability queries.
+            if block.ops.iter().any(Self::op_is_call_or_store)
+                && self.block_lies_on_path_slice(start_idx, idx, target_idx)
+            {
                 return true;
             }
         }
@@ -1020,7 +1029,24 @@ impl<'a> PreviewBuilder<'a> {
         Ok(proof)
     }
 
+    /// The bindings (and the conditional-loop-exit accumulator bindings under
+    /// them) are emitted at the head of the merge block, while their incoming
+    /// values and select conditions are lowered at the predecessors' sites:
+    /// the join-web check places them at the merge (op 0).
     pub(super) fn synthesize_explicit_merge_bindings_for_block(
+        &mut self,
+        block: &crate::pcode::PcodeBasicBlock,
+    ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
+        let site = LoweringSite {
+            block_idx: self.lowering_block_index(block),
+            op_idx: 0,
+        };
+        self.with_join_web_pin(site, |this| {
+            this.synthesize_explicit_merge_bindings_unpinned(block)
+        })
+    }
+
+    fn synthesize_explicit_merge_bindings_unpinned(
         &mut self,
         block: &crate::pcode::PcodeBasicBlock,
     ) -> Result<Vec<PreHirStmt>, MlilPreviewError> {
@@ -1495,7 +1521,7 @@ impl<'a> PreviewBuilder<'a> {
     ///
     /// All three fall back to whatever the existing ad hoc scan already
     /// produces (or doesn't) for that storage, unchanged.
-    fn resolve_ssa_value_to_expr(
+    pub(in crate::midend::builder) fn resolve_ssa_value_to_expr(
         &mut self,
         value_id: SsaValueId,
         merge_block_idx: usize,
@@ -4024,5 +4050,48 @@ mod tests {
             false, false, false, false, false,
         );
         assert_eq!(result, MissingIncomingSemanticsResult::NoSafeSemantics);
+    }
+
+    #[test]
+    fn path_slice_queries_check_only_intermediate_blocks_on_slice() {
+        let target = register(0x0, 8);
+        let mut b0 = block_at(
+            0x1000,
+            0,
+            vec![op(
+                0,
+                PcodeOpcode::CBranch,
+                None,
+                vec![constant(0x1030), register(0x8, 1)],
+            )],
+        );
+        b0.successors = vec![1, 3];
+        let mut b1 = block_at(
+            0x1010,
+            1,
+            vec![op(
+                1,
+                PcodeOpcode::Copy,
+                Some(target.clone()),
+                vec![constant(7)],
+            )],
+        );
+        b1.successors = vec![2];
+        let b2 = block_at(0x1020, 2, vec![op(3, PcodeOpcode::Return, None, vec![])]);
+        let mut b3 = block_at(
+            0x1030,
+            3,
+            vec![op(2, PcodeOpcode::Call, None, vec![constant(0x2000)])],
+        );
+        b3.successors = vec![4];
+        let b4 = block_at(0x1040, 4, vec![op(4, PcodeOpcode::Return, None, vec![])]);
+        let pcode = pcode_function(vec![b0, b1, b2, b3, b4]);
+        let options = test_options();
+        let builder = PreviewBuilder::new(&pcode, &options, None);
+
+        assert!(builder.path_slice_has_output_redefinition(0, None, 2, &target));
+        assert!(!builder.path_slice_has_output_redefinition(0, None, 4, &target));
+        assert!(!builder.path_slice_crosses_call_or_store(0, None, 2));
+        assert!(builder.path_slice_crosses_call_or_store(0, None, 4));
     }
 }

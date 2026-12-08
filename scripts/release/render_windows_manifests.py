@@ -14,9 +14,9 @@ Reads `fission-x86_64-pc-windows-msvc.zip.sha256` and writes:
   under `manifests/f/FissionSystems/FissionCli/<version>/`.
 
 Both install the zip as is: Scoop's shim and winget's portable link start
-`bin\\fission_cli.exe` inside the unpacked archive, which finds
-`share\\fission` next to it (`exe_parent/../share/fission`; a link is
-resolved first, see crates/fission-core/src/core/resource_roots.rs).
+`bin\\fission_cli.exe` inside the unpacked archive. The binary carries its
+resources (ADR 0022); the archive adds only licences, notices and the
+optional FID installer.
 
 `--base-url` replaces `https://github.com/<repo>/releases/download/<tag>` so
 the smoke test can install from a local server; published files always use

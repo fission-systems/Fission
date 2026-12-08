@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The largest a simulated file grows. Its bytes are host memory, and where a
 /// write lands is the guest's choice (`lseek` reaches any offset), so without
@@ -67,7 +68,9 @@ impl VfsOpenAccess {
 #[derive(Clone, Debug)]
 pub struct SimFile {
     pub name: String,
-    pub content: Vec<u8>,
+    /// Copy-on-write: a TTD snapshot of the VFS shares this buffer until the
+    /// guest next writes the file ([`Arc::make_mut`]).
+    pub content: Arc<Vec<u8>>,
     pub cursor: usize,
     pub eof: bool,
     pub access: VfsOpenAccess,
@@ -81,7 +84,7 @@ impl SimFile {
     pub fn new(name: impl Into<String>, content: Vec<u8>) -> Self {
         Self {
             name: name.into(),
-            content,
+            content: Arc::new(content),
             cursor: 0,
             eof: false,
             access: VfsOpenAccess::ReadWrite,
@@ -136,10 +139,11 @@ impl SimFile {
         if data.is_empty() {
             return Ok(0);
         }
-        if self.content.len() < end {
-            self.content.resize(end, 0);
+        let content = Arc::make_mut(&mut self.content);
+        if content.len() < end {
+            content.resize(end, 0);
         }
-        self.content[start..end].copy_from_slice(data);
+        content[start..end].copy_from_slice(data);
         self.cursor = end;
         Ok(data.len())
     }
@@ -164,7 +168,7 @@ pub struct SimVFS {
     pub files: HashMap<u64, SimFile>,
     pub next_fd: u64,
     /// Guest path (or basename) → preloaded content (e.g. main binary for ld.so).
-    pub path_seeds: HashMap<String, Vec<u8>>,
+    pub path_seeds: HashMap<String, Arc<Vec<u8>>>,
     /// Guest path → host path for lazy open.
     pub host_aliases: HashMap<String, PathBuf>,
     /// Explicit guest symlinks available to `readlinkat`.
@@ -222,7 +226,8 @@ impl SimVFS {
     /// Preload a guest-visible path with bytes (in-memory).
     pub fn seed_path(&mut self, guest_path: impl Into<String>, content: Vec<u8>) {
         let g = guest_path.into();
-        self.path_seeds.insert(g.clone(), content.clone());
+        let content = Arc::new(content);
+        self.path_seeds.insert(g.clone(), Arc::clone(&content));
         // Also alias basename for open("./prog") style.
         if let Some(base) = Path::new(&g).file_name().and_then(|s| s.to_str()) {
             self.path_seeds.entry(base.to_string()).or_insert(content);
@@ -268,7 +273,7 @@ impl SimVFS {
 
     fn resolve_content(&self, name: &str, fallback: Vec<u8>) -> (Vec<u8>, Option<PathBuf>) {
         if let Some(c) = self.path_seeds.get(name) {
-            return (c.clone(), self.host_aliases.get(name).cloned());
+            return (c.as_ref().clone(), self.host_aliases.get(name).cloned());
         }
         // Try absolute/relative normalization of trailing component.
         let base = Path::new(name)
@@ -277,7 +282,7 @@ impl SimVFS {
             .unwrap_or(name);
         if base != name {
             if let Some(c) = self.path_seeds.get(base) {
-                return (c.clone(), self.host_aliases.get(base).cloned());
+                return (c.as_ref().clone(), self.host_aliases.get(base).cloned());
             }
         }
         if let Some(host) = self
@@ -297,6 +302,16 @@ impl SimVFS {
             }
         }
         (fallback, None)
+    }
+
+    /// Whether `path` names a file: one the VFS was seeded with, one aliased
+    /// to a host file, or a host file at that path. A path it does not know
+    /// does not exist -- opening it for reading fails rather than reading as
+    /// empty. The rule the CRT's `fopen` and Win32 `CreateFile` share.
+    pub fn path_known(&self, path: &str) -> bool {
+        self.path_seeds.contains_key(path)
+            || self.host_aliases.contains_key(path)
+            || Path::new(path).is_file()
     }
 
     pub fn contains_fd(&self, fd: u64) -> bool {
@@ -441,6 +456,22 @@ mod tests {
         assert_eq!(vfs.file_bytes(fd, 1, usize::MAX).unwrap(), b"ello");
         assert_eq!(vfs.file_bytes(fd, usize::MAX, usize::MAX).unwrap(), b"");
         assert_eq!(vfs.peek(fd, 3, 4).unwrap(), [b'l', b'o', 0, 0]);
+    }
+
+    /// A snapshot of the VFS shares file buffers copy-on-write: a write after
+    /// the snapshot is the guest's, and must not appear in the saved copy.
+    #[test]
+    fn a_cloned_vfs_does_not_see_later_writes() {
+        let mut vfs = SimVFS::new();
+        vfs.files.get_mut(&1).unwrap().write(b"one").unwrap();
+        let saved = vfs.clone();
+        vfs.files.get_mut(&1).unwrap().write(b"two").unwrap();
+        assert_eq!(saved.files[&1].content.as_slice(), b"one");
+        assert_eq!(vfs.files[&1].content.as_slice(), b"onetwo");
+
+        let mut restored = SimVFS::new();
+        restored.restore_from(&saved);
+        assert_eq!(restored.files[&1].content.as_slice(), b"one");
     }
 
     #[test]

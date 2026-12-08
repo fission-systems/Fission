@@ -2,7 +2,9 @@ use crate::debug::timeline::Timeline;
 use crate::debug::traits::ExecutionBackend;
 use crate::debug::types::{ProcessInfo, RegisterState};
 use fission_core::Result as FissionResult;
-use fission_emulator::core::{Emulator, InstructionShape, RunOutcome};
+use fission_emulator::core::{
+    Emulator, InstructionShape, RunOutcome, TtdSeekIncomplete, TtdSeekRefused,
+};
 use fission_ttd::RegisterValue;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -86,7 +88,8 @@ pub struct EmulatorBackend {
     /// What has happened, oldest first, waiting to be polled.
     events: std::collections::VecDeque<crate::debug::types::DebugEvent>,
     /// How much of the guest's standard output has already been reported as
-    /// an `OutputString` event.
+    /// an `OutputString` event: a high-water mark that only a fresh machine
+    /// (launch, detach) resets. A time-travel seek never lowers it.
     stdout_reported: usize,
     /// Execution deadline for bounded emulator runs.
     deadline: Option<std::time::Instant>,
@@ -208,6 +211,112 @@ impl EmulatorBackend {
             .push_back(crate::debug::types::DebugEvent::OutputString {
                 message: String::from_utf8_lossy(&bytes).into_owned(),
             });
+    }
+
+    /// Launch an already loaded image, as [`ExecutionBackend::launch`] does
+    /// with the file at a path: for a caller that holds the bytes and no file
+    /// (an embedder without a filesystem). The program's name in its own
+    /// `argv[0]` / command line is the binary's `path`.
+    pub fn launch_loaded(
+        &mut self,
+        binary: fission_loader::loader::LoadedBinary,
+        args: &[String],
+    ) -> FissionResult<u32> {
+        let path = binary.path.clone();
+        let path = path.as_str();
+        // The language comes from the image rather than being assumed to be
+        // x86-64, and the OS layer and loader come with it -- an emulator
+        // launched without them has no stack, no image mapped and no syscalls.
+        let load_spec = binary
+            .load_spec()
+            .cloned()
+            .ok_or_else(|| fission_core::err!(debug, "no load spec for {}", path))?;
+        let sleigh =
+            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
+                &load_spec,
+            )
+            .map_err(|e| fission_core::err!(debug, "Sleigh init failed: {}", e))?
+            .into_iter()
+            .next()
+            .ok_or_else(|| fission_core::err!(debug, "no SLEIGH frontend for {}", path))?;
+        let arch = fission_emulator::arch::ArchInfo::from_language_id(
+            load_spec.pair.language_id.as_str(),
+            Some(&binary),
+        )
+        .map_err(|e| fission_core::err!(debug, "Unsupported architecture: {}", e))?;
+
+        let mut state = fission_emulator::pcode::state::MachineState::new();
+        let is_pe = guest_kind(&binary.format)? == GuestKind::Pe;
+        let image = if is_pe {
+            let pe_args = fission_emulator::os::windows::PeProcessArgs {
+                command_line: windows_command_line(path, args),
+                ..Default::default()
+            };
+            fission_emulator::os::windows::loader::load_pe_with_args(&mut state, &binary, &pe_args)
+                .map(Ok)
+                .map_err(|e| fission_core::err!(debug, "PE load failed: {}", e))?
+        } else {
+            // argv[0] is the program, then the caller's arguments: a program
+            // reading `argc`/`argv` must see the invocation it was asked to
+            // debug, not a bare one.
+            let mut argv = vec![path.to_string()];
+            argv.extend(args.iter().cloned());
+            let elf_args = fission_emulator::os::linux::ProcessArgs {
+                argv,
+                ..Default::default()
+            };
+            fission_emulator::os::linux::loader::load_elf_with_args(&mut state, &binary, &elf_args)
+                .map(Err)
+                .map_err(|e| fission_core::err!(debug, "ELF load failed: {}", e))?
+        };
+        let os: Box<dyn fission_emulator::os::OsEnvironment> = if is_pe {
+            Box::new(fission_emulator::os::WindowsEnv::new())
+        } else {
+            Box::new(fission_emulator::os::LinuxEnv::new())
+        };
+
+        let mut emu = Emulator::new(state, binary, sleigh, arch, os)
+            .map_err(|e| fission_core::err!(debug, "Emulator init failed: {}", e))?;
+        // Guest output is reported as OutputString events. Echoing it to the
+        // host would corrupt machine-readable CLI output such as interactive
+        // JSONL sessions.
+        emu.set_host_stdout_echo(false);
+        match image {
+            Ok(pe) => emu
+                .apply_windows_image(pe)
+                .map_err(|e| fission_core::err!(debug, "PE image failed: {}", e))?,
+            Err(elf) => emu
+                .apply_linux_image(elf)
+                .map_err(|e| fission_core::err!(debug, "ELF image failed: {}", e))?,
+        }
+        if let Some(deadline) = self.deadline {
+            emu.set_deadline(Some(deadline));
+        }
+        if self.ttd_interval > 0 {
+            emu = emu.with_ttd(self.ttd_interval);
+            // Step 0, so there is always a snapshot at or before any step to
+            // seek to: single steps never reach the run loop's recording.
+            emu.record_ttd_snapshot();
+        }
+        self.emulator = Some(emu);
+        if let Some(timeline) = &self.timeline {
+            if let Ok(mut timeline) = timeline.lock() {
+                timeline.start_recording();
+            }
+        }
+        // A fresh machine: nothing it did before this belongs to it.
+        self.last_outcome = None;
+        self.events.clear();
+        self.stdout_reported = 0;
+        self.events
+            .push_back(crate::debug::types::DebugEvent::ProcessCreated {
+                pid: EMULATED_PID,
+                main_thread_id: EMULATED_THREAD_ID,
+            });
+
+        // There is no OS process, so there is no pid. This is the handle the
+        // rest of the debug layer uses to refer to "the emulated process".
+        Ok(EMULATED_PID)
     }
 
     /// Why execution last stopped, or `None` if it has not run yet.
@@ -337,7 +446,13 @@ impl ExecutionBackend for EmulatorBackend {
     }
 
     fn stop_reason(&self) -> Option<String> {
+        // A guest a signal killed (SIGSEGV for an unhandled fault) did not
+        // exit: it has no exit code, and "exited" would read as a normal end.
+        let killed_by = self.emulator.as_ref().and_then(|emu| emu.exit_signal);
         let reason = match self.last_outcome? {
+            RunOutcome::ProcessExited | RunOutcome::Halted if let Some(signo) = killed_by => {
+                format!("signal:{signo}")
+            }
             RunOutcome::HitBreakpoint(address) => format!("breakpoint:0x{address:x}"),
             RunOutcome::HitWatchpoint(hit) => format!("watchpoint:0x{:x}", hit.address),
             RunOutcome::Stepped => "stepped".into(),
@@ -437,10 +552,54 @@ impl ExecutionBackend for EmulatorBackend {
             .emulator
             .as_mut()
             .ok_or_else(|| fission_core::err!(debug, "Emulator not running"))?;
-        emu.ttd_seek(step)
-            .map_err(|e| fission_core::err!(debug, "seek to step {step}: {e}"))?;
-        self.last_outcome = Some(RunOutcome::Stepped);
-        Ok(())
+        let result = emu.ttd_seek(step);
+        // `stdout_reported` is a high-water mark and a seek does not move it.
+        // Guest output lives in the VFS, which a seek puts back as it was at
+        // the step reached; a rewind therefore shortens it and the replay
+        // regrows it, but what an event client was already told stays told:
+        // the replay's output is reported only past the furthest point ever
+        // reported, so a rewind then a forward seek never repeats a byte.
+        // (A seek forward past the mark reports the output on the way.)
+        match result {
+            Ok(outcome) => {
+                self.record_stop(outcome);
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(incomplete) = error.downcast_ref::<TtdSeekIncomplete>() {
+                    if let Some(outcome) = incomplete.outcome {
+                        self.record_stop(outcome);
+                    } else {
+                        self.last_outcome = None;
+                        self.record_timeline_stop();
+                        self.drain_guest_output();
+                    }
+                    Err(fission_core::err!(debug, "{incomplete}"))
+                } else if let Some(refused) = error.downcast_ref::<TtdSeekRefused>() {
+                    if matches!(refused, TtdSeekRefused::HaltedAtTarget { .. }) {
+                        // The replay moved the machine and it is halted at
+                        // the target: the session is over, as after a run.
+                        let outcome = emu.halted_outcome();
+                        self.record_stop(outcome);
+                    } else if matches!(refused, TtdSeekRefused::HleSettleUnbounded { .. }) {
+                        // The run dispatched stubs before it was cut: the
+                        // machine moved and no run outcome describes it. Same
+                        // bookkeeping as a replay that stopped early.
+                        self.last_outcome = None;
+                        self.record_timeline_stop();
+                        self.drain_guest_output();
+                    }
+                    // Every other refusal was decided before anything moved:
+                    // the machine, and what the session last reported (a
+                    // process that already exited stays exited), are as they
+                    // were. A seek past the exit is not a stop.
+                    Err(fission_core::err!(debug, "seek to step {step}: {error}"))
+                } else {
+                    self.last_outcome = None;
+                    Err(fission_core::err!(debug, "seek to step {step}: {error}"))
+                }
+            }
+        }
     }
 
     fn single_step(&mut self) -> FissionResult<()> {
@@ -759,9 +918,10 @@ impl ExecutionBackend for EmulatorBackend {
         // same thing to the block cache: what it compiled is no longer what is
         // there.
         emu.invalidate_translations(address, data.len());
-        // The recorded future is the unchanged machine's; a seek must not
-        // replay it into this one.
-        emu.ttd_discard_future();
+        // The recorded future is the unchanged machine's, and the snapshot a
+        // seek back replays from predates the write: record the changed
+        // machine at this step.
+        emu.ttd_commit_hand_change();
         Ok(())
     }
 
@@ -780,7 +940,7 @@ impl ExecutionBackend for EmulatorBackend {
                 .state
                 .write_space(write.space_id, write.offset, &write.bytes)
             {
-                emu.ttd_discard_future();
+                emu.ttd_commit_hand_change();
                 return Err(fission_core::err!(
                     debug,
                     "Cannot write {}: {}",
@@ -790,7 +950,7 @@ impl ExecutionBackend for EmulatorBackend {
             }
         }
         emu.pc = planned.pc;
-        emu.ttd_discard_future();
+        emu.ttd_commit_hand_change();
         Ok(())
     }
 
@@ -814,100 +974,7 @@ impl ExecutionBackend for EmulatorBackend {
     fn launch(&mut self, path: &str, args: &[String]) -> FissionResult<u32> {
         let binary = fission_loader::loader::LoadedBinary::from_file(path)
             .map_err(|e| fission_core::err!(debug, "Loader error: {}", e))?;
-
-        // The language comes from the image rather than being assumed to be
-        // x86-64, and the OS layer and loader come with it -- an emulator
-        // launched without them has no stack, no image mapped and no syscalls.
-        let load_spec = binary
-            .load_spec()
-            .cloned()
-            .ok_or_else(|| fission_core::err!(debug, "no load spec for {}", path))?;
-        let sleigh =
-            fission_sleigh::runtime::RuntimeSleighFrontend::new_candidate_frontends_for_load_spec(
-                &load_spec,
-            )
-            .map_err(|e| fission_core::err!(debug, "Sleigh init failed: {}", e))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| fission_core::err!(debug, "no SLEIGH frontend for {}", path))?;
-        let arch = fission_emulator::arch::ArchInfo::from_language_id(
-            load_spec.pair.language_id.as_str(),
-            Some(&binary),
-        )
-        .map_err(|e| fission_core::err!(debug, "Unsupported architecture: {}", e))?;
-
-        let mut state = fission_emulator::pcode::state::MachineState::new();
-        let is_pe = guest_kind(&binary.format)? == GuestKind::Pe;
-        let image = if is_pe {
-            let pe_args = fission_emulator::os::windows::PeProcessArgs {
-                command_line: windows_command_line(path, args),
-                ..Default::default()
-            };
-            fission_emulator::os::windows::loader::load_pe_with_args(&mut state, &binary, &pe_args)
-                .map(Ok)
-                .map_err(|e| fission_core::err!(debug, "PE load failed: {}", e))?
-        } else {
-            // argv[0] is the program, then the caller's arguments: a program
-            // reading `argc`/`argv` must see the invocation it was asked to
-            // debug, not a bare one.
-            let mut argv = vec![path.to_string()];
-            argv.extend(args.iter().cloned());
-            let elf_args = fission_emulator::os::linux::ProcessArgs {
-                argv,
-                ..Default::default()
-            };
-            fission_emulator::os::linux::loader::load_elf_with_args(&mut state, &binary, &elf_args)
-                .map(Err)
-                .map_err(|e| fission_core::err!(debug, "ELF load failed: {}", e))?
-        };
-        let os: Box<dyn fission_emulator::os::OsEnvironment> = if is_pe {
-            Box::new(fission_emulator::os::WindowsEnv::new())
-        } else {
-            Box::new(fission_emulator::os::LinuxEnv::new())
-        };
-
-        let mut emu = Emulator::new(state, binary, sleigh, arch, os)
-            .map_err(|e| fission_core::err!(debug, "Emulator init failed: {}", e))?;
-        // Guest output is reported as OutputString events. Echoing it to the
-        // host would corrupt machine-readable CLI output such as interactive
-        // JSONL sessions.
-        emu.set_host_stdout_echo(false);
-        match image {
-            Ok(pe) => emu
-                .apply_windows_image(pe)
-                .map_err(|e| fission_core::err!(debug, "PE image failed: {}", e))?,
-            Err(elf) => emu
-                .apply_linux_image(elf)
-                .map_err(|e| fission_core::err!(debug, "ELF image failed: {}", e))?,
-        }
-        if let Some(deadline) = self.deadline {
-            emu.set_deadline(Some(deadline));
-        }
-        if self.ttd_interval > 0 {
-            emu = emu.with_ttd(self.ttd_interval);
-            // Step 0, so there is always a snapshot at or before any step to
-            // seek to: single steps never reach the run loop's recording.
-            emu.record_ttd_snapshot();
-        }
-        self.emulator = Some(emu);
-        if let Some(timeline) = &self.timeline {
-            if let Ok(mut timeline) = timeline.lock() {
-                timeline.start_recording();
-            }
-        }
-        // A fresh machine: nothing it did before this belongs to it.
-        self.last_outcome = None;
-        self.events.clear();
-        self.stdout_reported = 0;
-        self.events
-            .push_back(crate::debug::types::DebugEvent::ProcessCreated {
-                pid: EMULATED_PID,
-                main_thread_id: EMULATED_THREAD_ID,
-            });
-
-        // There is no OS process, so there is no pid. This is the handle the
-        // rest of the debug layer uses to refer to "the emulated process".
-        Ok(EMULATED_PID)
+        self.launch_loaded(binary, args)
     }
 
     fn get_state(&self) -> crate::debug::types::DebugState {
@@ -1152,14 +1219,20 @@ fn plan_register_writes(
         });
     }
 
-    let target_pc = reconcile_pc_write(
-        emu,
-        regs.pc,
-        pc_slot,
-        ram_space,
-        &planned_bytes,
-        &mut writes,
-    )?;
+    // A raw snapshot's named PC is part of the captured register storage.
+    // Its separate PC field selects where execution resumes.
+    let target_pc = if regs.has_raw_pc_register() {
+        regs.pc
+    } else {
+        reconcile_pc_write(
+            emu,
+            regs.pc,
+            pc_slot,
+            ram_space,
+            &planned_bytes,
+            &mut writes,
+        )?
+    };
     Ok(PlannedRegisterBatch {
         writes,
         pc: target_pc,
@@ -1251,6 +1324,355 @@ fn reconcile_pc_write(
         bytes: pc_bytes[..pc_len].to_vec(),
     });
     Ok(requested_pc)
+}
+
+#[cfg(test)]
+mod hand_change_replay_tests {
+    use super::*;
+
+    /// `sum_bytes(const u8 *buf, size_t n)` in the checked-in fixture: the
+    /// entry, an instruction two in, and `_start` (a self-loop) to return to.
+    const SUM_BYTES: u64 = 0x201470;
+    const AFTER_ZERO_TEST: u64 = 0x201475;
+    const START: u64 = 0x201690;
+    const BUFFER: u64 = 0x7fff_ffff_ec00;
+
+    /// Launch the fixture recording, then set up `sum_bytes(BUFFER, 5)` by
+    /// hand, as a debugger user does: the bytes, a return address, the
+    /// argument registers and the program counter.
+    fn called_by_hand() -> Option<EmulatorBackend> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-dir/testdata/ground_truth_fixture.elf");
+        let bytes = std::fs::read(&path).ok()?;
+        let binary =
+            fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
+                .expect("load fixture");
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(64);
+        backend.launch_loaded(binary, &[]).expect("launch fixture");
+        let thread = EMULATED_THREAD_ID;
+        let mut regs = backend.fetch_registers(thread).unwrap();
+        let sp = regs.get("RSP").unwrap() - 8;
+        backend.write_memory(BUFFER, &[1, 2, 3, 4, 5]).unwrap();
+        backend.write_memory(sp, &START.to_le_bytes()).unwrap();
+        regs.set("RSP", sp);
+        regs.set("RDI", BUFFER);
+        regs.set("RSI", 5);
+        regs.set("RIP", SUM_BYTES);
+        backend.set_registers(thread, &regs).unwrap();
+        Some(backend)
+    }
+
+    #[test]
+    fn an_incomplete_seek_keeps_the_real_stop_reason() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        let reached = backend.execution_step().expect("execution step");
+        let target = reached + 100;
+        backend
+            .emulator
+            .as_mut()
+            .expect("launched emulator")
+            .deadline = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+
+        let error = backend
+            .seek_step(target)
+            .expect_err("expired seek succeeded");
+
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("requested step {target}"))
+        );
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("reached step {reached}"))
+        );
+        assert_eq!(backend.execution_step(), Some(reached));
+        assert_eq!(backend.last_outcome(), Some(&RunOutcome::Interrupted));
+    }
+
+    /// A step back replays from the machine the debugger made, not from the
+    /// launch snapshot taken before it: the program counter returns to where
+    /// the step started, the arguments are still in place, and the call
+    /// still computes 1+2+3+4+5.
+    #[test]
+    fn stepping_back_after_a_hand_made_call_replays_the_changed_machine() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        let thread = EMULATED_THREAD_ID;
+        backend.set_sw_breakpoint(AFTER_ZERO_TEST).unwrap();
+        backend.continue_execution().unwrap();
+        assert_eq!(backend.fetch_registers(thread).unwrap().pc, AFTER_ZERO_TEST);
+        let at_breakpoint = backend.execution_step().unwrap();
+
+        backend.single_step().unwrap();
+        backend.seek_step(at_breakpoint).unwrap();
+        let regs = backend.fetch_registers(thread).unwrap();
+        assert_eq!(
+            regs.pc, AFTER_ZERO_TEST,
+            "step back left the hand-made call"
+        );
+        assert_eq!(regs.get("RDI"), Some(BUFFER));
+        assert_eq!(backend.read_memory(BUFFER, 5).unwrap(), vec![1, 2, 3, 4, 5]);
+
+        backend.remove_sw_breakpoint(AFTER_ZERO_TEST).unwrap();
+        backend.set_sw_breakpoint(START).unwrap();
+        backend.continue_execution().unwrap();
+        let regs = backend.fetch_registers(thread).unwrap();
+        assert_eq!(regs.pc, START);
+        assert_eq!(regs.get("RAX"), Some(15));
+    }
+
+    /// Going back past the change undoes it: before the step the debugger
+    /// changed the machine at, the memory it wrote holds what it held.
+    #[test]
+    fn seeking_before_a_hand_change_undoes_it() {
+        let Some(mut backend) = called_by_hand() else {
+            return;
+        };
+        backend.single_step().unwrap();
+        backend.write_memory(BUFFER, &[9]).unwrap();
+        backend.single_step().unwrap();
+        backend.seek_step(1).unwrap();
+        assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![9]);
+        backend.seek_step(0).unwrap();
+        assert_eq!(backend.read_memory(BUFFER, 1).unwrap(), vec![1]);
+    }
+}
+
+#[cfg(test)]
+mod stdout_cursor_tests {
+    use super::*;
+    use crate::debug::types::DebugEvent;
+
+    fn printf_backend() -> Option<EmulatorBackend> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/x64_static_printf_malloc.elf");
+        let bytes = std::fs::read(&path).ok()?;
+        let binary =
+            fission_loader::loader::LoadedBinary::from_bytes(bytes, path.display().to_string())
+                .expect("load fixture");
+        let mut backend = EmulatorBackend::new();
+        backend.set_ttd_recording(50);
+        backend.launch_loaded(binary, &[]).expect("launch fixture");
+        Some(backend)
+    }
+
+    /// Every guest-output event queued so far, in order.
+    fn reported_output(backend: &mut EmulatorBackend) -> String {
+        let mut out = String::new();
+        while let Some(event) = backend.poll_event(0).expect("poll") {
+            if let DebugEvent::OutputString { message } = event {
+                out.push_str(&message);
+            }
+        }
+        out
+    }
+
+    /// The reported-output cursor is a high-water mark. A seek back puts the
+    /// guest's stdout back as it was at that step, but what an event client
+    /// was already told stays told: the replay writes the same bytes again
+    /// and none of them is reported a second time, whether the machine is
+    /// continued or sought forward.
+    #[test]
+    fn a_rewind_then_forward_never_reports_output_twice() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
+        let high_water = backend.stdout_reported;
+        assert_eq!(high_water, "msg=hello n=5\n".len());
+
+        backend.seek_step(500).expect("seek back");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "a rewind reported output that had not been written yet"
+        );
+        assert_eq!(
+            backend.stdout_reported, high_water,
+            "the rewind lowered the high-water mark"
+        );
+
+        backend.continue_execution().expect("replay to exit");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "the replayed output was reported a second time"
+        );
+
+        backend.seek_step(500).expect("seek back again");
+        backend
+            .seek_step(5_500)
+            .expect("seek forward past the write");
+        assert_eq!(
+            reported_output(&mut backend),
+            "",
+            "a rewind then a forward seek reported output again"
+        );
+        assert_eq!(backend.stdout_reported, high_water);
+    }
+
+    /// A seek forward leaves the cursor where it was, so the output on the
+    /// way to the target is reported rather than skipped.
+    #[test]
+    fn a_seek_forward_reports_the_output_it_passes() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        assert_eq!(reported_output(&mut backend), "");
+        backend.seek_step(5_500).expect("seek forward");
+        assert_eq!(reported_output(&mut backend), "msg=hello n=5\n");
+    }
+
+    /// A program that exited stays exited, whatever a seek does. A seek
+    /// refused before anything moved (past the exit) must not un-finish the
+    /// session -- the next `continue` would run code the program never
+    /// reached -- and a seek that lands on the exit step is the exit, not a
+    /// running machine.
+    #[test]
+    fn a_refused_seek_past_the_exit_leaves_the_session_finished() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        let end = backend.execution_step().expect("a step");
+        assert!(backend.has_finished());
+
+        let error = backend.seek_step(end + 10).expect_err("past the exit");
+        assert!(
+            format!("{error}").contains("past the step where the guest halted"),
+            "{error}"
+        );
+        assert!(
+            backend.has_finished(),
+            "a refused seek un-finished the session"
+        );
+        assert_eq!(backend.execution_step(), Some(end), "nothing moved");
+        backend
+            .continue_execution()
+            .expect_err("the program has stopped for good");
+
+        // Back, then onto the exit step itself: the exit again, not Stepped.
+        backend.seek_step(500).expect("seek back");
+        assert!(!backend.has_finished(), "step 500 is before the exit");
+        backend.seek_step(end).expect("seek to the exit step");
+        assert!(
+            backend.has_finished(),
+            "a seek onto the exit reported a running machine (outcome {:?})",
+            backend.last_outcome
+        );
+        backend
+            .continue_execution()
+            .expect_err("the exit is still final after a seek onto it");
+        backend
+            .single_step()
+            .expect_err("so is a step: no code after the exit runs");
+    }
+
+    /// A seek cut inside a chain of HLE stubs has moved the machine and no run
+    /// outcome describes it: the session reports no stop, as after a replay
+    /// that stopped early, and does not keep an earlier one (`Stepped`) that
+    /// is no longer true.
+    #[test]
+    fn a_seek_cut_in_a_stub_chain_reports_no_stop() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../fission-emulator/testdata/win_x64_exit.exe");
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let launch = || {
+            let binary = fission_loader::loader::LoadedBinary::from_bytes(
+                bytes.clone(),
+                path.display().to_string(),
+            )
+            .expect("load fixture");
+            let mut backend = EmulatorBackend::new();
+            backend.set_ttd_recording(50);
+            backend.launch_loaded(binary, &[]).expect("launch fixture");
+            backend
+        };
+        // The step at which the guest first stands on an HLE stub.
+        let mut probe = launch();
+        let stub_step = loop {
+            let emu = probe.emulator.as_ref().expect("emulator");
+            if emu.pc >= 0xFFFF_FFF0_0000_0000 {
+                break emu.inst_count;
+            }
+            assert!(emu.inst_count < 5_000, "the guest never reached a stub");
+            probe.single_step().expect("step");
+        };
+
+        let mut backend = launch();
+        backend.single_step().expect("one step");
+        assert!(
+            backend.last_outcome.is_some(),
+            "premise: a stop is on record"
+        );
+        backend
+            .emulator
+            .as_mut()
+            .expect("emulator")
+            .seek_settle_dispatch_limit = 0;
+        let error = backend
+            .seek_step(stub_step)
+            .expect_err("the stub does not settle within a bound of none");
+        assert!(format!("{error}").contains("HLE stubs in a row"), "{error}");
+        assert_eq!(
+            backend.last_outcome, None,
+            "the machine moved; the earlier stop no longer describes it"
+        );
+        assert!(!backend.has_finished());
+    }
+
+    /// A seek that replays onto the halt with no snapshot of the halted
+    /// machine is refused (`HaltedAtTarget`) but the machine did move and it
+    /// is halted: the session reports the exit, as after a run, and a
+    /// continue is refused.
+    #[test]
+    fn a_replayed_halt_without_its_snapshot_finishes_the_session() {
+        let Some(mut backend) = printf_backend() else {
+            return;
+        };
+        backend.continue_execution().expect("run to exit");
+        let end = backend.execution_step().expect("a step");
+        backend.seek_step(2000).expect("seek back");
+        assert!(!backend.has_finished(), "step 2000 is before the exit");
+        // The halt snapshot is the only one past the last interval boundary.
+        let dropped = backend
+            .emulator
+            .as_mut()
+            .expect("emulator")
+            .ttd
+            .truncate_after(end - 1);
+        assert!(dropped >= 1, "no snapshot was held at the halt");
+
+        let error = backend
+            .seek_step(end)
+            .expect_err("a halt cannot be replayed exactly");
+        assert!(
+            format!("{error}").contains("no snapshot holds the halted machine"),
+            "{error}"
+        );
+        assert!(
+            backend.has_finished(),
+            "the replay halted the machine but the session still looks live (outcome {:?})",
+            backend.last_outcome
+        );
+        assert_eq!(
+            backend.execution_step(),
+            Some(end),
+            "the replay reached the halt"
+        );
+        backend
+            .continue_execution()
+            .expect_err("the program has stopped for good");
+    }
 }
 
 #[cfg(test)]

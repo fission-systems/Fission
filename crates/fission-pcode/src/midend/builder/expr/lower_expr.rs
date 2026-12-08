@@ -1,5 +1,5 @@
 use super::*;
-use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition};
+use fission_midend_core::ir::{SsaUseSite, SsaValueDefinition, is_string_literal_name};
 
 /// Total `lower_varnode_inner` entries one top-level lowering may spend.
 ///
@@ -121,6 +121,49 @@ impl<'a> PreviewBuilder<'a> {
         }
     }
 
+    fn canonical_stack_pointer_name(name: &str) -> Option<&'static str> {
+        match name {
+            "rsp" => Some("rsp"),
+            "esp" => Some("esp"),
+            "sp" => Some("sp"),
+            _ => None,
+        }
+    }
+
+    fn diamond_always_enabled() -> bool {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *ENABLED.get_or_init(|| std::env::var_os("FISSION_DIAMOND_ALWAYS").is_some())
+    }
+
+    pub(in crate::midend::builder) fn stack_pointer_static_name(
+        &self,
+        vn: &Varnode,
+    ) -> Option<&'static str> {
+        match vn.space_id {
+            UNIQUE_SPACE_ID => crate::arch::x86::unique_x86_register_name(vn.offset, vn.size)
+                .and_then(Self::canonical_stack_pointer_name),
+            space_id if is_register_space_id(space_id) => {
+                if self.options.calling_convention == CallingConvention::X86_32 && vn.size == 4 {
+                    match vn.offset {
+                        0x10 => return Some("esp"),
+                        0x14 => return None,
+                        _ => {}
+                    }
+                }
+                let namer = self.register_namer();
+                if let Some(sp_offset) = namer.stack_pointer_offset
+                    && vn.offset != sp_offset
+                {
+                    return None;
+                }
+                self.stack_pointer_register_name(vn)
+                    .as_deref()
+                    .and_then(Self::canonical_stack_pointer_name)
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::midend::builder) fn live_call_result_binding_for_return_register(
         &self,
         vn: &Varnode,
@@ -149,6 +192,45 @@ impl<'a> PreviewBuilder<'a> {
             .map(|(site, _)| site);
         self.call_result_site_outranks_def_site(call_site, def_site)
             .then_some(name)
+    }
+
+    /// A read of the stack pointer at the current lowering site.
+    ///
+    /// A free `rsp` in the output is the stack pointer on entry: nothing
+    /// else gives the bare name a single value, and it is what a reader and
+    /// the verifier bind it to. Past a push or a `sub rsp`, the register
+    /// holds that value minus the bytes reserved so far, so the read is
+    /// `rsp - depth`, with the depth this function's stack-pointer
+    /// coordinates prove for this exact site. Where they prove none (a
+    /// dynamic adjustment, conflicting depths at a join), the read keeps the
+    /// bare name as before.
+    fn stack_pointer_read(&self, name: String, vn: &Varnode) -> PreHirExpr {
+        let read = PreHirExpr::Var(name);
+        let Some(entry_offset) = self.current_lowering_site.and_then(|site| {
+            let coordinate = self.rsp_frame_coordinate_table.as_ref()?.get(&site)?;
+            coordinate.checked_sub(self.stack_frame_size)
+        }) else {
+            return read;
+        };
+        let ty = type_from_size(vn.size, false);
+        match entry_offset {
+            0 => read,
+            offset if offset < 0 => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sub,
+                lhs: Box::new(read),
+                rhs: Box::new(PreHirExpr::Const(
+                    i64::try_from(offset.unsigned_abs()).unwrap_or(i64::MAX),
+                    ty.clone(),
+                )),
+                ty,
+            },
+            offset => PreHirExpr::Binary {
+                op: PreHirBinaryOp::Add,
+                lhs: Box::new(read),
+                rhs: Box::new(PreHirExpr::Const(offset, ty.clone())),
+                ty,
+            },
+        }
     }
 
     pub(super) fn live_call_result_binding_in_block_for_return_register(
@@ -474,7 +556,10 @@ impl<'a> PreviewBuilder<'a> {
     /// The answer depends on the definition table and the register model,
     /// neither of which changes after the builder is created, so it is kept
     /// per key: recomputing it walked every defined key on each lookup.
-    fn lookup_candidate_def_keys(&self, key: &VarnodeKey) -> std::rc::Rc<[VarnodeKey]> {
+    pub(in crate::midend::builder) fn lookup_candidate_def_keys(
+        &self,
+        key: &VarnodeKey,
+    ) -> std::rc::Rc<[VarnodeKey]> {
         if let Some(hit) = self.candidate_def_keys_cache.borrow().get(key) {
             debug_assert_eq!(
                 hit.as_ref(),
@@ -556,6 +641,12 @@ impl<'a> PreviewBuilder<'a> {
         vn: &Varnode,
         visiting: &mut HashSet<VarnodeKey>,
     ) -> Result<PreHirExpr, MlilPreviewError> {
+        if self.join_web.aborted.get().is_some() {
+            // A join-web rebuild that is already discarded: stop lowering.
+            return Err(MlilPreviewError::UnsupportedPattern(
+                "join web rebuild discarded",
+            ));
+        }
         let created_trace = if self.active_trace_id.is_none() {
             let trace_id = self.next_trace_id();
             self.active_trace_id = Some(trace_id);
@@ -564,6 +655,9 @@ impl<'a> PreviewBuilder<'a> {
             false
         };
         let result = self.lower_varnode_inner(vn, visiting);
+        if !self.join_web.applied_is_empty() {
+            self.note_join_web_read_result(vn, &result);
+        }
         if created_trace {
             self.last_trace_id = self.active_trace_id;
             self.active_trace_id = None;
@@ -665,7 +759,11 @@ impl<'a> PreviewBuilder<'a> {
     /// Remember that the printed string literal `literal` stands for the
     /// bytes at `address`. The same text read from a second address makes
     /// it ambiguous: the printed code no longer says which copy it means.
-    fn record_string_literal_address(&mut self, literal: &str, address: u64) {
+    pub(in crate::midend::builder) fn record_string_literal_address(
+        &mut self,
+        literal: &str,
+        address: u64,
+    ) {
         self.string_literal_addresses
             .entry(literal.to_string())
             .and_modify(|known| {
@@ -687,15 +785,14 @@ impl<'a> PreviewBuilder<'a> {
                 // The loader names a scanned string by its text. Printed, the
                 // literal no longer says where it is, so the address it was
                 // read from is kept beside it, as for one read below.
-                if name.starts_with('"') {
+                if is_string_literal_name(name) {
                     self.record_string_literal_address(name, address);
                 }
                 return Ok(PreHirExpr::AddressOfGlobal(name.clone()));
             }
             // Short strings the load-time scan is right to skip -- see
-            // `read_c_string_from_binary`.
-            if let Some(text) = self.read_c_string_from_binary(address) {
-                let literal = format!("\"{}\"", text.escape_default());
+            // `read_string_literal_from_binary`.
+            if let Some(literal) = self.read_string_literal_from_binary(address) {
                 self.record_string_literal_address(&literal, address);
                 return Ok(PreHirExpr::AddressOfGlobal(literal));
             }
@@ -925,16 +1022,14 @@ impl<'a> PreviewBuilder<'a> {
         // on resolves to `Operation(SsaOpSite { .. })` in the same block --
         // SSA has an answer and this rebuilds it anyway, once per use, which
         // is where the ternaries come from.
-        if !(naming_def_site.is_some() && !std::env::var("FISSION_DIAMOND_ALWAYS").is_ok())
+        if !(naming_def_site.is_some() && !Self::diamond_always_enabled())
             && let Some(expr) = self.try_lower_diamond_select_for_varnode(vn, visiting)?
         {
             return Ok(expr);
         }
         if merged_read && let Some((site, op)) = naming_def_site {
-            if let Some(name) = self.stack_pointer_register_name(vn)
-                && matches!(name.as_str(), "rsp" | "esp" | "sp")
-            {
-                return Ok(PreHirExpr::Var(name));
+            if let Some(name) = self.stack_pointer_static_name(vn) {
+                return Ok(self.stack_pointer_read(name.to_string(), vn));
             }
             if let Some(expr) = self.name_emitted_for_definition(vn, site, op) {
                 return Ok(expr);
@@ -960,6 +1055,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.live_register_name_for_join_register_read(vn)
             {
                 self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             if is_register_space_id(vn.space_id)
@@ -967,6 +1063,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.live_register_name_for_join_register_read(vn)
             {
                 self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             // An entry alias (`mov ebx, edi`) names the register by the
@@ -989,6 +1086,7 @@ impl<'a> PreviewBuilder<'a> {
                 && let Some(name) = self.sla_hw_name(vn.offset, vn.size)
             {
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
             if is_register_space_id(vn.space_id) {
@@ -1018,14 +1116,12 @@ impl<'a> PreviewBuilder<'a> {
                         })
                 };
                 let name = self.ensure_live_register_binding(&name, vn.size);
+                self.note_join_register_fallback_read(vn, &name);
                 return Ok(PreHirExpr::Var(name));
             }
         }
-        let stack_reg_name = self.stack_pointer_register_name(vn);
-        if let Some(name) = stack_reg_name
-            && matches!(name.as_str(), "rsp" | "esp" | "sp")
-        {
-            return Ok(PreHirExpr::Var(name));
+        if let Some(name) = self.stack_pointer_static_name(vn) {
+            return Ok(self.stack_pointer_read(name.to_string(), vn));
         }
         if let Some((site, op)) = def_site
             && let Some(expr) = self.name_emitted_for_definition(vn, site, op)
@@ -1049,7 +1145,7 @@ impl<'a> PreviewBuilder<'a> {
                 let mut prior_visiting = visiting.clone();
                 self.varnode_redirect_depth += 1;
                 let result = self
-                    .with_lowering_site(site, |this| this.lower_def_op(op, &mut prior_visiting))
+                    .lower_def_op_at(site, op, &mut prior_visiting)
                     .map(|expr| self.project_alias_def_expr(vn, op, expr))
                     .map_err(|err| {
                         let classified = self.classify_varnode_lowering_error(op, err);
@@ -1107,7 +1203,7 @@ impl<'a> PreviewBuilder<'a> {
                 ty: type_from_size(vn.size, false),
             }),
             Some((site, op)) => self
-                .with_lowering_site(site, |this| this.lower_def_op(op, visiting))
+                .lower_def_op_at(site, op, visiting)
                 .map(|expr| self.project_alias_def_expr(vn, op, expr))
                 .map_err(|err| {
                     let classified = self.classify_varnode_lowering_error(op, err);
@@ -1125,13 +1221,9 @@ impl<'a> PreviewBuilder<'a> {
                     }
                     classified
                 }),
-            None if self.options.global_names.contains_key(&vn.offset) => Ok(PreHirExpr::Var(
-                self.options
-                    .global_names
-                    .get(&vn.offset)
-                    .expect("global name exists after contains_key")
-                    .clone(),
-            )),
+            None if let Some(name) = self.options.global_names.get(&vn.offset) => {
+                Ok(PreHirExpr::Var(name.clone()))
+            }
             None if is_unique_space_id(vn.space_id) => {
                 let name = format!("tmp_{:x}", vn.offset);
                 let name = self.ensure_live_register_binding(&name, vn.size);
@@ -1205,3 +1297,41 @@ impl<'a> PreviewBuilder<'a> {
 #[cfg(test)]
 #[path = "lower_expr_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod lower_expr_perf_tests {
+    use super::*;
+    use crate::pcode::Varnode;
+
+    #[test]
+    fn stack_pointer_static_name_matches_owned_lookup_and_global_hit() {
+        let pcode = crate::pcode::PcodeFunction { blocks: Vec::new() };
+        let mut options = MlilPreviewOptions::default();
+        options.calling_convention = CallingConvention::X86_32;
+        options.cspec_stack_pointer_offset = Some(0x10);
+        options.global_names.insert(0x4040, "g_counter".to_string());
+
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let mk_vn = |space_id, offset, size| Varnode {
+            space_id,
+            offset,
+            size,
+            is_constant: false,
+            constant_val: 0,
+        };
+        let esp = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x10, 4);
+        let ebp = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x14, 4);
+        let eax = mk_vn(RUST_SLEIGH_REGISTER_SPACE_ID, 0x0, 4);
+        let global = mk_vn(3, 0x4040, 4);
+
+        assert_eq!(builder.stack_pointer_static_name(&esp), Some("esp"));
+        assert_eq!(builder.stack_pointer_static_name(&ebp), None);
+        assert_eq!(builder.stack_pointer_static_name(&eax), None);
+
+        let mut visiting = HashSet::default();
+        let expr = builder
+            .lower_varnode(&global, &mut visiting)
+            .expect("global lookup succeeds");
+        assert_eq!(expr, PreHirExpr::Var("g_counter".to_string()));
+    }
+}

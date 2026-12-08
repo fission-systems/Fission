@@ -179,6 +179,12 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
 
     let mut addr_taken = HashSet::default();
     collect_addr_taken_locals(&func.body, &mut addr_taken);
+    let types: HashMap<String, NirType> = func
+        .params
+        .iter()
+        .chain(func.locals.iter())
+        .map(|b| (b.name.clone(), b.ty.clone()))
+        .collect();
 
     let mut any = false;
     for _ in 0..MAX_ROUNDS {
@@ -190,6 +196,7 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
             &foldable,
             &addr_taken,
             &reads,
+            &types,
             &mut changed,
         );
         if !changed {
@@ -198,9 +205,15 @@ pub fn propagate_copies_in_runs(func: &mut PreHirFunction) -> bool {
         any = true;
     }
     if any {
-        let live = count_reads(&func.body);
+        // A binding goes only when nothing names it any more. A write with no
+        // reader -- `xVar18 = f();`, kept because the call is not this pass's
+        // to delete -- still needs its declaration.
+        let uses = crate::analysis::defuse::DefUseMap::build(&func.body);
         func.locals.retain(|b| {
-            !scratch.contains(&b.name) || addr_taken.contains(&b.name) || live.contains_key(&b.name)
+            !scratch.contains(&b.name)
+                || addr_taken.contains(&b.name)
+                || uses.use_count.contains_key(&b.name)
+                || uses.def_count.contains_key(&b.name)
         });
     }
     any
@@ -494,13 +507,87 @@ fn stmt_writes_memory(s: &PreHirStmt) -> bool {
     }
 }
 
-fn subst_expr(e: &mut PreHirExpr, map: &HashMap<String, PreHirExpr>, changed: &mut bool) {
+/// For an alias `dst = src` that changes an integer's width or signedness: the
+/// explicit expression, over the alias root, that has `dst`'s exact value and
+/// type (see `alias_explicit_value`), and that type. A cast applied to `dst`
+/// takes this expression in place of the bare root, so the extension or
+/// truncation the assignments performed stays spelled out.
+type AliasViews = HashMap<String, (PreHirExpr, NirType)>;
+
+fn subst_expr(
+    e: &mut PreHirExpr,
+    map: &HashMap<String, PreHirExpr>,
+    views: &AliasViews,
+    changed: &mut bool,
+) {
     if let PreHirExpr::Var(n) = e {
         if let Some(rep) = map.get(n) {
             *e = rep.clone();
             *changed = true;
             return;
         }
+    }
+    // `(T)dst` where the alias chain behind `dst` converted integer widths or
+    // signedness: substituting the bare root leaves `(T)root`, and in this IR a
+    // widening cast's destination signedness names the extension, so the late
+    // extension canonicalizer would re-read the cast by `T` instead of by the
+    // conversion the assignments performed (`(int)(short)param_1` for a
+    // zero-extended `ushort`). Substitute the explicit value expression of
+    // type `D` (`dst`'s own), spelled the way the canonicalizer spells `(T)dst`
+    // for a variable of type `D` (a widening to a differently signed `T` goes
+    // through `D`'s width with `T`'s signedness). The canonicalizer leaves a
+    // non-variable operand alone, so the result is final and equals what it
+    // would have produced for the unfolded `(T)dst`.
+    if let PreHirExpr::Cast { ty, expr: inner } = e
+        && let PreHirExpr::Var(n) = inner.as_ref()
+        && map.contains_key(n)
+        && let Some((value, value_ty)) = views.get(n)
+    {
+        let mut operand = value.clone();
+        if let (
+            NirType::Int {
+                bits: to_bits,
+                signed: to_signed,
+            },
+            NirType::Int {
+                bits: from_bits,
+                signed: from_signed,
+            },
+        ) = (&*ty, value_ty)
+            && from_bits < to_bits
+            && from_signed != to_signed
+        {
+            operand = PreHirExpr::Cast {
+                ty: NirType::Int {
+                    bits: *from_bits,
+                    signed: *to_signed,
+                },
+                expr: Box::new(operand),
+            };
+        }
+        // `(T)(T)x` is `(T)x`; and `(T)(D)(T)x` with all three the same
+        // width only reinterprets bits twice.
+        let collapsed = match &operand {
+            PreHirExpr::Cast { ty: top, .. } if top == ty => Some(operand.clone()),
+            PreHirExpr::Cast {
+                ty: NirType::Int { bits: top_bits, .. },
+                expr: middle,
+            } => match middle.as_ref() {
+                PreHirExpr::Cast {
+                    ty: mid @ NirType::Int { bits: mid_bits, .. },
+                    ..
+                } if mid == ty && mid_bits == top_bits => Some(middle.as_ref().clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(collapsed) = collapsed {
+            *e = collapsed;
+        } else {
+            **inner = operand;
+        }
+        *changed = true;
+        return;
     }
     match e {
         PreHirExpr::Var(_)
@@ -511,14 +598,14 @@ fn subst_expr(e: &mut PreHirExpr, map: &HashMap<String, PreHirExpr>, changed: &m
         | PreHirExpr::Unary { expr, .. }
         | PreHirExpr::Load { ptr: expr, .. }
         | PreHirExpr::PtrOffset { base: expr, .. }
-        | PreHirExpr::FieldAccess { base: expr, .. } => subst_expr(expr, map, changed),
+        | PreHirExpr::FieldAccess { base: expr, .. } => subst_expr(expr, map, views, changed),
         PreHirExpr::Binary { lhs, rhs, .. } => {
-            subst_expr(lhs, map, changed);
-            subst_expr(rhs, map, changed);
+            subst_expr(lhs, map, views, changed);
+            subst_expr(rhs, map, views, changed);
         }
         PreHirExpr::Index { base, index, .. } => {
-            subst_expr(base, map, changed);
-            subst_expr(index, map, changed);
+            subst_expr(base, map, views, changed);
+            subst_expr(index, map, views, changed);
         }
         PreHirExpr::Select {
             cond,
@@ -526,35 +613,42 @@ fn subst_expr(e: &mut PreHirExpr, map: &HashMap<String, PreHirExpr>, changed: &m
             else_expr,
             ..
         } => {
-            subst_expr(cond, map, changed);
-            subst_expr(then_expr, map, changed);
-            subst_expr(else_expr, map, changed);
+            subst_expr(cond, map, views, changed);
+            subst_expr(then_expr, map, views, changed);
+            subst_expr(else_expr, map, views, changed);
         }
         PreHirExpr::Call { args, .. } => {
             for a in args {
-                subst_expr(a, map, changed);
+                subst_expr(a, map, views, changed);
             }
         }
-        PreHirExpr::AggregateCopy { src, .. } => subst_expr(src, map, changed),
+        PreHirExpr::AggregateCopy { src, .. } => subst_expr(src, map, views, changed),
     }
 }
 
-fn subst_stmt(s: &mut PreHirStmt, map: &HashMap<String, PreHirExpr>, changed: &mut bool) {
+fn subst_stmt(
+    s: &mut PreHirStmt,
+    map: &HashMap<String, PreHirExpr>,
+    views: &AliasViews,
+    changed: &mut bool,
+) {
     match s {
         PreHirStmt::Assign { lhs, rhs, .. } => {
             match lhs {
                 PreHirLValue::Var(_) => {}
-                PreHirLValue::Deref { ptr, .. } => subst_expr(ptr, map, changed),
+                PreHirLValue::Deref { ptr, .. } => subst_expr(ptr, map, views, changed),
                 PreHirLValue::Index { base, index, .. } => {
-                    subst_expr(base, map, changed);
-                    subst_expr(index, map, changed);
+                    subst_expr(base, map, views, changed);
+                    subst_expr(index, map, views, changed);
                 }
-                PreHirLValue::FieldAccess { base, .. } => subst_expr(base, map, changed),
+                PreHirLValue::FieldAccess { base, .. } => subst_expr(base, map, views, changed),
             }
-            subst_expr(rhs, map, changed);
+            subst_expr(rhs, map, views, changed);
         }
-        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => subst_expr(e, map, changed),
-        PreHirStmt::VaStart { va_list, .. } => subst_expr(va_list, map, changed),
+        PreHirStmt::Expr(e, _) | PreHirStmt::Return(Some(e), _) => {
+            subst_expr(e, map, views, changed)
+        }
+        PreHirStmt::VaStart { va_list, .. } => subst_expr(va_list, map, views, changed),
         _ => {}
     }
 }
@@ -633,12 +727,98 @@ fn writes_of(s: &PreHirStmt, out: &mut HashSet<String>) {
     }
 }
 
+/// `value` (of integer type `from`) converted to integer type `to` the way C's
+/// assignment does, spelled with casts the extension canonicalizer leaves
+/// alone: a widening is a cast to the wider type with the *source's*
+/// signedness (then a same-width reinterpretation when `to` differs), a
+/// narrowing or same-width change is one cast to `to`. `None` unless both are
+/// integers.
+fn convert_int(value: PreHirExpr, from: &NirType, to: &NirType) -> Option<PreHirExpr> {
+    let (
+        NirType::Int {
+            bits: from_bits,
+            signed: from_signed,
+        },
+        NirType::Int {
+            bits: to_bits,
+            signed: to_signed,
+        },
+    ) = (from, to)
+    else {
+        return None;
+    };
+    if to_bits > from_bits {
+        let extended = PreHirExpr::Cast {
+            ty: NirType::Int {
+                bits: *to_bits,
+                signed: *from_signed,
+            },
+            expr: Box::new(value),
+        };
+        if from_signed == to_signed {
+            return Some(extended);
+        }
+        return Some(PreHirExpr::Cast {
+            ty: to.clone(),
+            expr: Box::new(extended),
+        });
+    }
+    if to_bits == from_bits && from_signed == to_signed {
+        return Some(value);
+    }
+    Some(PreHirExpr::Cast {
+        ty: to.clone(),
+        expr: Box::new(value),
+    })
+}
+
+/// For `dst = rhs`, `rhs` being the right-hand side after substitution: the
+/// expression over the alias root with `dst`'s exact value and type, composing
+/// the conversion of every step. `rhs` is either the alias root variable
+/// (`n`, the variable it read before substitution, may itself carry a view) or
+/// a cast to an integer type (a cast-copy: the assignment then converts again
+/// from the cast's type to `dst`'s). `None` when `dst` needs no spelling out
+/// or an operand is not an integer.
+fn alias_explicit_value(
+    dst: &str,
+    n: Option<&str>,
+    rhs: &PreHirExpr,
+    views: &AliasViews,
+    types: &HashMap<String, NirType>,
+) -> Option<(PreHirExpr, NirType)> {
+    // A copy of a variable that itself carries a view continues that view,
+    // whatever shape its (plain) substitute took.
+    let inherited = n
+        .filter(|n| *n != dst)
+        .and_then(|n| views.get(n))
+        .map(|(value, ty)| (value.clone(), ty.clone()));
+    let (base, base_ty) = match (inherited, rhs) {
+        (Some(base), _) => base,
+        (None, PreHirExpr::Var(root)) => (rhs.clone(), types.get(root.as_str())?.clone()),
+        (
+            None,
+            PreHirExpr::Cast {
+                ty: cast_ty @ NirType::Int { .. },
+                ..
+            },
+        ) => (rhs.clone(), cast_ty.clone()),
+        _ => return None,
+    };
+    let dst_ty = types.get(dst)?;
+    let value = convert_int(base, &base_ty, dst_ty)?;
+    // A bare root needing no conversion needs no view. A cast-copy always
+    // gets one: its value is a `dst`-typed expression that a cast over `dst`
+    // must see spelled the way the canonicalizer spells it for `dst`.
+    (matches!(rhs, PreHirExpr::Cast { .. }) || value != *rhs).then(|| (value, dst_ty.clone()))
+}
+
 fn run(
     stmts: &mut Vec<PreHirStmt>,
     scratch: &HashSet<String>,
     foldable: &HashSet<String>,
     addr_taken: &HashSet<String>,
     reads: &HashMap<String, usize>,
+    types: &HashMap<String, NirType>,
     changed: &mut bool,
 ) {
     // Recurse first so inner runs are simplified before this one substitutes.
@@ -655,6 +835,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
                 run(
@@ -663,6 +844,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
             }
@@ -676,6 +858,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
             }
@@ -687,6 +870,7 @@ fn run(
                         foldable,
                         addr_taken,
                         reads,
+                        types,
                         changed,
                     );
                 }
@@ -696,6 +880,7 @@ fn run(
                     foldable,
                     addr_taken,
                     reads,
+                    types,
                     changed,
                 );
             }
@@ -710,6 +895,7 @@ fn run(
 
     let mut map: HashMap<String, PreHirExpr> = HashMap::default();
     let mut folded: HashSet<String> = HashSet::default();
+    let mut views: AliasViews = HashMap::default();
 
     for i in 0..stmts.len() {
         // Clear the active set at anything that can transfer control or clobber
@@ -731,12 +917,23 @@ fn run(
         if boundary {
             // The statement still gets whatever is already known substituted
             // into the expressions it evaluates, then the set is dropped.
-            subst_stmt(&mut stmts[i], &map, changed);
+            subst_stmt(&mut stmts[i], &map, &views, changed);
             map.clear();
+            views.clear();
             continue;
         }
 
-        subst_stmt(&mut stmts[i], &map, changed);
+        // The variable this copy read *before* substitution: when it was itself
+        // an alias, its conversion is part of the chain.
+        let pre_alias_source = match &stmts[i] {
+            PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(_),
+                rhs: PreHirExpr::Var(n),
+                ..
+            } => Some(n.clone()),
+            _ => None,
+        };
+        subst_stmt(&mut stmts[i], &map, &views, changed);
 
         // Anything this statement writes invalidates a carried copy that names
         // it, on either side.
@@ -763,6 +960,7 @@ fn run(
                 }
                 true
             });
+            views.retain(|name, _| map.contains_key(name));
         }
 
         // Record a new copy.
@@ -777,7 +975,13 @@ fn run(
             if src_names.contains(dst) {
                 continue; // self-referential
             }
+            let explicit =
+                alias_explicit_value(dst, pre_alias_source.as_deref(), rhs, &views, types);
+            views.remove(dst);
             if is_pure_copyable(rhs) {
+                if let Some(view) = explicit {
+                    views.insert(dst.clone(), view);
+                }
                 map.insert(dst.clone(), rhs.clone());
             } else if foldable.contains(dst) && reads.get(dst).copied().unwrap_or(0) == 1 {
                 // Single-read expression folding: the one consumer must be in
@@ -958,6 +1162,368 @@ mod tests {
         assert!(render(&f).contains("local_4"));
     }
 
+    fn int_ty(bits: u32, signed: bool) -> NirType {
+        NirType::Int { bits, signed }
+    }
+
+    /// Run `xVar1 = narrow; out = <outer>(xVar1)`, the alias fold, then the
+    /// late extension canonicalizer; return the surviving statement.
+    fn alias_then_canonicalize(dst: NirType, src: NirType, outer: NirType, shift: bool) -> String {
+        let mut xvar = temp("xVar1");
+        xvar.ty = dst;
+        let mut narrow = local("narrow");
+        narrow.ty = src;
+        let mut out = local("out");
+        out.ty = outer.clone();
+        let cast = PreHirExpr::Cast {
+            ty: outer.clone(),
+            expr: Box::new(var("xVar1")),
+        };
+        let rhs = if shift {
+            PreHirExpr::Binary {
+                op: PreHirBinaryOp::Sar,
+                lhs: Box::new(cast),
+                rhs: Box::new(PreHirExpr::Const(8, int_ty(32, true))),
+                ty: outer,
+            }
+        } else {
+            cast
+        };
+        let mut f = func(
+            vec![xvar, narrow, out],
+            vec![set("xVar1", var("narrow")), set("out", rhs)],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        crate::cleanup::canonicalize_extension_binding_casts_over_variables(&mut f);
+        assert_eq!(f.body.len(), 1, "{}", render(&f));
+        render(&f)
+    }
+
+    fn cast_of_narrow(bits: u32, signed: bool) -> String {
+        format!("Cast {{ ty: Int {{ bits: {bits}, signed: {signed} }}, expr: Var(\"narrow\") }}")
+    }
+
+    /// `xVar1:int = narrow:ushort; (int)xVar1 >> 8`: the assignment
+    /// zero-extends, so the cast must not become `(int)(short)narrow`.
+    #[test]
+    fn zero_extending_alias_keeps_its_extension_under_a_signed_cast() {
+        let r =
+            alias_then_canonicalize(int_ty(32, true), int_ty(16, false), int_ty(32, true), true);
+        assert!(r.contains(&cast_of_narrow(32, false)), "{r}");
+        assert!(!r.contains("bits: 16, signed: true"), "{r}");
+    }
+
+    /// Negative control: `xVar1:int = narrow:short` sign-extends, and that
+    /// stays a sign extension.
+    #[test]
+    fn sign_extending_alias_stays_a_sign_extension_under_sar() {
+        let r = alias_then_canonicalize(int_ty(32, true), int_ty(16, true), int_ty(32, true), true);
+        assert!(r.contains(&cast_of_narrow(32, true)), "{r}");
+        assert!(!r.contains("signed: false"), "{r}");
+    }
+
+    /// `xVar1:int = narrow:short; (uint)xVar1`: sign-extended to 32 bits, then
+    /// reinterpreted. Must not become `(uint)(ushort)narrow`.
+    #[test]
+    fn sign_extending_alias_under_an_unsigned_cast_is_not_zero_extended() {
+        let r =
+            alias_then_canonicalize(int_ty(32, true), int_ty(16, true), int_ty(32, false), false);
+        assert!(r.contains(&cast_of_narrow(32, true)), "{r}");
+        assert!(!r.contains("bits: 16, signed: false"), "{r}");
+    }
+
+    /// `xVar1:int = narrow:short; (ulong)xVar1` keeps bits 16..31 of a
+    /// negative value: the 32-bit sign extension survives under the widening.
+    #[test]
+    fn sign_extending_alias_under_a_wider_cast_keeps_the_32_bit_value() {
+        let r =
+            alias_then_canonicalize(int_ty(32, true), int_ty(16, true), int_ty(64, false), false);
+        assert!(r.contains(&cast_of_narrow(32, true)), "{r}");
+        assert!(!r.contains("bits: 16, signed: false"), "{r}");
+    }
+
+    /// Narrowing alias `xVar1:schar = narrow:ushort; (int)xVar1`: the 8-bit
+    /// truncation is part of the value and must stay.
+    #[test]
+    fn narrowing_alias_keeps_its_truncation_under_a_cast() {
+        let r =
+            alias_then_canonicalize(int_ty(8, true), int_ty(16, false), int_ty(32, true), false);
+        assert!(r.contains(&cast_of_narrow(8, true)), "{r}");
+        assert!(!r.contains("bits: 16, signed: true"), "{r}");
+    }
+
+    /// The outer cast already is the conversion: no `(uint)(uint)narrow`.
+    #[test]
+    fn a_cast_equal_to_the_conversion_gets_no_second_layer() {
+        let r = alias_then_canonicalize(
+            int_ty(32, true),
+            int_ty(16, false),
+            int_ty(32, false),
+            false,
+        );
+        assert_eq!(r.matches("Cast").count(), 1, "{r}");
+        assert!(r.contains(&cast_of_narrow(32, false)), "{r}");
+    }
+
+    /// Same-width and non-cast uses get no view: the bare source replaces the
+    /// alias exactly as before.
+    #[test]
+    fn same_width_and_non_cast_uses_are_plain_substitution() {
+        let mut xvar = temp("xVar1");
+        xvar.ty = int_ty(32, true);
+        let mut narrow = local("narrow");
+        narrow.ty = int_ty(32, false);
+        let mut out = local("out");
+        out.ty = int_ty(32, true);
+        let mut f = func(
+            vec![xvar, narrow, out],
+            vec![
+                set("xVar1", var("narrow")),
+                set("out", add(var("xVar1"), k(1))),
+            ],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        assert!(!render(&f).contains("Cast"), "{}", render(&f));
+    }
+
+    // ---- Exhaustive: folding an alias must not change the value of the tree
+    // as the late extension canonicalizer will read it. ----
+
+    type IntTy = (u32, bool);
+
+    fn binding(name: &str, ty: IntTy, scratch: bool) -> PreHirBinding {
+        let mut b = if scratch { temp(name) } else { local(name) };
+        b.ty = int_ty(ty.0, ty.1);
+        b
+    }
+
+    fn cast_to(ty: IntTy, e: PreHirExpr) -> PreHirExpr {
+        PreHirExpr::Cast {
+            ty: int_ty(ty.0, ty.1),
+            expr: Box::new(e),
+        }
+    }
+
+    fn mask_bits(v: u64, bits: u32) -> u64 {
+        if bits >= 64 {
+            v
+        } else {
+            v & ((1u64 << bits) - 1)
+        }
+    }
+
+    /// C's conversion of `v` (an integer of type `from`) to type `to`: extend
+    /// by the *source's* signedness, truncate to the destination's width.
+    fn convert_value(v: u64, from: IntTy, to: IntTy) -> u64 {
+        let mut x = mask_bits(v, from.0);
+        if to.0 > from.0 && from.1 && from.0 < 64 && (x >> (from.0 - 1)) & 1 == 1 {
+            x |= !0u64 << from.0;
+        }
+        mask_bits(x, to.0)
+    }
+
+    fn binding_ty(f: &PreHirFunction, name: &str) -> IntTy {
+        let b = f
+            .locals
+            .iter()
+            .chain(f.params.iter())
+            .find(|b| b.name == name)
+            .unwrap();
+        match b.ty {
+            NirType::Int { bits, signed } => (bits, signed),
+            _ => panic!("not an integer binding"),
+        }
+    }
+
+    fn eval_expr(f: &PreHirFunction, e: &PreHirExpr, env: &HashMap<String, u64>) -> (u64, IntTy) {
+        match e {
+            PreHirExpr::Var(n) => (env[n.as_str()], binding_ty(f, n)),
+            PreHirExpr::Cast {
+                ty: NirType::Int { bits, signed },
+                expr,
+            } => {
+                let (v, t) = eval_expr(f, expr, env);
+                (convert_value(v, t, (*bits, *signed)), (*bits, *signed))
+            }
+            PreHirExpr::Const(v, NirType::Int { bits, signed }) => {
+                (mask_bits(*v as u64, *bits), (*bits, *signed))
+            }
+            other => panic!("unexpected expression {other:?}"),
+        }
+    }
+
+    fn run_body(f: &PreHirFunction, input: u64) -> u64 {
+        let mut env: HashMap<String, u64> = HashMap::default();
+        env.insert("narrow".into(), mask_bits(input, binding_ty(f, "narrow").0));
+        for stmt in &f.body {
+            let PreHirStmt::Assign {
+                lhs: PreHirLValue::Var(dst),
+                rhs,
+                ..
+            } = stmt
+            else {
+                panic!("unexpected statement");
+            };
+            let (v, t) = eval_expr(f, rhs, &env);
+            env.insert(dst.clone(), convert_value(v, t, binding_ty(f, dst)));
+        }
+        env["out"]
+    }
+
+    const INT_TYS: [IntTy; 8] = [
+        (8, false),
+        (8, true),
+        (16, false),
+        (16, true),
+        (32, false),
+        (32, true),
+        (64, false),
+        (64, true),
+    ];
+    const SIGN_BIT_INPUTS: [u64; 6] = [0x7f, 0x80, 0x8000, 0x8000_0000, 1 << 63, u64::MAX];
+
+    /// `narrow` -> a chain of aliases -> `out = (T)last`. Each step of
+    /// `steps` gives, per alias, the number of casts in its copy: 0 is a plain
+    /// copy, 1 is `x = (C)prev`, 2 is `x = (A)(B)prev`.
+    /// Fold, canonicalize, and compare with canonicalizing the unfolded tree on
+    /// concrete values. Returns `(mismatches, combinations)`; the fold must
+    /// fire in every combination.
+    fn alias_shape_mismatches(steps: &[usize], redefine_root: bool) -> (Vec<String>, usize) {
+        // Type slots: the source, then per step (cast type if a cast-copy,
+        // then the alias's own type).
+        let slots = 1 + steps.iter().map(|layers| 1 + layers).sum::<usize>();
+        let mut combos: Vec<Vec<IntTy>> = vec![vec![]];
+        for _ in 0..slots {
+            combos = combos
+                .into_iter()
+                .flat_map(|c| {
+                    INT_TYS.iter().map(move |t| {
+                        let mut n = c.clone();
+                        n.push(*t);
+                        n
+                    })
+                })
+                .collect();
+        }
+        let (mut bad, mut total) = (Vec::new(), 0usize);
+        for tys in combos {
+            for outer in INT_TYS {
+                total += 1;
+                let mk = || {
+                    let mut locals = vec![binding("narrow", tys[0], false)];
+                    let mut body = Vec::new();
+                    let mut prev = "narrow".to_string();
+                    let mut slot = 1;
+                    for (i, layers) in steps.iter().enumerate() {
+                        let name = format!("xVar{}", steps.len() - i);
+                        let mut rhs = var(&prev);
+                        for _ in 0..*layers {
+                            rhs = cast_to(tys[slot], rhs);
+                            slot += 1;
+                        }
+                        locals.push(binding(&name, tys[slot], true));
+                        slot += 1;
+                        body.push(set(&name, rhs));
+                        prev = name;
+                        // The root is redefined between the first alias and
+                        // the next: nothing carried over it may survive.
+                        if redefine_root && i == 0 {
+                            body.push(set(
+                                "narrow",
+                                PreHirExpr::Const(0x55, int_ty(tys[0].0, tys[0].1)),
+                            ));
+                        }
+                    }
+                    locals.push(binding("out", outer, false));
+                    body.push(set("out", cast_to(outer, var(&prev))));
+                    func(locals, body)
+                };
+                let mut reference = mk();
+                crate::cleanup::canonicalize_extension_binding_casts_over_variables(&mut reference);
+                let mut folded = mk();
+                assert!(
+                    propagate_copies_in_runs(&mut folded),
+                    "the fold must fire: {tys:?} {outer:?}"
+                );
+                crate::cleanup::canonicalize_extension_binding_casts_over_variables(&mut folded);
+                for x in SIGN_BIT_INPUTS {
+                    let (want, got) = (run_body(&reference, x), run_body(&folded, x));
+                    if want != got {
+                        bad.push(format!(
+                            "{tys:?} outer {outer:?} x={x:#x}: want {want:#x} got {got:#x}: {:?}",
+                            folded.body
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        (bad, total)
+    }
+
+    fn assert_shape_preserved(steps: &[usize], redefine_root: bool, minimum: usize) {
+        let (bad, total) = alias_shape_mismatches(steps, redefine_root);
+        assert!(total >= minimum, "{total} combinations");
+        assert!(
+            bad.is_empty(),
+            "{} of {total} mismatch, first: {:?}",
+            bad.len(),
+            &bad[..bad.len().min(3)]
+        );
+    }
+
+    #[test]
+    fn folding_a_direct_alias_preserves_the_canonicalized_value() {
+        assert_shape_preserved(&[0], false, 8 * 8 * 8);
+    }
+
+    #[test]
+    fn folding_alias_chains_preserves_the_canonicalized_value() {
+        assert_shape_preserved(&[0, 0], false, 8 * 8 * 8 * 8);
+        assert_shape_preserved(&[0, 0, 0], false, 8 * 8 * 8 * 8 * 8);
+    }
+
+    #[test]
+    fn folding_a_cast_copy_preserves_the_canonicalized_value() {
+        assert_shape_preserved(&[1], false, 8 * 8 * 8 * 8);
+    }
+
+    #[test]
+    fn folding_an_alias_then_a_cast_copy_preserves_the_canonicalized_value() {
+        assert_shape_preserved(&[0, 1], false, 8usize.pow(5));
+        assert_shape_preserved(&[1, 0], false, 8usize.pow(5));
+        assert_shape_preserved(&[1, 1], false, 8usize.pow(6));
+    }
+
+    /// The root is redefined between two aliases (`x2 = [(C)]narrow;
+    /// narrow = K; x1 = x2; out = (T)x1`): a view over the old root must not
+    /// outlive the alias it was built for.
+    #[test]
+    fn redefining_the_root_between_aliases_keeps_the_canonicalized_value() {
+        assert_shape_preserved(&[0, 0], true, 8usize.pow(4));
+        assert_shape_preserved(&[1, 0], true, 8usize.pow(5));
+    }
+
+    /// `(T)(T)x` is `(T)x`: a destination equal to the cast over it adds no layer.
+    #[test]
+    fn a_cast_equal_to_the_alias_conversion_collapses_to_one_cast() {
+        let r = alias_then_canonicalize(
+            int_ty(32, false),
+            int_ty(16, false),
+            int_ty(32, false),
+            false,
+        );
+        assert_eq!(r.matches("Cast").count(), 1, "{r}");
+    }
+
+    /// `x = (A)(B)narrow`, with and without an alias on either side.
+    #[test]
+    fn folding_a_two_layer_cast_copy_preserves_the_canonicalized_value() {
+        assert_shape_preserved(&[2], false, 8usize.pow(5));
+        assert_shape_preserved(&[2, 0], false, 8usize.pow(6));
+        assert_shape_preserved(&[0, 2], false, 8usize.pow(6));
+    }
+
     /// The split address computation Glaurung's module doc names:
     /// `t = i + 4; p = base + t` becomes one expression.
     #[test]
@@ -971,6 +1537,36 @@ mod tests {
         );
         assert!(propagate_copies_in_runs(&mut f));
         assert_eq!(f.body.len(), 1, "{}", render(&f));
+    }
+
+    /// `xVar1 = local_4; local_8 = xVar1; xVar2 = f();` -- the alias folds and
+    /// `xVar1` goes; `xVar2` is never read but its write stays, and so must its
+    /// declaration, or the body assigns an undeclared name.
+    #[test]
+    fn a_written_but_unread_temp_keeps_its_declaration() {
+        let call = PreHirExpr::Call {
+            origin: None,
+            target: "f".into(),
+            args: vec![],
+            ty: ty(),
+        };
+        let mut f = func(
+            vec![
+                temp("xVar1"),
+                temp("xVar2"),
+                local("local_4"),
+                local("local_8"),
+            ],
+            vec![
+                set("xVar1", var("local_4")),
+                set("local_8", var("xVar1")),
+                set("xVar2", call),
+            ],
+        );
+        assert!(propagate_copies_in_runs(&mut f));
+        assert!(render(&f).contains("xVar2"), "{}", render(&f));
+        let names: Vec<_> = f.locals.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names, vec!["xVar2", "local_4", "local_8"]);
     }
 
     /// A temp read twice is not single-read and must keep its own statement.

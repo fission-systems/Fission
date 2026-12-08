@@ -94,12 +94,18 @@ Feature requests are welcome! Please:
 
 Contributions are made through pull requests. See [Pull Request Process](#pull-request-process) below.
 
-**Good first issues:**
-- Documentation improvements
-- Test coverage expansion
-- Bug fixes with clear reproduction steps
-- Adding support for new binary formats
-- Improving error messages
+**Where to start:**
+- [`good first issue`](https://github.com/fission-systems/Fission/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22):
+  small, self-contained tasks with a comment saying which files to open
+  first. No decompiler background is needed.
+- [`help wanted`](https://github.com/fission-systems/Fission/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22):
+  well-scoped but bigger, usually CLI, loader or tooling work.
+- [Break Fission](docs/BREAK_FISSION.md): find decompiled C that does not do
+  what the machine code does. A reproducible report is a contribution too.
+
+Comment on an issue before you start, so two people don't do the same work.
+Questions are welcome in [Discussions](https://github.com/fission-systems/Fission/discussions)
+or on [Discord](https://discord.gg/grDMvFfDRx).
 
 ## License And Source Header Policy
 
@@ -151,13 +157,15 @@ cd Fission
 # Build Fission
 cargo build
 
-# Build fission-cli
-cargo build -p fission-cli --release
+# Build fission-cli. The quick-release profile is the fast dev loop; the
+# release profile is what CI ships (fat LTO, much slower to build)
+cargo build --profile quick-release -p fission-cli
 
 # Run tests (nextest is the default runner)
 cargo nextest run -p fission-pcode
 
-# Run the CLI with logging, from the repo root (it reads ./utils)
+# Run the CLI with logging. Most resources are compiled in;
+# `fission_cli resources status` shows what it found
 RUST_LOG=debug cargo run -p fission-cli -- info path/to/binary
 ```
 
@@ -615,7 +623,7 @@ cargo doc --document-private-items
 
 - **GitHub Issues** - Bug reports and feature requests (see [`docs/contributing/LABELS.md`](docs/contributing/LABELS.md) for the suggested label taxonomy)
 - **GitHub Discussions** - Questions and general discussion
-- **Matrix Chat** - Coming soon
+- **[Discord](https://discord.gg/grDMvFfDRx)** - Quick questions and chat
 
 ### Contributing Beyond Code
 
