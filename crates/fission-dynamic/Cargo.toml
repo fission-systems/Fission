@@ -1,6 +1,6 @@
 [package]
 name = "fission-dynamic"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
 description = "Fission dynamic analysis, runtime, plugin, and unpacker engine"
