@@ -134,24 +134,82 @@ static BINARY_SCOPED_RULES: LazyLock<
     ))
 });
 
+#[inline]
+fn mix_u64(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+#[inline]
+fn fast_hash_bytes(mut seed: u64, bytes: &[u8]) -> u64 {
+    seed = mix_u64(seed ^ (bytes.len() as u64));
+    for chunk in bytes.chunks(8) {
+        let mut word = 0u64;
+        for (i, &b) in chunk.iter().enumerate() {
+            word |= u64::from(b) << (i * 8);
+        }
+        seed = mix_u64(seed ^ word);
+    }
+    seed
+}
+
 fn target_refs_fingerprint(all_target_refs: &HashMap<u64, CallTargetRef>) -> u128 {
-    use std::hash::{Hash, Hasher};
     let mut lo = 0u64;
     let mut hi = 0u64;
     for (&address, target_ref) in all_target_refs {
-        let mut h1 = std::collections::hash_map::DefaultHasher::new();
-        address.hash(&mut h1);
-        target_ref.symbol.hash(&mut h1);
-        let v1 = h1.finish();
-        let mut h2 = std::collections::hash_map::DefaultHasher::new();
-        0x9e37_79b9_7f4a_7c15u64.hash(&mut h2);
-        target_ref.symbol.hash(&mut h2);
-        address.hash(&mut h2);
-        let v2 = h2.finish();
+        let v1 = fast_hash_bytes(mix_u64(address), target_ref.symbol.as_bytes());
+        let v2 = mix_u64(
+            fast_hash_bytes(0x9e37_79b9_7f4a_7c15u64, target_ref.symbol.as_bytes()) ^ address,
+        );
         lo = lo.wrapping_add(v1 ^ v1.rotate_left(17));
         hi = hi.wrapping_add(v2 ^ v2.rotate_left(29));
     }
     (u128::from(hi) << 64) | u128::from(lo)
+}
+
+const BASE_TYPE_CONTEXT_CACHE_CAPACITY: usize = 64;
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct BaseTypeContextKey {
+    binary_hash: String,
+    is_64bit: bool,
+    fact_store_revision: u64,
+    binary_shape_fingerprint: u64,
+}
+
+static BASE_TYPE_CONTEXTS: LazyLock<
+    Mutex<fission_util::lru::LruCache<BaseTypeContextKey, Arc<NirTypeContext>>>,
+> = LazyLock::new(|| {
+    Mutex::new(fission_util::lru::LruCache::new(
+        std::num::NonZeroUsize::new(BASE_TYPE_CONTEXT_CACHE_CAPACITY).expect("non-zero capacity"),
+    ))
+});
+
+fn binary_shape_fingerprint(binary: &LoadedBinary) -> u64 {
+    let mut h = mix_u64(binary.functions.len() as u64);
+    h = mix_u64(h ^ (binary.iat_symbols.len() as u64));
+    h = mix_u64(h ^ (binary.user_signatures.len() as u64));
+    h = mix_u64(h ^ (binary.inferred_types.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_functions.len() as u64));
+    h = mix_u64(h ^ (binary.pdb_functions.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_function_types.len() as u64));
+    h = mix_u64(h ^ (binary.dwarf_pointer_types.len() as u64));
+    let mut sig_mix = 0u64;
+    for (&addr, sig) in &binary.user_signatures {
+        let mut s = mix_u64(addr ^ (sig.param_types.len() as u64));
+        if let Some(ret) = sig.return_type.as_deref() {
+            s = fast_hash_bytes(s, ret.as_bytes());
+        }
+        sig_mix ^= s;
+    }
+    h = mix_u64(h ^ sig_mix);
+    h = fast_hash_bytes(h, binary.format.as_bytes());
+    h = fast_hash_bytes(h, binary.arch_spec.as_bytes());
+    if let Some(go_ver) = binary.go_version.as_deref() {
+        h = fast_hash_bytes(h ^ 1, go_ver.as_bytes());
+    }
+    h
 }
 
 fn call_param_rules_for_binary(
@@ -194,6 +252,60 @@ pub(crate) fn build_nir_type_context(
     binary: &LoadedBinary,
     fact_store: &FactStore,
     address: u64,
+) -> NirTypeContext {
+    let base = cached_base_nir_type_context(binary, fact_store);
+    let mut function_hints = build_nir_function_hints(binary, fact_store, address);
+    if function_hints.is_none() {
+        let target_ref = base
+            .iat_target_refs
+            .get(&address)
+            .or_else(|| base.call_target_refs.get(&address));
+        let name = target_ref.map(|tr| tr.symbol.as_str()).unwrap_or("");
+        if let Some(well_known) = target_ref
+            .filter(|tr| function_is_library_function(tr, fact_store, address))
+            .and_then(|tr| get_well_known_function_hints(&tr.symbol))
+        {
+            function_hints = Some(well_known);
+        } else if let Some(go_hints) = get_go_function_hints(name, binary) {
+            function_hints = Some(go_hints);
+        }
+    }
+    let mut ctx = (*base).clone();
+    ctx.function_hints = function_hints;
+    ctx
+}
+
+fn cached_base_nir_type_context(
+    binary: &LoadedBinary,
+    fact_store: &FactStore,
+) -> Arc<NirTypeContext> {
+    if binary.hash.is_empty() {
+        return Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
+    }
+    let key = BaseTypeContextKey {
+        binary_hash: binary.hash.clone(),
+        is_64bit: binary.is_64bit,
+        fact_store_revision: fact_store.cache_revision(),
+        binary_shape_fingerprint: binary_shape_fingerprint(binary),
+    };
+    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock()
+        && let Some(hit) = cache.get(&key)
+    {
+        return Arc::clone(hit);
+    }
+    let built = Arc::new(build_base_nir_type_context_uncached(binary, fact_store));
+    if let Ok(mut cache) = BASE_TYPE_CONTEXTS.lock() {
+        if let Some(hit) = cache.get(&key) {
+            return Arc::clone(hit);
+        }
+        cache.put(key, Arc::clone(&built));
+    }
+    built
+}
+
+fn build_base_nir_type_context_uncached(
+    binary: &LoadedBinary,
+    fact_store: &FactStore,
 ) -> NirTypeContext {
     let mut index = CallTargetIndex::default();
     let mut iat_index = CallTargetIndex::default();
@@ -314,20 +426,6 @@ pub(crate) fn build_nir_type_context(
         .filter(|name| !library_names.contains(name))
         .collect::<HashSet<_>>();
 
-    let mut function_hints = build_nir_function_hints(binary, fact_store, address);
-    if function_hints.is_none() {
-        let target_ref = all_target_refs.get(&address);
-        let name = target_ref.map(|tr| tr.symbol.as_str()).unwrap_or("");
-        if let Some(well_known) = target_ref
-            .filter(|tr| function_is_library_function(tr, fact_store, address))
-            .and_then(|tr| get_well_known_function_hints(&tr.symbol))
-        {
-            function_hints = Some(well_known);
-        } else if let Some(go_hints) = get_go_function_hints(name, binary) {
-            function_hints = Some(go_hints);
-        }
-    }
-
     let mut call_prototype_summaries = build_nir_call_prototype_summaries(&all_target_refs, binary);
     merge_fact_store_call_prototype_hints(
         &mut call_prototype_summaries,
@@ -337,8 +435,8 @@ pub(crate) fn build_nir_type_context(
     );
     NirTypeContext {
         call_targets,
-        call_target_refs: call_target_refs.clone(),
-        iat_target_refs: iat_target_refs.clone(),
+        call_target_refs,
+        iat_target_refs,
         ambiguous_call_targets: resolved_index.ambiguous_call_targets,
         call_effect_summaries: build_nir_call_effect_summaries(&all_target_refs, binary),
         callee_argument_register_writes: HashMap::new(),
@@ -350,7 +448,7 @@ pub(crate) fn build_nir_type_context(
             .filter(|rule| !defined_names.contains(rule.callee_name.as_str()))
             .cloned()
             .collect(),
-        function_hints,
+        function_hints: None,
         struct_types: build_nir_struct_type_hints(binary),
         function_type_aliases: binary
             .dwarf_function_types
@@ -4608,6 +4706,32 @@ mod tests {
                     && r.pointer_size == 4
             }),
             "expected 32-bit binary with matching hash to receive pointer_size=4 rules"
+        );
+
+        let uncached_64 = super::build_base_nir_type_context_uncached(&bin64, &facts);
+        let cached_64 = super::build_nir_type_context(&bin64, &facts, 0x1000);
+        assert_eq!(cached_64.call_targets, uncached_64.call_targets);
+        assert_eq!(
+            cached_64.call_effect_summaries,
+            uncached_64.call_effect_summaries
+        );
+        assert_eq!(
+            cached_64.call_prototype_summaries,
+            uncached_64.call_prototype_summaries
+        );
+        assert_eq!(cached_64.call_param_rules, uncached_64.call_param_rules);
+
+        let mut facts_mutated = facts.clone();
+        facts_mutated.ingest_name_fact(
+            0x3000,
+            "extra_helper".to_string(),
+            fission_static::analysis::decomp::facts::FactProvenance::StrongFid,
+        );
+        let ctx_after_mut = super::build_nir_type_context(&bin64, &facts_mutated, 0x1000);
+        assert_eq!(
+            ctx_after_mut.call_targets.get(&0x3000).map(String::as_str),
+            Some("extra_helper"),
+            "mutating FactStore must invalidate cached BaseNirTypeContext"
         );
     }
 
