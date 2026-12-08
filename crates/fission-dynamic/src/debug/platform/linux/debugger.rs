@@ -3,9 +3,7 @@
 //! This module provides debugging capabilities on Linux using the ptrace system call.
 
 use crate::debug::capabilities::DebugOperation;
-use crate::debug::platform::linux_host::{
-    check_native_control, linux_ptrace_capabilities, native_control_refusal,
-};
+use crate::debug::platform::linux_host::{check_native_control, linux_ptrace_capabilities};
 use crate::debug::platform::proc_identity::{
     LifetimeEvidence, lifetime_evidence, read_proc_start_time,
 };
@@ -34,7 +32,7 @@ use std::time::{Duration, Instant};
 /// compiling with the (default) debugger feature.
 #[cfg(not(target_arch = "x86_64"))]
 fn unsupported_host_registers() -> FissionError {
-    FissionError::debug(native_control_refusal(
+    FissionError::debug(crate::debug::platform::linux_host::native_control_refusal(
         std::env::consts::ARCH,
         DebugOperation::RegisterRead,
     ))
