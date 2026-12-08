@@ -1685,13 +1685,17 @@ struct AggregateShapes {
     /// (see `ResolvedComponent::can_join`); two layouts that really disagree
     /// stay two; the printed types then differ, so `insert_variant_casts` spells
     /// each assignment, return and select arm across them as a pointer cast
-    /// to the destination type (call arguments are left alone: an extern
-    /// prototype already falls back). Edges are joined in a canonical order
-    /// (sorted, endpoints ordered), so the result does not depend on statement
-    /// order.
+    /// to the destination type (call arguments of other functions are left
+    /// alone: an extern prototype already falls back). The edges are a set:
+    /// call arguments and linked variables star around their smallest node, the
+    /// rest are pairs, and they are joined sorted, so the result does not
+    /// depend on statement order.
     flows: Vec<(ShapeNode, ShapeNode)>,
     return_type: Option<NirType>,
-    call_arguments: HashMap<(String, usize), NirType>,
+    /// Per (callee, argument index, pointer depth): the shapes passed there.
+    /// They are one value, joined as a star around the smallest node, so the
+    /// edges do not depend on which call came first.
+    call_arguments: BTreeMap<(String, usize, usize), BTreeSet<ShapeNode>>,
     /// Pairs of variables one value is copied between, through casts: the
     /// carrier may be an integer (`p = (long)q; r = (T *)p`), which has no
     /// shape of its own but still hands the pointer on.
@@ -1766,15 +1770,30 @@ impl AggregateShapes {
     }
 
     fn flow_argument(&mut self, target: &str, index: usize, ty: &NirType) {
-        match self
-            .call_arguments
-            .get(&(target.to_string(), index))
-            .cloned()
-        {
-            Some(first) => self.flow(&first, ty),
-            None => {
-                self.call_arguments
-                    .insert((target.to_string(), index), ty.clone());
+        let mut depth = 0;
+        let mut current = ty;
+        while let NirType::Ptr(inner) = current {
+            depth += 1;
+            current = inner;
+        }
+        if let NirType::Aggregate { size, fields } = current {
+            self.add_type(*size, fields);
+            self.call_arguments
+                .entry((target.to_string(), index, depth))
+                .or_default()
+                .insert((*size, aggregate_shape_key(fields)));
+        }
+    }
+
+    /// Edges from the smallest node of each size to the others.
+    fn star(flows: &mut Vec<(ShapeNode, ShapeNode)>, nodes: &BTreeSet<ShapeNode>) {
+        let mut first: BTreeMap<u32, &ShapeNode> = BTreeMap::new();
+        for node in nodes {
+            match first.get(&node.0) {
+                Some(min) => flows.push(((*min).clone(), node.clone())),
+                None => {
+                    first.insert(node.0, node);
+                }
             }
         }
     }
@@ -1811,7 +1830,7 @@ impl AggregateShapes {
                 parent.insert(high, low);
             }
         }
-        let mut classes: BTreeMap<String, Vec<ShapeNode>> = BTreeMap::new();
+        let mut classes: BTreeMap<String, BTreeSet<ShapeNode>> = BTreeMap::new();
         for name in self.var_links.iter().flat_map(|(a, b)| [a, b]) {
             let mut ty = self.var_types.get(name);
             while let Some(NirType::Ptr(inner)) = ty {
@@ -1821,15 +1840,14 @@ impl AggregateShapes {
                 classes
                     .entry(root(&parent, name))
                     .or_default()
-                    .push((*size, aggregate_shape_key(fields)));
+                    .insert((*size, aggregate_shape_key(fields)));
             }
         }
         for nodes in classes.into_values() {
-            for node in &nodes[1..] {
-                if node.0 == nodes[0].0 {
-                    self.flows.push((nodes[0].clone(), node.clone()));
-                }
-            }
+            Self::star(&mut self.flows, &nodes);
+        }
+        for nodes in std::mem::take(&mut self.call_arguments).into_values() {
+            Self::star(&mut self.flows, &nodes);
         }
     }
 
@@ -2411,11 +2429,13 @@ fn adopt_aggregate_layout_in_expr(expr: &mut HirExpr, layouts: &AggregateLayouts
     }
 }
 
-/// Where two layouts of one size stayed split although a value flows from one
-/// to the other (an assignment, a return, the arms of a select), the two sides
-/// are pointers to different struct types, and C allows no implicit
-/// conversion between those: spell the conversion as a pointer cast to the
-/// destination type. Types and casts only: no effect changes.
+/// Where two layouts of one size stayed split, pointers to two different
+/// struct types meet in C only through a cast. Wherever they meet at a place
+/// with an expected type (an assignment, initializer or return destination, a
+/// parameter of this very function, the first operand of a comparison, the
+/// common type of a select), the value is cast to that type. Types and casts
+/// only: no effect changes. A call to another function is not covered (its
+/// prototype is derived from the calls, see `collect_called_externs`).
 fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLayouts) {
     if !layouts.has_conflicting_layouts() {
         return;
@@ -2428,6 +2448,12 @@ fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLayouts) {
             .map(|binding| (binding.name.clone(), binding.ty.clone()))
             .collect(),
         ret: hir.return_type.clone(),
+        name: hir.name.clone(),
+        params: hir
+            .params
+            .iter()
+            .map(|binding| binding.ty.clone())
+            .collect(),
         layouts,
     };
     for binding in &mut hir.locals {
@@ -2443,6 +2469,10 @@ fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLayouts) {
 struct VariantCasts<'a> {
     vars: HashMap<String, NirType>,
     ret: NirType,
+    /// This function's own name and parameter types: a call to itself has an
+    /// expected type for every argument.
+    name: String,
+    params: Vec<NirType>,
     layouts: &'a AggregateLayouts,
 }
 
@@ -2479,7 +2509,15 @@ impl VariantCasts<'_> {
             return;
         };
         if to.0 == from.0 && to.1 == from.1 && to.2 != from.2 {
-            let inner = std::mem::replace(expr, HirExpr::Var(String::new()));
+            let mut inner = std::mem::replace(expr, HirExpr::Var(String::new()));
+            // A pointer cast of a pointer cast is one cast to the last type.
+            while let HirExpr::Cast {
+                ty: NirType::Ptr(_),
+                expr: operand,
+            } = inner
+            {
+                inner = *operand;
+            }
             *expr = HirExpr::Cast {
                 ty: dest.clone(),
                 expr: Box::new(inner),
@@ -2576,10 +2614,19 @@ impl VariantCasts<'_> {
             | HirExpr::Unary { expr, .. }
             | HirExpr::Load { ptr: expr, .. } => self.walk_expr(expr),
             HirExpr::Binary { lhs, rhs, .. } => {
+                // The other operand of a comparison or a difference has the
+                // type of the first.
+                let first = self.type_of(lhs);
+                self.coerce(&first, rhs);
                 self.walk_expr(lhs);
                 self.walk_expr(rhs);
             }
-            HirExpr::Call { args, .. } => {
+            HirExpr::Call { args, target, .. } => {
+                if *target == self.name {
+                    for (arg, param) in args.iter_mut().zip(&self.params) {
+                        self.coerce(param, arg);
+                    }
+                }
                 for arg in args {
                     self.walk_expr(arg);
                 }
@@ -2598,8 +2645,15 @@ impl VariantCasts<'_> {
                 else_expr,
                 ty,
             } => {
-                self.coerce(ty, then_expr);
-                self.coerce(ty, else_expr);
+                // The select's own type when it names a layout, else the
+                // first arm's: both arms then have one type.
+                let common = if self.variant_of(ty).is_some() {
+                    ty.clone()
+                } else {
+                    self.type_of(then_expr)
+                };
+                self.coerce(&common, then_expr);
+                self.coerce(&common, else_expr);
                 self.walk_expr(cond);
                 self.walk_expr(then_expr);
                 self.walk_expr(else_expr);
@@ -6278,6 +6332,192 @@ mod global_decl_tests {
             }
             assert_eq!(seen[0], seen[1], "swap_params={swap_params}");
         }
+    }
+
+    /// The typedefs and the signature: everything before the body.
+    fn declarations(rendered: &str) -> &str {
+        rendered.split("\n{\n").next().unwrap()
+    }
+
+    fn consume(arg: &str) -> HirStmt {
+        HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "consume".into(),
+                args: vec![HirExpr::Var(arg.to_string())],
+                ty: uint_ty(32),
+            },
+            Default::default(),
+        )
+    }
+
+    /// The edges built around a first node (the arguments of one callee, a
+    /// class of variables linked through an integer carrier) are a set too:
+    /// reversing the statements gives the same layouts.
+    #[test]
+    fn star_shaped_flows_do_not_depend_on_statement_order() {
+        let neutral = agg(32, vec![field(8, "tag", uint_ty(64))]);
+        let long = NirType::Int {
+            bits: 64,
+            signed: true,
+        };
+        let mut seen = Vec::new();
+        for rev in [false, true] {
+            let mut calls = vec![consume("a"), consume("b"), consume("c")];
+            if rev {
+                calls.reverse();
+            }
+            let mut body = vec![
+                read_member("a", "len", 0, uint_ty(32)),
+                read_member("c", "cap", 0, uint_ty(64)),
+            ];
+            body.extend(calls);
+            let rendered = render_function(
+                vec![
+                    ("a", len_layout()),
+                    ("b", neutral.clone()),
+                    ("c", cap_layout()),
+                ],
+                vec![],
+                body,
+            );
+            seen.push(("calls", rendered));
+        }
+        assert_eq!(declarations(&seen[0].1), declarations(&seen[1].1));
+
+        let carry = |lhs: &str, rhs: &str, ty: NirType| HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::Var(lhs.to_string()),
+            rhs: HirExpr::Cast {
+                ty,
+                expr: Box::new(HirExpr::Var(rhs.to_string())),
+            },
+        };
+        let mut outs = Vec::new();
+        for rev in [false, true] {
+            let mut stmts = vec![
+                carry("p", "a", long.clone()),
+                carry("p", "c", long.clone()),
+                carry("b", "p", NirType::Ptr(Box::new(neutral.clone()))),
+            ];
+            if rev {
+                stmts.reverse();
+            }
+            let mut body = vec![
+                read_member("a", "len", 0, uint_ty(32)),
+                read_member("c", "cap", 0, uint_ty(64)),
+            ];
+            body.extend(stmts);
+            let param = |name: &str, ty: NirType, i| {
+                aggregate_test_binding(
+                    name,
+                    NirType::Ptr(Box::new(ty)),
+                    NirBindingOrigin::ParamIndex(i),
+                )
+            };
+            let hir = HirFunction {
+                name: "two".to_string(),
+                params: vec![
+                    param("a", len_layout(), 0),
+                    param("b", neutral.clone(), 1),
+                    param("c", cap_layout(), 2),
+                ],
+                locals: vec![aggregate_test_binding(
+                    "p",
+                    long.clone(),
+                    NirBindingOrigin::StackOffset(-8),
+                )],
+                return_type: NirType::Unknown,
+                body,
+                ..HirFunction::default()
+            };
+            outs.push(render_hir_function_with_global_decls(
+                &hir,
+                &preview_options_with_global("unused"),
+            ));
+        }
+        assert_eq!(declarations(&outs[0]), declarations(&outs[1]));
+    }
+
+    /// Two split layouts also meet in a comparison, in a select whose own
+    /// type names no layout, and in a call of the function to itself: each is
+    /// cast to the type expected there (one cast, not a chain of them).
+    #[test]
+    fn split_layouts_meeting_anywhere_with_an_expected_type_are_cast() {
+        let compare = HirStmt::Expr(
+            HirExpr::Binary {
+                op: fission_midend_core::HirBinaryOp::Eq,
+                lhs: Box::new(HirExpr::Var("a".into())),
+                rhs: Box::new(HirExpr::Var("c".into())),
+                ty: NirType::Bool,
+            },
+            Default::default(),
+        );
+        let select = assign_var(
+            "c",
+            HirExpr::Select {
+                cond: Box::new(HirExpr::Var("x".into())),
+                then_expr: Box::new(HirExpr::Var("c".into())),
+                else_expr: Box::new(HirExpr::Var("a".into())),
+                ty: NirType::Unknown,
+            },
+        );
+        let self_call = HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: "two".into(),
+                args: vec![HirExpr::Var("c".into()), HirExpr::Var("a".into())],
+                ty: uint_ty(32),
+            },
+            Default::default(),
+        );
+        let rendered = render_function(
+            vec![("a", len_layout()), ("c", cap_layout())],
+            vec![],
+            vec![
+                read_member("a", "len", 0, uint_ty(32)),
+                read_member("c", "cap", 0, uint_ty(64)),
+                compare,
+                select,
+                self_call,
+            ],
+        );
+        let (a, c) = (declared_type(&rendered, "a"), declared_type(&rendered, "c"));
+        assert_ne!(a, c, "{rendered}");
+        assert!(rendered.contains(&format!("a == ({a} *)c")), "{rendered}");
+        assert!(rendered.contains(&format!("? c : ({c} *)a")), "{rendered}");
+        assert!(
+            rendered.contains(&format!("two(({a} *)c, ({c} *)a)")),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(") *)("), "{rendered}");
+    }
+
+    /// A cast already there is replaced, not wrapped.
+    #[test]
+    fn a_cast_to_a_third_layout_is_one_cast_to_the_destination() {
+        let rendered = render_function(
+            vec![
+                ("a", len_layout()),
+                ("c", cap_layout()),
+                ("d", late_extra_layout()),
+            ],
+            vec![],
+            vec![
+                read_member("a", "len", 0, uint_ty(32)),
+                read_member("c", "cap", 0, uint_ty(64)),
+                read_member("d", "zzz", 0, uint_ty(64)),
+                assign_var(
+                    "c",
+                    HirExpr::Cast {
+                        ty: NirType::Ptr(Box::new(late_extra_layout())),
+                        expr: Box::new(HirExpr::Var("a".into())),
+                    },
+                ),
+            ],
+        );
+        let c = declared_type(&rendered, "c");
+        assert!(rendered.contains(&format!("c = ({c} *)a;")), "{rendered}");
     }
 
     /// A size-only member the body writes by name is a member of that extent:
