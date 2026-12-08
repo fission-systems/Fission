@@ -59,32 +59,45 @@ fn linux_capabilities_separate_ptrace_permission_from_build_support() {
     assert_eq!(report.backend, DebugBackendKind::LinuxPtrace);
     assert_eq!(report.availability, BackendAvailability::Available);
     assert_eq!(
-        support(&report, DebugOperation::Launch),
-        &OperationSupport::Conditional {
-            requirements: vec![RuntimeRequirement::PtracePolicyAllowsLaunch],
-        }
-    );
-    assert_eq!(
         support(&report, DebugOperation::Attach),
         &OperationSupport::Conditional {
             requirements: vec![RuntimeRequirement::PtracePolicyAllowsAttach],
         }
     );
-    // Stepping, breakpoints and registers are x86-64 only; elsewhere the
-    // report says so instead of claiming them.
-    let expected = if cfg!(target_arch = "x86_64") {
-        OperationSupport::Supported
-    } else {
-        OperationSupport::Unsupported {
-            reason: CapabilityReason::NativeDebuggerNotImplemented,
-        }
-    };
-    for operation in [
+    // Register access, breakpoints and every operation that takes a stop are
+    // x86-64 only; elsewhere the report says so instead of claiming them.
+    let needs_registers = [
+        DebugOperation::Launch,
+        DebugOperation::ContinueExecution,
+        DebugOperation::PollEvent,
         DebugOperation::SingleStep,
         DebugOperation::SoftwareBreakpoints,
         DebugOperation::RegisterRead,
-    ] {
-        assert_eq!(support(&report, operation), &expected, "{operation:?}");
+    ];
+    if cfg!(target_arch = "x86_64") {
+        assert_eq!(
+            support(&report, DebugOperation::Launch),
+            &OperationSupport::Conditional {
+                requirements: vec![RuntimeRequirement::PtracePolicyAllowsLaunch],
+            }
+        );
+        for operation in &needs_registers[1..] {
+            assert_eq!(
+                support(&report, *operation),
+                &OperationSupport::Supported,
+                "{operation:?}"
+            );
+        }
+    } else {
+        for operation in needs_registers {
+            assert_eq!(
+                support(&report, operation),
+                &OperationSupport::Unsupported {
+                    reason: CapabilityReason::NativeDebuggerNotImplemented,
+                },
+                "{operation:?}"
+            );
+        }
     }
 }
 

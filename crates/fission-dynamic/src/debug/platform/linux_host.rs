@@ -4,8 +4,11 @@
 //! `user_regs_struct`, and plants a software breakpoint as `INT3` (`0xCC`).
 //! Both are implemented for x86-64 hosts only. On any other host a breakpoint
 //! would write an x86 opcode into the tracee (on AArch64, over the low byte of
-//! a 4-byte instruction), and stepping and register reads fail. The capability
-//! report says so, from the same predicate that gates the breakpoint write.
+//! a 4-byte instruction), and every operation that takes a stop (launch,
+//! continue, step, event polling) fails at the register read. The capability
+//! report says so, from the same predicate that refuses those operations.
+//! Attach, detach, memory access, module lists and process enumeration need
+//! no registers and stay as they are.
 //!
 //! Pure functions of the architecture name, compiled on every host so their
 //! tests run everywhere.
@@ -15,9 +18,9 @@ use crate::debug::capabilities::{
     DebugOperation, RuntimeRequirement,
 };
 
-/// Whether the backend implements register access, single-step and `INT3`
-/// software breakpoints on a Linux host whose `std::env::consts::ARCH` is
-/// `host_arch`.
+/// Whether the backend implements register access, the operations that take
+/// a stop, and `INT3` software breakpoints on a Linux host whose
+/// `std::env::consts::ARCH` is `host_arch`.
 ///
 /// Must agree with the `cfg(target_arch = "x86_64")` register code in
 /// `linux/debugger.rs`.
@@ -25,8 +28,13 @@ pub(crate) fn native_control_implemented(host_arch: &str) -> bool {
     host_arch == "x86_64"
 }
 
-/// The operations that need [`native_control_implemented`].
-const HOST_ISA_OPERATIONS: [DebugOperation; 3] = [
+/// The operations that need [`native_control_implemented`]: each reads the
+/// tracee's registers (launch at the exec stop, continue and step on the way
+/// off a breakpoint, event polling at every stop) or writes `INT3`.
+const HOST_ISA_OPERATIONS: [DebugOperation; 6] = [
+    DebugOperation::Launch,
+    DebugOperation::ContinueExecution,
+    DebugOperation::PollEvent,
     DebugOperation::SingleStep,
     DebugOperation::SoftwareBreakpoints,
     DebugOperation::RegisterRead,
@@ -125,9 +133,11 @@ mod tests {
         let report = linux_ptrace_capabilities("x86_64");
         assert_eq!(report, before);
         for operation in HOST_ISA_OPERATIONS {
-            assert_eq!(
-                support(&report, operation),
-                &OperationSupport::Supported,
+            assert!(
+                !matches!(
+                    support(&report, operation),
+                    OperationSupport::Unsupported { .. }
+                ),
                 "{operation:?}"
             );
         }
@@ -136,16 +146,27 @@ mod tests {
 
     /// On AArch64 (and any other non-x86-64 host) the backend would write an
     /// x86 `INT3` into the tracee and cannot read registers, so the report
-    /// must not claim either. Only those three operations change.
+    /// must claim neither, nor any operation that takes a stop. Only those
+    /// six operations change; attach stays conditional.
     #[test]
-    fn a_non_x86_64_host_reports_breakpoints_stepping_and_registers_unsupported() {
+    fn a_non_x86_64_host_reports_every_operation_that_needs_registers_unsupported() {
+        // Spelled out rather than read from `HOST_ISA_OPERATIONS`, so that
+        // dropping one from the list fails here.
+        let needs_registers = [
+            DebugOperation::Launch,
+            DebugOperation::ContinueExecution,
+            DebugOperation::PollEvent,
+            DebugOperation::SingleStep,
+            DebugOperation::SoftwareBreakpoints,
+            DebugOperation::RegisterRead,
+        ];
         let x86_64 = linux_ptrace_capabilities("x86_64");
         for host_arch in ["aarch64", "arm", "riscv64", "x86"] {
             assert!(!native_control_implemented(host_arch), "{host_arch}");
             let report = linux_ptrace_capabilities(host_arch);
             assert_eq!(report.operations.len(), DebugOperation::ALL.len());
             for entry in &report.operations {
-                let expected = if HOST_ISA_OPERATIONS.contains(&entry.operation) {
+                let expected = if needs_registers.contains(&entry.operation) {
                     OperationSupport::Unsupported {
                         reason: CapabilityReason::NativeDebuggerNotImplemented,
                     }
@@ -159,16 +180,25 @@ mod tests {
                 );
             }
 
+            // Attach takes no stop of its own and reads no registers.
+            assert_eq!(
+                support(&report, DebugOperation::Attach),
+                &OperationSupport::Conditional {
+                    requirements: vec![RuntimeRequirement::PtracePolicyAllowsAttach],
+                },
+                "{host_arch}"
+            );
+
             let json = serde_json::to_value(&report).unwrap();
-            let breakpoints = json["operations"]
+            let launch = json["operations"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|entry| entry["operation"] == "software_breakpoints")
+                .find(|entry| entry["operation"] == "launch")
                 .unwrap();
-            assert_eq!(breakpoints["support"]["status"], "unsupported");
+            assert_eq!(launch["support"]["status"], "unsupported");
             assert_eq!(
-                breakpoints["support"]["reason"],
+                launch["support"]["reason"],
                 "native_debugger_not_implemented"
             );
         }

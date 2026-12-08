@@ -465,10 +465,12 @@ Windows uses the Win32 debug API for x86-64 processes and for 32-bit x86 process
 under WOW64. It is the `windows_native_debugger` build feature, on by default in
 release builds; a build without default features leaves it out. Check
 `debug capabilities` on the installed build for operation-level availability.
-On Linux, software breakpoints, single-step and register reads are implemented
-for x86-64 hosts only; on other Linux hosts (AArch64, ARM) the report lists them
-as `unsupported` with reason `native_debugger_not_implemented`, and setting a
-breakpoint is refused before the target's memory is touched.
+On Linux, register reads, software breakpoints and every operation that takes a
+stop (launch, continue, single-step, event polling) are implemented for x86-64
+hosts only. On other Linux hosts (AArch64, ARM) the report lists them as
+`unsupported` with reason `native_debugger_not_implemented`, and each is refused
+with that reason before a child is started or the target is resumed or written.
+Attach, detach, memory access and module lists work there.
 
 Linux launch starts
 the child with `PTRACE_TRACEME` and returns at the exec stop, before the target

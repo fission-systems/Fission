@@ -31,27 +31,44 @@ use std::time::{Duration, Instant};
 /// compiling with the (default) debugger feature.
 #[cfg(not(target_arch = "x86_64"))]
 fn unsupported_host_registers() -> FissionError {
+    not_on_this_host(
+        "register access",
+        "the backend reads the x86-64 user_regs_struct only",
+    )
+}
+
+/// Why an operation that stops the tracee is refused: every stop is taken by
+/// reading the tracee's registers.
+const NEEDS_REGISTERS: &str =
+    "it reads the tracee's registers at every stop, which this backend does on x86-64 only";
+
+/// Why a software breakpoint is refused: it is x86 `INT3` (`0xCC`). On any
+/// other host that byte lands in the middle of the tracee's code (on AArch64,
+/// over the low byte of a 4-byte instruction) and the program runs on into a
+/// corrupted instruction.
+const WRITES_INT3: &str =
+    "the breakpoint instruction is x86 INT3, which would corrupt this host's code";
+
+/// The refusal of an operation this backend implements for x86-64 hosts only,
+/// carrying the capability report's reason for it on any other host.
+fn not_on_this_host(operation: &str, why: &str) -> FissionError {
     FissionError::debug(format!(
-        "native register access on Linux is implemented for x86-64 hosts only (this host is {})",
+        "{operation} on Linux is implemented for x86-64 hosts only \
+         (this host is {}; native_debugger_not_implemented): {why}",
         std::env::consts::ARCH
     ))
 }
 
-/// Refuse a software breakpoint on a host this backend has no breakpoint
-/// instruction for. It writes x86 `INT3` (`0xCC`); on any other host that byte
-/// lands in the middle of the tracee's code (on AArch64, over the low byte of
-/// a 4-byte instruction) and the program runs on into a corrupted instruction.
-/// Checked before the tracee's memory is read or written.
-fn ensure_breakpoint_instruction_host() -> FissionResult<()> {
+/// Refuse `operation` up front on a host where the capability report lists it
+/// as `unsupported` (`linux_host::linux_ptrace_capabilities`): before a child
+/// is started or the tracee is resumed, read or written. On x86-64 this is
+/// `Ok(())`.
+fn ensure_native_control_host(operation: &str, why: &str) -> FissionResult<()> {
     if native_control_implemented(std::env::consts::ARCH) {
-        return Ok(());
+        Ok(())
+    } else {
+        Err(not_on_this_host(operation, why))
     }
-    Err(FissionError::debug(format!(
-        "native software breakpoints on Linux are implemented for x86-64 hosts only \
-         (this host is {}): the breakpoint instruction is x86 INT3, which would corrupt \
-         this host's code",
-        std::env::consts::ARCH
-    )))
 }
 
 /// Linux debugger implementation using ptrace
@@ -180,7 +197,7 @@ impl LinuxDebugger {
         // Only `set_sw_breakpoint` records a software breakpoint, and it
         // refuses on such a host; the write of `INT3` below is guarded here
         // as well, before the first byte is touched.
-        ensure_breakpoint_instruction_host()?;
+        ensure_native_control_host("software breakpoint", WRITES_INT3)?;
         Self::poke_byte(pid, pc, original)?;
         let stepped = ptrace::step(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Step over breakpoint failed: {}", e)))
@@ -640,6 +657,10 @@ impl ExecutionBackend for LinuxDebugger {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
 
+        // Refused before a child exists: the exec stop is taken by reading
+        // its registers, so there is nothing to kill or detach afterwards.
+        ensure_native_control_host("launch", NEEDS_REGISTERS)?;
+
         if self.is_attached() {
             return Err(FissionError::debug(
                 "Detach from the current process before launching another one",
@@ -805,6 +826,8 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::sys::ptrace;
         use nix::unistd::Pid;
 
+        ensure_native_control_host("continue", NEEDS_REGISTERS)?;
+
         let pid = self
             .target_pid
             .ok_or_else(|| FissionError::debug("Not attached"))?;
@@ -854,6 +877,8 @@ impl ExecutionBackend for LinuxDebugger {
     fn single_step(&mut self) -> FissionResult<()> {
         use nix::sys::ptrace;
         use nix::unistd::Pid;
+
+        ensure_native_control_host("single-step", NEEDS_REGISTERS)?;
 
         let pid = self
             .target_pid
@@ -923,6 +948,8 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::sys::signal::Signal;
         use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
         use nix::unistd::Pid;
+
+        ensure_native_control_host("poll_event", NEEDS_REGISTERS)?;
 
         if let Some(event) = self.pending_events.pop_front() {
             self.state.event_count = self.state.event_count.saturating_add(1);
@@ -1020,7 +1047,7 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::sys::ptrace;
         use nix::unistd::Pid;
 
-        ensure_breakpoint_instruction_host()?;
+        ensure_native_control_host("software breakpoint", WRITES_INT3)?;
 
         let pid = self
             .target_pid
@@ -1839,7 +1866,9 @@ mod tests {
                 Ok(()) => return Err(format!("a software breakpoint at {code:#x} was accepted")),
                 Err(error) => error.to_string(),
             };
-            if !refused.contains("x86-64 hosts only") {
+            if !refused.contains("software breakpoint")
+                || !refused.contains("native_debugger_not_implemented")
+            {
                 return Err(format!("refused for another reason: {refused}"));
             }
             let after = (0..4)
