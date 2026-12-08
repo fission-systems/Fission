@@ -74,7 +74,7 @@ pub enum ParsedInvocation {
     /// Machine-readable description of the CLI contract
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
-    Skill,
+    Skill(SkillArgs),
     /// A Model Context Protocol server on stdio
     Mcp,
     /// The SLEIGH language IDs this build can lift
@@ -425,6 +425,26 @@ pub struct LanguagesArgs {
     pub json: bool,
 }
 
+/// `fission_cli skill`: print the agent guide, or install it where coding agents read skills.
+#[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillArgs {
+    /// Write the guide as fission/SKILL.md into the skill directory of each coding agent found (Claude Code, Codex, OpenCode)
+    #[arg(long)]
+    pub install: bool,
+    /// Install into DIR/fission/SKILL.md instead of the agents' directories
+    #[arg(long, value_name = "DIR", requires = "install")]
+    pub dir: Option<PathBuf>,
+    /// Report what would be written without writing anything
+    #[arg(long = "dry-run", requires = "install")]
+    pub dry_run: bool,
+    /// Replace a SKILL.md that differs from this build's guide
+    #[arg(long, requires = "install")]
+    pub force: bool,
+    /// Output the install report in JSON format
+    #[arg(short, long, requires = "install")]
+    pub json: bool,
+}
+
 /// `fission_cli schema`: describe the `--contract v1` envelope and error codes.
 #[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchemaArgs {
@@ -694,11 +714,12 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Fid(FidArgs),
     /// Fuzz a function or program in the emulator, guided by edge coverage
     Fuzz(FuzzArgs),
-    /// Print the agent usage guide (SKILL.md) built into this binary
+    /// Print the agent usage guide (SKILL.md) built into this binary, or install it for coding agents
     #[command(
-        long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
+        long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running.\n\nWith --install, write it as fission/SKILL.md into the user skill directory of each coding agent found in your home directory: Claude Code (~/.claude/skills), Codex (~/.agents/skills) and OpenCode (~/.config/opencode/skills). --dir installs into DIR/fission/SKILL.md instead. Nothing is fetched from the network, and a SKILL.md that differs from this build's copy is left alone unless --force is given.",
+        after_help = "Examples:\n  fission_cli skill\n  fission_cli skill --install\n  fission_cli skill --install --dry-run\n  fission_cli skill --install --dir .claude/skills\n  fission_cli --contract v1 skill --install --json"
     )]
-    Skill,
+    Skill(SkillArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
         long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, quotient, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
@@ -1949,7 +1970,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
             ("resources", "resources")
         }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
-        ParsedInvocation::Skill => ("skill", "skill"),
+        ParsedInvocation::Skill(_) => ("skill", "skill"),
         ParsedInvocation::Mcp => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
@@ -2324,7 +2345,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Sandbox(sandbox) => return ParsedInvocation::Sandbox(sandbox),
                 CliCommand::Verify(verify) => return ParsedInvocation::Verify(verify),
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
-                CliCommand::Skill => return ParsedInvocation::Skill,
+                CliCommand::Skill(skill) => return ParsedInvocation::Skill(skill),
                 CliCommand::Mcp => return ParsedInvocation::Mcp,
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
@@ -2390,7 +2411,7 @@ mod tests {
             ParsedInvocation::Sandbox(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Verify(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Skill => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Skill(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),
