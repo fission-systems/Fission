@@ -1,4 +1,5 @@
 use super::calls::callee_return_stack_delta;
+use super::memory::signed_const_displacement;
 use super::*;
 use crate::midend::cspec::RegisterNamer;
 use std::collections::VecDeque;
@@ -913,6 +914,41 @@ pub(super) fn infer_frame_relative_rsp_offsets(
     Some(offsets)
 }
 
+/// [`infer_block_stack_pointer_table`]'s coordinates alone.
+#[cfg(test)]
+pub(super) fn infer_block_stack_pointer_deltas(
+    pcode: &PcodeFunction,
+    options: &MlilPreviewOptions,
+    type_context: Option<&PreviewTypeContext>,
+    successors: &[Vec<usize>],
+    stack_frame_size: i64,
+    frame_pointer_bias: Option<i64>,
+) -> HashMap<LoweringSite, i64> {
+    infer_block_stack_pointer_table(
+        pcode,
+        options,
+        type_context,
+        successors,
+        stack_frame_size,
+        frame_pointer_bias,
+    )
+    .deltas
+}
+
+/// The block stack-pointer walk's result: the proven coordinates, and the
+/// blocks it found two predecessors reaching with different proven ones.
+#[derive(Default)]
+pub(super) struct BlockStackPointerTable {
+    /// See [`infer_block_stack_pointer_table`].
+    pub(super) deltas: HashMap<LoweringSite, i64>,
+    /// Blocks two predecessors reach with the stack pointer proven at
+    /// different depths. A site there has no one coordinate, and the block's
+    /// start is not one of them. A block unproven only because a predecessor
+    /// is (a call whose pop nothing proves, an `esp` write the walk does not
+    /// read) is not here.
+    pub(super) join_conflicts: HashSet<usize>,
+}
+
 /// The stack pointer's coordinate -- bytes above the post-prologue depth --
 /// at each op of every block past the entry block where it is proven; the
 /// coordinate an op reads, as for the prologue table.
@@ -935,15 +971,18 @@ pub(super) fn infer_frame_relative_rsp_offsets(
 /// `callee_stack_frame_of_call`); the cspec's default prototype
 /// (`extrapop`, which for `x86gcc.cspec` is the return address alone); and
 /// otherwise unproven, with every later site of the block.
-pub(super) fn infer_block_stack_pointer_deltas(
+///
+/// The joins whose predecessors disagree are returned beside the
+/// coordinates ([`BlockStackPointerTable::join_conflicts`]).
+pub(super) fn infer_block_stack_pointer_table(
     pcode: &PcodeFunction,
     options: &MlilPreviewOptions,
     type_context: Option<&PreviewTypeContext>,
     successors: &[Vec<usize>],
     stack_frame_size: i64,
     frame_pointer_bias: Option<i64>,
-) -> HashMap<LoweringSite, i64> {
-    let mut deltas = HashMap::default();
+) -> BlockStackPointerTable {
+    let mut table = BlockStackPointerTable::default();
     // The walk models the x86 call (a return-address push the callee's
     // `ret` takes back) and the x86 entry table beside it. Where that table
     // is not built the entry block keeps the old reading, and a table for
@@ -954,7 +993,7 @@ pub(super) fn infer_block_stack_pointer_deltas(
         || pcode.blocks.len() < 2
         || successors.len() != pcode.blocks.len()
     {
-        return deltas;
+        return table;
     }
     let probe_calls = alloca_probe_call_addresses(pcode, options, type_context);
     let Some(walker) = BlockStackWalker::new(
@@ -965,7 +1004,7 @@ pub(super) fn infer_block_stack_pointer_deltas(
         stack_frame_size,
         frame_pointer_bias,
     ) else {
-        return deltas;
+        return table;
     };
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Start {
@@ -993,6 +1032,10 @@ pub(super) fn infer_block_stack_pointer_deltas(
             let joined = match (*slot, exit) {
                 (Start::Unreached, Some(at)) => Start::At(at),
                 (Start::At(seen), Some(at)) if seen == at => Start::At(seen),
+                (Start::At(_), Some(_)) => {
+                    table.join_conflicts.insert(successor);
+                    Start::Unproven
+                }
                 _ => Start::Unproven,
             };
             if joined != *slot {
@@ -1007,11 +1050,13 @@ pub(super) fn infer_block_stack_pointer_deltas(
         };
         for (op_idx, coordinate) in walker.walk(block, at).at_op.into_iter().enumerate() {
             if let Some(coordinate) = coordinate {
-                deltas.insert(LoweringSite { block_idx, op_idx }, coordinate);
+                table
+                    .deltas
+                    .insert(LoweringSite { block_idx, op_idx }, coordinate);
             }
         }
     }
-    deltas
+    table
 }
 
 /// Walks one block's stack-pointer moves; see
@@ -1157,7 +1202,10 @@ impl<'a> BlockStackWalker<'a> {
                 }
                 if let Some(output) = op.output.as_ref() {
                     let key = VarnodeKey::from(output);
-                    match (op.opcode, op.inputs.first().and_then(const_offset)) {
+                    match (
+                        op.opcode,
+                        op.inputs.first().and_then(signed_const_displacement),
+                    ) {
                         (PcodeOpcode::Copy, Some(value)) => {
                             known_consts.insert(key, value);
                         }
@@ -1202,6 +1250,10 @@ impl<'a> BlockStackWalker<'a> {
     /// constant, directly or through a temporary `stack_addresses` holds.
     /// `None` for anything else (`pop ebp`, `leave`'s reload, `mov ebp,
     /// eax`).
+    ///
+    /// A constant is read at its own width: the lifter stores `lea esp,
+    /// [esp-0x42c]`'s displacement as the four-byte `0xfffffbd4`, and read as
+    /// unsigned it put the stack pointer four gigabytes above the entry.
     fn stack_address_set_by(
         &self,
         op: &PcodeOp,
@@ -1219,17 +1271,17 @@ impl<'a> BlockStackWalker<'a> {
         match (op.opcode, op.inputs.as_slice()) {
             (PcodeOpcode::Copy, [input]) => address_of(input),
             (PcodeOpcode::PtrAdd, [base, amount]) => {
-                address_of(base)?.checked_add(const_offset(amount)?)
+                address_of(base)?.checked_add(signed_const_displacement(amount)?)
             }
             // SLEIGH's x86 effective address puts the displacement first:
             // `lea esp, [esp-0x5c]` and `[esp+0x4c]` lift as `tmp = 0x..a4 +
             // ESP`. Addition commutes; `PtrAdd`'s operands do not.
             (PcodeOpcode::IntAdd, [left, right]) => address_of(left)
-                .zip(const_offset(right))
-                .or_else(|| address_of(right).zip(const_offset(left)))
+                .zip(signed_const_displacement(right))
+                .or_else(|| address_of(right).zip(signed_const_displacement(left)))
                 .and_then(|(address, amount)| address.checked_add(amount)),
             (PcodeOpcode::IntSub | PcodeOpcode::PtrSub, [base, amount]) => {
-                address_of(base)?.checked_sub(const_offset(amount)?)
+                address_of(base)?.checked_sub(signed_const_displacement(amount)?)
             }
             _ => None,
         }
@@ -1250,7 +1302,8 @@ impl<'a> BlockStackWalker<'a> {
             is_register_varnode(vn) && vn.offset == self.stack_pointer && vn.size == pointer_size
         };
         let constant = |vn: &Varnode| {
-            const_offset(vn).or_else(|| known_consts.get(&VarnodeKey::from(vn)).copied())
+            signed_const_displacement(vn)
+                .or_else(|| known_consts.get(&VarnodeKey::from(vn)).copied())
         };
         let Some(output) = op.output.as_ref() else {
             return Some(delta);
@@ -2395,6 +2448,39 @@ mod tests {
         );
         assert_eq!(coordinate(&table, 2, 0), Some(0));
         assert_eq!(coordinate(&table, 3, 0), None);
+    }
+
+    /// `lea esp, [esp-0x5c]` as the lifter hands it over: the displacement
+    /// first, and stored as the four-byte unsigned `0xffffffa4`. Read without
+    /// its width, the stack pointer stood four gigabytes above the entry, and
+    /// every slot named from there was sized to match.
+    #[test]
+    fn a_lea_frame_displacement_is_read_at_its_own_width() {
+        let esp = reg(0x10, 4);
+        let mut lea = at_address(
+            0x1100,
+            vec![
+                op(
+                    0,
+                    PcodeOpcode::IntAdd,
+                    Some(tmp(0x7600, 4)),
+                    vec![imm(0xffff_ffa4, 4), esp.clone()],
+                ),
+                op(1, PcodeOpcode::Copy, Some(esp), vec![tmp(0x7600, 4)]),
+            ],
+        );
+        lea.extend(probe(0x1108));
+        let successors = vec![vec![1], vec![]];
+        let func = function(vec![esp_move(0x1000, true, 0x10), lea], &successors);
+        let table = infer_block_stack_pointer_deltas(
+            &func,
+            &x86_32_options(),
+            None,
+            &successors,
+            0x10,
+            None,
+        );
+        assert_eq!(coordinate(&table, 1, 2), Some(-0x5c));
     }
 
     /// What a call takes off the stack beyond its return address: the

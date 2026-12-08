@@ -6,3 +6,4 @@ pub(in crate::midend::builder) mod aggregate_recovery;
 pub(in crate::midend::builder) mod param_width_evidence;
 mod stack_slot_diagnostics;
 mod stack_slots;
+pub(in crate::midend::builder) use stack_slots::signed_const_displacement;

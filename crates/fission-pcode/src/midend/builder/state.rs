@@ -254,6 +254,9 @@ pub(crate) struct PreviewBuilder<'a> {
     /// block began, at each op where that is proven. See
     /// `entry_analysis::infer_block_stack_pointer_deltas`.
     pub(crate) block_stack_pointer_deltas: HashMap<LoweringSite, i64>,
+    /// Blocks two predecessors reach with the stack pointer proven at
+    /// different depths. See `entry_analysis::BlockStackPointerTable`.
+    pub(crate) stack_pointer_join_conflicts: HashSet<usize>,
     /// Whether the frame pointer holds this function's frame wherever it is
     /// read, so `[ebp+k]` names a frame slot. See
     /// `entry_analysis::frame_pointer_holds_frame`.

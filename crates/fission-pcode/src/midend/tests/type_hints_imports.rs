@@ -4411,3 +4411,34 @@ fn x86_32_declared_arity_reads_a_displacement_first_slot_at_an_unproven_stack_po
     let call = call_line(&rendered, "two_args");
     assert!(call.contains("two_args(5, 7)"), "{rendered}");
 }
+
+/// `call g; mov [esp+4], 7; mov [esp], 5; call f; mov [esp+0x20], ecx`, where
+/// nothing proves what `g` pops (no callee frame, no cspec default): every
+/// site after `g` is unproven, though no two paths disagree there. Each
+/// slot keeps the block's start, as before the walk: one coordinate for the
+/// stores and the call, so `f` takes both staged arguments, and the spill
+/// past it is a named slot. Refusing those sites a coordinate turned the
+/// staging into raw `*(uint *)(4 + esp) = 7;` stores and printed `f(5)`.
+#[test]
+fn x86_32_slots_after_a_call_whose_pop_is_unknown_keep_their_names() {
+    let esp = reg(0x10, 4);
+    let ecx = reg(0x4, 4);
+    let func = x86_32_import_caller(vec![
+        x86_32_call(0x401000, 5, Some(0x401200), None),
+        x86_32_store_esp_as_lifted(0x401005, 4, cst(7, 4)),
+        x86_32_ops(
+            0x40100d,
+            vec![(PcodeOpcode::Store, None, vec![cst(3, 4), esp, cst(5, 4)])],
+        ),
+        x86_32_call(0x401014, 5, Some(0x401100), None),
+        x86_32_store_esp_as_lifted(0x401019, 0x20, ecx),
+    ]);
+
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let call = call_line(&rendered, "sub_401100");
+    assert!(call.contains("sub_401100(5, 7)"), "{rendered}");
+    assert!(
+        !rendered.contains("esp"),
+        "a slot after the call is a raw stack address:\n{rendered}"
+    );
+}

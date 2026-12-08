@@ -29,7 +29,7 @@ pub(in crate::midend::builder) struct ResolvedGlobalPointer {
 /// `signed_constant_delta` applies in the SSA builder. A four-byte
 /// displacement whose top bit is set is negative in every calling convention
 /// here; read as unsigned it would address four gigabytes up the stack.
-fn signed_const_displacement(vn: &Varnode) -> Option<i64> {
+pub(in crate::midend::builder) fn signed_const_displacement(vn: &Varnode) -> Option<i64> {
     let raw = const_offset(vn)?;
     let bits = vn.size.checked_mul(8)?;
     if !(1..64).contains(&bits) {
@@ -1438,12 +1438,19 @@ impl<'a> PreviewBuilder<'a> {
             if site.block_idx != 0 && self.block_writes_rsp_register(site.block_idx) {
                 return None;
             }
-            // Where the walk models the call (x86), it proves every site it
-            // can. A site it could not prove has no coordinate: taking the
-            // block's start for it gave every push after an unread `lea esp,
-            // [esp-0x5c]` the same slot, and two pushes printed as one
-            // `local_0`.
+            // An x86-32 block two predecessors reach at different proven
+            // depths has no one coordinate, and its start is not one of
+            // them: taken for it, two pushes there printed as one `local_0`.
+            // Such a site has none. A site unproven only because a
+            // predecessor is (after a call whose pop nothing proves) keeps
+            // the block's start: refusing it there turned staged `mov
+            // [esp+k]` arguments after every unknown call into raw stores,
+            // dropped them from their call (10 and 15 call sites on two
+            // 32-bit PEs), and made an x86-64 `_start` store diverge under
+            // `verify`.
             if self.options.calling_convention.call_pushes_return_address()
+                && !self.options.is_64bit
+                && self.stack_pointer_join_conflicts.contains(&site.block_idx)
                 && !self.stack_pointer_coordinate_proven(site)
             {
                 return None;
