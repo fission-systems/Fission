@@ -7462,6 +7462,13 @@ fn a_narrow_read_of_a_wider_call_result_is_its_low_part() {
     };
     let (_, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &xmm0_low);
     assert!(!matches!(lowered, PreHirExpr::Cast { .. }), "{lowered:?}");
+    // A read in another address space than the carrier: the unique-space
+    // `eax` spelling beside a register-space `rax` carrier. Offsets in
+    // different spaces are not comparable, so the read is not claimed as the
+    // carrier's low part and keeps the binding as before.
+    let unique_eax = register(UNIQUE_SPACE_ID, crate::arch::x86::X86_REG_BASE, 4);
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &unique_eax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
 }
 
 /// Diamond whose join returns the ABI return register without naming it in

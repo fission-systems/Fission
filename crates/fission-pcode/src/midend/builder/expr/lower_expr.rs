@@ -214,18 +214,24 @@ impl<'a> PreviewBuilder<'a> {
     /// ignores too.
     ///
     /// Only a read of the carrier's least-significant bytes is its low part:
-    /// in register space, the same offset on a little-endian target and the
-    /// same end on a big-endian one. Outside register space the read already
-    /// passed `is_primary_return_register`, which admits only `rax`/`eax`
-    /// there -- both low parts. Any other read keeps the binding as before.
+    /// the same offset on a little-endian target and the same end on a
+    /// big-endian one. Offsets are comparable only within one numbering: both
+    /// in register space (whose ids share register offsets), or both in the
+    /// same other space (the unique-space `rax`/`eax` spelling). A read and a
+    /// carrier in different spaces are not compared, so the read is not
+    /// claimed as a low part. Any read that is not a low part keeps the
+    /// binding as before.
     fn call_result_read(&self, call_site: LoweringSite, name: String, vn: &Varnode) -> PreHirExpr {
         let read = PreHirExpr::Var(name);
         let is_low_part = self
             .call_result_carriers
             .get(&call_site)
             .is_some_and(|carrier| {
-                if !(is_register_space_id(carrier.space_id) && is_register_space_id(vn.space_id)) {
-                    return true;
+                let same_numbering = carrier.space_id == vn.space_id
+                    || (is_register_space_id(carrier.space_id)
+                        && is_register_space_id(vn.space_id));
+                if !same_numbering {
+                    return false;
                 }
                 if self.options.is_big_endian {
                     vn.offset.checked_add(u64::from(vn.size))
