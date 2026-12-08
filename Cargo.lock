@@ -492,7 +492,7 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fission-analysis-db"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-loader",
  "serde",
@@ -501,7 +501,7 @@ dependencies = [
 
 [[package]]
 name = "fission-analysis-kernel"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-analysis-db",
  "fission-analysis-kernel",
@@ -517,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "fission-analysis-protocol"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "fission-causal"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fission-emulator",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "fission-cli"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "fission-core"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fission-resources",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "fission-cspec"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fission-core",
@@ -606,7 +606,7 @@ dependencies = [
 
 [[package]]
 name = "fission-decompiler"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-analysis-db",
  "fission-analysis-protocol",
@@ -631,7 +631,7 @@ dependencies = [
 
 [[package]]
 name = "fission-dir"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fission-core",
@@ -653,14 +653,13 @@ dependencies = [
 
 [[package]]
 name = "fission-dynamic"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fission-core",
  "fission-emulator",
  "fission-evidence",
  "fission-loader",
- "fission-plugin",
  "fission-sleigh",
  "fission-ttd",
  "libc",
@@ -669,12 +668,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "tracing",
  "windows",
 ]
 
 [[package]]
 name = "fission-emulator"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -693,7 +693,7 @@ dependencies = [
 
 [[package]]
 name = "fission-evidence"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-util",
  "serde",
@@ -703,7 +703,7 @@ dependencies = [
 
 [[package]]
 name = "fission-fuzz"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fission-emulator",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "fission-loader"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "cpp_demangle",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "fission-mcp"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-core"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
  "fission-loader",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-normalize"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
  "fission-midend-core",
@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-prehir"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
  "fission-midend-core",
@@ -783,7 +783,7 @@ dependencies = [
 
 [[package]]
 name = "fission-midend-structuring"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
  "fission-midend-core",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "fission-pcode"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
  "fission-cspec",
@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "fission-pcode-ir"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -822,23 +822,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "fission-plugin"
-version = "0.8.0"
-dependencies = [
- "anyhow",
- "fission-core",
- "fission-loader",
- "fission-util",
- "libc",
- "serde",
- "serde_json",
- "tracing",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "fission-project"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-loader",
  "fission-util",
@@ -849,7 +834,7 @@ dependencies = [
 
 [[package]]
 name = "fission-quotient"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fission-decompiler",
@@ -867,11 +852,11 @@ dependencies = [
 
 [[package]]
 name = "fission-resources"
-version = "0.8.0"
+version = "1.1.0"
 
 [[package]]
 name = "fission-script"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
  "fission-dynamic",
@@ -885,7 +870,7 @@ dependencies = [
 
 [[package]]
 name = "fission-signatures"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
  "fission-util",
@@ -900,7 +885,7 @@ dependencies = [
 
 [[package]]
 name = "fission-slacomp"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-util",
  "flate2",
@@ -908,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "fission-sleigh"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -929,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "fission-sleigh-specs"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-util",
  "tracing",
@@ -938,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "fission-solver"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "tracing",
@@ -946,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "fission-static"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -969,14 +954,14 @@ dependencies = [
 
 [[package]]
 name = "fission-ttd"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-core",
 ]
 
 [[package]]
 name = "fission-util"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -984,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "fission-wasm"
-version = "0.8.0"
+version = "1.1.0"
 dependencies = [
  "fission-cli",
  "fission-core",
@@ -2350,9 +2335,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3180,7 +3165,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.8.0"
+version = "1.1.0"
 
 [[package]]
 name = "yoke"

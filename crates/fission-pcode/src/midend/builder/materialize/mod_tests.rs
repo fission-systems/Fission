@@ -7474,6 +7474,102 @@ fn aarch64_guarded_loop_exit_recovers_common_low_lane_carrier() {
     );
 }
 
+/// `call f; test eax, eax` when the call's result is also read as `rax`: the
+/// result binding is 64 bits wide (the widest read), so the 32-bit read is
+/// its low half, not the whole register. Without the narrowing, `eax == 0`
+/// lowers to `rax == 0`, which also tests the upper half the machine ignores.
+#[test]
+fn a_narrow_read_of_a_wider_call_result_is_its_low_part() {
+    let rax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 8);
+    let eax = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0, 4);
+    let saved = register(RUST_SLEIGH_REGISTER_SPACE_ID, 0x18, 8);
+    let lower_after_call = |reads: Vec<Varnode>, read: &Varnode| {
+        let mut ops = vec![op(0, PcodeOpcode::Call, None, vec![constant(0x2000)])];
+        for (i, r) in reads.iter().enumerate() {
+            // A narrow read projects into a unique temp, the one shape the
+            // width proof admits; a full read goes to another register.
+            let out = if r.size == 8 {
+                saved.clone()
+            } else {
+                Varnode {
+                    size: r.size,
+                    ..crate::midend::builder::materialize::test_support::varnode(
+                        0x100 + i as u64 * 0x10,
+                    )
+                }
+            };
+            ops.push(op(
+                i as u32 + 1,
+                PcodeOpcode::Copy,
+                Some(out),
+                vec![r.clone()],
+            ));
+        }
+        // A full overwrite ends the result's life, so only these reads size it.
+        ops.push(op(
+            9,
+            PcodeOpcode::Copy,
+            Some(rax.clone()),
+            vec![constant(0)],
+        ));
+        let pcode = pcode_function(vec![block(ops)]);
+        let options = crate::midend::builder::materialize::test_support::test_options();
+        let mut builder = PreviewBuilder::new(&pcode, &options, None);
+        let site = LoweringSite {
+            block_idx: 0,
+            op_idx: 0,
+        };
+        let name = builder.ensure_call_result_binding(site, &pcode.blocks[0].ops[0]);
+        builder.current_lowering_site = Some(LoweringSite {
+            block_idx: 0,
+            op_idx: 1,
+        });
+        let lowered = builder
+            .lower_varnode(read, &mut HashSet::default())
+            .expect("lowers");
+        (name, lowered)
+    };
+
+    // Read as both `eax` and `rax`: the binding is 64-bit, `eax` its low half.
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &eax);
+    assert_eq!(
+        lowered,
+        PreHirExpr::Cast {
+            ty: type_from_size(4, false),
+            expr: Box::new(PreHirExpr::Var(name.clone())),
+        }
+    );
+    // The full-width read is the binding itself.
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &rax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+    // Read only as `eax`: the binding is already 32-bit, nothing to narrow.
+    let (name, lowered) = lower_after_call(vec![eax.clone()], &eax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+    // A read that is not the carrier's low bytes -- the float return register
+    // beside an integer result -- is not a truncation of that result.
+    let options = crate::midend::builder::materialize::test_support::test_options();
+    let probe = pcode_function(vec![block(Vec::new())]);
+    let float_ret = PreviewBuilder::new(&probe, &options, None)
+        .register_namer()
+        .float_return_registers()
+        .into_iter()
+        .next()
+        .expect("x64 cspec has a float return register");
+    let xmm0_low = Varnode {
+        size: 4,
+        ..float_ret
+    };
+    let (_, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &xmm0_low);
+    assert!(!matches!(lowered, PreHirExpr::Cast { .. }), "{lowered:?}");
+    // A read in another address space than the carrier: the unique-space
+    // `eax` spelling beside a register-space `rax` carrier. Offsets in
+    // different spaces are not comparable, so the read is not claimed as the
+    // carrier's low part and keeps the binding as before.
+    let unique_eax = register(UNIQUE_SPACE_ID, crate::arch::x86::X86_REG_BASE, 4);
+    let (name, lowered) = lower_after_call(vec![eax.clone(), rax.clone()], &unique_eax);
+    assert_eq!(lowered, PreHirExpr::Var(name));
+}
+
 /// Diamond whose join returns the ABI return register without naming it in
 /// the Return inputs. The join phi is read only implicitly by the Return.
 fn implicit_return_diamond(join_prefix: Vec<PcodeOp>) -> PcodeFunction {

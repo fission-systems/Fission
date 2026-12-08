@@ -195,12 +195,17 @@ fn describe(
 /// flag dropped them, and with them the only thing a consumer could have
 /// matched.
 pub fn recovered_variables(func: &HirFunction) -> Vec<RecoveredVariable> {
-    recovered_variables_with_instruction_addresses(func, &HashMap::default())
+    // No print to agree with: the plain `struct sN` spelling.
+    let names = super::printer::AggregateVariantScope::enter(Default::default());
+    recovered_variables_with_instruction_addresses(func, &HashMap::default(), &names)
 }
 
+/// `_names` is the proof that the type names are spelled the way the code
+/// beside them spells them (see `layered::with_printed_aggregate_names`).
 pub(crate) fn recovered_variables_with_instruction_addresses(
     func: &HirFunction,
     addresses_by_name: &HashMap<String, Vec<u64>>,
+    _names: &super::printer::AggregateVariantScope,
 ) -> Vec<RecoveredVariable> {
     let pointer_size = if func.is_64bit { 8 } else { 4 };
     let mut out = Vec::with_capacity(func.params.len() + func.locals.len());
@@ -312,7 +317,11 @@ mod tests {
         let mut addresses = HashMap::default();
         addresses.insert("local_value".to_string(), vec![0x1000, 0x1004]);
 
-        let variables = recovered_variables_with_instruction_addresses(&function, &addresses);
+        let variables = recovered_variables_with_instruction_addresses(
+            &function,
+            &addresses,
+            &super::super::printer::AggregateVariantScope::enter(Default::default()),
+        );
         assert_eq!(variables[0].addresses, vec![0x1000, 0x1004]);
         assert_eq!(
             serde_json::to_value(&variables[0]).unwrap()["addresses"],

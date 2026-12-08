@@ -362,21 +362,21 @@ fn should_drop_inner_scalar_cast(
         return outer_signed == inner_signed;
     }
 
-    // A widening cast cannot discard an intermediate cast that changes the
-    // source's signedness.  For example, `u64((u32)i32_value)` must clear the
-    // upper 32 bits before widening; rewriting it to `u64(i32_value)` changes
-    // a negative low lane into an all-ones 64-bit value.  Keep the inner cast
-    // whenever its signedness is known to differ from the source expression.
-    let Some((_, source_signed)) = scalar_cast_signature(source_ty) else {
-        // An unknown source type is not proof that the intermediate cast is
-        // redundant. Keep the old conservative behavior; the signed-lane
-        // case above is handled when the source signedness is known.
+    // Here `outer` widens `inner`.  `(outer)(inner)x == (outer)x` only when:
+    //  * `inner` does not narrow `x`.  `(u64)(u16)x` with a 32-bit `x` clears
+    //    bits 16..31 before widening; `(u64)x` keeps them.
+    //  * the extension `outer` applies to `inner` (it reads the signedness of
+    //    the inner expression) is the extension `(outer)x` applies to `x` (it
+    //    reads the signedness of `x`).  `u64((u32)i32_value)` zero-extends,
+    //    `u64(i32_value)` sign-extends.
+    // An unknown source type proves neither, so the inner cast is kept.
+    let Some((source_bits, source_signed)) = scalar_cast_signature(source_ty) else {
         return false;
     };
-    if source_signed != inner_signed {
+    if source_bits > inner_bits {
         return false;
     }
-    true
+    source_signed == inner_signed
 }
 
 #[cfg(test)]
@@ -385,6 +385,115 @@ mod tests {
 
     fn int_ty(bits: u32, signed: bool) -> NirType {
         NirType::Int { bits, signed }
+    }
+
+    /// `(u64)(u16)x` with an unsigned 32-bit `x` zero-extends the low 16
+    /// bits. Dropping the inner cast leaves `(u64)x`, which keeps bits 16..31.
+    #[test]
+    fn widening_cast_keeps_a_truncating_intermediate() {
+        let source = PreHirExpr::Binary {
+            op: PreHirBinaryOp::Shl,
+            lhs: Box::new(PreHirExpr::Var("a".to_string())),
+            rhs: Box::new(PreHirExpr::Var("b".to_string())),
+            ty: int_ty(32, false),
+        };
+        let expr = PreHirExpr::Cast {
+            ty: int_ty(64, false),
+            expr: Box::new(PreHirExpr::Cast {
+                ty: int_ty(16, false),
+                expr: Box::new(source),
+            }),
+        };
+
+        assert!(canonicalize_integer_expr(&expr).is_none());
+    }
+
+    /// Oracle-independent table: for every (source, inner, outer) width and
+    /// signedness, a fold the rule allows must give the same value as the
+    /// nested casts on every source value (widths are small so each value of
+    /// the source is tried).
+    #[test]
+    fn nested_cast_fold_only_when_it_preserves_the_value() {
+        fn mask(bits: u32) -> u64 {
+            (1u64 << bits) - 1
+        }
+        // C cast of an `from`-bit value (signedness `signed`) to `to` bits.
+        fn cast(v: u64, from: u32, signed: bool, to: u32) -> u64 {
+            let v = v & mask(from);
+            let v = if signed && from < to && (v >> (from - 1)) & 1 == 1 {
+                v | (mask(to) & !mask(from))
+            } else {
+                v
+            };
+            v & mask(to)
+        }
+        let (mut folded, mut refused) = (0, 0);
+        for sb in [2u32, 4, 8] {
+            for ss in [false, true] {
+                for ib in [2u32, 4, 8, 16] {
+                    for is in [false, true] {
+                        for ob in [2u32, 4, 8, 16] {
+                            for os in [false, true] {
+                                if (ib, is) == (ob, os) {
+                                    continue; // `inner_cast_ty == ty` is handled before this rule
+                                }
+                                let drop = should_drop_inner_scalar_cast(
+                                    &int_ty(ob, os),
+                                    &int_ty(ib, is),
+                                    &int_ty(sb, ss),
+                                );
+                                let preserved = (0..(1u64 << sb)).all(|x| {
+                                    cast(cast(x, sb, ss, ib), ib, is, ob) == cast(x, sb, ss, ob)
+                                });
+                                assert!(
+                                    !drop || preserved,
+                                    "unsound fold: source=({sb},{ss}) inner=({ib},{is}) outer=({ob},{os})"
+                                );
+                                if drop {
+                                    folded += 1;
+                                } else {
+                                    refused += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            folded > 0 && refused > 0,
+            "folded={folded} refused={refused}"
+        );
+    }
+
+    /// The cases the rule must keep folding and the ones it must refuse,
+    /// spelled out so a rule that refuses everything cannot pass.
+    #[test]
+    fn nested_cast_fold_is_kept_where_sound_and_refused_where_not() {
+        let drop = |s: (u32, bool), i: (u32, bool), o: (u32, bool)| {
+            should_drop_inner_scalar_cast(&int_ty(o.0, o.1), &int_ty(i.0, i.1), &int_ty(s.0, s.1))
+        };
+        // Non-narrowing intermediate with the source's signedness: folded.
+        assert!(drop((16, false), (32, false), (64, false)));
+        assert!(drop((32, false), (32, false), (64, false)));
+        assert!(drop((16, true), (32, true), (64, true)));
+        assert!(drop((32, true), (32, true), (64, true)));
+        // Outer narrower than inner: only the low bits of the source remain.
+        assert!(drop((32, false), (16, false), (8, false)));
+        assert!(drop((32, false), (64, true), (8, false)));
+        // A truncating intermediate under a widening cast: refused.
+        assert!(!drop((32, false), (16, false), (64, false)));
+        assert!(!drop((32, true), (16, true), (64, true)));
+        assert!(!drop((64, false), (8, false), (32, false)));
+        assert!(!drop((32, true), (8, true), (16, true)));
+        // A signedness-changing intermediate: refused.
+        assert!(!drop((32, true), (32, false), (64, false)));
+        // An unknown source proves nothing about the intermediate.
+        assert!(!should_drop_inner_scalar_cast(
+            &int_ty(64, false),
+            &int_ty(32, false),
+            &NirType::Unknown,
+        ));
     }
 
     #[test]

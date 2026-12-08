@@ -244,7 +244,7 @@ fn run() -> Result<()> {
         ParsedInvocation::Sandbox(args) => run_sandbox(args),
         ParsedInvocation::Verify(args) => run_verify(args),
         ParsedInvocation::Schema(args) => crate::cli::contract::run_schema(&args),
-        ParsedInvocation::Skill => crate::cli::skill::run_skill(),
+        ParsedInvocation::Skill(args) => crate::cli::skill::run_skill(&args),
         ParsedInvocation::Mcp => crate::cli::mcp::run_mcp(),
         ParsedInvocation::Languages(args) => languages::run(&args),
         ParsedInvocation::Call(args) => call::run(&args),
@@ -1346,6 +1346,7 @@ fn run_sandbox(args: crate::cli::args::SandboxArgs) -> Result<()> {
     // Protocol stdout is one JSON document. The guest bytes remain in VFS
     // and are attached to the typed report; text mode keeps console echo.
     emu.set_host_stdout_echo(!args.json);
+    emu.vfs.host_files = args.host_files.into();
 
     if let Some(info) = linux_image {
         emu.apply_linux_image(info)?;

@@ -172,6 +172,8 @@ pub(crate) struct PreviewBuilder<'a> {
     /// control transfers, so the result type is carried beside the binding
     /// name when a cspec return carrier is observed.
     pub(crate) call_result_types: HashMap<LoweringSite, NirType>,
+    /// The return register each call's result binding was sized against.
+    pub(crate) call_result_carriers: HashMap<LoweringSite, Varnode>,
     pub(crate) selector_representatives: BuilderCacheMap<(usize, u64, u64), PreHirExpr>,
     pub(crate) current_lowering_site: Option<LoweringSite>,
     /// Loops inside one instruction, by `(block, instruction address)`;

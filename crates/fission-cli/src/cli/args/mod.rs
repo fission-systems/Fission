@@ -74,7 +74,7 @@ pub enum ParsedInvocation {
     /// Machine-readable description of the CLI contract
     Schema(SchemaArgs),
     /// The agent usage guide for this CLI
-    Skill,
+    Skill(SkillArgs),
     /// A Model Context Protocol server on stdio
     Mcp,
     /// The SLEIGH language IDs this build can lift
@@ -97,7 +97,7 @@ pub enum ParsedInvocation {
 /// the loaded image, with the arguments given, and report how it ended.
 #[derive(Args, Clone, Debug, PartialEq, Eq)]
 #[command(
-    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThis runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
+    long_about = "Call one function in the emulator with chosen arguments and report how it ended.\n\nThe image is loaded as `sandbox` loads it, the function is entered with the arguments in the calling convention's integer argument slots and a return address nothing maps, and the run ends when it returns there. Every call starts from the same freshly loaded image, so one call cannot see another's writes.\n\nWith `--stub-calls VALUE` every call the function makes is stopped at the call instruction instead of run: its arguments are recorded, VALUE is put in the return register, and execution continues after the call. The report then lists those calls and every byte the function stored outside its own stack frame.\n\nThe emulated program may open any existing host file unless `--host-files deny` is given (then only the binary itself exists for it). This runs the binary's code (emulated, not on the host): use it only on binaries you are allowed to execute.",
     after_help = "Examples:\n  fission_cli call app.elf --name add --arg 2 --arg 3 --json\n  fission_cli call app.elf --addr 0x401130 --arg 0x10 --stub-calls 0 --json"
 )]
 pub struct CallArgs {
@@ -125,6 +125,12 @@ pub struct CallArgs {
     #[arg(long, default_value_t = 1_000_000)]
     pub max_inst: u64,
 
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
+
     /// Output in JSON format
     #[arg(short, long)]
     pub json: bool,
@@ -133,6 +139,25 @@ pub struct CallArgs {
     /// flag of this command's own).
     #[arg(skip)]
     pub load: GlobalLoadFlags,
+}
+
+/// Whether the emulated program may open host files (`--host-files`).
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum HostFilesArg {
+    /// Any existing host path can be opened (library search, plain files)
+    #[default]
+    Allow,
+    /// Only the binary itself and files given by an explicit flag exist
+    Deny,
+}
+
+impl From<HostFilesArg> for fission_emulator::os::vfs::HostFiles {
+    fn from(value: HostFilesArg) -> Self {
+        match value {
+            HostFilesArg::Allow => Self::Allow,
+            HostFilesArg::Deny => Self::Deny,
+        }
+    }
 }
 
 /// `fission_cli evidence`: runtime observations kept apart from static
@@ -397,6 +422,26 @@ pub struct LanguagesArgs {
     pub processor: Option<String>,
     /// Output in JSON format
     #[arg(short, long)]
+    pub json: bool,
+}
+
+/// `fission_cli skill`: print the agent guide, or install it where coding agents read skills.
+#[derive(Args, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillArgs {
+    /// Write the guide as fission/SKILL.md into the skill directory of each coding agent found (Claude Code, Codex, OpenCode)
+    #[arg(long)]
+    pub install: bool,
+    /// Install into DIR/fission/SKILL.md instead of the agents' directories
+    #[arg(long, value_name = "DIR", requires = "install")]
+    pub dir: Option<PathBuf>,
+    /// Report what would be written without writing anything
+    #[arg(long = "dry-run", requires = "install")]
+    pub dry_run: bool,
+    /// Replace a SKILL.md that differs from this build's guide
+    #[arg(long, requires = "install")]
+    pub force: bool,
+    /// Output the install report in JSON format
+    #[arg(short, long, requires = "install")]
     pub json: bool,
 }
 
@@ -669,14 +714,15 @@ Exit codes under `--contract v1`: 0 ok, 1 failed, 2 usage, 3 input, 4 partial (o
     Fid(FidArgs),
     /// Fuzz a function or program in the emulator, guided by edge coverage
     Fuzz(FuzzArgs),
-    /// Print the agent usage guide (SKILL.md) built into this binary
+    /// Print the agent usage guide (SKILL.md) built into this binary, or install it for coding agents
     #[command(
-        long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running."
+        long_about = "Print the usage guide an AI agent should read before driving this CLI: the --contract v1 envelope, exit codes, the command sequence, and the traps measured on this build.\n\nThe text is compiled into the binary, so it always matches the version you are running.\n\nWith --install, write it as fission/SKILL.md into the user skill directory of each coding agent found in your home directory: Claude Code (~/.claude/skills), Codex (~/.agents/skills) and OpenCode (~/.config/opencode/skills). --dir installs into DIR/fission/SKILL.md instead. Nothing is fetched from the network, and a SKILL.md that differs from this build's copy is left alone unless --force is given.",
+        after_help = "Examples:\n  fission_cli skill\n  fission_cli skill --install\n  fission_cli skill --install --dry-run\n  fission_cli skill --install --dir .claude/skills\n  fission_cli --contract v1 skill --install --json"
     )]
-    Skill,
+    Skill(SkillArgs),
     /// Serve a few commands to AI agents as a Model Context Protocol server on stdio
     #[command(
-        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers five tools: info, list_functions, decompile, xrefs and verify. Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. Every other command is still available from the command line; `fission_cli skill` is the guide to all of them.",
+        long_about = "Run a Model Context Protocol (MCP) server on stdin/stdout for AI agents (Claude Code, Codex, Cursor and other MCP clients).\n\nIt offers 27 tools: the read-only views (info, list_functions, decompile, xrefs, verify, disassemble, read_bytes, strings, search, whatis, types, callgraph, leads, identify, similar, program_metadata, raw_pcode, pcode_stages, api, languages, resources_status, db_query, evidence_explain), the emulated runs (call, sandbox, fuzz: guest code runs only inside Fission's emulator, under an instruction budget) and patch (writes a new file, never overwrites one). Each tool call runs `fission_cli --contract v1 <command> ... --json` as a child process and returns that envelope as the result, so a tool answers exactly what the command answers. The decompile result leaves out the per-item `preview_build_stats` and `preview_hint_stats` telemetry objects.\n\nGlobal flags given here (`--resource-root`, `--no-db`, `--db`, ...) are passed to every call. debug, script, quotient, schema, skill, fid build and the editing db and evidence commands are not tools and stay on the command line; `fission_cli skill` is the guide to all of them.",
         after_help = "Examples:\n  claude mcp add fission -- fission_cli mcp\n  codex mcp add fission -- fission_cli mcp\n  fission_cli --resource-root /opt/fission/share/fission mcp"
     )]
     Mcp,
@@ -945,6 +991,12 @@ pub struct SandboxArgs {
     /// Mock standard input string to feed into console reads
     #[arg(long)]
     pub stdin_mock: Option<String>,
+
+    /// Host filesystem the emulated program may open: `allow` (default: any
+    /// existing host path, as dynamic-loader library search needs) or `deny`
+    /// (only the binary and files this command was explicitly given)
+    #[arg(long, value_enum, default_value_t = HostFilesArg::Allow)]
+    pub host_files: HostFilesArg,
 
     /// Write the emulator's event trace as JSON lines to this file
     ///
@@ -1918,7 +1970,7 @@ fn ignored_flag_warnings(invocation: &ParsedInvocation, used: &GlobalFlagUse) ->
             ("resources", "resources")
         }
         ParsedInvocation::Schema(_) => ("schema", "schema"),
-        ParsedInvocation::Skill => ("skill", "skill"),
+        ParsedInvocation::Skill(_) => ("skill", "skill"),
         ParsedInvocation::Mcp => ("mcp", "mcp"),
         ParsedInvocation::Languages(_) => ("languages", "languages"),
         ParsedInvocation::Call(_) => ("call", "call"),
@@ -2293,7 +2345,7 @@ fn normalize_canonical(cli: CliArgs) -> ParsedInvocation {
                 CliCommand::Sandbox(sandbox) => return ParsedInvocation::Sandbox(sandbox),
                 CliCommand::Verify(verify) => return ParsedInvocation::Verify(verify),
                 CliCommand::Schema(schema) => return ParsedInvocation::Schema(schema),
-                CliCommand::Skill => return ParsedInvocation::Skill,
+                CliCommand::Skill(skill) => return ParsedInvocation::Skill(skill),
                 CliCommand::Mcp => return ParsedInvocation::Mcp,
                 CliCommand::Languages(languages) => {
                     return ParsedInvocation::Languages(languages);
@@ -2359,7 +2411,7 @@ mod tests {
             ParsedInvocation::Sandbox(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Verify(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Schema(_) => panic!("expected one-shot canonical parse"),
-            ParsedInvocation::Skill => panic!("expected one-shot canonical parse"),
+            ParsedInvocation::Skill(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Mcp => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Languages(_) => panic!("expected one-shot canonical parse"),
             ParsedInvocation::Call(_) => panic!("expected one-shot canonical parse"),

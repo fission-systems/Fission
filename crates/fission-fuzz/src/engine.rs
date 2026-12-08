@@ -56,6 +56,9 @@ pub struct FuzzConfig {
     pub cmplog: bool,
     /// Executions one input's cmp-log stage may spend.
     pub cmplog_execs: u64,
+    /// Whether the guest may open host files it was not given. `Deny` leaves
+    /// it only the binary and the fuzz input.
+    pub host_files: fission_emulator::os::vfs::HostFiles,
 }
 
 impl Default for FuzzConfig {
@@ -74,6 +77,7 @@ impl Default for FuzzConfig {
             snapshot_at: None,
             cmplog: true,
             cmplog_execs: 256,
+            host_files: fission_emulator::os::vfs::HostFiles::Allow,
         }
     }
 }
@@ -370,6 +374,7 @@ pub fn fuzz(
             map_size_log2: config.map_size_log2,
             edge_coverage: true,
             cmplog: false,
+            host_files: config.host_files,
         },
     )?;
     // Measured from here: loading the image and the Sleigh language is a

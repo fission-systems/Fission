@@ -13,7 +13,7 @@ mod workers;
 pub(crate) use selection::collect_target_functions;
 
 use crate::cli::args::OneShotArgs;
-use crate::cli::oneshot::function_select::BatchSelectionAccounting;
+use crate::cli::oneshot::function_select::{BatchSelectionAccounting, NonExecutableAddress};
 use debug_bundle::debug_bundle_for_record;
 use fission_core::FissionError;
 use fission_loader::loader::{FunctionInfo, LoadedBinary};
@@ -650,12 +650,20 @@ fn render_config(cli: &OneShotArgs) -> RenderConfig {
 /// The functions `decomp` renders for `cli`, read against the binary it
 /// renders them from (scan-inferred functions left out). An `--addr` that
 /// names no known function renders a synthetic `sub_<addr>` from there.
+/// Also returns the requested addresses that lie outside every executable
+/// section, which the caller reports.
 fn functions_to_render(
     cli: &OneShotArgs,
     binary: &LoadedBinary,
-) -> io::Result<(LoadedBinary, Vec<FunctionInfo>, BatchSelectionAccounting)> {
+) -> io::Result<(
+    LoadedBinary,
+    Vec<FunctionInfo>,
+    BatchSelectionAccounting,
+    Vec<NonExecutableAddress>,
+)> {
     let selected_functions = collect_target_functions(cli, binary)?;
     let selection_accounting = selected_functions.accounting;
+    let non_executable = selected_functions.non_executable;
     let mut functions = selected_functions.functions;
     // Selection above reads the whole inventory; decompilation reads only the
     // functions something other than a scan vouches for.
@@ -672,7 +680,20 @@ fn functions_to_render(
             }];
         }
     }
-    Ok((binary, functions, selection_accounting))
+    Ok((binary, functions, selection_accounting, non_executable))
+}
+
+/// Say that each address in `non_executable` was decompiled from bytes no
+/// executable section holds (#2133): one `warning:` line on stderr, and,
+/// under `--contract v1`, an entry in the envelope's `warnings`. The output
+/// itself is unchanged; `--no-warnings` governs the printer's diagnostics in
+/// the code, not this.
+fn report_non_executable_addresses(non_executable: &[NonExecutableAddress]) {
+    for entry in non_executable {
+        let message = entry.message();
+        eprintln!("warning: {message}");
+        crate::cli::contract::emit_child_warning(NonExecutableAddress::CODE, &message);
+    }
 }
 
 /// The `decomp --addr <address> --json` payload, rendered on the calling
@@ -689,7 +710,7 @@ pub(crate) fn decomp_address_value(
         json: true,
         ..OneShotArgs::default()
     };
-    let (binary, functions, _) = functions_to_render(&cli, binary)?;
+    let (binary, functions, _, _) = functions_to_render(&cli, binary)?;
     let config = render_config(&cli);
     let facts = shared_fact_store(&binary, functions.len() > 1, false);
     Ok(serde_json::Value::Array(
@@ -710,7 +731,9 @@ pub(crate) fn run_decompilation_rust_sleigh(
     }
 
     let init_start = std::time::Instant::now();
-    let (binary, functions, selection_accounting) = functions_to_render(cli, binary)?;
+    let (binary, functions, selection_accounting, non_executable) =
+        functions_to_render(cli, binary)?;
+    report_non_executable_addresses(&non_executable);
     run_with_functions(cli, &binary, &functions, selection_accounting, init_start)
 }
 

@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fission.sh/schemas/cli-skill-data.v1.schema.json",
+  "title": "fission_cli skill data (v1)",
+  "description": "Typed `data` payload emitted by `fission_cli skill --install --json` and `fission_cli --contract v1 skill --install --json`: one row per place the agent guide was (or, with `--dry-run`, would be) installed. Plain `fission_cli skill` prints the guide itself and has no JSON form.",
+  "type": "object",
+  "required": [
+    "bytes",
+    "dry_run",
+    "force",
+    "skill",
+    "targets",
+    "warnings"
+  ],
+  "properties": {
+    "bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Size of the guide this build writes, in bytes."
+    },
+    "dry_run": {
+      "type": "boolean",
+      "description": "True with `--dry-run`: nothing was written, and each `status` is what a real run would do."
+    },
+    "force": {
+      "type": "boolean",
+      "description": "True with `--force`: a file that differs is replaced."
+    },
+    "skill": {
+      "type": "string",
+      "description": "The `name` in the guide's frontmatter."
+    },
+    "targets": {
+      "type": "array",
+      "description": "With `--dir`, one row; otherwise one row per coding agent found, in the order claude-code, codex, opencode.",
+      "items": {
+        "type": "object",
+        "required": [
+          "agent",
+          "path",
+          "previous",
+          "status"
+        ],
+        "properties": {
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent whose skill directory this is (`claude-code`, `codex`, `opencode`; open, so a later minor release may add one), or null for `--dir`."
+          },
+          "path": {
+            "type": "string",
+            "description": "The SKILL.md file, `<skills dir>/fission/SKILL.md`."
+          },
+          "previous": {
+            "enum": [
+              "absent",
+              "same",
+              "differs"
+            ],
+            "description": "What the path held before this run, compared byte for byte with this build's guide."
+          },
+          "status": {
+            "enum": [
+              "installed",
+              "unchanged",
+              "skipped"
+            ],
+            "description": "`installed`: written (over a differing file only with `--force`). `unchanged`: already this build's guide. `skipped`: differs and `--force` was not given, so it was left alone."
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "description": "One `skill_differs` warning per skipped target; the envelope's `warnings` repeats them.",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

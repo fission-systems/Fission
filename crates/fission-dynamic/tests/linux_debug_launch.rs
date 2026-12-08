@@ -1,8 +1,16 @@
 #![cfg(all(target_os = "linux", feature = "interactive_runtime"))]
 
-use fission_dynamic::debug::platform::linux::LinuxDebugger;
-use fission_dynamic::debug::{DebugEvent, DebugStatus, ExecutionBackend};
+//! Live `ptrace` tests. Launch, continue, step and event polling read the
+//! tracee's registers, which the backend does on x86-64 hosts only: the tests
+//! that drive them are x86-64 tests, and on every other host the ones at the
+//! end check that each of those operations is refused up front instead.
 
+#[cfg(target_arch = "x86_64")]
+use fission_dynamic::debug::DebugEvent;
+use fission_dynamic::debug::platform::linux::LinuxDebugger;
+use fission_dynamic::debug::{DebugStatus, ExecutionBackend};
+
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn launch_stops_at_exec_reports_creation_and_runs_with_arguments() {
     let mut debugger = LinuxDebugger::new();
@@ -60,10 +68,14 @@ fn failed_launch_does_not_attach_a_nonexistent_child() {
 // handler's address, stops itself so the test can set up, then raises the
 // signal and exits with 42 if its handler ran and 0 if not.
 
+#[cfg(target_arch = "x86_64")]
 const SIGUSR1: u32 = 10;
+#[cfg(target_arch = "x86_64")]
 const SIGSTOP: u32 = 19;
+#[cfg(target_arch = "x86_64")]
 const SIGTSTP: u32 = 20;
 
+#[cfg(target_arch = "x86_64")]
 const SIGNAL_TARGET: &str = r#"
 #include <signal.h>
 #include <stdio.h>
@@ -87,12 +99,14 @@ int main(int argc, char **argv) {
 }
 "#;
 
+#[cfg(target_arch = "x86_64")]
 struct SignalTarget {
     binary: std::path::PathBuf,
     address_file: std::path::PathBuf,
     result_file: std::path::PathBuf,
 }
 
+#[cfg(target_arch = "x86_64")]
 fn build_signal_target(name: &str) -> SignalTarget {
     let dir = std::env::temp_dir().join(format!(
         "fission-linux-signal-{}-{name}",
@@ -118,6 +132,7 @@ fn build_signal_target(name: &str) -> SignalTarget {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn next_event(debugger: &mut LinuxDebugger) -> DebugEvent {
     debugger
         .poll_event(10_000)
@@ -128,8 +143,10 @@ fn next_event(debugger: &mut LinuxDebugger) -> DebugEvent {
 /// Kills the target when a test fails part way. A target left stopped (in a
 /// group stop, say) keeps the test's output pipe open, and the run then hangs
 /// until it times out instead of reporting the failure.
+#[cfg(target_arch = "x86_64")]
 struct KillOnPanic(u32);
 
+#[cfg(target_arch = "x86_64")]
 impl Drop for KillOnPanic {
     fn drop(&mut self) {
         if std::thread::panicking() {
@@ -142,6 +159,7 @@ impl Drop for KillOnPanic {
 
 /// Launch the target in `mode` and run it to the stop it raises for itself.
 /// Returns the debugger, the handler's address and the failure guard.
+#[cfg(target_arch = "x86_64")]
 fn launch_to_setup_stop(target: &SignalTarget, mode: &str) -> (LinuxDebugger, u64, KillOnPanic) {
     let mut debugger = LinuxDebugger::new();
     let args = [
@@ -172,6 +190,7 @@ fn launch_to_setup_stop(target: &SignalTarget, mode: &str) -> (LinuxDebugger, u6
 }
 
 /// Continue from the setup stop to the stop for the raised signal.
+#[cfg(target_arch = "x86_64")]
 fn run_to_signal(debugger: &mut LinuxDebugger, signal: u32) {
     debugger.continue_execution().expect("run to the signal");
     match next_event(debugger) {
@@ -181,6 +200,7 @@ fn run_to_signal(debugger: &mut LinuxDebugger, signal: u32) {
     assert_eq!(debugger.pending_signal(), Some(signal));
 }
 
+#[cfg(target_arch = "x86_64")]
 fn exit_code_after_continue(debugger: &mut LinuxDebugger) -> u32 {
     debugger.continue_execution().expect("continue");
     match next_event(debugger) {
@@ -189,6 +209,7 @@ fn exit_code_after_continue(debugger: &mut LinuxDebugger) -> u32 {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_reported_signal_reaches_its_handler_on_continue() {
     let target = build_signal_target("continue");
@@ -202,6 +223,7 @@ fn a_reported_signal_reaches_its_handler_on_continue() {
     assert_eq!(debugger.pending_signal(), None);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_reported_signal_with_no_handler_takes_its_default_action() {
     let target = build_signal_target("default");
@@ -211,6 +233,7 @@ fn a_reported_signal_with_no_handler_takes_its_default_action() {
     assert_eq!(exit_code_after_continue(&mut debugger), 128 + SIGUSR1);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn discarding_the_pending_signal_withholds_it_from_the_target() {
     let target = build_signal_target("discard");
@@ -226,6 +249,7 @@ fn discarding_the_pending_signal_withholds_it_from_the_target() {
     assert_eq!(exit_code_after_continue(&mut debugger), 0, "no handler ran");
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_single_step_from_a_signal_stop_enters_the_handler() {
     let target = build_signal_target("step");
@@ -246,6 +270,7 @@ fn a_single_step_from_a_signal_stop_enters_the_handler() {
     assert_eq!(exit_code_after_continue(&mut debugger), 42);
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_breakpoint_in_the_handler_is_hit_once_the_signal_is_delivered() {
     let target = build_signal_target("breakpoint");
@@ -266,6 +291,7 @@ fn a_breakpoint_in_the_handler_is_hit_once_the_signal_is_delivered() {
     assert_eq!(hits, [1], "one arrival, one hit");
 }
 
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn detach_delivers_the_pending_signal() {
     let target = build_signal_target("detach");
@@ -295,6 +321,7 @@ fn detach_delivers_the_pending_signal() {
 /// target in a job-control group stop. That second stop is not a delivery and
 /// owes the target nothing: passing the signal on again would stop it again
 /// for ever.
+#[cfg(target_arch = "x86_64")]
 #[test]
 fn a_group_stop_is_reported_but_owes_the_target_nothing() {
     let target = build_signal_target("tstp");
@@ -307,4 +334,126 @@ fn a_group_stop_is_reported_but_owes_the_target_nothing() {
     }
     assert_eq!(debugger.pending_signal(), None);
     assert_eq!(exit_code_after_continue(&mut debugger), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Hosts other than x86-64: the operations the capability report lists as
+// `unsupported` (`native_debugger_not_implemented`) are refused with that
+// reason before anything happens to a process. They used to get as far as the
+// register read and fail there: launch after starting a traced child.
+
+/// The children of this test process named `comm`, from
+/// `/proc/self/task/*/children`. By name, since other tests in the process
+/// may have children of their own.
+#[cfg(not(target_arch = "x86_64"))]
+fn own_children_named(comm: &str) -> Vec<String> {
+    let mut children = Vec::new();
+    for task in std::fs::read_dir("/proc/self/task").expect("/proc/self/task") {
+        let path = task.expect("a task entry").path().join("children");
+        let listed = std::fs::read_to_string(&path).expect("a task's children");
+        children.extend(
+            listed
+                .split_whitespace()
+                .filter(|pid| {
+                    std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                        .is_ok_and(|name| name.trim() == comm)
+                })
+                .map(str::to_string),
+        );
+    }
+    children
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+#[test]
+fn launch_is_refused_before_a_child_is_started_on_a_host_without_register_access() {
+    let mut debugger = LinuxDebugger::new();
+    let args = vec!["-c".to_string(), "exit 23".to_string()];
+
+    let error = debugger
+        .launch("/bin/sh", &args)
+        .expect_err("launch must be refused on this host")
+        .to_string();
+
+    assert!(
+        error.contains("launch") && error.contains("native_debugger_not_implemented"),
+        "{error}"
+    );
+    assert_eq!(debugger.attached_pid(), None);
+    assert_eq!(debugger.state().status, DebugStatus::Detached);
+    assert_eq!(
+        own_children_named("sh"),
+        Vec::<String>::new(),
+        "a launched child was left behind"
+    );
+}
+
+/// Attach reads no registers and stays supported; what would take the next
+/// stop is refused, and the tracee is let go of unchanged by `detach`.
+#[cfg(not(target_arch = "x86_64"))]
+#[test]
+fn continue_step_and_poll_are_refused_on_a_host_without_register_access() {
+    use std::process::{Command, Stdio};
+
+    let mut child = Command::new("/bin/sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .spawn()
+        .expect("spawn a child to attach to");
+    let pid = child.id();
+    let state = || -> Result<char, String> {
+        let stat =
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).map_err(|e| e.to_string())?;
+        stat.rsplit_once(") ")
+            .and_then(|(_, rest)| rest.chars().next())
+            .ok_or_else(|| format!("unreadable stat: {stat}"))
+    };
+    let outcome = (|| -> Result<(), String> {
+        let mut debugger = LinuxDebugger::new();
+        debugger.attach(pid).map_err(|e| e.to_string())?;
+
+        let refusals = [
+            ("continue_execution", debugger.continue_execution().err()),
+            ("single_step", debugger.single_step().err()),
+            ("poll_event", debugger.poll_event(0).err()),
+        ];
+        for (operation, error) in refusals {
+            let error = error
+                .ok_or_else(|| format!("{operation} was accepted"))?
+                .to_string();
+            if !error.contains(operation) || !error.contains("native_debugger_not_implemented") {
+                return Err(format!("{operation} refused for another reason: {error}"));
+            }
+        }
+        // Still in the attach stop: nothing resumed it.
+        if state()? != 't' {
+            return Err(format!(
+                "the tracee is in state {:?}, not the attach stop",
+                state()?
+            ));
+        }
+        if debugger.get_state().status != DebugStatus::Suspended {
+            return Err(format!(
+                "status {:?} after the refusals",
+                debugger.get_state().status
+            ));
+        }
+
+        debugger.detach().map_err(|e| e.to_string())?;
+        // Positive control: detach let it go, so it runs (sleeps) again.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state()? != 'S' {
+            if std::time::Instant::now() > deadline {
+                return Err(format!(
+                    "the tracee is in state {:?} after detach",
+                    state()?
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(())
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
 }

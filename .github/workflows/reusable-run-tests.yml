@@ -56,11 +56,6 @@ on:
         required: false
         default: false
         description: "Compile the emulator softfloat feature when its owner is affected"
-      run_plugin_interactive_check:
-        type: boolean
-        required: false
-        default: false
-        description: "Compile the plugin interactive-runtime feature when its owner is affected"
       run_cli_alt_feature_checks:
         type: boolean
         required: false
@@ -282,11 +277,6 @@ jobs:
         if: ${{ inputs.run_emulator_softfloat_check && matrix.lane != 'core' }}
         shell: bash
         run: bash scripts/ci/feature_suite.sh emulator_softfloat
-
-      - name: Check optional feature (plugin interactive_runtime)
-        if: ${{ inputs.run_plugin_interactive_check && matrix.lane != 'core' }}
-        shell: bash
-        run: bash scripts/ci/feature_suite.sh plugin_interactive
 
       - name: Check alternate CLI feature configurations
         if: ${{ inputs.run_cli_alt_feature_checks && matrix.lane != 'core' }}
