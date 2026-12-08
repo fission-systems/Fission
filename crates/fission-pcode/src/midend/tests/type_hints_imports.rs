@@ -4593,16 +4593,26 @@ fn x86_32_push_run_does_not_pass_a_global_rewritten_before_the_call() {
 /// of a `memcpy` call), after `lea edx, [esp+0x30]; mov [g], edx` where
 /// `escape`: the line `f` is called on, then the function.
 fn x86_32_call_past_a_spill_to_the_frame(escape: bool) -> String {
+    let edx = reg(0x8, 4);
+    let escape = if escape {
+        vec![
+            x86_32_lea_esp_as_lifted(0x400ff0, edx.clone(), 0x30),
+            x86_32_store_global(0x400ff4, 0x404000, edx),
+        ]
+    } else {
+        Vec::new()
+    };
+    x86_32_call_past_a_spill_to_the_frame_after(escape)
+}
+
+/// [`x86_32_call_past_a_spill_to_the_frame`] after the ops `escape`, laid
+/// out from 0x400ff0.
+fn x86_32_call_past_a_spill_to_the_frame_after(escape: Vec<Vec<PcodeOp>>) -> String {
     let eax = reg(0x0, 4);
     let ecx = reg(0x4, 4);
-    let edx = reg(0x8, 4);
     let ebx = reg(0xc, 4);
     let esp = reg(0x10, 4);
-    let mut ops = Vec::new();
-    if escape {
-        ops.push(x86_32_lea_esp_as_lifted(0x400ff0, edx.clone(), 0x30));
-        ops.push(x86_32_store_global(0x400ff4, 0x404000, edx));
-    }
+    let mut ops = escape;
     ops.extend([
         x86_32_push(0x401000, ebx, 0x41500),
         x86_32_load_esp_as_lifted(0x401001, ecx.clone(), 0x10),
@@ -4639,6 +4649,428 @@ fn x86_32_call_past_a_spill_to_the_frame(escape: bool) -> String {
     let context = exact_import_context(0x401100, "three_args", 3);
     let rendered = render_x86_32_import_caller(&func, &context);
     format!("{}\n{rendered}", call_line(&rendered, "three_args"))
+}
+
+/// `[esp + ecx*4 + k]`, as lifted (`tmp = simm8 + Base + Index*ss`):
+/// the displacement added to `esp`, the scaled index, and their sum, an
+/// add of two values neither of which is a constant. Leaves the address in
+/// `uniq(0x7620, 4)`.
+fn x86_32_scaled_esp_address_as_lifted(
+    index: Varnode,
+    disp: i64,
+) -> Vec<(PcodeOpcode, Option<Varnode>, Vec<Varnode>)> {
+    vec![
+        x86_32_esp_address_as_lifted(uniq(0x7600, 4), disp),
+        (
+            PcodeOpcode::IntMult,
+            Some(uniq(0x7610, 4)),
+            vec![index, cst(4, 4)],
+        ),
+        (
+            PcodeOpcode::IntAdd,
+            Some(uniq(0x7620, 4)),
+            vec![uniq(0x7600, 4), uniq(0x7610, 4)],
+        ),
+    ]
+}
+
+/// [`x86_32_call_past_a_spill_to_the_frame`] after `lea edx, [esp +
+/// ecx*4 + 0x30]; mov [g], edx`: the address handed out is scaled by an
+/// index, which SLEIGH adds to the frame address as a second non-constant
+/// input. It lets the frame out as much as `lea edx, [esp+0x30]` does, so
+/// `ecx` may point at the spilled slot and the arguments stop before the
+/// push that read through it.
+#[test]
+fn x86_32_push_run_stops_at_a_spill_a_scaled_frame_address_may_reach() {
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let mut lea = x86_32_scaled_esp_address_as_lifted(ecx, 0x30);
+    lea.push((PcodeOpcode::Copy, Some(edx.clone()), vec![uniq(0x7620, 4)]));
+    let rendered = x86_32_call_past_a_spill_to_the_frame_after(vec![
+        x86_32_ops(0x400ff0, lea),
+        x86_32_store_global(0x400ff4, 0x404000, edx),
+    ]);
+    let call = rendered.lines().next().unwrap_or_default();
+    assert_eq!(
+        call.matches(", ").count(),
+        0,
+        "a read the spill may rewrite is an argument:\n{rendered}"
+    );
+}
+
+/// `push dword [esp+ecx*4+0x10]; push 0x10; mov [esp+0x18], edx; push edi;
+/// call f`, `f` declared to take three arguments. The store writes the slot
+/// the first push read when `ecx` is 0: that read is a frame read, though
+/// its address adds a scaled index, and the arguments stop before it.
+#[test]
+fn x86_32_arguments_stop_at_a_frame_store_a_scaled_read_may_reach() {
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let esp = reg(0x10, 4);
+    let edi = reg(0x1c, 4);
+    let mut read = x86_32_scaled_esp_address_as_lifted(ecx, 0x10);
+    read.extend([
+        (
+            PcodeOpcode::Load,
+            Some(uniq(0x41600, 4)),
+            vec![cst(3, 4), uniq(0x7620, 4)],
+        ),
+        (
+            PcodeOpcode::IntSub,
+            Some(esp.clone()),
+            vec![esp.clone(), cst(4, 4)],
+        ),
+        (
+            PcodeOpcode::Store,
+            None,
+            vec![cst(3, 8), esp, uniq(0x41600, 4)],
+        ),
+    ]);
+    let ops = [
+        x86_32_ops(0x401000, read),
+        x86_32_push(0x401004, cst(0x10, 4), 0x41700),
+        x86_32_store_esp_as_lifted(0x401006, 0x18, edx),
+        x86_32_push(0x40100a, edi, 0x41800),
+        x86_32_call(0x40100b, 5, Some(0x401100), None),
+        x86_32_ret(0x401010),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![(0x401000, ops, vec![])]);
+    let context = exact_import_context(0x401100, "three_args", 3);
+    let rendered = render_x86_32_import_caller(&func, &context);
+    let call = call_line(&rendered, "three_args");
+    assert!(
+        call.matches(", ").count() < 2,
+        "a read the store may rewrite is an argument:\n{rendered}"
+    );
+}
+
+/// The text between the parentheses of the call to `callee` printed on
+/// `line`.
+fn call_arguments<'l>(line: &'l str, callee: &str) -> &'l str {
+    let named = format!("{callee}(");
+    let start = line.find(&named).map_or(0, |at| at + named.len());
+    let mut depth = 0_usize;
+    let end = line[start..]
+        .char_indices()
+        .find(|&(_, c)| match c {
+            '(' => {
+                depth += 1;
+                false
+            }
+            ')' if depth == 0 => true,
+            ')' => {
+                depth -= 1;
+                false
+            }
+            _ => false,
+        })
+        .map_or(line.len(), |(at, _)| start + at);
+    &line[start..end]
+}
+
+/// Whether the global `g` is stored the value `value`, directly or through
+/// a local assigned it.
+fn global_reads_back(rendered: &str, global: u64, value: &str) -> bool {
+    let read = value_stored_to_global(rendered, global);
+    read == value
+        || local_assignments(rendered)
+            .iter()
+            .any(|(name, assigned)| *name == read && assigned == value)
+}
+
+/// `sub esp, 0x10`, then in the next block `mov [esp+8], edx; push 1; call
+/// [printf]; push 2; call [printf]; add esp, 8; mov eax, [esp+8]`: MSVC
+/// releases both calls' arguments with one `add esp, 8`. Nothing releases
+/// anything right after the first call, and reading it as one that pops
+/// its own argument put the read after the release four bytes off the slot
+/// written before it.
+#[test]
+fn x86_32_merged_cleanup_keeps_one_name_across_both_calls() {
+    let eax = reg(0x0, 4);
+    let edx = reg(0x8, 4);
+    let esp = reg(0x10, 4);
+    let prologue = x86_32_ops(
+        0x401000,
+        vec![(
+            PcodeOpcode::IntSub,
+            Some(esp.clone()),
+            vec![esp, cst(0x10, 4)],
+        )],
+    );
+    let body = [
+        x86_32_store_esp_as_lifted(0x401003, 8, edx),
+        x86_32_push(0x401007, cst(1, 4), 0x41500),
+        x86_32_call(0x401009, 6, None, Some(0x404100)),
+        x86_32_push(0x40100f, cst(2, 4), 0x41600),
+        x86_32_call(0x401011, 6, None, Some(0x404100)),
+        x86_32_release_stack(0x401017, 8),
+        x86_32_load_esp_as_lifted(0x40101a, eax.clone(), 8),
+        x86_32_store_global(0x40101e, 0x404000, eax),
+        x86_32_release_stack(0x401024, 0x10),
+        x86_32_ret(0x401027),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, prologue, vec![1]),
+        (0x401003, body, vec![]),
+    ]);
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    assert!(
+        global_reads_back(&rendered, 0x404000, "edx"),
+        "one slot, two names:\n{rendered}"
+    );
+}
+
+/// `push esi`, then in the next block `push edx; call [api1]; push ecx;
+/// call [api2]; mov eax, [esp+8]; mov [g], eax; pop esi; ret`, both APIs
+/// popping their argument (`stdcall`). The first stack-pointer move after
+/// the second call is the epilogue's `pop esi`, which restores a register:
+/// it says nothing about who released the argument. Read as the caller's
+/// release, it left the stack pointer four bytes low, and `[esp+8]` named
+/// the return address for the first parameter. With two such calls the
+/// `ret` settles neither.
+#[test]
+fn x86_32_epilogue_pop_after_a_callee_popped_call_keeps_the_parameter() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let esi = reg(0x18, 4);
+    let prologue = x86_32_push(0x401000, esi.clone(), 0x41400);
+    let body = [
+        x86_32_push(0x401001, edx, 0x41500),
+        x86_32_call(0x401002, 6, None, Some(0x404100)),
+        x86_32_push(0x401008, ecx, 0x41600),
+        x86_32_call(0x401009, 6, None, Some(0x404104)),
+        x86_32_load_esp_as_lifted(0x40100f, eax.clone(), 8),
+        x86_32_store_global(0x401013, 0x404000, eax),
+        x86_32_pop(0x401019, esi),
+        x86_32_ret(0x40101a),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, prologue, vec![1]),
+        (0x401001, body, vec![]),
+    ]);
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    assert!(
+        global_reads_back(&rendered, 0x404000, "param_1"),
+        "the parameter is read from another slot:\n{rendered}"
+    );
+}
+
+/// `sub esp, 0x10`, then in the next block `call g; push 7; push 8; mov
+/// ecx, [esp+4]; mov edx, [esp]; call h; add esp, 8`, `g`'s pop unknown and
+/// nothing after it pinning that pop. Past `g` the block holds one
+/// coordinate, but the two pushes for `h` are two slots, each read back
+/// before the call, so each is also kept as a store. Held at one
+/// coordinate, they printed as one local written twice.
+#[test]
+fn x86_32_pushes_past_a_call_whose_pop_is_unknown_are_two_slots() {
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let esp = reg(0x10, 4);
+    let prologue = x86_32_ops(
+        0x401000,
+        vec![(
+            PcodeOpcode::IntSub,
+            Some(esp.clone()),
+            vec![esp, cst(0x10, 4)],
+        )],
+    );
+    let body = [
+        x86_32_call(0x401003, 5, Some(0x401200), None),
+        x86_32_push(0x401008, cst(7, 4), 0x41500),
+        x86_32_push(0x40100a, cst(8, 4), 0x41600),
+        x86_32_load_esp_as_lifted(0x40100c, ecx, 4),
+        x86_32_load_esp_as_lifted(0x401010, edx, 0),
+        x86_32_call(0x401013, 5, Some(0x401100), None),
+        x86_32_release_stack(0x401018, 8),
+        x86_32_release_stack(0x40101b, 0x10),
+        x86_32_ret(0x40101e),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![
+        (0x401000, prologue, vec![1]),
+        (0x401003, body, vec![]),
+    ]);
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let assignments = local_assignments(&rendered);
+    let seven: Vec<&String> = assignments
+        .iter()
+        .filter(|(_, value)| value == "7")
+        .map(|(name, _)| name)
+        .collect();
+    assert!(!seven.is_empty(), "the 7 is no kept store:\n{rendered}");
+    assert!(
+        !assignments
+            .iter()
+            .any(|(name, value)| value != "7" && seven.contains(&name)),
+        "two pushes, one name:\n{rendered}"
+    );
+}
+
+/// In a function whose prologue sets `ebp`: `mov [ebp-8], ecx; call g;
+/// lea eax, [esp+edx*4+8]; push eax; push 7; call h; add esp, 8; mov ebx,
+/// [ebp-8]; mov [g], ebx`, `g`'s pop unknown. `h` is handed an address of
+/// no known place, so its sight answers "may" for the slot of the 7. Kept
+/// as a store on that answer at the coordinate assumed past `g`, the push
+/// took the key `[ebp-8]` shares, and the frame local read after the call
+/// printed as written with 7.
+#[test]
+fn x86_32_push_past_an_unknown_pop_does_not_take_a_frame_local_name() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let edx = reg(0x8, 4);
+    let ebx = reg(0xc, 4);
+    let ebp = reg(0x14, 4);
+    let mut lea = x86_32_scaled_esp_address_as_lifted(edx, 8);
+    lea.push((PcodeOpcode::Copy, Some(eax.clone()), vec![uniq(0x7620, 4)]));
+    let func = x86_32_import_caller(vec![
+        x86_32_ops(
+            0x401000,
+            vec![
+                (
+                    PcodeOpcode::IntAdd,
+                    Some(uniq(0x6700, 4)),
+                    vec![ebp.clone(), cst(-8, 4)],
+                ),
+                (
+                    PcodeOpcode::Store,
+                    None,
+                    vec![cst(3, 8), uniq(0x6700, 4), ecx],
+                ),
+            ],
+        ),
+        x86_32_call(0x401003, 5, Some(0x401200), None),
+        x86_32_ops(0x401008, lea),
+        x86_32_push(0x40100c, eax, 0x41500),
+        x86_32_push(0x40100d, cst(7, 4), 0x41600),
+        x86_32_call(0x40100f, 5, Some(0x401100), None),
+        x86_32_release_stack(0x401014, 8),
+        x86_32_load_frame(0x401017, ebx.clone(), -8),
+        x86_32_store_global(0x40101a, 0x404000, ebx),
+        x86_32_set_register(0x401020, reg(0x10, 4), ebp.clone()),
+        x86_32_pop(0x401022, ebp),
+    ]);
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let assignments = local_assignments(&rendered);
+    let named = |value: &str| -> Vec<String> {
+        assignments
+            .iter()
+            .filter(|(_, assigned)| assigned == value)
+            .map(|(name, _)| name.clone())
+            .collect()
+    };
+    let spilled = named("ecx");
+    assert!(
+        !named("7").iter().any(|name| spilled.contains(name)),
+        "the push of 7 writes the frame local:\n{rendered}"
+    );
+    assert!(
+        global_reads_back(&rendered, 0x404000, "ecx"),
+        "the frame local is not read back:\n{rendered}"
+    );
+}
+
+/// `push esi; push esi; mov dword [g], ecx; push eax; call f; add esp, 8;
+/// pop esi; ret`: the second `push esi` is the pad the caller releases
+/// with the argument, the caller's own `esi`, which nothing writes on the
+/// way to it. The epilogue's `pop esi` writes `esi` later and says nothing
+/// about the value pushed; counted, it made the pad `f`'s second argument.
+#[test]
+fn x86_32_released_area_trims_a_pad_the_epilogue_restores() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let esi = reg(0x18, 4);
+    let g = x86_32_global(0x404000);
+    let ops = [
+        x86_32_push(0x401000, esi.clone(), 0x41400),
+        x86_32_push(0x401001, esi.clone(), 0x41500),
+        x86_32_ops(0x401002, vec![(PcodeOpcode::Copy, Some(g), vec![ecx])]),
+        x86_32_push(0x401008, eax, 0x41600),
+        x86_32_call(0x401009, 5, Some(0x401100), None),
+        x86_32_release_stack(0x40100e, 8),
+        x86_32_pop(0x401011, esi),
+        x86_32_ret(0x401012),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let func = x86_32_blocks(vec![(0x401000, ops, vec![])]);
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let call = call_line(&rendered, "sub_401100");
+    assert!(
+        !call_arguments(call, "sub_401100").contains(','),
+        "the pad is an argument:\n{rendered}"
+    );
+    assert!(
+        !local_assignments(&rendered)
+            .iter()
+            .any(|(_, value)| value == "esi"),
+        "the pad is kept as a store:\n{rendered}"
+    );
+}
+
+/// The `local_N` names `rendered` reads in a statement, and whether each is
+/// ever assigned.
+fn locals_read_but_never_assigned(rendered: &str) -> Vec<String> {
+    let assigned: Vec<String> = local_assignments(rendered)
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let mut unassigned = Vec::new();
+    for line in rendered.lines().map(str::trim) {
+        let read = match line.split_once(" = ") {
+            Some((_, value)) => value,
+            None if line.contains('(') => line,
+            None => continue,
+        };
+        for (at, _) in read.match_indices("local_") {
+            let name: String = read[at..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if !assigned.contains(&name) && !unassigned.contains(&name) {
+                unassigned.push(name);
+            }
+        }
+    }
+    unassigned
+}
+
+/// Past `call g`, whose pop nothing proves: `mov [esp+4], eax; mov ecx,
+/// [esp+4]; mov [esp], ecx; call f`. The slot `[esp+4]` is an argument of
+/// `f` and is also read back before the call, so its store is kept. The
+/// check that finds the read looked only at proven coordinates, found
+/// none past `g`, and dropped the store: the load named a slot nothing
+/// wrote.
+#[test]
+fn x86_32_store_read_back_past_an_unknown_pop_stays_a_store() {
+    let eax = reg(0x0, 4);
+    let ecx = reg(0x4, 4);
+    let ops = vec![
+        x86_32_call(0x401000, 5, Some(0x401200), None),
+        x86_32_store_esp_as_lifted(0x401005, 4, eax),
+        x86_32_load_esp_as_lifted(0x401009, ecx.clone(), 4),
+        x86_32_store_esp_as_lifted(0x40100d, 0, ecx),
+        x86_32_call(0x401010, 5, Some(0x401100), None),
+    ];
+    let func = x86_32_import_caller(ops);
+    let rendered = render_x86_32_import_caller(&func, &PreviewTypeContext::default());
+    let unassigned = locals_read_but_never_assigned(&rendered);
+    assert!(
+        unassigned.is_empty(),
+        "{unassigned:?} read but never written:\n{rendered}"
+    );
 }
 
 /// [`x86_32_call_past_a_spill_to_the_frame`] in a function that never lets
@@ -4830,6 +5262,35 @@ fn spill_reads_back_ecx(rendered: &str) -> bool {
             .any(|(name, value)| *name == read && value == "ecx")
 }
 
+/// `push eax; call g; add esp, 4; sub esp, 8; mov edx, [esp+0x28]`: the
+/// release right after `g` says `g` popped only its return address, so the
+/// walk goes on past it, and after the reservation `[esp+0x28]` is the slot
+/// `[esp+0x20]` named before the push. Held at one reading past `g`, as
+/// where nothing pins its pop, the block named it eight bytes off. A guard
+/// against holding where the caller's own release pins the pop.
+#[test]
+fn x86_32_slot_keeps_its_name_past_a_release_and_a_push() {
+    let eax = reg(0x0, 4);
+    let esp = reg(0x10, 4);
+    let rendered = x86_32_spill_across_an_unknown_call(
+        vec![
+            x86_32_push(0x401010, eax, 0x41700),
+            x86_32_call(0x401011, 5, Some(0x401200), None),
+            x86_32_release_stack(0x401016, 4),
+            x86_32_ops(
+                0x401019,
+                vec![(PcodeOpcode::IntSub, Some(esp.clone()), vec![esp, cst(8, 4)])],
+            ),
+        ],
+        0x28,
+        true,
+    );
+    assert!(
+        spill_reads_back_ecx(&rendered),
+        "one slot, two names:\n{rendered}"
+    );
+}
+
 /// `sub esp, 0x10` leaves the stack pointer 16 bytes below the block's
 /// start, and the walk names `[esp+0x20]` from there. Past `call g`, whose pop
 /// nothing proves, the stack pointer was read as the block's start
@@ -4924,10 +5385,11 @@ fn x86_32_call_the_caller_releases_after_pops_only_its_return_address() {
     );
 }
 
-/// `push eax; call g` with `g`'s pop unknown and no release after it: the
-/// caller leaves the pushed slot to `g`, which pops it (MSVC's `stdcall`
-/// imports), so the stack pointer is back where it stood before the push
-/// and `[esp+0x20]` is the slot written before it.
+/// `push eax; call g` with `g`'s pop unknown, no release after it, and a
+/// frame-pointer epilogue whose `ret` returns at the entry whatever `g`
+/// popped: nothing pins the pop. The block holds the stack pointer where it
+/// stood before the push, as it was read before the walk, and
+/// `[esp+0x20]` on both sides of the call is one slot.
 #[test]
 fn x86_32_call_the_caller_does_not_release_after_pops_what_was_pushed_for_it() {
     let eax = reg(0x0, 4);
@@ -4947,8 +5409,10 @@ fn x86_32_call_the_caller_does_not_release_after_pops_what_was_pushed_for_it() {
 
 /// `mov [esp], eax; call g; sub esp, 4` with `g`'s pop unknown: GCC stages
 /// the argument in an area it reserved, and after a callee that pops its
-/// argument it reserves the slot again. That `sub esp, 4` says `g` popped
-/// four bytes, so past it `[esp+0x20]` is the slot written before the call.
+/// argument it reserves the slot again. A `sub esp` is no release of the
+/// caller's and the frame-pointer epilogue's `ret` pins nothing, so the
+/// block holds one reading, and `[esp+0x20]` on both sides of the call is
+/// one slot.
 #[test]
 fn x86_32_reservation_right_after_a_call_is_what_the_callee_popped() {
     let eax = reg(0x0, 4);

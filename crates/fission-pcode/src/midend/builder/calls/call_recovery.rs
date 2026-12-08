@@ -1,5 +1,8 @@
 use super::state::CallArgumentMergePlan;
 use super::*;
+use crate::midend::builder::entry_analysis::{
+    stack_pointer_constant_adjustment, x86_caller_cleanup_after,
+};
 use crate::midend::builder::memory::signed_const_displacement;
 use fission_midend_core::ir::sanitize_c_identifier;
 
@@ -1795,7 +1798,7 @@ impl<'a> PreviewBuilder<'a> {
                         .and_then(|saved| this.entry_register_origin(saved))
                         .is_some_and(|origin| {
                             this.is_callee_saved_register_varnode(&origin)
-                                && !this.register_written_in_function(&origin)
+                                && !this.register_written_on_a_path_to(block, last, &origin)
                         })
                 });
                 if !padding {
@@ -2187,7 +2190,9 @@ impl<'a> PreviewBuilder<'a> {
 
     /// Whether `vn`, read by the op at `op_idx`, is an address into the
     /// frame computed within that op's instruction: `esp`, the frame pointer
-    /// while it holds the frame, or one of those moved by constants.
+    /// while it holds the frame, or one of those moved by constants or by
+    /// an index (`[esp+ecx*4+0x10]`, which SLEIGH lifts as an add of two
+    /// values neither of which is a constant).
     fn x86_32_frame_address_in_instruction(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -2197,11 +2202,13 @@ impl<'a> PreviewBuilder<'a> {
         let Some(address) = block.ops.get(op_idx).map(|op| op.address) else {
             return false;
         };
-        let mut vn = vn.clone();
-        let mut reader = op_idx;
-        loop {
+        let mut pending = vec![(vn.clone(), op_idx)];
+        while let Some((vn, reader)) = pending.pop() {
             if self.x86_32_frame_base(&vn) {
                 return true;
+            }
+            if vn.is_constant {
+                continue;
             }
             let Some((def_idx, def)) = block.ops[..reader]
                 .iter()
@@ -2210,25 +2217,18 @@ impl<'a> PreviewBuilder<'a> {
                 .take_while(|(_, op)| op.address == address)
                 .find(|(_, op)| op.output.as_ref() == Some(&vn))
             else {
-                return false;
+                continue;
             };
-            let mut moved = def.inputs.iter().filter(|input| !input.is_constant);
-            match (def.opcode, moved.next(), moved.next()) {
-                (
-                    PcodeOpcode::Copy
-                    | PcodeOpcode::IntAdd
-                    | PcodeOpcode::IntSub
-                    | PcodeOpcode::PtrAdd
-                    | PcodeOpcode::PtrSub,
-                    Some(base),
-                    None,
-                ) => {
-                    vn = base.clone();
-                    reader = def_idx;
-                }
-                _ => return false,
-            }
+            // The address is the base an offset or index moves: either
+            // input of an add, the first of a subtraction.
+            let bases: &[Varnode] = match def.opcode {
+                PcodeOpcode::Copy | PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd => &def.inputs,
+                PcodeOpcode::IntSub | PcodeOpcode::PtrSub => &def.inputs[..def.inputs.len().min(1)],
+                _ => &[],
+            };
+            pending.extend(bases.iter().map(|base| (base.clone(), def_idx)));
         }
+        false
     }
 
     /// Where `vn`, read by the op at `op_idx`, points when it is `esp`
@@ -2318,17 +2318,22 @@ impl<'a> PreviewBuilder<'a> {
         self.is_x86_32_esp(vn) || self.frame_pointer_holds_frame && self.is_x86_32_frame_pointer(vn)
     }
 
-    /// Whether an address into the frame -- `esp` or the frame pointer,
-    /// moved by constants -- leaves the instruction that computes it as a
-    /// value: stored (`lea eax, [esp+0x1c]; push eax`), kept in a register
-    /// (`mov eax, esp`), or handed to a call or branch. A load or store
-    /// through it, a flag computed from it, a move of the stack pointer and
-    /// the frame pointer's setup keep it in. Where none leaves, nothing the
-    /// function holds points into its frame.
+    /// Whether an address into the frame -- `esp` or the frame pointer, or
+    /// anything an instruction computes from one -- leaves the instruction
+    /// as a value: stored (`lea eax, [esp+0x1c]; push eax`), kept in a
+    /// register (`mov eax, esp`, `lea eax, [esp+ecx*4+0x10]`), written to
+    /// memory, or handed to a call, branch or `CALLOTHER`. Every use of one
+    /// counts, unless it is proven to keep the address in: a load or store
+    /// through it, a move of the stack pointer or the frame pointer's setup,
+    /// and a result narrower than a pointer (the flags `add esp, 0x10`
+    /// computes). What an instruction computes from one in a temporary is
+    /// one too, through any op. Where none leaves, nothing the function
+    /// holds points into its frame.
     fn x86_32_frame_address_escapes(&self) -> bool {
         if let Some(known) = self.x86_32_frame_address_escapes.get() {
             return known;
         }
+        let pointer_size = self.options.pointer_size;
         let escapes = self.pcode.blocks.iter().any(|block| {
             let mut first = 0;
             while first < block.ops.len() {
@@ -2340,46 +2345,41 @@ impl<'a> PreviewBuilder<'a> {
                         .count();
                 let mut derived: HashSet<Varnode> = HashSet::default();
                 for op in &block.ops[first..end] {
-                    let is_address = |vn: &Varnode| self.x86_32_frame_base(vn) || derived.contains(vn);
-                    let mut moved = op.inputs.iter().filter(|input| !input.is_constant);
-                    let derives = matches!(
-                        op.opcode,
-                        PcodeOpcode::Copy
-                            | PcodeOpcode::IntAdd
-                            | PcodeOpcode::IntSub
-                            | PcodeOpcode::PtrAdd
-                            | PcodeOpcode::PtrSub
-                    ) && matches!((moved.next(), moved.next()), (Some(base), None) if is_address(base));
-                    if derives {
-                        let Some(output) = op.output.as_ref() else {
-                            continue;
-                        };
-                        if self.x86_32_frame_base(output) {
-                            continue;
+                    let is_address =
+                        |vn: &Varnode| self.x86_32_frame_base(vn) || derived.contains(vn);
+                    let reads = op
+                        .inputs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, input)| !input.is_constant && is_address(input))
+                        .map(|(index, _)| index)
+                        .collect::<Vec<_>>();
+                    if reads.is_empty() {
+                        if let Some(output) = op.output.as_ref() {
+                            derived.remove(output);
                         }
-                        if self.is_scratch_varnode(output) && !is_register_varnode(output) {
-                            derived.insert(output.clone());
-                            continue;
-                        }
-                        return true;
+                        continue;
                     }
-                    // Any other read of an address: it leaves only as a value
-                    // stored, a call's operand, or a register it is kept in;
-                    // a load or store through it, a flag it sets (`add esp,
-                    // 0x10` computes carry and parity from it) and a move of
-                    // the stack pointer keep it in.
                     let leaves = match op.opcode {
-                        PcodeOpcode::Load => false,
-                        PcodeOpcode::Store => op.inputs.get(2).is_some_and(is_address),
-                        opcode if opcode.is_control_flow() => op.inputs.iter().any(is_address),
-                        _ => {
-                            op.inputs.iter().any(is_address)
-                                && op.output.as_ref().is_some_and(|output| {
-                                    is_register_varnode(output)
-                                        && !self.x86_32_frame_base(output)
-                                        && output.size >= self.options.pointer_size
-                                })
-                        }
+                        // Read through: the address is the load's.
+                        PcodeOpcode::Load => reads.iter().any(|&index| index != 1),
+                        // Written through, or written as the value.
+                        PcodeOpcode::Store => reads.iter().any(|&index| index != 1),
+                        PcodeOpcode::CallOther => true,
+                        opcode if opcode.is_control_flow() => true,
+                        _ => match op.output.as_ref() {
+                            None => false,
+                            Some(output) if self.x86_32_frame_base(output) => false,
+                            Some(output) if output.size < pointer_size => false,
+                            Some(output)
+                                if self.is_scratch_varnode(output)
+                                    && !is_register_varnode(output) =>
+                            {
+                                derived.insert(output.clone());
+                                false
+                            }
+                            Some(_) => true,
+                        },
                     };
                     if leaves {
                         return true;
@@ -2438,6 +2438,7 @@ impl<'a> PreviewBuilder<'a> {
         // somewhere: "no `esp`" passed a moved stack pointer as an argument,
         // and "`esp`" cut `memcpy`'s arguments at a long product.
         let mut seen = HashSet::default();
+        let definitions = self.x86_32_block_definitions(block);
         while let Some((vn, reader_idx, loaded_through)) = pending.pop() {
             if vn.is_constant || !seen.insert((vn.clone(), reader_idx, loaded_through)) {
                 continue;
@@ -2463,23 +2464,33 @@ impl<'a> PreviewBuilder<'a> {
             }
             // A call in between defines the result registers without saying
             // so in p-code: what an earlier op wrote there is gone.
-            let Some((def_idx, def)) = block.ops[..reader_idx]
-                .iter()
-                .enumerate()
-                .rev()
-                .take_while(|(_, op)| {
-                    !matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd)
-                })
-                .find(|(_, op)| op.output.as_ref() == Some(&vn))
-            else {
+            let Some(def_idx) = definitions.reaching(&vn, reader_idx) else {
                 continue;
             };
+            let def = &block.ops[def_idx];
             pending.extend(def.inputs.iter().enumerate().map(|(index, input)| {
                 let address = def.opcode == PcodeOpcode::Load && index == 1;
                 (input.clone(), def_idx, loaded_through || address)
             }));
         }
         false
+    }
+
+    /// The definitions of `block`, indexed once per block
+    /// ([`X86BlockDefinitions`]).
+    fn x86_32_block_definitions(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+    ) -> std::rc::Rc<X86BlockDefinitions> {
+        let key = (block.index, block.start_address, block.ops.len());
+        if let Some(known) = self.x86_32_block_definitions.borrow().get(&key) {
+            return known.clone();
+        }
+        let built = std::rc::Rc::new(X86BlockDefinitions::new(block));
+        self.x86_32_block_definitions
+            .borrow_mut()
+            .insert(key, built.clone());
+        built
     }
 
     /// Lower the stores [`Self::x86_32_declared_stack_arg_stores`] chose,
@@ -2595,34 +2606,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// `esp = esp ± c`: the signed change to the stack pointer, if `op` is one.
     fn x86_32_esp_constant_adjustment(&self, op: &PcodeOp) -> Option<i64> {
-        if op.inputs.len() != 2 {
-            return None;
-        }
-        // SLEIGH's x86 effective address puts the displacement first
-        // (`[esp+0x4c]` lifts as `tmp = 0x4c + ESP`); addition commutes.
-        let constant = if self.is_x86_32_esp(&op.inputs[0]) {
-            &op.inputs[1]
-        } else if op.opcode == PcodeOpcode::IntAdd && self.is_x86_32_esp(&op.inputs[1]) {
-            &op.inputs[0]
-        } else {
-            return None;
-        };
-        if !constant.is_constant {
-            return None;
-        }
-        let bits = u32::from(constant.size).saturating_mul(8);
-        let raw = constant.constant_val;
-        let value = if (1..64).contains(&bits) {
-            let shift = 64 - bits;
-            (raw << shift) >> shift
-        } else {
-            raw
-        };
-        match op.opcode {
-            PcodeOpcode::IntAdd => Some(value),
-            PcodeOpcode::IntSub => value.checked_neg(),
-            _ => None,
-        }
+        stack_pointer_constant_adjustment(op, |vn| self.is_x86_32_esp(vn))
     }
 
     /// The displacement `k` of a store to `[esp + k]`, read from the stack
@@ -2656,37 +2640,14 @@ impl<'a> PreviewBuilder<'a> {
         None
     }
 
-    /// The bytes the caller releases right after the call at `call_idx`:
-    /// `k` when the first stack-pointer write past that call instruction is
-    /// `add esp, k` with `k > 0`, the caller cleaning up the arguments it
-    /// pushed. A `pop` also raises `esp`, but it restores a register as often
-    /// as it discards an argument, so it is not counted.
+    /// The bytes the caller releases right after the call at `call_idx`
+    /// ([`x86_caller_cleanup_after`]).
     fn x86_32_caller_cleanup_after(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
     ) -> Option<i64> {
-        let call = block.ops.get(call_idx)?;
-        let release = block
-            .ops
-            .iter()
-            .skip(call_idx + 1)
-            .filter(|op| op.address != call.address)
-            .take_while(|op| !op.opcode.is_control_flow())
-            .find(|op| {
-                op.output
-                    .as_ref()
-                    .is_some_and(|output| self.is_x86_32_esp(output))
-            })?;
-        let released = self
-            .x86_32_esp_constant_adjustment(release)
-            .filter(|&released| released > 0)?;
-        let is_pop = block
-            .ops
-            .iter()
-            .filter(|op| op.address == release.address)
-            .any(|op| op.opcode == PcodeOpcode::Load);
-        (!is_pop).then_some(released)
+        x86_caller_cleanup_after(block, call_idx, |vn| self.is_x86_32_esp(vn))
     }
 
     /// Lower a staged store RHS to a frozen value for cdecl CallInd args.
@@ -3046,7 +3007,7 @@ impl<'a> PreviewBuilder<'a> {
                     .and_then(|saved| this.entry_register_origin(saved))
                     .is_some_and(|origin| {
                         this.is_callee_saved_register_varnode(&origin)
-                            && !this.register_written_in_function(&origin)
+                            && !this.register_written_on_a_path_to(block, op_idx, &origin)
                     })
             });
             if pad {
@@ -3066,12 +3027,25 @@ impl<'a> PreviewBuilder<'a> {
                 || self.x86_32_store_feeds_call_argument_area(block, op_idx))
     }
 
-    /// Whether, where the stack pointer's coordinate is proven, the slot the
-    /// store at `store_idx` writes is read back by a load before the call at
-    /// `call_idx`, or the call may be handed its address
-    /// ([`Self::x86_32_call_seen_handed_slots`]). `false` where neither the
-    /// coordinates nor the call's sight are known: the store then goes as
-    /// the argument it is, as before.
+    /// Whether the slot the store at `store_idx` writes is read back by a
+    /// load before the call at `call_idx`, or the call may be handed its
+    /// address ([`Self::x86_32_call_seen_handed_slots`]).
+    ///
+    /// A load is compared at the coordinates the block walk has for the two
+    /// ops, proven or resting on a pop it assumed
+    /// ([`Self::walked_stack_pointer_coordinate`]): the ones both slots are
+    /// named from, so a load that names the store's slot reads it. Compared
+    /// at proven coordinates only, a store read back past a call whose pop is
+    /// not proven went as an argument only, and the load was left a slot
+    /// nothing wrote.
+    ///
+    /// The call's sight is asked only where the store and the call are both
+    /// proven, as before: it answers "may" for any address of no known
+    /// place, and kept on that answer at an assumed coordinate, a push in a
+    /// function whose prologue sets `ebp` took the name of the `[ebp-k]`
+    /// local its key shares (`local_20 = uVar312;` overwrote a loop
+    /// counter's `local_20`). `false` where the walk has no coordinate for
+    /// the store: it then goes as the argument it is, as before.
     fn x86_32_store_slot_reached_before_call(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
@@ -3083,7 +3057,7 @@ impl<'a> PreviewBuilder<'a> {
         };
         let block_idx = self.lowering_block_index(block);
         let coordinate_at = |index: usize| {
-            self.proven_stack_pointer_coordinate(LoweringSite {
+            self.walked_stack_pointer_coordinate(LoweringSite {
                 block_idx,
                 op_idx: index,
             })
@@ -3117,7 +3091,16 @@ impl<'a> PreviewBuilder<'a> {
         }
         // The sight is measured from the call op's own stack pointer, the
         // callee's entry one, below the return address the call pushed.
-        let Some(area) = coordinate_at(call_idx).and_then(|entry| end.checked_sub(entry)) else {
+        let proven_at = |index: usize| {
+            self.proven_stack_pointer_coordinate(LoweringSite {
+                block_idx,
+                op_idx: index,
+            })
+        };
+        if proven_at(store_idx).is_none() {
+            return false;
+        }
+        let Some(area) = proven_at(call_idx).and_then(|entry| end.checked_sub(entry)) else {
             return false;
         };
         area > 0 && self.x86_32_call_seen_handed_slots(block, call_idx, 0, area)
@@ -3659,25 +3642,6 @@ impl<'a> PreviewBuilder<'a> {
         self.entry_register_origin(value).is_some()
     }
 
-    /// Whether any op of this function writes a byte of `register` (`esi`,
-    /// `si` and `sil` alias one another). A use with no single reaching
-    /// definition is not an entry value when definitions exist: an `if/else`
-    /// or a loop can write it on every path.
-    fn register_written_in_function(&self, register: &Varnode) -> bool {
-        let end = register.offset.saturating_add(u64::from(register.size));
-        self.pcode
-            .blocks
-            .iter()
-            .flat_map(|block| &block.ops)
-            .any(|op| {
-                op.output.as_ref().is_some_and(|output| {
-                    output.space_id == register.space_id
-                        && output.offset < end
-                        && register.offset < output.offset.saturating_add(u64::from(output.size))
-                })
-            })
-    }
-
     /// Whether an op on some path from the function's entry to op `op_idx` of
     /// `block` writes a byte of `register`: one before it in its block, or
     /// any op of a block that reaches that block (all of the block itself,
@@ -3726,7 +3690,7 @@ impl<'a> PreviewBuilder<'a> {
 
     /// The register whose entry value `value` is, through copies: a register
     /// with no definition reaching this use alone. Callers that need a proven
-    /// entry value also check [`Self::register_written_in_function`].
+    /// entry value also check [`Self::register_written_on_a_path_to`].
     fn entry_register_origin(&self, value: &Varnode) -> Option<Varnode> {
         let mut cursor = value.clone();
         for _ in 0..6 {
@@ -4579,5 +4543,51 @@ mod writes_merge_tests {
             2,
             &[constant, PreHirExpr::Const(7, u64_ty())]
         ));
+    }
+}
+
+/// Where each varnode of one block is written, and where its calls are, so
+/// the definition reaching a read is found without scanning the block back
+/// from the read: the def-use walks run once per pushed argument of every
+/// call, and a scan per step made them quadratic in a long call-free block.
+#[derive(Debug)]
+pub(in crate::midend::builder) struct X86BlockDefinitions {
+    /// Varnode -> the indices of the ops writing it, ascending.
+    writes: HashMap<Varnode, Vec<usize>>,
+    /// The indices of the block's `CALL` and `CALLIND` ops, ascending.
+    calls: Vec<usize>,
+}
+
+impl X86BlockDefinitions {
+    fn new(block: &crate::pcode::PcodeBasicBlock) -> Self {
+        let mut writes: HashMap<Varnode, Vec<usize>> = HashMap::default();
+        let mut calls = Vec::new();
+        for (index, op) in block.ops.iter().enumerate() {
+            if matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                calls.push(index);
+            }
+            if let Some(output) = op.output.as_ref() {
+                writes.entry(output.clone()).or_default().push(index);
+            }
+        }
+        Self { writes, calls }
+    }
+
+    /// The op before `reader` that last writes `vn`, where no call lies
+    /// between them (that op itself being no call): a call defines the
+    /// result registers without saying so in p-code.
+    fn reaching(&self, vn: &Varnode, reader: usize) -> Option<usize> {
+        let writes = self.writes.get(vn)?;
+        let def = *writes.get(
+            writes
+                .partition_point(|&index| index < reader)
+                .checked_sub(1)?,
+        )?;
+        let first_call = self.calls.partition_point(|&index| index < def);
+        let call_between = self
+            .calls
+            .get(first_call)
+            .is_some_and(|&call| call < reader);
+        (!call_between).then_some(def)
     }
 }

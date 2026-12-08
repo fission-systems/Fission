@@ -157,6 +157,11 @@ pub(crate) struct PreviewBuilder<'a> {
     /// or store's address; computed once. See
     /// `x86_32_frame_address_escapes`.
     pub(crate) x86_32_frame_address_escapes: std::cell::Cell<Option<bool>>,
+    /// Each block's definitions, indexed on first use by the x86-32 def-use
+    /// walks; keyed by (index, start address, op count).
+    pub(in crate::midend::builder) x86_32_block_definitions: RefCell<
+        HashMap<(u32, u64, usize), std::rc::Rc<super::calls::call_recovery::X86BlockDefinitions>>,
+    >,
     /// The 16-byte globals `opaque_global_containing` can name, sorted by
     /// base address, then name. Built on first use from `options`, which
     /// never changes for a builder; a lookup was a scan of every global.
