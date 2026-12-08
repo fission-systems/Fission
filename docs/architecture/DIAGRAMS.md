@@ -14,7 +14,6 @@ flowchart TD
     Script["fission-script<br/>Rhai scripting / read-only automation"]
     Dynamic["fission-dynamic<br/>runtime/debug analysis support"]
     TTD["fission-ttd<br/>time-travel / trace-adjacent support"]
-    Plugin["fission-plugin<br/>contracts, hooks, runtime"]
     Surfaces["CLI + JSON contract / scripts / debugger / reports<br/>consume-only surfaces"]
 
     Loader --> Static
@@ -24,9 +23,7 @@ flowchart TD
     Script --> Surfaces
     Dynamic --> Decompiler
     TTD --> Dynamic
-    Plugin --> Decompiler
     Decompiler --> Surfaces
-    Plugin --> Surfaces
 
     Surfaces -. "must not reconstruct semantics" .-> Pcode
 ```
@@ -45,10 +42,8 @@ flowchart BT
     Script["fission-script<br/>Rhai / read-only automation"] --> CLI
     Dynamic["fission-dynamic"] --> Decompiler
     TTD["fission-ttd"] --> Dynamic
-    Plugin["fission-plugin"] --> Decompiler
     Decompiler --> CLI["fission-cli"]
     CLI --> Debug["debug surfaces<br/>script / disasm / xrefs / inventory / triage"]
-    Plugin --> CLI
 ```
 
 ## Loader Pipeline

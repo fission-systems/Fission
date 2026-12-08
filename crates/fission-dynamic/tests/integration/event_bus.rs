@@ -1,67 +1,15 @@
 #![cfg(feature = "interactive_runtime")]
+//! Runtime event-bus dispatch: priority order, panic isolation, reentrant
+//! publish and concurrency. Moved with `app::events` from the removed
+//! `fission-plugin` crate; its plugin-manager hook test was removed with it.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
 
-use fission_core::common::types::{BinaryInfo, FunctionInfo};
-use fission_plugin::events::{
-    DispatchPolicy, EventBus, EventPriority, FailurePolicy, FissionEvent, FissionEventType,
-    ReentrantPolicy, ReentrantStatus, SubscriberOutcome, SubscriptionCriticality,
+use fission_dynamic::app::events::{
+    DispatchPolicy, EventBus, EventPriority, FailurePolicy, FissionEvent, ReentrantPolicy,
+    ReentrantStatus, SubscriberOutcome, SubscriptionCriticality,
 };
-use fission_plugin::plugin::{
-    FissionPlugin, HookPriority, PluginAPI, PluginContext, PluginManager,
-};
-
-struct DummyApi;
-
-impl PluginAPI for DummyApi {
-    fn get_binary(&self) -> Option<BinaryInfo> {
-        None
-    }
-    fn get_functions(&self) -> Vec<FunctionInfo> {
-        Vec::new()
-    }
-    fn read_binary_bytes(&self, _address: u64, _size: usize) -> Option<Vec<u8>> {
-        None
-    }
-    fn log(&self, _message: &str) {}
-    fn log_error(&self, _message: &str) {}
-    fn decompile(&self, _address: u64) -> Option<String> {
-        None
-    }
-    fn get_current_decompiled_code(&self) -> Option<String> {
-        None
-    }
-    fn disassemble(&self, _address: u64, _size: usize) -> Vec<String> {
-        Vec::new()
-    }
-}
-
-struct RecordingPlugin {
-    id: String,
-    should_panic: bool,
-    log: Arc<Mutex<Vec<String>>>,
-}
-
-impl FissionPlugin for RecordingPlugin {
-    fn id(&self) -> &str {
-        &self.id
-    }
-
-    fn name(&self) -> &str {
-        &self.id
-    }
-
-    fn on_function_decompiled(&self, _ctx: &PluginContext, addr: u64, _code: &str) {
-        self.log
-            .lock()
-            .unwrap()
-            .push(format!("plugin:{}:{addr:#x}", self.id));
-        if self.should_panic {
-            panic!("plugin {} intentional unwind", self.id);
-        }
-    }
-}
 
 #[test]
 fn event_bus_deterministic_priority_and_registration_order() {
@@ -305,109 +253,6 @@ fn event_bus_concurrent_publishers_and_subscribers_complete_without_deadlock() {
             .expect("thread must not panic under ContinueOnUnwind");
     }
     assert!(hits.load(Ordering::Relaxed) >= threads * 20);
-}
-
-#[test]
-fn plugin_manager_hooks_deterministic_tie_breaking_and_panic_isolation() {
-    let mut pm = PluginManager::new();
-    pm.set_api(Arc::new(DummyApi));
-    let log = Arc::new(Mutex::new(Vec::new()));
-
-    // Register in reverse alphabetical ID order; instance delivery must sort deterministically.
-    pm.register_native_plugin(Box::new(RecordingPlugin {
-        id: "zeta".into(),
-        should_panic: false,
-        log: log.clone(),
-    }))
-    .expect("register zeta");
-    pm.register_native_plugin(Box::new(RecordingPlugin {
-        id: "alpha".into(),
-        should_panic: true,
-        log: log.clone(),
-    }))
-    .expect("register alpha");
-
-    let push_hook = |pm: &mut PluginManager,
-                     plugin: &str,
-                     prio: HookPriority,
-                     tag: &'static str,
-                     panic_flag: bool| {
-        let log_c = log.clone();
-        pm.register_hook(
-            plugin,
-            FissionEventType::DecompilationSuccess,
-            prio,
-            move |_| {
-                log_c.lock().unwrap().push(tag.to_string());
-                if panic_flag {
-                    panic!("hook {tag} unwind");
-                }
-            },
-        )
-        .expect("register hook")
-    };
-
-    // Equal-priority hooks must execute in ascending hook registration ID order across trials.
-    let h_low = push_hook(&mut pm, "zeta", HookPriority::Low, "hook:low", false);
-    let h_norm_1 = push_hook(&mut pm, "alpha", HookPriority::Normal, "hook:norm-1", true);
-    let h_norm_2 = push_hook(&mut pm, "zeta", HookPriority::Normal, "hook:norm-2", false);
-    let h_high = push_hook(&mut pm, "alpha", HookPriority::High, "hook:high", false);
-
-    let event = FissionEvent::DecompilationSuccess {
-        address: 0x401000,
-        function_name: Some("main".into()),
-        code: "int main() {}".into(),
-    };
-
-    let report = pm.emit_event_checked(&event);
-    assert!(!report.complete);
-    assert_eq!(
-        *log.lock().unwrap(),
-        vec![
-            "plugin:alpha:0x401000",
-            "plugin:zeta:0x401000",
-            "hook:high",
-            "hook:norm-1",
-            "hook:norm-2",
-            "hook:low",
-        ]
-    );
-    assert_eq!(report.plugin_outcomes.len(), 2);
-    assert!(matches!(
-        &report.plugin_outcomes[0].outcome,
-        SubscriberOutcome::Panicked { message } if message.contains("alpha intentional unwind")
-    ));
-    assert_eq!(
-        report.plugin_outcomes[1].outcome,
-        SubscriberOutcome::Delivered
-    );
-
-    let hook_ids: Vec<u64> = report.hook_outcomes.iter().map(|h| h.hook_id).collect();
-    assert_eq!(hook_ids, vec![h_high, h_norm_1, h_norm_2, h_low]);
-    assert!(matches!(
-        &report.hook_outcomes[1].outcome,
-        SubscriberOutcome::Panicked { message } if message.contains("hook:norm-1 unwind")
-    ));
-    assert_eq!(
-        report.hook_outcomes[2].outcome,
-        SubscriberOutcome::Delivered
-    );
-
-    // Under StopOnFirstFailure, alpha plugin panic stops zeta plugin and all hooks.
-    log.lock().unwrap().clear();
-    let stop_report = pm.emit_event_with_policy(&event, FailurePolicy::StopOnFirstFailure);
-    assert!(!stop_report.complete);
-    assert_eq!(*log.lock().unwrap(), vec!["plugin:alpha:0x401000"]);
-    assert_eq!(
-        stop_report.plugin_outcomes[1].outcome,
-        SubscriberOutcome::SkippedAfterFailure
-    );
-    assert!(
-        stop_report
-            .hook_outcomes
-            .iter()
-            .all(|h| h.outcome == SubscriberOutcome::SkippedAfterFailure)
-    );
 }
 
 /// Default `publish()` must deliver every nested event a handler publishes, as `main` did.

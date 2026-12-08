@@ -15,6 +15,7 @@
 
 mod debug_capabilities;
 mod emulator_debug_session;
+mod event_bus;
 mod forensic_memory_evidence;
 mod live_acquisition_epochs;
 mod windows_pe_session;

@@ -3,7 +3,7 @@ name = "fission-dynamic"
 version = "1.0.0"
 edition = "2024"
 authors = ["Fission Dev Team"]
-description = "Fission dynamic analysis, runtime, plugin, and unpacker engine"
+description = "Fission dynamic analysis, runtime, and unpacker engine"
 repository = "https://github.com/fission-systems/Fission"
 license = "Apache-2.0"
 readme = "../../README.md"
@@ -24,7 +24,7 @@ windows_native_debugger = ["interactive_runtime"]
 # feature was on, which -- now that the CLI's `debugger` is a default -- is
 # every build: 300 dependencies became 283 by deleting four lines.
 interactive_runtime = [
-    "dep:fission-plugin",
+    "dep:tracing",
     "dep:libc",
     "dep:windows",
     "dep:nix",
@@ -35,7 +35,6 @@ fission-emulator = { path = "../fission-emulator" }
 fission-evidence = { path = "../fission-evidence" }
 fission-core = { path = "../fission-core" }
 fission-ttd = { path = "../fission-ttd" }
-fission-plugin = { path = "../fission-plugin", optional = true, default-features = false, features = ["interactive_runtime"] }
 fission-sleigh = { path = "../fission-sleigh" }
 fission-loader = { path = "../fission-loader" }
 anyhow = "1.0"
@@ -43,6 +42,8 @@ thiserror = "2.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 rkyv = { version = "0.8", features = ["bytecheck"] }
+# `app::events` (the runtime EventBus) logs rejected nested publishes.
+tracing = { version = "0.1", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # The debugger has never compiled on Windows: the module list was missing

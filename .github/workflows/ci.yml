@@ -65,7 +65,6 @@ jobs:
       run_interactive_runtime_tests: ${{ steps.impact.outputs.run_interactive_runtime_tests }}
       run_script_emulator_tests: ${{ steps.impact.outputs.run_script_emulator_tests }}
       run_emulator_softfloat_check: ${{ steps.impact.outputs.run_emulator_softfloat_check }}
-      run_plugin_interactive_check: ${{ steps.impact.outputs.run_plugin_interactive_check }}
       run_cli_alt_feature_checks: ${{ steps.impact.outputs.run_cli_alt_feature_checks }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -301,7 +300,6 @@ jobs:
       run_interactive_runtime_tests: ${{ needs.changes.outputs.run_interactive_runtime_tests == 'true' }}
       run_script_emulator_tests: ${{ needs.changes.outputs.run_script_emulator_tests == 'true' }}
       run_emulator_softfloat_check: ${{ needs.changes.outputs.run_emulator_softfloat_check == 'true' }}
-      run_plugin_interactive_check: ${{ needs.changes.outputs.run_plugin_interactive_check == 'true' }}
       run_cli_alt_feature_checks: ${{ needs.changes.outputs.run_cli_alt_feature_checks == 'true' }}
       # Doctests and optional-feature suites run beside nextest, not after it.
       parallel_lanes: true

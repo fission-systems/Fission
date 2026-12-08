@@ -23,7 +23,6 @@ members = [
     "crates/fission-static",
     "crates/fission-dynamic",
     "crates/fission-ttd",
-    "crates/fission-plugin",
     "crates/fission-cli",
     "crates/fission-mcp",
     "crates/fission-sleigh",
