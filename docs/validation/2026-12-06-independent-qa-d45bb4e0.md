@@ -11,6 +11,8 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 
 ## Release-readiness grid
 
+**v1.1.0 candidate `da69be3f7` (release PR #2154), assessed 2026-12-08: FAIL** ([comment](https://github.com/fission-systems/Fission/pull/2154#issuecomment-7510268737)). It keeps two v1.0.0 regressions: #2144 (silent always-0 quotient, from #2127, which the draft notes list as a correctness fix) and #2112 (hang; fix #2117 unmerged). Neither is in Known limitations. The #1729 fix is confirmed by native execution, and no regression from #1729 was found.
+
 **v1.0.0 was tagged at `cdd2764e4` and published 2026-12-08 03:03 UTC (40 assets).**
 
 **Published v1.0.0 assets, checked 2026-12-08 03:20–03:40 UTC (Linux x86-64):**
