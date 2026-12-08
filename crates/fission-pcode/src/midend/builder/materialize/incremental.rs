@@ -78,10 +78,8 @@ impl<'a> PreviewBuilder<'a> {
                                 op_idx,
                                 &op,
                             )
-                            || self.x86_32_store_is_recovered_call_arg(
-                                &self.pcode.blocks[block_idx],
-                                op_idx,
-                            )
+                            || self
+                                .store_is_recovered_call_arg(&self.pcode.blocks[block_idx], op_idx)
                         {
                             continue;
                         }

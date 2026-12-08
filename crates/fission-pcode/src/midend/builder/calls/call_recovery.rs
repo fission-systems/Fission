@@ -2368,7 +2368,11 @@ impl<'a> PreviewBuilder<'a> {
                 .is_some_and(|value| value.size == self.options.pointer_size || value.size == 0)
     }
 
-    pub(in crate::midend::builder) fn x86_32_store_is_recovered_call_arg(
+    /// Whether the store at `op_idx` only stages the stack arguments of a
+    /// call, which the call's own arguments stand for: x86-32 pushes and
+    /// `[esp+k]` staging, and on x86-64 a push below the frame
+    /// ([`Self::x86_64_store_is_pushed_call_argument`]).
+    pub(in crate::midend::builder) fn store_is_recovered_call_arg(
         &self,
         block: &crate::pcode::PcodeBasicBlock,
         op_idx: usize,
@@ -2377,7 +2381,7 @@ impl<'a> PreviewBuilder<'a> {
             return false;
         };
         if !self.x86_32_stack_call_args_enabled() {
-            return false;
+            return self.x86_64_store_is_pushed_call_argument(block, op_idx);
         }
         // cdecl CallInd staging first: Stores to [esp+k] (k ≥ 0). Checked
         // before push-style scan so intermediate Copy/ZExt to the CallInd
@@ -2537,6 +2541,237 @@ impl<'a> PreviewBuilder<'a> {
             }
         }
         false
+    }
+
+    /// Whether the store at `op_idx` only fills the stack-argument area of the
+    /// next call in its block: an x86-64 store below the function's own
+    /// frame -- under the stack pointer's post-prologue depth, where no local
+    /// lives -- at a slot [`Self::recover_call_stack_args_from_block`] reads,
+    /// with no other reader before the call. Only the callee reads such a
+    /// slot, and the call's arguments print what it reads; a callee known to
+    /// take registers only reads none of it (clang's `push rax` that aligns
+    /// the stack for a call). The recovery reads slots by
+    /// [`AbiState::stack_argument_index`] from the call's own stack pointer
+    /// and takes them in order from the first, up to the first slot nothing
+    /// wrote. So the store's slot, and every slot before it,
+    /// must be written between the store and the call: `push r14; push rbx;
+    /// sub rsp, 8; call f` saves two registers above an empty first slot,
+    /// and dropping those stores would lose the saves. A push of a preserved
+    /// register's entry value is a save wherever it is, and is never
+    /// dropped.
+    ///
+    /// Once the stack pointer was tracked through a block, `push rdi; call
+    /// snprintf` stored to a proven slot below the frame instead of to the
+    /// block's assumed depth. Bound as a local, that slot's key collided with
+    /// the frame pointer's: in a function with an `rbp` frame, the pushed
+    /// argument and the loop counter at `[rbp-0x10]` became one variable,
+    /// `local_48`, written with the argument after the loop.
+    ///
+    /// Only where the stack pointer's coordinate is proven at the store and
+    /// at the call, and only while every instruction in between uses the
+    /// stack pointer for nothing but moving it down and storing through it:
+    /// a load through it may read the slot back, and a copy of it (`lea rdi,
+    /// [rsp]`) hands the slot to someone who can.
+    fn x86_64_store_is_pushed_call_argument(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        op_idx: usize,
+    ) -> bool {
+        if !self.options.is_64bit
+            || !matches!(
+                self.options.calling_convention,
+                CallingConvention::SystemVAmd64 | CallingConvention::WindowsX64
+            )
+        {
+            return false;
+        }
+        let Some(op) = block.ops.get(op_idx) else {
+            return false;
+        };
+        if op.opcode != PcodeOpcode::Store || op.inputs.len() < 3 {
+            return false;
+        }
+        // A preserved register's entry value is the caller's, saved here
+        // and read back by a `pop` that may sit in another block; no
+        // function passes it on as an argument.
+        let saves_a_register = |store: &PcodeOp| {
+            store
+                .inputs
+                .last()
+                .and_then(|saved| self.entry_register_origin(saved))
+                .is_some_and(|register| {
+                    self.options
+                        .cspec_unaffected_offsets
+                        .contains(&register.offset)
+                })
+        };
+        if saves_a_register(op) {
+            return false;
+        }
+        let block_idx = self.lowering_block_index(block);
+        let coordinate_at = |index: usize| {
+            self.proven_stack_pointer_coordinate(LoweringSite {
+                block_idx,
+                op_idx: index,
+            })
+        };
+        let Some(start) = self
+            .x86_64_rsp_relative_store_displacement(block, op_idx)
+            .zip(coordinate_at(op_idx))
+            .map(|(displacement, coordinate)| coordinate + displacement)
+        else {
+            return false;
+        };
+        let width = op.inputs[2].size;
+        let end = start + i64::from(width);
+        if width == 0 || end > 0 {
+            return false;
+        }
+        // Temporaries the instructions in between compute from the stack
+        // pointer, such as the address of `mov [rsp+8], rax`.
+        let mut derived: Vec<&Varnode> = Vec::new();
+        // The stores in between: where each writes, its instruction, and
+        // whether the recovery takes it as an argument.
+        let mut between: Vec<(i64, u64, bool)> = Vec::new();
+        for (index, candidate) in block.ops.iter().enumerate().skip(op_idx + 1) {
+            if matches!(candidate.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd) {
+                if candidate.address == op.address {
+                    return false;
+                }
+                let call_start = (op_idx + 1..=index)
+                    .rev()
+                    .take_while(|&i| block.ops[i].address == candidate.address)
+                    .last()
+                    .unwrap_or(index);
+                let Some(call_coordinate) = coordinate_at(call_start) else {
+                    return false;
+                };
+                let abi = self.abi_state();
+                let slot_at = |at: i64| {
+                    at.checked_sub(call_coordinate)
+                        .and_then(|offset| abi.stack_argument_index(offset))
+                };
+                let Some(slot) = slot_at(start) else {
+                    return false;
+                };
+                // The call instruction's own store is its return address.
+                let written: HashSet<usize> = between
+                    .iter()
+                    .filter(|(_, address, argument)| *argument && *address != candidate.address)
+                    .filter_map(|(at, _, _)| slot_at(*at))
+                    .collect();
+                return (0..slot).all(|earlier| written.contains(&earlier));
+            }
+            if candidate.opcode.is_control_flow() {
+                return false;
+            }
+            let reads_stack_pointer =
+                |value: &Varnode| self.is_x86_64_rsp(value) || derived.contains(&value);
+            if !candidate
+                .inputs
+                .iter()
+                .any(|input| reads_stack_pointer(input))
+            {
+                continue;
+            }
+            match candidate.opcode {
+                PcodeOpcode::Store => {
+                    if candidate.inputs.len() < 3
+                        || reads_stack_pointer(&candidate.inputs[2])
+                        || !reads_stack_pointer(&candidate.inputs[1])
+                    {
+                        return false;
+                    }
+                    let Some(other) = self
+                        .x86_64_rsp_relative_store_displacement(block, index)
+                        .zip(coordinate_at(index))
+                        .map(|(displacement, coordinate)| coordinate + displacement)
+                    else {
+                        return false;
+                    };
+                    let other_end = other + i64::from(candidate.inputs[2].size);
+                    if other < end && start < other_end {
+                        return false;
+                    }
+                    between.push((other, candidate.address, !saves_a_register(candidate)));
+                }
+                _ => {
+                    let Some(output) = candidate.output.as_ref() else {
+                        return false;
+                    };
+                    if self.is_x86_64_rsp(output) {
+                        // `sub rsp, k` and a push's own decrement only.
+                        if !self
+                            .x86_64_rsp_constant_adjustment(candidate)
+                            .is_some_and(|delta| delta <= 0)
+                        {
+                            return false;
+                        }
+                    } else if is_unique_space_id(output.space_id)
+                        && candidate.opcode != PcodeOpcode::Load
+                    {
+                        derived.push(output);
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn is_x86_64_rsp(&self, vn: &Varnode) -> bool {
+        self.options.is_64bit
+            && is_register_space_id(vn.space_id)
+            && vn.size == 8
+            && self
+                .register_namer()
+                .hw_name_at(vn.offset, vn.size)
+                .is_some_and(|name| name == "rsp")
+    }
+
+    /// `rsp + k` for an `rsp`-relative add or subtract of a constant: `k`.
+    fn x86_64_rsp_constant_adjustment(&self, op: &PcodeOp) -> Option<i64> {
+        if op.inputs.len() < 2 || !self.is_x86_64_rsp(&op.inputs[0]) {
+            return None;
+        }
+        let value = const_offset(&op.inputs[1])?;
+        match op.opcode {
+            PcodeOpcode::IntAdd | PcodeOpcode::PtrAdd => Some(value),
+            PcodeOpcode::IntSub | PcodeOpcode::PtrSub => value.checked_neg(),
+            _ => None,
+        }
+    }
+
+    /// The displacement from `rsp` of the address the store at `store_idx`
+    /// writes, where its own instruction computes it from `rsp`: `0` for
+    /// `[rsp]`, `k` for `[rsp+k]`.
+    fn x86_64_rsp_relative_store_displacement(
+        &self,
+        block: &crate::pcode::PcodeBasicBlock,
+        store_idx: usize,
+    ) -> Option<i64> {
+        let store = block.ops.get(store_idx)?;
+        let pointer = store.inputs.get(1)?;
+        if self.is_x86_64_rsp(pointer) {
+            return Some(0);
+        }
+        for prev in block.ops[..store_idx].iter().rev() {
+            if prev.address != store.address {
+                return None;
+            }
+            if prev.output.as_ref() == Some(pointer) {
+                return self.x86_64_rsp_constant_adjustment(prev);
+            }
+            if prev
+                .output
+                .as_ref()
+                .is_some_and(|output| self.is_x86_64_rsp(output))
+            {
+                return None;
+            }
+        }
+        None
     }
 
     pub(in crate::midend::builder) fn x86_32_store_is_esp_staged_call_arg(
