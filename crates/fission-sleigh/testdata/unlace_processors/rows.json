@@ -1,0 +1,1324 @@
+{
+ "upstream": {
+  "repository": "https://github.com/coleleavitt/unlace",
+  "commit": "d508b6c0c2fc5419b73e4b12c302378ce6160b34",
+  "path": "crates/unlace-cli/tests/processors.toml",
+  "blob": "d63e0f979ebbbb3bff365de2911503f999c4e8d4",
+  "license": "Apache-2.0"
+ },
+ "family_comments": {
+  "c28x": [
+   "The vendored TMS320C28x language loads a word-addressed raw image and",
+   "decompiles it."
+  ],
+  "c28x_family_names": [
+   "C2000 family languages label peripheral registers from C2000Ware's device headers:",
+   "movw DP,#page; mov @off,#0x1234; lretr writes EPwm1's TBPRD, at 0x4063 on the Type-4 ePWM parts",
+   "and at 0x6805 on the older ones (F28E12x and F28P65x place ePWM elsewhere)."
+  ],
+  "csky": [
+   "The native C-SKY ABIv2 language decompiles code built with csky-elf-as -mcpu=ck810:",
+   "a load/accumulate loop closed by a 32-bit bnez, a push/bsr/pop call, and the",
+   "C-flag compares feeding inct and bf."
+  ],
+  "csky_fpuv2": [
+   "C-SKY FPUv2 (CSKY:LE:32:v2) built with csky-elf-as -mcpu=ck810f: single-precision",
+   "multiply-add through fmtvrl/fmfvrl, loads and stores, a compare with zero feeding bt,",
+   "and the int-to-double conversion."
+  ],
+  "csky_fpuv3": [
+   "C-SKY FPUv3 (CSKY:LE:32:ck860) built with csky-elf-as -mcpu=ck860f: fr16-fr31, double",
+   "multiply, and an fmovi constant."
+  ],
+  "csky_vdsp": [
+   "C-SKY VDSP (CSKY:LE:32:ck810v) built with csky-elf-as -mcpu=ck810v: 128-bit vector",
+   "loads and stores around a lane add."
+  ],
+  "csky_abiv1": [
+   "C-SKY ABIv1 (CSKY:LE:32:v1) built with csky-elf-as -mcpu=ck610: a decne/bt loop",
+   "with an lrw literal, a call through bsr with the r2/r3 arguments, and cmplt+movt."
+  ],
+  "csky_dsp": [
+   "C-SKY DSP (CSKY:LE:32:v2) built with csky-elf-as -mcpu=ck810: the hi:lo multiply",
+   "and multiply-accumulate forms read back with mflo/mfhi."
+  ],
+  "csky_edsp": [
+   "C-SKY DSP-enhance (CSKY:LE:32:v2) built with csky-elf-as -mcpu=ck804e: a post-increment",
+   "ldbi.w loop, max.s32, and a SIMD byte add."
+  ],
+  "hexagon_loop": [
+   "Hexagon hardware loops (Hexagon:LE:32:default), assembled with zig cc (LLVM): the",
+   ":endloop0/:endloop1 packet branches back to the start loop0/loop1 recorded."
+  ],
+  "csky_bloop": [
+   "C-SKY bloop (CSKY:LE:32:v2) built with csky-elf-as -mcpu=ck804e: the loop-closing",
+   "bloop after an ldbi.w/addu body, in its two-label and three-label forms."
+  ],
+  "csky_jmpix": [
+   "C-SKY Java acceleration (CSKY:LE:32:v2) built with csky-elf-as -mcpu=ck802j: jmpix",
+   "through the svbr table, 16-bit and 32-bit forms."
+  ],
+  "tms320c3x_repeat": [
+   "Zero-overhead loops (docs/spec/02-lift-and-flow.md): the hardware loop-back becomes a real",
+   "back edge. TMS320C3x RPTB/RPTS built with tic4x-coff-as (RPTB names word 0x104 with the",
+   "image at word 0x100)."
+  ],
+  "tms320c54x_rptb": [
+   "TMS320C54x RPTB built with tic54x-coff-as (words byte-swapped to the big-endian language)."
+  ],
+  "xtensa_loop": [
+   "Xtensa LOOP built with xtensa-elf-as."
+  ],
+  "kvx_loopdo": [
+   "KVX loopdo built with kvx-elf-as (-march=kv3-1, and -march=kv3-2 for the second image)."
+  ],
+  "cdp1802": [
+   "The native RCA CDP1802 language (SCRT variant) decompiles a raw image: a",
+   "store-increment loop through R1 closed by BNZ, returning with SEP R5."
+  ],
+  "clipper": [
+   "The CLIPPER language (written from the C300 data book) decompiles a",
+   "hand-assembled raw image of four routines."
+  ],
+  "epiphany": [
+   "The Epiphany language decompiles 16- and 32-bit instructions built with epiphany-elf-as."
+  ],
+  "epiphany_hwloop": [
+   "Epiphany hardware loops built with epiphany-elf-as: movts ls/le/lc from mov/movt constants",
+   "give the last loop instruction a count-down back edge (16- and 32-bit movts)."
+  ],
+  "fr": [
+   "The Fujitsu FR language loads a big-endian raw image of two hand-assembled",
+   "functions that use delay slots (`ble:d`, `ret:d`, `call:d`) and decompiles",
+   "both."
+  ],
+  "frv": [
+   "The Fujitsu FR-V language loads a big-endian raw image of two hand-assembled",
+   "functions (an ICC compare-and-branch leaf returning through `bralr`, and a",
+   "caller that saves LR with `movsg`/`movgs`) and decompiles both."
+  ],
+  "ft32": [
+   "The FT32 language decompiles a compare-and-branch routine and a caller built with ft32-elf-as."
+  ],
+  "i4004": [
+   "The native Intel 4004 language decompiles a raw image: a 4-bit add with carry",
+   "stored through the SRC latch into 4002 RAM."
+  ],
+  "iq2000": [
+   "The IQ2000 language decompiles a compare-and-branch routine (with delay slots) built with iq2000-elf-as."
+  ],
+  "kr1878": [
+   "The KR1878VE1 language decompiles a hand-assembled add/compare/store routine."
+  ],
+  "lanai": [
+   "The Lanai language decompiles a compare-and-branch routine and a call (delay slots, the",
+   "pushed return address) built with clang's Lanai backend."
+  ],
+  "m32c": [
+   "The M32C/80 language loads a little-endian raw image of two functions built",
+   "with `m32c-elf-as` (`fixtures/m32c/mul_div.s`) that use the M32C-only",
+   "`MUL.L`, `SHANC.L` and `DIVU.L`, and decompiles both."
+  ],
+  "m32r": [
+   "The M32R language loads a big-endian raw image of two hand-assembled",
+   "functions (a compare-and-branch leaf and a caller using `ld24`, `bl` and",
+   "the parallel-slot `|| nop` filler) and decompiles both."
+  ],
+  "m88k": [
+   "The Motorola 88000 language (written from the MC88100 manual) decompiles a",
+   "hand-assembled raw image of four routines."
+  ],
+  "meta": [
+   "The Imagination META language decompiles a GNU as-assembled raw image: a counted loop",
+   "over a pointer with post-increment loads, and a caller that saves registers with MSETL,",
+   "calls through CALLR and builds a 32-bit constant from MOVT and ADD."
+  ],
+  "mmix": [
+   "The MMIX language decompiles GCC (`mmix`, -O2) output: a compare-and-branch routine, and a",
+   "PUSHJ call whose argument travels through the register stack (caller's $3 is the callee's",
+   "$0) and whose result comes back in the caller's $2."
+  ],
+  "moxie": [
+   "The Moxie language decompiles a compare-and-branch routine built with moxie-elf-as."
+  ],
+  "nfp_sum_loop": [
+   "The Netronome NFP-6xxx microengine language decompiles hand-encoded ME v2.8 microcode",
+   "(64-bit instruction words, branch targets in instruction numbers) from a raw image."
+  ],
+  "nios2": [
+   "The Nios II language decompiles a compare-and-branch routine built with nios2-elf-as."
+  ],
+  "nova": [
+   "The Data General Nova language (written from DG's Nova programmer's",
+   "references) decompiles a hand-assembled, word-addressed raw image."
+  ],
+  "pdp11": [
+   "The PDP-11 language (written from the DEC handbooks) decompiles a",
+   "hand-assembled raw image: add(a, b) at 0x1000 and max(a, b) at 0x1010."
+  ],
+  "propeller": [
+   "The Propeller language decompiles a cog routine: a djnz loop, a call/ret pair, a",
+   "conditional (if_nc) move after a compare and a hub write. Hand-assembled PASM:",
+   "`mov sum,#0; mov cnt,#10; loop add sum,cnt; djnz cnt,#loop; call #double;",
+   "cmp sum,limit wc; if_nc mov sum,limit; wrlong sum,par; halt jmp #halt;",
+   "double shl sum,#1; double_ret ret`."
+  ],
+  "rabbit": [
+   "The Rabbit 2000 and 3000A languages decompile a hand-assembled add/compare/store routine."
+  ],
+  "rabbit4000": [
+   "The Rabbit 4000 / 5000 and 6000 languages (the 7F-prefixed register ALU,",
+   "BCDE/JKHL, the PW-PZ pointer registers) decompile hand-assembled routines."
+  ],
+  "s12z": [
+   "The NXP S12Z language decompiles a hand-assembled add/compare/store routine."
+  ],
+  "romp": [
+   "The IBM ROMP language (written from the RT PC Technical Reference)",
+   "decompiles a hand-assembled raw image of four routines."
+  ],
+  "s1c17": [
+   "The Epson S1C17 and S1C33 languages load little-endian raw images of two",
+   "hand-assembled functions each (a compare-and-branch leaf whose constant needs",
+   "the `ext` prefix, and a caller that loads through an `ext` displacement and",
+   "fills a delayed call's slot) and decompile both."
+  ],
+  "s2650": [
+   "The native Signetics 2650 language decompiles a raw image: a BDRR",
+   "decrement-and-branch loop summing into R0, then an absolute store."
+  ],
+  "sam8": [
+   "The SAM8 and SAM88RCRI languages decompile a hand-assembled add/compare/store routine."
+  ],
+  "scmp": [
+   "The native National SC/MP language decompiles a raw image: an auto-indexed",
+   "store loop through P1, closed by JNZ with the pre-incremented PC."
+  ],
+  "st20": [
+   "The ST20 language decompiles a hand-assembled add/compare/store routine."
+  ],
+  "stm8": [
+   "The vendored STM8 languages load a raw image and decompile it."
+  ],
+  "tilepro": [
+   "The native TILEPro language decompiles bundles built with tilepro-linux-gnu-as:",
+   "a load/accumulate loop closed by bnz with a store, a register swap inside one",
+   "bundle (parallel reads), and a jal with register arguments."
+  ],
+  "tilegx": [
+   "The native TILE-Gx language decompiles a raw image of hand-assembled bundles:",
+   "a counted loop, a call with register arguments, a conditional move, a register",
+   "swap inside one bundle (parallel reads) and a bit-field extract."
+  ],
+  "tlcs870": [
+   "The TLCS-870 language decompiles a hand-assembled add/compare/store routine."
+  ],
+  "tlcs90": [
+   "The clean-room Toshiba TLCS-90 language loads a raw image and decompiles it."
+  ],
+  "tms320c3x": [
+   "The native TMS320C3x language decompiles a raw image: an indirect",
+   "post-increment load in a DBU loop, direct stores through DP, and a",
+   "three-operand ADDI3."
+  ],
+  "tms9900": [
+   "The native TMS9900 language decompiles a raw image: a DEC/JNE loop, a store",
+   "through *R2, and a symbolic-to-symbolic MOV with two extension words."
+  ],
+  "visium": [
+   "The Visium language decompiles a compare-and-branch routine (with delay slots) built with visium-elf-as."
+  ],
+  "w65816": [
+   "The vendored 65816 language loads a raw image and decompiles it with a",
+   "16-bit accumulator."
+  ],
+  "xtensa_esp32s3_pie_loop": [
+   "The Xtensa ESP32-S3 language decodes the PIE (EE.*) vector instructions: a loop of two",
+   "post-incrementing 128-bit loads, a saturating byte add and a store, and a 32-bit fused",
+   "add-and-load. The base instructions were assembled with llvm-mc, the EE.* words encoded from",
+   "the field layout of Espressif's ESP32-S3 TableGen description."
+  ],
+  "x86_64_cmpccxadd": [
+   "CMPccXADD and ENQCMD in the 64-bit x86 language: a compare-and-add on memory and an",
+   "enqueue store whose status is ZF (cas: mov rax,rsi; cmpexadd [rdi],rax,rdx; ret)."
+  ],
+  "x86_64_avx512_base": [
+   "AVX-512 base-spec fixes: VPBROADCASTD reads its GPR source, and a gather addresses through its",
+   "vector index (bc: vpbroadcastd zmm0, edi; ga: vpgatherdd zmm0{k1}, [rdi + 4*zmm1 + 64])."
+  ],
+  "ez80": [
+   "The eZ80 ADL-mode language decompiles a hand-assembled add/compare/store routine."
+  ],
+  "z380": [
+   "The Zilog Z380 language decompiles a hand-assembled add/compare/store routine."
+  ],
+  "z8000": [
+   "The Zilog Z8002 language decompiles a hand-assembled add/compare/store routine."
+  ],
+  "sh5": [
+   "The SuperH SH-5 SHmedia language (written from the SH-5 CPU core architecture",
+   "manual) decompiles routines built with sh64-elf-as --abi=32 --little."
+  ],
+  "sh5-be": [
+   "The same routines built with sh64-elf-as --abi=32 --big."
+  ],
+  "v60": [
+   "NEC V60/V70: hand-assembled stack-argument, loop/store, frame/call and 20-byte Format II images."
+  ],
+  "vax_calls": [
+   "DEC VAX: CALLS procedure with entry mask, (r1)+/sobgtr loop, extzv."
+  ],
+  "h8500": [
+   "The Hitachi H8/500 languages (written from the H8/500 programming manual and MAME's",
+   "disassembler) decompile a hand-assembled raw image: ADD.W, CMP:I + BCC, a store to",
+   "@H'F000:16 and two returns."
+  ],
+  "nd100": [
+   "The Norsk Data ND-100 language (written from the ND-100 Reference Manual)",
+   "decompiles a hand-assembled, word-addressed raw image."
+  ],
+  "amdgpu": [
+   "The AMD GCN5 (gfx900) language decompiles clang-built OpenCL kernels from a raw image:",
+   "SMEM kernel-argument loads, a VOPC compare feeding s_and_saveexec / s_cbranch_execz,",
+   "global loads and stores, v_mad_u64_u32, and a scalar loop with s_add_u32/s_addc_u32."
+  ],
+  "amdgpu_gfx11_true16": [
+   "`fixtures/amdgpu/gfx1100_true16.cl` at -O2 (real true16): 16-bit values live in VGPR",
+   "halves (`v0.l`/`v0.h`), chosen by op_sel in VOP3 and by bit 7 of the register in e32 forms."
+  ],
+  "amdgpu_gfx11_image": [
+   "`fixtures/amdgpu/gfx1100_image.ll`: MIMG load, sample, an NSA sample_d with five address",
+   "operands, store and a returning atomic."
+  ],
+  "amdgpu_gfx12_true16": [
+   "RDNA 4 (gfx1200, wave32): `fixtures/amdgpu/gfx1200_true16.cl` at -O2. Kernel arguments come in",
+   "through the GFX12 SMEM encoding, global accesses through VGLOBAL, and the 16-bit math uses",
+   "VGPR halves; `mm` is the GFX12 v_wmma_f32_16x16x16_f16 (4-VGPR A and B tiles)."
+  ],
+  "amdgpu_gfx12_image": [
+   "`fixtures/amdgpu/gfx1100_image.ll` built for gfx1200: VIMAGE load, store and atomic and",
+   "VSAMPLE sample and sample_d (the s_code_end padding after the return is s_endpgm)."
+  ],
+  "amdgpu_real_gfx1200": [
+   "`fixtures/amdgpu/real_kernels.cl` built with clang -O2 for gfx1200; `dbl` divides doubles."
+  ],
+  "amdgpu_gfx900_half": [
+   "`fixtures/amdgpu/gfx1100_true16.cl` built with -DW64 for gfx900: f16 math through the GFX9",
+   "include's VOPC e32 and VOP3 16-bit forms (v_cmp_lt_f16, v_fma_f16)."
+  ],
+  "amdgpu_gfx900_dpp_sdwa": [
+   "`fixtures/amdgpu/gfx900_dpp.cl` at -O3 for gfx900: `rowsum` uses v_mov_b32_dpp/v_add_u32_dpp (row_shr),",
+   "whose lane exchange is the dpp_mov user-op; `bytes` packs bytes with v_or_b32_sdwa (src0_sel, dst_sel)."
+  ],
+  "amdgpu_gfx900_graphics": [
+   "`fixtures/amdgpu/gfx900_graphics.ll` for gfx900: VINTRP attribute interpolation feeding an MIMG",
+   "sample, and MTBUF typed buffer accesses."
+  ],
+  "amdgpu_gfx90a_mfma": [
+   "CDNA 2 (gfx90a, MI200): `fixtures/amdgpu/cdna_kernels.cl` at -O3. MFMA results and accumulators",
+   "live in AGPR tuples (a[0:15]) or VGPR tuples, read back with v_accvgpr_read_b32."
+  ],
+  "amdgpu_real_gfx90a": [
+   "`fixtures/amdgpu/real_kernels.cl` built with clang -O2 for gfx90a: f64 division uses v_fmac_f64."
+  ],
+  "amdgpu_gfx942_mfma": [
+   "CDNA 3 (gfx942, MI300): the same kernels; MFMA mnemonics carry the block counts",
+   "(v_mfma_f32_32x32x8_f16) and `sparse` is a v_smfmac_f32_16x16x32_f16 with its index VGPR."
+  ],
+  "amdgpu_gfx10_w64": [
+   "Wave64 RDNA code (clang -mwavefrontsize64): lane masks are SGPR pairs. `vote` passes a",
+   "ballot (v_cmp into VCC, then vcc_lo and vcc_hi as a 64-bit argument); under the wave64",
+   "language the high half is the compare's zero, not a stale vcc_hi."
+  ],
+  "amdgpu_gfx11_w64_true16": [
+   "`fixtures/amdgpu/gfx1100_true16.cl` built with -mwavefrontsize64 -DW64: the true16 compare",
+   "writes the VCC pair."
+  ],
+  "amdgpu_gfx12_w64_true16": [
+   "`fixtures/amdgpu/gfx1200_true16.cl` built with -mwavefrontsize64 -DW64 for gfx1200."
+  ],
+  "cpython_loops": [
+   "The CPython 3.12 bytecode language decompiles a function's co_code from a raw image:",
+   "fast locals become parameters and variables, the value stack folds away, and objects,",
+   "names and operators are named user-ops (fixtures from `fixtures/cpython/source.py`)."
+  ],
+  "kvx": [
+   "The native KVX kv3-1 language decompiles a raw image of hand-assembled",
+   "bundles: a counted loop, a call whose immediate extension syllable sits at the",
+   "bundle tail, a compare and conditional move, an in-bundle register swap",
+   "(parallel reads) and a scaled indexed load."
+  ],
+  "kvx_wide": [
+   "A seven-syllable (28-byte) KVX bundle: ret, addd with a 64-bit immediate and",
+   "make with a 64-bit immediate, each taking two extension syllables at the tail."
+  ],
+  "x86_32_avx10": [
+   "AVX10.2 in 32-bit x86: vcomxsd sets OF SF ZF PF CF so that seta is an ordered greater-than",
+   "(vmovsd xmm0,[esp+4]; xor eax,eax; vcomxsd xmm0,[esp+12]; seta al; ret)."
+  ],
+  "x86_64_issue548": [
+   "#548: BSR with a zero source leaves its destination, a REX before another prefix is ignored,",
+   "and MOVSXD r16, r/m32 (mov eax,-1; bsr eax,edi; ret | 48 66 add ax,di; ret | 40 66 movsxd ax,edi; ret)."
+  ],
+  "starcore": [
+   "The native StarCore SC140 language decompiles raw images assembled by hand from",
+   "the manual's encoding tables: an add, a compare and conditional branch, a",
+   "two-word-prefix execution set with a high-bank register and a post-increment",
+   "load, an indexed load and a call."
+  ],
+  "starcore_loops": [
+   "StarCore hardware loops assembled by hand from the manual's tables: DOSETUPn/DOENn/",
+   "DOENSHn and the prefix LPMARKA/LPMARKB bits give the last set a count-down back edge."
+  ],
+  "ppc_xenon_vmx128": [
+   "The Xbox 360 Xenon language decodes VMX128: two lvx128 loads into vr64/vr65, vaddfp128,",
+   "vmulfp128 and an stvx128 store (encoded from Xenia's VX128 formats, blr from powerpc-elf-as)."
+  ],
+  "ppc64le_power10": [
+   "Power ISA 3.1 (POWER10) on ppc64le, assembled by zig cc -mcpu=pwr10: pli/paddi (8-byte",
+   "prefixed) and brw, a cmpd + setbc, and a prefixed plxv/pstxv vector copy."
+  ],
+  "s1c6200": [
+   "The S1C6200 (E0C6200) language decompiles 12-bit instructions in big-endian words, assembled",
+   "by hand from the core manual: a carry-tested add, a caller that CALLs it within the page,",
+   "and an add bracketed by SDF/RDF, which decodes with the decimal adjustment."
+  ],
+  "x86_64_avx512_disp8": [
+   "AVX-512 Disp8*N from LLVM's CD8_Scale: vpbroadcastb zmm0, [rdi + 1] has N=1 (the base spec used 4)."
+  ],
+  "propeller2": [
+   "The Propeller 2 language decompiles flexspin (-2 -O1 --fcache=0) hub-execution output of",
+   "fixtures/propeller2/flexspin_hub.c: conditional (if_b/if_ae) arithmetic after a cmps, a",
+   "loop with rdlong, and a caller passing arguments through cog registers."
+  ],
+  "s1c88": [
+   "The S1C88 language decompiles routines hand-assembled from the core manual's instruction",
+   "list: a compare and JRS NC with EX A,B (absolute difference), a caller using CARS, and",
+   "an ADD A,[HL] / INC HL / DJR NZ byte-sum loop."
+  ],
+  "tlcs870c": [
+   "The Toshiba TLCS-870/C language decompiles routines assembled with the AS",
+   "macro assembler's TLCS-870/C target."
+  ],
+  "x86_64_avx512_round": [
+   "AVX-512 embedded rounding: vaddps zmm0, zmm0, zmm1, {rz-sae} is a 512-bit add (EVEX.b=1 makes L'L the",
+   "rounding mode); before, L'L=11 decoded it as a 256-bit vaddps."
+  ],
+  "m7700": [
+   "The 7700 Family language decompiles routines hand-assembled from the software manual's",
+   "instruction pages: a 16-bit compare and BCC clamp, a JSR caller, and an 8-bit store",
+   "after SEM and LDT (data bank 0)."
+  ],
+  "x86_64_movdr_mod": [
+   "MOV DRn, r64 ignores ModRM.mod (Intel SDM): 0f 23 27 is mov dr4, rdi although mod=0."
+  ],
+  "javacard_sum": [
+   "The Java Card 3.1 bytecode language decompiles hand-assembled method bodies from a raw",
+   "image: 16-bit stack words and locals, int pairs, array and field user-ops.",
+   "",
+   "`static short sum(short[] a, short n) { short s = 0; for (short i = 0; i < n; i++) s += a[i];",
+   "return s; }` hand-assembled: sconst_0, sstore_2, sconst_0, sstore_3, sload_3, sload_1,",
+   "if_scmpge +13, sload_2, aload_0, sload_3, saload, sadd, sstore_2, sinc 3 1, goto -13,",
+   "sload_2, sreturn."
+  ],
+  "javacard_field": [
+   "`int f(short x) { return x * 1000 + this.f0; }`: sload_1, s2i, sipush 1000, imul,",
+   "getfield_i_this 0, iadd, ireturn."
+  ],
+  "javacard_coverage": [
+   "Every opcode that neither branches nor returns, in order with its operands, then",
+   "impdep1, impdep2 and return."
+  ],
+  "v8ignition_loop": [
+   "The V8 Ignition (V8 13.6, Node.js 24) language decompiles bytecode arrays printed by",
+   "`node --print-bytecode` for `fixtures/v8ignition/source.js`: the accumulator and frame",
+   "registers fold into expressions over user-ops, and Wide operands decode.",
+   "",
+   "`f`: a counted for loop with a break (TestLessThan, JumpIfFalse, JumpLoop, Inc)."
+  ],
+  "v8ignition_props": [
+   "`g`: named and keyed property loads and a CallProperty2 method call."
+  ],
+  "v8ignition_wide": [
+   "`w`: AddSmi and MulSmi with Wide-prefixed 16- and 32-bit immediates."
+  ],
+  "meta_fpu": [
+   "The META FPU instructions decode and lift: F MOVD between data and FX registers, F ADD and",
+   "F MUL, F ITOF, F CMP with #0 and a conditional F NEG (NEGFLO) after it. Built with",
+   "metag-linux-gnu-as 2.45 -mcpu=metac21 -mfpu=metac21."
+  ],
+  "meta_dsp": [
+   "The META DSP instructions decode to their binutils mnemonics (D ADD, D MUL #imm) and lift",
+   "as named operations over the data registers they name."
+  ],
+  "m7900": [
+   "The 7900 Series language decompiles routines hand-assembled from the software manual's",
+   "machine-code rows: a 16-bit compare and BCC clamp, a JSR caller, and an 8-bit store after",
+   "SEM and LDT (data bank 0)."
+  ],
+  "r32c": [
+   "The R32C/100 language decompiles routines hand-assembled from the software manual's chapter 4",
+   "instruction codes: ADD.L:Q, a JSR.W caller, a CMP.L and JLTU clamp, and an absolute byte store."
+  ],
+  "mips_msa": [
+   "MIPS32 R6 with MSA: an ld.w of a vector and a copy_s.w of lane 1 decompile to an array read."
+  ],
+  "x86_64_native_oracle": [
+   "Found by the native oracle (tools/difffuzz, --oracle native): VEX.256 VAESENC decodes (was a bad",
+   "instruction; libcrypto uses it), and EXTRACTPS to memory stores 32 bits (was 64)."
+  ],
+  "x86_64_x87": [
+   "x87 lifts checked against this CPU (docs/difffuzz.md): FXAM's C1 is the sign bit, read through",
+   "FNSTSW; FPREM converts its quotient before the multiply and its C2 ends the reduction loop."
+  ],
+  "x86_32_legacy": [
+   "Legacy-mode lifts checked against this CPU (x86-32-native) and QEMU's real mode (x86-16), see",
+   "docs/difffuzz.md: AAA adds 0x106 to AX, a 0x67 prefix leaves the stack width alone, and 32-bit",
+   "addressing in real mode still adds the segment."
+  ],
+  "x86_64_xop": [
+   "AMD XOP and TBM (amd_xop.sinc, generated by tools/gen_x86_xop.py): VPROTQ by an immediate, BLCFILL,",
+   "VPCOMEQD; their decode matches llvm-objdump and their p-code the APM-derived model in docs."
+  ],
+  "x86_32_vex_vvvv": [
+   "Outside 64-bit mode VEX.vvvv bit 3 is ignored (checked on this CPU): SARX with vvvv = 9 is ECX."
+  ],
+  "x86_64_avx_vnni": [
+   "VEX AVX-VNNI (avx_crypto_ifma.sinc), checked on this CPU: VPDPBUSD sums four unsigned-by-signed",
+   "byte products into the dword. The accumulator's dword arrives in xmm1, which the x86-64",
+   "convention passes floats in, so it is a float parameter whose bits the sum reads",
+   "(`floatreg.rs (abi_float_input)`)."
+  ],
+  "x86_32_fma_w1": [
+   "32-bit code: MULX with VEX.W1 is the 32-bit MULX (W is ignored outside 64-bit mode, checked on",
+   "this CPU), and FMA3 decodes (fma.sinc is part of the 32-bit language)."
+  ],
+  "elfroute_avr_o": [
+   "ELF routing and relocation rows: real ET_REL and ET_EXEC images (crates/unlace-cli/tests/fixtures/elfroute/fx.c,",
+   "built as its README says), loaded with no --target, so the loader picks the language from the ELF header (#706),",
+   "lays a 16-bit object out inside its space (#707) and applies the relocations (#713-#737). `chain` calls `scale7`",
+   "twice, `lookup` indexes the global `g_tab`, `pick` is a switch with a call in one case.",
+   "AVR ET_REL (EM_AVR, e_flags avr2) routes to avr8:LE:16:default and lays out below 0x10000 (#706, #707); calls stay unrelocated until #757."
+  ],
+  "elfroute_avr_elf": [
+   "AVR ET_EXEC linked at 0."
+  ],
+  "elfroute_msp430_o": [
+   "MSP430 ET_REL (EM_MSP430) routes to TI_MSP430:LE:16:default inside the 16-bit space (#706, #707)."
+  ],
+  "elfroute_msp430_elf": [
+   "MSP430 ET_EXEC linked at 0x4400."
+  ],
+  "switchextent_x86_byte": [
+   "switchextent: a byte selector with no range check reads its table up to the next jump table,",
+   "of the function (csplit's regcomp) or of the next function (an OCaml match's last table)."
+  ],
+  "elfroute_hexagon_o": [
+   "Hexagon ET_REL (EM_HEXAGON) routes to Hexagon:LE:32:default (#706); B22_PCREL calls, 32_6_X/16_X/6_X globals (#737)."
+  ],
+  "elfroute_hexagon_elf": [
+   "Hexagon ET_EXEC."
+  ],
+  "elfroute_lanai_o": [
+   "Lanai ET_REL (EM_LANAI, no object architecture) routes to lanai:BE:32:default (#706); R_LANAI_25 branches, HI16/LO16 globals (#732)."
+  ],
+  "elfroute_loongarch64_o": [
+   "LoongArch64 ET_REL (EM_LOONGARCH, double-float) routes to Loongarch:LE:64:lp64d (#706); CALL36 calls, PCALA_HI20/LO12 globals (#726)."
+  ],
+  "elfroute_loongarch64_elf": [
+   "LoongArch64 ET_EXEC."
+  ],
+  "elfroute_s390x_o": [
+   "s390x ET_REL: PC32DBL larl of the jump table and PLT32DBL calls (#713)."
+  ],
+  "elfroute_s390x_elf": [
+   "s390x ET_EXEC."
+  ],
+  "elfroute_aarch64_be_o": [
+   "AArch64 big-endian ET_REL: CALL26/JUMP26 and ADRP/LO12 patched little-endian (#716); the tail call stays a call."
+  ],
+  "elfroute_aarch64_be_elf": [
+   "AArch64 big-endian ET_EXEC."
+  ],
+  "elfroute_sparc64_o": [
+   "SPARC64 ET_REL: WDISP30 calls and the H44/M44/L44 address triple (#721)."
+  ],
+  "elfroute_sparc64_elf": [
+   "SPARC64 ET_EXEC linked at 0x100000."
+  ],
+  "elfroute_gfx900_o": [
+   "AMDGPU ET_REL (EM_AMDGPU, EF_AMDGPU_MACH gfx900) routes to AMDGPU:LE:64:GFX9 (#706); REL32 calls stay unrelocated until #757."
+  ],
+  "elfroute_gfx900_elf": [
+   "AMDGPU gfx900 ET_EXEC."
+  ],
+  "elfroute_gfx1030_o": [
+   "AMDGPU gfx1030 ET_REL routes to AMDGPU:LE:64:GFX10."
+  ],
+  "elfroute_gfx1100_o": [
+   "AMDGPU gfx1100 ET_REL routes to AMDGPU:LE:64:GFX11."
+  ],
+  "arcv2": [
+   "ARCv2 list_sum from arc-elf-gcc 15.3 -mcpu=hs -O2 (the real-code sweep corpus): jeq.d [blink]",
+   "carries mov_s r0,0 in its delay slot, which runs on the fall-through path too."
+  ],
+  "arcompact": [
+   "ARCompact (ARC600/ARC700) little endian: a 16-bit j_s [blink] decompiles to a bare return."
+  ],
+  "elfroute_csky_o": [
+   "C-SKY ET_REL (EM_CSKY, ABIv2) routes to CSKY:LE:32:v2 (#776); bsr32 calls take PCREL_IMM26BY2."
+  ],
+  "elfroute_csky_elf": [
+   "C-SKY executable (csky-elf-gcc 15.3) routes to CSKY:LE:32:v2 (#776)."
+  ],
+  "elfroute_m68k_o": [
+   "m68k ET_REL (EM_68K, no e_flags = gcc -m68020) routes to 68000:BE:32:MC68020 (#776)."
+  ],
+  "elfroute_m68k_elf": [
+   "m68k executable routes to 68000:BE:32:MC68020 (#776)."
+  ],
+  "elfroute_or1k_o": [
+   "OpenRISC executable (EM_OPENRISC, big-endian) routes to OpenRISC:BE:32:default (#776).",
+   "OpenRISC ET_REL (EM_OPENRISC): l.jal calls take INSN_REL_26, globals the AHI16/LO_16_IN_INSN pair."
+  ],
+  "elfroute_xtensa_o": [
+   "Xtensa executable (EM_XTENSA, little-endian, gcc 15.3 windowed ABI) routes to Xtensa:LE:32:default (#776).",
+   "Xtensa ET_REL (little-endian, windowed): call8, l32r literals and branches take SLOT0_OP."
+  ],
+  "elfroute_sparc64_float": [
+   "SPARC64 (V9) float returns (#765): a single-precision result is in %f0, a double in %d0. Taken from",
+   "%d0 right-justified, a float result read as %f1 (the argument) and `f3` printed `return v;`."
+  ],
+  "elfroute_sm80_o": [
+   "CUDA cubin ET_REL (EM_CUDA, ELF ABI 8, sm_80) routes to SASS:LE:64:SM80 (#776); CALL.ABS targets",
+   "take R_CUDA_ABS47_34 (#783)."
+  ],
+  "xtensa_hifi4_rt700": [
+   "The Xtensa HiFi 4 (NXP i.MX RT700) language decodes FLIX bundles and AE_* operations: two",
+   "post-incremented ae_l64.ip loads in 88-bit bundles, ae_add32 and an ae_s64.i store; and a",
+   "beqz.w15 branch over an l32i in a bundle. Built with the overlay's xtensa-elf-as."
+  ],
+  "xtensa_hifi1_rt700": [
+   "The Xtensa hifi1_rt700 language: two post-incremented ae_l64.ip loads and an ae_s64.i store, and a beqz.w15 in a one-slot FLIX format over an l32i.n.",
+   "Built with the core's overlay xtensa-elf-as."
+  ],
+  "xtensa_hifi3_tgl": [
+   "The Xtensa hifi3_tgl language: two post-incremented ae_l64.ip loads and an ae_s64.i store (64-bit ae_format2 bundles).",
+   "Built with the core's overlay xtensa-elf-as."
+  ],
+  "xtensa_hifi5_mt8196": [
+   "The Xtensa hifi5_mt8196 language: two post-incremented ae_l64.ip loads and an ae_s64.i store (64-bit ae_format_3 bundles).",
+   "Built with the core's overlay xtensa-elf-as."
+  ],
+  "xtensa_esp32s3_rom_divsf3": [
+   "ESP32-S3 ROM __divsf3 (espressif/esp-rom-elfs 20260528, esp32s3_rev0_rom.elf, Apache-2.0): the",
+   "FP divide steps div0.s, nexp01.s, const.s, maddn.s, mkdadj.s, addexp(m).s and divn.s."
+  ],
+  "s390x_hfp_decimal": [
+   "s390x TEST AND SET, LOAD POSITIVE (long HFP) and ADD DECIMAL (#862): ts 0(%r2); lpdr %f0,%f2;",
+   "ap 0(4,%r3),0(4,%r4); br %r14."
+  ],
+  "ebpf_retindexuse": [
+   "eBPF -O2 str_len (#865): the loop counter is r0, the return register, and also indexes the",
+   "load. Upstream's onlyOpUse refuses a return trial at that load (the function prints void);",
+   "option retindexuse keeps it."
+  ],
+  "s390x_km_lzrg": [
+   "s390x CIPHER MESSAGE then LOAD AND ZERO RIGHTMOST BYTE through the advanced address: km %r2,%r4",
+   "(r2:r3 and r4:r5 rewritten, r0/r1 read); lzrg %r2,0(%r3); br %r14."
+  ],
+  "tricore_tc18_gcc": [
+   "TriCore TC1.8 code built by tricore-elf-gcc 13.4.1 (-mcpu=tc49xx -O2; source gcc_shifts.c). SHA/SH",
+   "build their count as (c6 << 26) s>> 26, which RuleBoolSignShift used to fold into 0 - c6."
+  ],
+  "tricore_tc18_gcc_double": [
+   "A 64-bit argument takes an aligned d4/d5 or d6/d7 pair, so the second double of f(double,double)",
+   "is the parameter in e6, not an uninitialised local, and an int before a double leaves d5 empty."
+  ],
+  "tricore_tc18_gcc_selectmul": [
+   "Option selectmul: the a * zext(c) + b * zext(!c) TriCore's ternary macro lifts sel/min/max to",
+   "prints as c ? a : b."
+  ],
+  "avr_dx_io": [
+   "The AVR-Dx languages (avr8xt.sla, I/O at data 0, one pspec per series from Microchip's AVR-Dx_DFP)",
+   "name an `in` from the VPORT window and an `sts` to the PORT block."
+  ],
+  "msp430_family_names_classic": [
+   "MSP430 family languages: each family pspec labels its peripheral registers from TI's support files",
+   "(mov.b &P1IN, &P1OUT; ret). The classic families have P1 at 0x20; on the 5xx/6xx/FR cores port A",
+   "is a word at 0x200 whose halves take the byte names (P1IN at 0x200, P2OUT at 0x203)."
+  ],
+  "pic18_q_access": [
+   "PIC18 Q-series (pic18q.sla, SFR page 0x400): an access-bank SFR is the family's register",
+   "(Q24 PIR1 at 0x4b7) and access-bank 0x01 is data 0x501; the classic language keeps 0xfb7 and 0x01."
+  ],
+  "ebpf_retindexuse_default": [
+   "The shipped default `bpfsass` applies retindexuse on eBPF without the option."
+  ],
+  "sass_retindexuse_default": [
+   "SASS sm_80 str_len (#865; sm80_strlen.c, clang -O2 -S then ptxas -c -arch=sm_80): the counter",
+   "r4 is the return register and the low half of the R6:R7 load address. The shipped default",
+   "`bpfsass` returns it; with `retindexuse bpf` the function prints void."
+  ],
+  "xtensa_gcc_carryuse": [
+   "Option carryuse: Xtensa has no carry flag, so a 64-bit add branches on the low sum",
+   "(add a2,a2,a4; bgeu a2,a4,1f; addi a3,a3,1); the returned sum keeps its low word."
+  ],
+  "teaklite_oakdsp": [
+   "The OakDSP languages are TeakLite II's module restricted to Oak's encodings (tools/gen_oakdsp.py)."
+  ],
+  "tms320c1x": [
+   "TMS320C1x: a BANZ loop that sums eight words through AR0 (*+) while AR1 counts. ARP and DP are",
+   "flow context, so the store is a fixed address and the counter a fixed register."
+  ],
+  "k78": [
+   "NEC 78K0: a call into a routine that adds two immediates and stores the sum to an absolute",
+   "address, and a BNZ loop (0x20). The 78K0S language has different opcode bytes and is not run here."
+  ]
+ },
+ "images": {
+  "arcompact_return": {
+   "comment": [
+    "ARCompact (ARC600/ARC700) j_s [blink] then nop_s: the 16-bit return and nop encodings."
+   ],
+   "hex": "e07ee078"
+  },
+  "arcv2_list_sum": {
+   "comment": [],
+   "hex": "0a220080e120c1070c704c4344424b7ae120c10778604c434442f30a31807860e07ee078"
+  },
+  "bpf_strlen": {
+   "comment": [],
+   "hex": "b4000000ffffffff0400000001000000bf120000000000000f0200000000000071220000000000005602fbff000000009500000000000000"
+  },
+  "epiphany": {
+   "comment": [],
+   "hex": "ba4070043a044f190204ba004f1902045cd50027dc140084ef0002804321f0f14c6100109a011f000a028b8622410b8f62551f020a01cc1400844cd500241bb401244f190204"
+  },
+  "ft32": {
+   "comment": [],
+   "hex": "1200e05d0400280102800044000000a012000044000000a0008006840040d0440a00106400003400088016ac10000044d00000440d5000440000d08c000000a0"
+  },
+  "iq2000": {
+   "comment": [],
+   "hex": "0085102a104000030000000003e0000800a4102303e000080085102327bdfff8afbf0004afb00000008080250c0004002405000a8e030008000000000043102100501021304200ff8fbf00048fb0000003e0000827bd0008"
+  },
+  "k78_routines": {
+   "comment": [
+    "NEC 78K0 (LE): 0x00 call !0x10; ret. 0x10 mov a,#5; add a,#3; mov !0x8000,a; ret.",
+    "0x20 loop: mov a,#0; add a,#1; bnz loop; ret."
+   ],
+   "hex": "9a1000af000000000000000000000000a1050d039e0080af0000000000000000a1000d01bdfcaf"
+  },
+  "kvx_wide": {
+   "comment": [],
+   "hex": "0000d08f40f300e100e208e06ae259811a0900809d5915899a118908"
+  },
+  "lanai": {
+   "comment": [],
+   "hex": "9293fffc02900008c01e3200ee00001d22100008e0000028c41c320071980002c18c3200c40c38008116fffc021400008296fff89293fffc0290000822100008201e0001ec00005d5400000081990004239e0001e600004cc40c40008116fffc021400008296fff89293fffc0290000822100008078800109793fffce000009403180001042000028116fffc021400008296fff89293fffc02900008221000086418005a8116fffc021400008296fff89293fffc0290000822100008f19b5801f19f2000f41b58028116fffc021400008296fff8"
+  },
+  "m7700": {
+   "comment": [],
+   "hex": "c964009003a9640060eaeaeaeaeaeaeaa934122000001869010060eaeaeaeaea89c200f8a97f8d4000d860eaeaeaeaea"
+  },
+  "m7900": {
+   "comment": [],
+   "hex": "466400900316640084747474747474741634129d000026010084747474747474314a0025167fde400045847474747474"
+  },
+  "meta_dsp": {
+   "comment": [],
+   "hex": "00c5000083000062a00820a3"
+  },
+  "meta_fpu": {
+   "comment": [],
+   "hex": "c4070009c4070808010210f1008110f144050008a00820a3c4072009012129f2004101f3064129f0440b0008a00820a321d60005a00820a3"
+  },
+  "mmix": {
+   "comment": [],
+   "hex": "3002000140020005220200002200020022000001f801000026000100f80100004c01000bc10200003b01010322010001e30000008d0302002200000323020208300302015b03fffcf8010000e3000000f8010000c700005af8010000fe01000423030001f302fffcf604000123000202f8010000810200013b0202383f020238a702010081000002f8010000c1020000c1040100c6ff0204360300046004040336030002600202031e030204360200036003ff02360200016001010236ff0000600000ff1e000001fe020006360100026802ff0122000302f8010000"
+  },
+  "moxie": {
+   "comment": [],
+   "hex": "0e23d80329320223040029230400"
+  },
+  "nios2": {
+   "comment": [],
+   "hex": "0e0240213ac805293a2800f83ac845213a2800f804feffde1501c0df150000dc3a88212084024001000001001702c0803a88c5103a880514cc3f80101701c0df170000dc0402c0de3a2800f8"
+  },
+  "oakdsp_acc_to_pointer": {
+   "comment": [
+    "OakDSP only: mov #0x21,a0; mov a0,r0 (a0 as a register-move source; TeakLite II's mma_mov); mov a0l,(r0); ret"
+   ],
+   "hex": "185e21001858401b80450000"
+  },
+  "pic18_access": {
+   "comment": [
+    "PIC18: movlw 5; movwf 0xb7, a; movwf 0x01, a; return"
+   ],
+   "hex": "050eb76e016e1200"
+  },
+  "ppc64le_power10": {
+   "comment": [],
+   "hex": "341200067856803800000006640063383601637c1422637c2000804e000000600020237c0003607c2000804e0000006000000004100043cc00000004200044dc2000804e"
+  },
+  "propeller": {
+   "comment": [],
+   "hex": "0016fca00a18fca00c16bc800218fce40914fc5c0d163c850d168ca0f0173c0808007c5c0116fc2c00007c5c000000000000000064000000"
+  },
+  "r32c": {
+   "comment": [],
+   "hex": "f260df9f9f9f9f9f9f9f9f9f9f9f9f9ffa40bbedfff220df9f9f9f9f9f9f9f9fa108640304b10864df9f9f9f9f9f9f9fb4ac40007fdf9f9f9f9f9f9f9f9f9f9f"
+  },
+  "s1c6200": {
+   "comment": [],
+   "hex": "0a8103030e0f0fdf0fff0fff0fff0fff0e030e1404000c010fdf0fff0fff0fff0f440a810f5b0fdf"
+  },
+  "s1c88": {
+   "comment": [],
+   "hex": "31e502cc11f8ffffb005b103f0f380f8b0000391f5fdf8ff"
+  },
+  "s390x_hfp_decimal": {
+   "comment": [],
+   "hex": "930020002002fa333000400007fe"
+  },
+  "s390x_km_lzrg": {
+   "comment": [],
+   "hex": "b92e0024e3203000002a07fe"
+  },
+  "teak_oak_acc_store": {
+   "comment": [
+    "TeakLite II / OakDSP (16-bit words): mov #5,a0; add #3,a0; mov a0l,(r0); ret"
+   ],
+   "hex": "185e0500c0860300401b80450000"
+  },
+  "tms320c1x_sum": {
+   "comment": [
+    "TMS320C1x (BE): ldpk 0; lark ar0,0x20; lark ar1,7; zac; loop: larp 0; add *+,ar1; banz loop; sacl 0x10; ret"
+   ],
+   "hex": "6e00702071077f89688000a1f400000450107f8d"
+  },
+  "v60_long": {
+   "comment": [],
+   "hex": "2d80fe2000000008000000fe2400000004000000cacdcdcdcdcdcdcdcdcdcdcd0010000000200000"
+  },
+  "visium": {
+   "comment": [],
+   "hex": "064100244800000500000000864204147f95000400000000864104247f95000400000000845700080000000003f7055483f700b487212c0484a90000848910007f89540404c2000a07eb0e2486010434060104b407f7561487f72e047f95000404170008"
+  },
+  "x86_16_addr32": {
+   "comment": [],
+   "hex": "678b03c390909090909090909090909067ab67abc3"
+  },
+  "x86_32_avx10": {
+   "comment": [],
+   "hex": "c5fb1044240431c062f1ff082f84240c0000000f97c0c3"
+  },
+  "x86_32_fma_w1": {
+   "comment": [],
+   "hex": "8b4424048b4c2408c4e2fbf6c1c39090c5f828442404c4e271b8c2c3"
+  },
+  "x86_32_legacy": {
+   "comment": [],
+   "hex": "8b44240437c3909090909090909090908b44240467506758c3"
+  },
+  "x86_32_vex_vvvv": {
+   "comment": [],
+   "hex": "8b44240489c1c4e232f7c0c3"
+  },
+  "x86_64_avx512_base": {
+   "comment": [],
+   "hex": "62f27d487cc762f17e487f06c5f877c3c5f446c962f27d4990448f1062f17e487f06c5f877c3"
+  },
+  "x86_64_avx512_disp8": {
+   "comment": [],
+   "hex": "62f27d4878470162f17e487f06c5f877c3"
+  },
+  "x86_64_avx512_round": {
+   "comment": [],
+   "hex": "62f17c7858c1c3"
+  },
+  "x86_64_avx_vnni": {
+   "comment": [],
+   "hex": "c4e26950cbc5f97ec8c3"
+  },
+  "x86_64_cmpccxadd": {
+   "comment": [
+    "The native Blackfin language decompiles a raw image: a zero-overhead",
+    "hardware loop (LSETUP) becomes a loop, and a CALL with register arguments",
+    "and a multi-issue bundle decompiles to a call."
+   ],
+   "hex": "4889f0c4e2e9e407c30f1f800000000031c0f20f38f83e0f94c0c3"
+  },
+  "x86_64_issue548": {
+   "comment": [],
+   "hex": "b8ffffffff0fbdc7c3cccccccccccccc486601f8c3cccccccccccccccccccccc406663c7c3"
+  },
+  "x86_64_movdr_mod": {
+   "comment": [],
+   "hex": "0f2327c3"
+  },
+  "x86_64_native_oracle": {
+   "comment": [],
+   "hex": "c4e27ddcc1c3662e0f1f840000000000660f3a170701c3"
+  },
+  "x86_64_x87": {
+   "comment": [],
+   "hex": "dd07d9e5dfe066250002c39090909090dd07dd06d9f8dfe09e7af9dd5f08ddd8c3"
+  },
+  "x86_64_xop": {
+   "comment": [],
+   "hex": "8fe878c3c707c39090909090909090908fe978010fc3909090909090909090908fe878cec104c3"
+  }
+ },
+ "rows": [
+  {"id": "blackfin_hardware_loop_decompiles", "family": "blackfin", "upstream_language": "Blackfin:LE:32:default", "language": "Blackfin:LE:32:default", "entry": "Blackfin/blackfin", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1000", "fixture": "blackfin/sum_loop.bin", "emulate": [{"args": ["0x1000", "2"], "returns": "0x12ab9200", "intent": "fixtures/blackfin/README.md `sum` over the image's first two words, mod 2^32", "xfail": "returns 0x32093200, the first word only (body ran once). Likely cause, from reading the code: the emulator decodes with one context value (fission-emulator core.rs `decode_context`) and does not apply the LSETUP globalset that marks the loop end (lpend=1), so the hardware-loop body runs once"}]},
+  {"id": "blackfin_call_with_register_arguments_decompiles", "family": "blackfin", "upstream_language": "Blackfin:LE:32:default", "language": "Blackfin:LE:32:default", "entry": "Blackfin/blackfin", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1010", "fixture": "blackfin/sum_loop.bin"},
+  {"id": "c28x_add_immediate_and_return_decompiles", "family": "c28x", "upstream_language": "tms320c28:LE:32:default", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f280013x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f280013x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f280015x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f280015x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f28002x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f28002x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f28003x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f28003x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f28004x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f28004x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f2807x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f2807x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f2837xd", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f2837xd", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f2837xs", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f2837xs", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f2838x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f2838x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f28p551x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f28p551x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_epwm@tms320c28:LE:32:f28p55x", "family": "c28x_family_names", "upstream_language": "tms320c28:LE:32:f28p55x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_classic_epwm@tms320c28:LE:32:f2802x", "family": "c28x_family_names_classic", "upstream_language": "tms320c28:LE:32:f2802x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_classic_epwm@tms320c28:LE:32:f2803x", "family": "c28x_family_names_classic", "upstream_language": "tms320c28:LE:32:f2803x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_classic_epwm@tms320c28:LE:32:f2805x", "family": "c28x_family_names_classic", "upstream_language": "tms320c28:LE:32:f2805x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_classic_epwm@tms320c28:LE:32:f2806x", "family": "c28x_family_names_classic", "upstream_language": "tms320c28:LE:32:f2806x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_classic_epwm@tms320c28:LE:32:f2823x", "family": "c28x_family_names_classic", "upstream_language": "tms320c28:LE:32:f2823x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "c28x_family_names_classic_epwm@tms320c28:LE:32:f2833x", "family": "c28x_family_names_classic", "upstream_language": "tms320c28:LE:32:f2833x", "skip": "TMS320C28 was excluded from the spec import (device-support licence)"},
+  {"id": "csky_load_loop_decompiles", "family": "csky", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8000", "fixture": "csky/sum_call_cmp.bin"},
+  {"id": "csky_call_with_register_arguments_decompiles", "family": "csky", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x801c", "fixture": "csky/sum_call_cmp.bin", "emulate": [{"args": [], "returns": "0x8", "intent": "fixtures/csky/sum_call_cmp.s `caller`: sub2(7, 5) << 2, sub2 = subu r0, r0, r1"}]},
+  {"id": "csky_c_flag_compares_decompile", "family": "csky", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x802a", "fixture": "csky/sum_call_cmp.bin", "emulate": [{"args": ["3", "9"], "returns": "0x9", "intent": "fixtures/csky/sum_call_cmp.s `maxi`: cmplt r0, r1; movt r0, r1 (the larger)"}, {"args": ["9", "3"], "returns": "0x9", "intent": "fixtures/csky/sum_call_cmp.s `maxi`"}, {"args": ["5", "5"], "returns": "0x5", "intent": "fixtures/csky/sum_call_cmp.s `maxi`"}]},
+  {"id": "csky_unsigned_compare_branch_decompiles", "family": "csky", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8032", "fixture": "csky/sum_call_cmp.bin", "emulate": [{"args": ["150"], "returns": "0x63", "intent": "fixtures/csky/sum_call_cmp.s `clamp`: cmphsi r0, 100; bf; movi r0, 99"}, {"args": ["100"], "returns": "0x63", "intent": "fixtures/csky/sum_call_cmp.s `clamp`"}, {"args": ["99"], "returns": "0x63", "intent": "fixtures/csky/sum_call_cmp.s `clamp`"}, {"args": ["42"], "returns": "0x2a", "intent": "fixtures/csky/sum_call_cmp.s `clamp`"}]},
+  {"id": "csky_fpuv2_multiply_add_decompiles", "family": "csky_fpuv2", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8000", "fixture": "csky/fpuv2.bin"},
+  {"id": "csky_fpuv2_compare_and_convert_decompiles", "family": "csky_fpuv2", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8028", "fixture": "csky/fpuv2.bin"},
+  {"id": "csky_fpuv2_int_to_double_decompiles", "family": "csky_fpuv2", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8040", "fixture": "csky/fpuv2.bin"},
+  {"id": "csky_fpuv3_double_multiply_decompiles", "family": "csky_fpuv3", "upstream_language": "CSKY:LE:32:ck860", "language": "CSKY:LE:32:ck860", "entry": "CSKY/csky_860", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8016", "fixture": "csky/fpuv3.bin"},
+  {"id": "csky_fpuv3_fmovi_constant_decompiles", "family": "csky_fpuv3", "upstream_language": "CSKY:LE:32:ck860", "language": "CSKY:LE:32:ck860", "entry": "CSKY/csky_860", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8028", "fixture": "csky/fpuv3.bin"},
+  {"id": "csky_vdsp_vector_add_decompiles", "family": "csky_vdsp", "upstream_language": "CSKY:LE:32:ck810v", "language": "CSKY:LE:32:ck810v", "entry": "CSKY/csky_810v", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8000", "fixture": "csky/vdsp.bin"},
+  {"id": "csky_abiv1_load_loop_decompiles", "family": "csky_abiv1", "upstream_language": "CSKY:LE:32:v1", "language": "CSKY:LE:32:v1", "entry": "CSKY/csky_v1_le", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8000", "fixture": "csky/abiv1.bin"},
+  {"id": "csky_abiv1_call_with_register_arguments_decompiles", "family": "csky_abiv1", "upstream_language": "CSKY:LE:32:v1", "language": "CSKY:LE:32:v1", "entry": "CSKY/csky_v1_le", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8018", "fixture": "csky/abiv1.bin"},
+  {"id": "csky_abiv1_conditional_move_decompiles", "family": "csky_abiv1", "upstream_language": "CSKY:LE:32:v1", "language": "CSKY:LE:32:v1", "entry": "CSKY/csky_v1_le", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x802a", "fixture": "csky/abiv1.bin"},
+  {"id": "csky_dsp_multiply_accumulate_decompiles", "family": "csky_dsp", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8000", "fixture": "csky/dsp.bin"},
+  {"id": "csky_dsp_unsigned_high_word_decompiles", "family": "csky_dsp", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x800e", "fixture": "csky/dsp.bin"},
+  {"id": "csky_edsp_post_increment_load_loop_decompiles", "family": "csky_edsp", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8000", "fixture": "csky/edsp.bin"},
+  {"id": "csky_edsp_max_decompiles", "family": "csky_edsp", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8012", "fixture": "csky/edsp.bin"},
+  {"id": "csky_edsp_simd_byte_add_decompiles", "family": "csky_edsp", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8018", "fixture": "csky/edsp.bin"},
+  {"id": "hexagon_loop_endloop0_back_edge", "family": "hexagon_loop", "upstream_language": "Hexagon:LE:32:default", "language": "Hexagon:LE:32:default", "entry": "Hexagon/hexagon", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1000", "fixture": "hexagon_loop/loop.bin"},
+  {"id": "hexagon_loop_endloop1_back_edge", "family": "hexagon_loop", "upstream_language": "Hexagon:LE:32:default", "language": "Hexagon:LE:32:default", "entry": "Hexagon/hexagon", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1020", "fixture": "hexagon_loop/loop.bin"},
+  {"id": "csky_bloop_two_label_loop_decompiles", "family": "csky_bloop", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8000", "fixture": "csky/bloop.bin"},
+  {"id": "csky_bloop_three_label_loop_decompiles", "family": "csky_bloop", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8010", "fixture": "csky/bloop.bin"},
+  {"id": "csky_jmpix_16_decompiles", "family": "csky_jmpix", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8000", "fixture": "csky/jmpix.bin"},
+  {"id": "csky_jmpix_32_decompiles", "family": "csky_jmpix", "upstream_language": "CSKY:LE:32:v2", "language": "CSKY:LE:32:v2", "entry": "CSKY/csky_le", "runtime_status": "executable_candidate", "base": "0x8000", "address": "0x8004", "fixture": "csky/jmpix.bin"},
+  {"id": "tms320c3x_block_and_single_repeats_decompile_as_loops", "family": "tms320c3x_repeat", "upstream_language": "TMS320C3x:LE:32:default", "language": "TMS320C3x:LE:32:default", "entry": "TMS320C3x/tms320c3x", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x100", "fixture": "tms320c3x/repeat.bin"},
+  {"id": "tms320c54x_block_repeat_decompiles_as_loop", "family": "tms320c54x_rptb", "upstream_language": "TMS320C54x:BE:16:default", "language": "TMS320C54x:BE:16:default", "entry": "TMS320C54x/TMS320C54x", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "tms320c54x/rptb.bin"},
+  {"id": "xtensa_loop_decompiles_as_loop", "family": "xtensa_loop", "upstream_language": "Xtensa:LE:32:default", "language": "Xtensa:LE:32:default", "entry": "Xtensa/xtensa_le", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "fixture": "xtensa/loop.bin"},
+  {"id": "kvx_loopdo_decompiles_as_loop", "family": "kvx_loopdo", "upstream_language": "KVX:LE:64:kv3-1", "language": "KVX:LE:64:kv3-1", "entry": "KVX/kvx_kv3_1", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "kvx/loopdo.bin", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "kvx_loopdo_kv3_2_decompiles_as_loop", "family": "kvx_loopdo_kv3_2", "upstream_language": "KVX:LE:64:kv3-2", "language": "KVX:LE:64:kv3-2", "entry": "KVX/kvx_kv3_2", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "kvx/loopdo_kv3_2.bin", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "cdp1802_fill_loop_decompiles", "family": "cdp1802", "upstream_language": "CDP1802:BE:16:SCRT", "language": "CDP1802:BE:16:SCRT", "entry": "CDP1802/1802", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "cdp1802/fill_loop.bin"},
+  {"id": "clipper_register_add", "family": "clipper", "upstream_language": "clipper:LE:32:default", "language": "clipper:LE:32:default", "entry": "Clipper/clipper", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "clipper/funcs.bin"},
+  {"id": "clipper_compare_branch_max", "family": "clipper", "upstream_language": "clipper:LE:32:default", "language": "clipper:LE:32:default", "entry": "Clipper/clipper", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "clipper/funcs.bin"},
+  {"id": "clipper_abs32_load", "family": "clipper", "upstream_language": "clipper:LE:32:default", "language": "clipper:LE:32:default", "entry": "Clipper/clipper", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1020", "fixture": "clipper/funcs.bin"},
+  {"id": "clipper_pc32_call", "family": "clipper", "upstream_language": "clipper:LE:32:default", "language": "clipper:LE:32:default", "entry": "Clipper/clipper", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1030", "fixture": "clipper/funcs.bin"},
+  {"id": "epiphany_mixed_width_decompiles", "family": "epiphany", "upstream_language": "epiphany:LE:32:default", "language": "epiphany:LE:32:default", "entry": "Epiphany/epiphany", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "image": "epiphany"},
+  {"id": "epiphany_hwloop_movts16_back_edge", "family": "epiphany_hwloop", "upstream_language": "epiphany:LE:32:default", "language": "epiphany:LE:32:default", "entry": "Epiphany/epiphany", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "epiphany/loop.bin"},
+  {"id": "epiphany_hwloop_movts32_back_edge", "family": "epiphany_hwloop", "upstream_language": "epiphany:LE:32:default", "language": "epiphany:LE:32:default", "entry": "Epiphany/epiphany", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1048", "fixture": "epiphany/loop.bin"},
+  {"id": "epiphany_hwloop_unknown_bounds_no_loop", "family": "epiphany_hwloop", "upstream_language": "epiphany:LE:32:default", "language": "epiphany:LE:32:default", "entry": "Epiphany/epiphany", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1098", "fixture": "epiphany/loop.bin"},
+  {"id": "fr_delay_slot_branches_decompile", "family": "fr", "upstream_language": "FR:BE:32:default", "language": "FR:BE:32:default", "entry": "FR/fr", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "fr/delay_call.bin"},
+  {"id": "fr_delayed_call_passes_its_slot_argument", "family": "fr", "upstream_language": "FR:BE:32:default", "language": "FR:BE:32:default", "entry": "FR/fr", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x12", "fixture": "fr/delay_call.bin"},
+  {"id": "frv_icc_branch_leaf_decompiles", "family": "frv", "upstream_language": "FRV:BE:32:default", "language": "FRV:BE:32:default", "entry": "FRV/frv", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "frv/branch_call.bin"},
+  {"id": "frv_call_saving_lr_decompiles", "family": "frv", "upstream_language": "FRV:BE:32:default", "language": "FRV:BE:32:default", "entry": "FRV/frv", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x1c", "fixture": "frv/branch_call.bin"},
+  {"id": "ft32_compare_branch_and_call_decompile", "family": "ft32", "upstream_language": "ft32:LE:32:default", "language": "ft32:LE:32:default", "entry": "FT32/ft32", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "ft32"},
+  {"id": "i4004_add_and_ram_store_decompiles", "family": "i4004", "upstream_language": "4004:LE:16:default", "language": "4004:LE:16:default", "entry": "4004/4004", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "i4004/add_store.bin"},
+  {"id": "iq2000_compare_branch_decompiles", "family": "iq2000", "upstream_language": "iq2000:BE:32:default", "language": "iq2000:BE:32:default", "entry": "IQ2000/iq2000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "iq2000"},
+  {"id": "kr1878_add_compare_store_decompiles", "family": "kr1878", "upstream_language": "KR1878:LE:16:default", "language": "KR1878:LE:16:default", "entry": "KR1878/kr1878", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "kr1878/add_store.bin"},
+  {"id": "lanai_compare_branch_decompiles", "family": "lanai", "upstream_language": "lanai:BE:32:default", "language": "lanai:BE:32:default", "entry": "Lanai/lanai", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "lanai"},
+  {"id": "lanai_call_decompiles", "family": "lanai", "upstream_language": "lanai:BE:32:default", "language": "lanai:BE:32:default", "entry": "Lanai/lanai", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x68", "image": "lanai"},
+  {"id": "m32c_mul_l_and_shanc_decompile", "family": "m32c", "upstream_language": "M32C/80:LE:24:default", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "m32c_divu_l_decompiles", "family": "m32c", "upstream_language": "M32C/80:LE:24:default", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "m32r_compare_branch_leaf_decompiles", "family": "m32r", "upstream_language": "M32R:BE:32:default", "language": "M32R:BE:32:default", "entry": "M32R/m32r", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "fixture": "m32r/minmax_call.bin"},
+  {"id": "m32r_call_through_parallel_slot_decompiles", "family": "m32r", "upstream_language": "M32R:BE:32:default", "language": "M32R:BE:32:default", "entry": "M32R/m32r", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x14", "fixture": "m32r/minmax_call.bin", "xfail": {"decode": "0x18 `mv r8,r0` (word boundary) commits slot=1 to the next halfword (globalset(inst_next, slot)); 0x1a `f000` (pbit=1) must decode as `|| nop` under slot=1, but Fission decodes it under slot=0 (subtable i32) and fails. Same .sla as Unlace. Not root-caused"}},
+  {"id": "m88k_register_add", "family": "m88k", "upstream_language": "88000:BE:32:default", "language": "88000:BE:32:default", "entry": "M88000/m88k", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "m88k/funcs.bin"},
+  {"id": "m88k_cmp_bit_vector_max", "family": "m88k", "upstream_language": "88000:BE:32:default", "language": "88000:BE:32:default", "entry": "M88000/m88k", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "m88k/funcs.bin"},
+  {"id": "m88k_high_low_absolute_load", "family": "m88k", "upstream_language": "88000:BE:32:default", "language": "88000:BE:32:default", "entry": "M88000/m88k", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1020", "fixture": "m88k/funcs.bin"},
+  {"id": "m88k_bsr_delay_slot_call", "family": "m88k", "upstream_language": "88000:BE:32:default", "language": "88000:BE:32:default", "entry": "M88000/m88k", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1030", "fixture": "m88k/funcs.bin"},
+  {"id": "meta_counted_loop_decompiles", "family": "meta", "upstream_language": "META:LE:32:default", "language": "META:LE:32:default", "entry": "META/metag", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "meta/sum_call.bin"},
+  {"id": "meta_call_and_constant_decompile", "family": "meta", "upstream_language": "META:LE:32:default", "language": "META:LE:32:default", "entry": "META/metag", "runtime_status": "registered_compile_only", "base": "0", "address": "0x24", "fixture": "meta/sum_call.bin"},
+  {"id": "mmix_compare_branch_decompiles", "family": "mmix", "upstream_language": "MMIX:BE:64:default", "language": "MMIX:BE:64:default", "entry": "MMIX/mmix", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x100", "image": "mmix"},
+  {"id": "mmix_pushj_call_decompiles", "family": "mmix", "upstream_language": "MMIX:BE:64:default", "language": "MMIX:BE:64:default", "entry": "MMIX/mmix", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x15c", "image": "mmix"},
+  {"id": "moxie_compare_branch_decompiles", "family": "moxie", "upstream_language": "moxie:BE:32:default", "language": "moxie:BE:32:default", "entry": "Moxie/moxie_be", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "moxie"},
+  {"id": "nfp_counted_loop_decompiles", "family": "nfp_sum_loop", "upstream_language": "NFP:LE:32:ME28", "language": "NFP:LE:32:ME28", "entry": "NFP/nfp", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "nfp/sum_loop.bin"},
+  {"id": "nfp_instruction_classes_decode", "family": "nfp_coverage", "upstream_language": "NFP:LE:32:ME28", "language": "NFP:LE:32:ME28", "entry": "NFP/nfp", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "nfp/coverage.bin"},
+  {"id": "nios2_compare_branch_decompiles", "family": "nios2", "upstream_language": "nios2:LE:32:R1", "language": "nios2:LE:32:R1", "entry": "NiosII/nios2_le", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1000", "image": "nios2"},
+  {"id": "nova_operate_add", "family": "nova", "upstream_language": "Nova:BE:16:default", "language": "Nova:BE:16:default", "entry": "Nova/nova", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "fixture": "nova/funcs.bin"},
+  {"id": "nova_subtract_skip_max", "family": "nova", "upstream_language": "Nova:BE:16:default", "language": "Nova:BE:16:default", "entry": "Nova/nova", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x14", "fixture": "nova/funcs.bin"},
+  {"id": "nova_page_zero_load_store", "family": "nova", "upstream_language": "Nova:BE:16:default", "language": "Nova:BE:16:default", "entry": "Nova/nova", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x18", "fixture": "nova/funcs.bin"},
+  {"id": "nova_rotate_through_carry", "family": "nova", "upstream_language": "Nova:BE:16:default", "language": "Nova:BE:16:default", "entry": "Nova/nova", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x28", "fixture": "nova/funcs.bin"},
+  {"id": "nova3_frame_call", "family": "nova", "upstream_language": "Nova:BE:16:default", "language": "Nova:BE:16:default", "entry": "Nova/nova", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x38", "fixture": "nova/funcs.bin"},
+  {"id": "pdp11_stack_arguments_add", "family": "pdp11", "upstream_language": "PDP-11:LE:16:default", "language": "PDP-11:LE:16:default", "entry": "PDP11/pdp11", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "pdp11/add_max.bin"},
+  {"id": "pdp11_signed_max", "family": "pdp11", "upstream_language": "PDP-11:LE:16:default", "language": "PDP-11:LE:16:default", "entry": "PDP11/pdp11", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "pdp11/add_max.bin"},
+  {"id": "propeller_cog_routine_decompiles", "family": "propeller", "upstream_language": "propeller:LE:16:default", "language": "propeller:LE:16:default", "entry": "Propeller/propeller", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "propeller"},
+  {"id": "propeller_subroutine_decompiles", "family": "propeller", "upstream_language": "propeller:LE:16:default", "language": "propeller:LE:16:default", "entry": "Propeller/propeller", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x24", "image": "propeller"},
+  {"id": "rabbit_add_compare_store_decompiles@Rabbit2000:LE:16:default", "family": "rabbit", "upstream_language": "Rabbit2000:LE:16:default", "language": "Rabbit2000:LE:16:default", "entry": "Rabbit/rabbit2000", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "rabbit/add_store.bin"},
+  {"id": "rabbit_add_compare_store_decompiles@Rabbit3000:LE:16:default", "family": "rabbit", "upstream_language": "Rabbit3000:LE:16:default", "language": "Rabbit3000:LE:16:default", "entry": "Rabbit/rabbit3000", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "rabbit/add_store.bin"},
+  {"id": "rabbit4000_32bit_add@Rabbit4000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit4000:LE:16:default", "language": "Rabbit4000:LE:16:default", "entry": "Rabbit/rabbit4000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit4000_32bit_add@Rabbit6000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit6000:LE:16:default", "language": "Rabbit6000:LE:16:default", "entry": "Rabbit/rabbit6000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit4000_pointer_register_load@Rabbit4000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit4000:LE:16:default", "language": "Rabbit4000:LE:16:default", "entry": "Rabbit/rabbit4000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit4000_pointer_register_load@Rabbit6000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit6000:LE:16:default", "language": "Rabbit6000:LE:16:default", "entry": "Rabbit/rabbit6000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit4000_prefixed_alu@Rabbit4000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit4000:LE:16:default", "language": "Rabbit4000:LE:16:default", "entry": "Rabbit/rabbit4000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1020", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit4000_prefixed_alu@Rabbit6000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit6000:LE:16:default", "language": "Rabbit6000:LE:16:default", "entry": "Rabbit/rabbit6000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1020", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit4000_cp_hl_jr_gt@Rabbit4000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit4000:LE:16:default", "language": "Rabbit4000:LE:16:default", "entry": "Rabbit/rabbit4000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1030", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit4000_cp_hl_jr_gt@Rabbit6000:LE:16:default", "family": "rabbit4000", "upstream_language": "Rabbit6000:LE:16:default", "language": "Rabbit6000:LE:16:default", "entry": "Rabbit/rabbit6000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1030", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "rabbit6000_pointer_alu", "family": "rabbit4000", "upstream_language": "Rabbit6000:LE:16:default", "language": "Rabbit6000:LE:16:default", "entry": "Rabbit/rabbit6000", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1050", "fixture": "rabbit4000/funcs.bin"},
+  {"id": "s12z_add_compare_store_decompiles", "family": "s12z", "upstream_language": "S12Z:BE:24:default", "language": "S12Z:BE:24:default", "entry": "S12Z/s12z", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "s12z/add_store.bin"},
+  {"id": "romp_register_add", "family": "romp", "upstream_language": "ROMP:BE:32:default", "language": "ROMP:BE:32:default", "entry": "ROMP/romp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "romp/funcs.bin"},
+  {"id": "romp_compare_jump_max", "family": "romp", "upstream_language": "ROMP:BE:32:default", "language": "ROMP:BE:32:default", "entry": "ROMP/romp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "romp/funcs.bin"},
+  {"id": "romp_upper_lower_absolute_load", "family": "romp", "upstream_language": "ROMP:BE:32:default", "language": "ROMP:BE:32:default", "entry": "ROMP/romp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1020", "fixture": "romp/funcs.bin"},
+  {"id": "romp_branch_with_execute_call", "family": "romp", "upstream_language": "ROMP:BE:32:default", "language": "ROMP:BE:32:default", "entry": "ROMP/romp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1030", "fixture": "romp/funcs.bin"},
+  {"id": "s1c17_ext_extended_compare_decompiles", "family": "s1c17", "upstream_language": "S1C17:LE:24:default", "language": "S1C17:LE:24:default", "entry": "S1C/s1c17", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "s1c/s1c17_clamp_call.bin"},
+  {"id": "s1c17_delayed_call_with_ext_displacement_decompiles", "family": "s1c17", "upstream_language": "S1C17:LE:24:default", "language": "S1C17:LE:24:default", "entry": "S1C/s1c17", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "fixture": "s1c/s1c17_clamp_call.bin"},
+  {"id": "s1c33_ext_extended_add_decompiles", "family": "s1c33", "upstream_language": "S1C33:LE:32:default", "language": "S1C33:LE:32:default", "entry": "S1C/s1c33", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "s1c/s1c33_max_call.bin"},
+  {"id": "s1c33_delayed_call_with_ext_displacement_decompiles", "family": "s1c33", "upstream_language": "S1C33:LE:32:default", "language": "S1C33:LE:32:default", "entry": "S1C/s1c33", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "fixture": "s1c/s1c33_max_call.bin"},
+  {"id": "s2650_sum_loop_decompiles", "family": "s2650", "upstream_language": "2650:BE:16:default", "language": "2650:BE:16:default", "entry": "2650/2650", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "s2650/sum_loop.bin"},
+  {"id": "sam8_add_compare_store_decompiles", "family": "sam8", "upstream_language": "SAM8:BE:16:default", "language": "SAM8:BE:16:default", "entry": "SAM8/sam8", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x100", "fixture": "sam8/add_store.bin"},
+  {"id": "sam88rcri_fixed_working_registers_decompile", "family": "sam8", "upstream_language": "SAM88RCRI:BE:16:default", "language": "SAM88RCRI:BE:16:default", "entry": "SAM8/sam88rcri", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x102", "fixture": "sam8/add_store.bin"},
+  {"id": "scmp_fill_loop_decompiles", "family": "scmp", "upstream_language": "SCMP:LE:16:default", "language": "SCMP:LE:16:default", "entry": "SCMP/scmp", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "scmp/fill_loop.bin"},
+  {"id": "st20_add_compare_store_decompiles", "family": "st20", "upstream_language": "ST20:LE:32:default", "language": "ST20:LE:32:default", "entry": "ST20/st20", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "st20/add_store.bin"},
+  {"id": "stm8_add_and_store_decompiles_in_both_memory_models@STM8:BE:16:default", "family": "stm8", "upstream_language": "STM8:BE:16:default", "language": "STM8:BE:16:default", "entry": "STM8/STM8_medium", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8000", "fixture": "stm8/add_store.bin"},
+  {"id": "stm8_add_and_store_decompiles_in_both_memory_models@STM8:BE:24:default", "family": "stm8", "upstream_language": "STM8:BE:24:default", "language": "STM8:BE:24:default", "entry": "STM8/STM8_large", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8000", "fixture": "stm8/add_store.bin"},
+  {"id": "tilepro_load_loop_decompiles", "family": "tilepro", "upstream_language": "TILEPRO:LE:32:default", "language": "TILEPRO:LE:32:default", "entry": "TILEPRO/tilepro", "runtime_status": "registered_compile_only", "base": "0x10000", "address": "0x10000", "fixture": "tilepro/sum_swap_call.bin"},
+  {"id": "tilepro_parallel_swap_decompiles", "family": "tilepro", "upstream_language": "TILEPRO:LE:32:default", "language": "TILEPRO:LE:32:default", "entry": "TILEPRO/tilepro", "runtime_status": "registered_compile_only", "base": "0x10000", "address": "0x10040", "fixture": "tilepro/sum_swap_call.bin"},
+  {"id": "tilepro_call_with_register_arguments_decompiles", "family": "tilepro", "upstream_language": "TILEPRO:LE:32:default", "language": "TILEPRO:LE:32:default", "entry": "TILEPRO/tilepro", "runtime_status": "registered_compile_only", "base": "0x10000", "address": "0x10050", "fixture": "tilepro/sum_swap_call.bin"},
+  {"id": "tilegx_counted_loop_decompiles", "family": "tilegx", "upstream_language": "TILEGX:LE:64:default", "upstream_args": ["--addr"], "language": "TILEGX:LE:64:default", "entry": "TILEGX/tilegx", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "tilegx/bundles.bin"},
+  {"id": "tilegx_call_with_register_arguments_decompiles", "family": "tilegx", "upstream_language": "TILEGX:LE:64:default", "upstream_args": ["--addr"], "language": "TILEGX:LE:64:default", "entry": "TILEGX/tilegx", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x30", "fixture": "tilegx/bundles.bin"},
+  {"id": "tilegx_bundle_reads_before_it_writes", "family": "tilegx", "upstream_language": "TILEGX:LE:64:default", "upstream_args": ["--addr"], "language": "TILEGX:LE:64:default", "entry": "TILEGX/tilegx", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x70", "fixture": "tilegx/bundles.bin"},
+  {"id": "tilegx_conditional_move_decompiles", "family": "tilegx", "upstream_language": "TILEGX:LE:64:default", "upstream_args": ["--addr"], "language": "TILEGX:LE:64:default", "entry": "TILEGX/tilegx", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x60", "fixture": "tilegx/bundles.bin"},
+  {"id": "tlcs870_add_compare_store_decompiles", "family": "tlcs870", "upstream_language": "TLCS870:LE:16:default", "language": "TLCS870:LE:16:default", "entry": "TLCS870/tlcs870", "runtime_status": "registered_compile_only", "base": "0xe000", "address": "0xe000", "fixture": "tlcs870/add_store.bin"},
+  {"id": "tlcs90_add_store_compare_decompiles", "family": "tlcs90", "upstream_language": "TLCS90:LE:16:default", "language": "TLCS90:LE:16:default", "entry": "TLCS90/tlcs90", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "tlcs90/add_store.bin"},
+  {"id": "tms320c3x_sum_store_decompiles", "family": "tms320c3x", "upstream_language": "TMS320C3x:LE:32:default", "language": "TMS320C3x:LE:32:default", "entry": "TMS320C3x/tms320c3x", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x100", "fixture": "tms320c3x/sum_store.bin"},
+  {"id": "tms9900_sum_store_decompiles", "family": "tms9900", "upstream_language": "TMS9900:BE:16:default", "language": "TMS9900:BE:16:default", "entry": "TMS9900/tms9900", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x100", "fixture": "tms9900/sum_store.bin"},
+  {"id": "visium_compare_branch_decompiles", "family": "visium", "upstream_language": "visium:BE:32:default", "language": "visium:BE:32:default", "entry": "Visium/visium", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "visium"},
+  {"id": "w65816_sixteen_bit_add_and_store_decompiles", "family": "w65816", "upstream_language": "65816:LE:16:default", "language": "65816:LE:16:default", "entry": "65816/65816", "runtime_status": "registered_compile_only", "base": "0x8000", "address": "0x8000", "fixture": "w65816/add16_store.bin"},
+  {"id": "esp32s3_pie_vector_loop_decompiles", "family": "xtensa_esp32s3_pie_loop", "upstream_language": "Xtensa:LE:32:esp32s3", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "esp32s3_pie_fused_load_decompiles", "family": "xtensa_esp32s3_pie_fused", "upstream_language": "Xtensa:LE:32:esp32s3", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "x86_cmpexadd_is_a_conditional_add", "family": "x86_64_cmpccxadd", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_cmpccxadd"},
+  {"id": "x86_enqcmd_status_is_zf", "family": "x86_64_cmpccxadd", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_64_cmpccxadd"},
+  {"id": "x86_vpbroadcastd_reads_its_gpr", "family": "x86_64_avx512_base", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_avx512_base"},
+  {"id": "x86_gather_uses_the_vector_index", "family": "x86_64_avx512_base", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_64_avx512_base"},
+  {"id": "ez80_adl_add_compare_store_decompiles", "family": "ez80", "upstream_language": "eZ80:LE:24:ADL", "language": "eZ80:LE:24:ADL", "entry": "eZ80/ez80", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "ez80/add_store.bin"},
+  {"id": "z380_add_compare_store_decompiles", "family": "z380", "upstream_language": "Z380:LE:32:default", "language": "Z380:LE:32:default", "entry": "Z380/z380", "runtime_status": "registered_compile_only", "base": "0x100", "address": "0x100", "fixture": "z380/add_store.bin"},
+  {"id": "z8002_add_compare_store_decompiles", "family": "z8000", "upstream_language": "Z8002:BE:16:default", "language": "Z8002:BE:16:default", "entry": "Z8000/z8002", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "z8000/add_store.bin"},
+  {"id": "sh5_add_and_return_through_r18", "family": "sh5", "upstream_language": "SH5:LE:64:SHmedia", "language": "SH5:LE:64:SHmedia", "entry": "SH5/sh5_le", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "fixture": "sh5/funcs.bin", "xfail": {"decode": "the lift continues past `blink tr0,r63` (spec: `goto [TB]`, no fall-through) through every routine to the padding at 0x108c, which does not decode. The SH5 .sla is the one Unlace decodes. Not root-caused"}},
+  {"id": "sh5_pta_branch_signed_max", "family": "sh5", "upstream_language": "SH5:LE:64:SHmedia", "language": "SH5:LE:64:SHmedia", "entry": "SH5/sh5_le", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "sh5/funcs.bin", "xfail": {"decode": "the lift continues past `blink tr0,r63` (spec: `goto [TB]`, no fall-through) through every routine to the padding at 0x108c, which does not decode. The SH5 .sla is the one Unlace decodes. Not root-caused"}},
+  {"id": "sh5_movi_shori_absolute_load", "family": "sh5", "upstream_language": "SH5:LE:64:SHmedia", "language": "SH5:LE:64:SHmedia", "entry": "SH5/sh5_le", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1030", "fixture": "sh5/funcs.bin", "xfail": {"decode": "the lift continues past `blink tr0,r63` (spec: `goto [TB]`, no fall-through) through every routine to the padding at 0x108c, which does not decode. The SH5 .sla is the one Unlace decodes. Not root-caused"}},
+  {"id": "sh5_pta_blink_is_a_direct_call", "family": "sh5", "upstream_language": "SH5:LE:64:SHmedia", "language": "SH5:LE:64:SHmedia", "entry": "SH5/sh5_le", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1050", "fixture": "sh5/funcs.bin", "xfail": {"decode": "the lift continues past `blink tr0,r63` (spec: `goto [TB]`, no fall-through) through every routine to the padding at 0x108c, which does not decode. The SH5 .sla is the one Unlace decodes. Not root-caused"}},
+  {"id": "sh5_float_add", "family": "sh5", "upstream_language": "SH5:LE:64:SHmedia", "language": "SH5:LE:64:SHmedia", "entry": "SH5/sh5_le", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1080", "fixture": "sh5/funcs.bin", "xfail": {"decode": "the lift continues past `blink tr0,r63` (spec: `goto [TB]`, no fall-through) through every routine to the padding at 0x108c, which does not decode. The SH5 .sla is the one Unlace decodes. Not root-caused"}},
+  {"id": "sh5_big_endian_max", "family": "sh5-be", "upstream_language": "SH5:BE:64:SHmedia", "language": "SH5:BE:64:SHmedia", "entry": "SH5/sh5_be", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1010", "fixture": "sh5/funcs_be.bin", "xfail": {"decode": "the lift continues past `blink tr0,r63` (spec: `goto [TB]`, no fall-through) through every routine to the padding at 0x108c, which does not decode. The SH5 .sla is the one Unlace decodes. Not root-caused"}},
+  {"id": "sh5_big_endian_direct_call", "family": "sh5-be", "upstream_language": "SH5:BE:64:SHmedia", "language": "SH5:BE:64:SHmedia", "entry": "SH5/sh5_be", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1050", "fixture": "sh5/funcs_be.bin", "xfail": {"decode": "the lift continues past `blink tr0,r63` (spec: `goto [TB]`, no fall-through) through every routine to the padding at 0x108c, which does not decode. The SH5 .sla is the one Unlace decodes. Not root-caused"}},
+  {"id": "v60_mul_return_decompiles", "family": "v60", "upstream_language": "V60:LE:32:default", "language": "V60:LE:32:default", "entry": "V60/v60", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "v60/mul_ret.bin"},
+  {"id": "v60_sum_loop_and_store_decompile", "family": "v60_sum_store", "upstream_language": "V60:LE:32:default", "language": "V60:LE:32:default", "entry": "V60/v60", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "v60/sum_store.bin"},
+  {"id": "v60_caller_pushes_stack_arguments", "family": "v60_frame_call", "upstream_language": "V60:LE:32:default", "language": "V60:LE:32:default", "entry": "V60/v60", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "v60/frame_call.bin"},
+  {"id": "v60_prepare_pushm_frame_reads_fp_arguments", "family": "v60_frame_call", "upstream_language": "V60:LE:32:default", "language": "V60:LE:32:default", "entry": "V60/v60", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x20", "fixture": "v60/frame_call.bin"},
+  {"id": "v60_twenty_byte_instruction_decodes", "family": "v60_long_format_ii", "upstream_language": "V60:LE:32:default", "language": "V60:LE:32:default", "entry": "V60/v60", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "v60_long"},
+  {"id": "vax_calls_caller", "family": "vax_calls", "upstream_language": "VAX:LE:32:default", "language": "VAX:LE:32:default", "entry": "VAX/vax", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "fixture": "vax/calls.bin"},
+  {"id": "vax_calls_procedure_reads_ap_arguments", "family": "vax_calls", "upstream_language": "VAX:LE:32:default", "language": "VAX:LE:32:default", "entry": "VAX/vax", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x20", "fixture": "vax/calls.bin"},
+  {"id": "vax_sum_loop_and_store_decompile", "family": "vax_sum_store", "upstream_language": "VAX:LE:32:default", "language": "VAX:LE:32:default", "entry": "VAX/vax", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "fixture": "vax/sum_store.bin"},
+  {"id": "vax_extzv_decompiles", "family": "vax_extzv", "upstream_language": "VAX:LE:32:default", "language": "VAX:LE:32:default", "entry": "VAX/vax", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "fixture": "vax/extzv.bin"},
+  {"id": "h8500_add_compare_store_decompiles", "family": "h8500", "upstream_language": "H8500:BE:16:minimum", "language": "H8500:BE:16:minimum", "entry": "H8500/h8500_min", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "h8500/add_cmp_store.bin"},
+  {"id": "h8500_maximum_mode_decompiles", "family": "h8500", "upstream_language": "H8500:BE:24:maximum", "language": "H8500:BE:24:maximum", "entry": "H8500/h8500_max", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "h8500/add_cmp_store.bin"},
+  {"id": "nd100_rop_add", "family": "nd100", "upstream_language": "ND100:BE:16:default", "language": "ND100:BE:16:default", "entry": "ND100/nd100", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "fixture": "nd100/funcs.bin"},
+  {"id": "nd100_skip_signed_max", "family": "nd100", "upstream_language": "ND100:BE:16:default", "language": "ND100:BE:16:default", "entry": "ND100/nd100", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x14", "fixture": "nd100/funcs.bin"},
+  {"id": "nd100_p_relative_load_add_store", "family": "nd100", "upstream_language": "ND100:BE:16:default", "language": "ND100:BE:16:default", "entry": "ND100/nd100", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x20", "fixture": "nd100/funcs.bin"},
+  {"id": "nd100_jpl_call", "family": "nd100", "upstream_language": "ND100:BE:16:default", "language": "ND100:BE:16:default", "entry": "ND100/nd100", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x28", "fixture": "nd100/funcs.bin"},
+  {"id": "nd100_arithmetic_shift", "family": "nd100", "upstream_language": "ND100:BE:16:default", "language": "ND100:BE:16:default", "entry": "ND100/nd100", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x38", "fixture": "nd100/funcs.bin"},
+  {"id": "nd100_add_argument", "family": "nd100", "upstream_language": "ND100:BE:16:default", "language": "ND100:BE:16:default", "entry": "ND100/nd100", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x3c", "fixture": "nd100/funcs.bin"},
+  {"id": "amdgpu_guarded_store_decompiles", "family": "amdgpu", "upstream_language": "AMDGPU:LE:64:GFX9", "language": "AMDGPU:LE:64:GFX9", "entry": "AMDGPU/amdgcn_gfx9", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx900_kernels.bin"},
+  {"id": "amdgpu_scalar_loop_decompiles", "family": "amdgpu", "upstream_language": "AMDGPU:LE:64:GFX9", "language": "AMDGPU:LE:64:GFX9", "entry": "AMDGPU/amdgcn_gfx9", "runtime_status": "registered_compile_only", "base": "0", "address": "0x100", "fixture": "amdgpu/gfx900_kernels.bin"},
+  {"id": "amdgpu_gfx10_guarded_store_decompiles", "family": "amdgpu_gfx10", "upstream_language": "AMDGPU:LE:64:GFX10", "language": "AMDGPU:LE:64:GFX10", "entry": "AMDGPU/amdgcn_gfx10", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1030_kernels.bin"},
+  {"id": "amdgpu_gfx10_scalar_loop_decompiles", "family": "amdgpu_gfx10", "upstream_language": "AMDGPU:LE:64:GFX10", "language": "AMDGPU:LE:64:GFX10", "entry": "AMDGPU/amdgcn_gfx10", "runtime_status": "executable_candidate", "base": "0", "address": "0x100", "fixture": "amdgpu/gfx1030_kernels.bin"},
+  {"id": "amdgpu_gfx11_guarded_store_decompiles", "family": "amdgpu_gfx11", "upstream_language": "AMDGPU:LE:64:GFX11", "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1100_kernels.bin"},
+  {"id": "amdgpu_gfx11_scalar_loop_decompiles", "family": "amdgpu_gfx11", "upstream_language": "AMDGPU:LE:64:GFX11", "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x100", "fixture": "amdgpu/gfx1100_kernels.bin"},
+  {"id": "amdgpu_gfx11_vopd_decompiles", "family": "amdgpu_gfx11_vopd", "upstream_language": "AMDGPU:LE:64:GFX11", "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1100_vopd.bin"},
+  {"id": "amdgpu_gfx11_true16_half_math_decompiles", "family": "amdgpu_gfx11_true16", "upstream_language": "AMDGPU:LE:64:GFX11", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1100_true16.bin"},
+  {"id": "amdgpu_gfx11_packed_fma_decompiles", "family": "amdgpu_gfx11_true16", "upstream_language": "AMDGPU:LE:64:GFX11", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x300", "fixture": "amdgpu/gfx1100_true16.bin"},
+  {"id": "amdgpu_gfx11_true16_u16_decompiles", "family": "amdgpu_gfx11_true16", "upstream_language": "AMDGPU:LE:64:GFX11", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x600", "fixture": "amdgpu/gfx1100_true16.bin"},
+  {"id": "amdgpu_gfx11_wmma_decompiles", "family": "amdgpu_gfx11_true16", "upstream_language": "AMDGPU:LE:64:GFX11", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x900", "fixture": "amdgpu/gfx1100_true16.bin"},
+  {"id": "amdgpu_gfx11_image_ops_decompile", "family": "amdgpu_gfx11_image", "upstream_language": "AMDGPU:LE:64:GFX11", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1100_image.bin"},
+  {"id": "amdgpu_gfx12_true16_half_math_decompiles", "family": "amdgpu_gfx12_true16", "upstream_language": "AMDGPU:LE:64:GFX12", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX12", "entry": "AMDGPU/amdgcn_gfx12", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1200_true16.bin"},
+  {"id": "amdgpu_gfx12_true16_u16_decompiles", "family": "amdgpu_gfx12_true16", "upstream_language": "AMDGPU:LE:64:GFX12", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX12", "entry": "AMDGPU/amdgcn_gfx12", "runtime_status": "registered_compile_only", "base": "0", "address": "0x700", "fixture": "amdgpu/gfx1200_true16.bin"},
+  {"id": "amdgpu_gfx12_wmma_decompiles", "family": "amdgpu_gfx12_true16", "upstream_language": "AMDGPU:LE:64:GFX12", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX12", "entry": "AMDGPU/amdgcn_gfx12", "runtime_status": "registered_compile_only", "base": "0", "address": "0xb00", "fixture": "amdgpu/gfx1200_true16.bin"},
+  {"id": "amdgpu_gfx12_image_ops_decompile", "family": "amdgpu_gfx12_image", "upstream_language": "AMDGPU:LE:64:GFX12", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX12", "entry": "AMDGPU/amdgcn_gfx12", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1200_image.bin"},
+  {"id": "amdgpu_real_gfx1200_f64_division_decompiles", "family": "amdgpu_real_gfx1200", "upstream_language": "AMDGPU:LE:64:GFX12", "language": "AMDGPU:LE:64:GFX12", "entry": "AMDGPU/amdgcn_gfx12", "runtime_status": "registered_compile_only", "base": "0", "address": "0x2718", "fixture": "amdgpu/real_gfx1200.bin"},
+  {"id": "amdgpu_real_gfx1200_matmul_loop_decompiles", "family": "amdgpu_real_gfx1200", "upstream_language": "AMDGPU:LE:64:GFX12", "language": "AMDGPU:LE:64:GFX12", "entry": "AMDGPU/amdgcn_gfx12", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/real_gfx1200.bin"},
+  {"id": "amdgpu_gfx900_half_math_decompiles", "family": "amdgpu_gfx900_half", "upstream_language": "AMDGPU:LE:64:GFX9", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX9", "entry": "AMDGPU/amdgcn_gfx9", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx900_half.bin"},
+  {"id": "amdgpu_gfx900_dpp_decompiles", "family": "amdgpu_gfx900_dpp_sdwa", "upstream_language": "AMDGPU:LE:64:GFX9", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX9", "entry": "AMDGPU/amdgcn_gfx9", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx900_dpp.bin"},
+  {"id": "amdgpu_gfx900_sdwa_decompiles", "family": "amdgpu_gfx900_dpp_sdwa", "upstream_language": "AMDGPU:LE:64:GFX9", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX9", "entry": "AMDGPU/amdgcn_gfx9", "runtime_status": "registered_compile_only", "base": "0", "address": "0x200", "fixture": "amdgpu/gfx900_dpp.bin"},
+  {"id": "amdgpu_gfx900_interp_image_decompiles", "family": "amdgpu_gfx900_graphics", "upstream_language": "AMDGPU:LE:64:GFX9", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX9", "entry": "AMDGPU/amdgcn_gfx9", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx900_graphics.bin"},
+  {"id": "amdgpu_gfx90a_mfma_loop_decompiles", "family": "amdgpu_gfx90a_mfma", "upstream_language": "AMDGPU:LE:64:GFX90A", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX90A", "entry": "AMDGPU/amdgcn_gfx90a", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/cdna_gfx90a.bin"},
+  {"id": "amdgpu_gfx90a_agpr_store_decompiles", "family": "amdgpu_gfx90a_mfma", "upstream_language": "AMDGPU:LE:64:GFX90A", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX90A", "entry": "AMDGPU/amdgcn_gfx90a", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/cdna_gfx90a.bin"},
+  {"id": "amdgpu_gfx90a_mfma_f32_decompiles", "family": "amdgpu_gfx90a_mfma", "upstream_language": "AMDGPU:LE:64:GFX90A", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX90A", "entry": "AMDGPU/amdgcn_gfx90a", "runtime_status": "registered_compile_only", "base": "0", "address": "0x400", "fixture": "amdgpu/cdna_gfx90a.bin"},
+  {"id": "amdgpu_real_gfx90a_f64_division_decompiles", "family": "amdgpu_real_gfx90a", "upstream_language": "AMDGPU:LE:64:GFX90A", "language": "AMDGPU:LE:64:GFX90A", "entry": "AMDGPU/amdgcn_gfx90a", "runtime_status": "registered_compile_only", "base": "0", "address": "0x22c0", "fixture": "amdgpu/real_gfx90a.bin"},
+  {"id": "amdgpu_gfx942_mfma_loop_decompiles", "family": "amdgpu_gfx942_mfma", "upstream_language": "AMDGPU:LE:64:GFX942", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX942", "entry": "AMDGPU/amdgcn_gfx942", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/cdna_gfx942.bin"},
+  {"id": "amdgpu_gfx942_smfmac_decompiles", "family": "amdgpu_gfx942_mfma", "upstream_language": "AMDGPU:LE:64:GFX942", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX942", "entry": "AMDGPU/amdgcn_gfx942", "runtime_status": "registered_compile_only", "base": "0", "address": "0xb00", "fixture": "amdgpu/cdna_gfx942.bin"},
+  {"id": "amdgpu_real_gfx942_f64_division_decompiles", "family": "amdgpu_real_gfx942", "upstream_language": "AMDGPU:LE:64:GFX942", "language": "AMDGPU:LE:64:GFX942", "entry": "AMDGPU/amdgcn_gfx942", "runtime_status": "registered_compile_only", "base": "0", "address": "0x21b4", "fixture": "amdgpu/real_gfx942.bin"},
+  {"id": "amdgpu_gfx10_w64_ballot_high_half_is_defined", "family": "amdgpu_gfx10_w64", "upstream_language": "AMDGPU:LE:64:GFX10-W64", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX10-W64", "entry": "AMDGPU/amdgcn_gfx10_w64", "runtime_status": "registered_compile_only", "base": "0", "address": "0x108", "fixture": "amdgpu/gfx1030_w64_ballot.bin"},
+  {"id": "amdgpu_gfx10_w64_select_decompiles", "family": "amdgpu_gfx10_w64_kernels", "upstream_language": "AMDGPU:LE:64:GFX10-W64", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX10-W64", "entry": "AMDGPU/amdgcn_gfx10_w64", "runtime_status": "registered_compile_only", "base": "0", "address": "0x2d8", "fixture": "amdgpu/gfx1030_w64_kernels.bin"},
+  {"id": "amdgpu_gfx11_w64_ballot_decompiles", "family": "amdgpu_gfx11_w64", "upstream_language": "AMDGPU:LE:64:GFX11-W64", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11-W64", "entry": "AMDGPU/amdgcn_gfx11_w64", "runtime_status": "registered_compile_only", "base": "0", "address": "0xfc", "fixture": "amdgpu/gfx1100_w64_ballot.bin"},
+  {"id": "amdgpu_gfx11_w64_uniform_branch_decompiles", "family": "amdgpu_gfx11_w64", "upstream_language": "AMDGPU:LE:64:GFX11-W64", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11-W64", "entry": "AMDGPU/amdgcn_gfx11_w64", "runtime_status": "registered_compile_only", "base": "0", "address": "0x400", "fixture": "amdgpu/gfx1100_w64_ballot.bin"},
+  {"id": "amdgpu_gfx11_w64_true16_half_math_decompiles", "family": "amdgpu_gfx11_w64_true16", "upstream_language": "AMDGPU:LE:64:GFX11-W64", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX11-W64", "entry": "AMDGPU/amdgcn_gfx11_w64", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1100_w64_true16.bin"},
+  {"id": "amdgpu_gfx12_w64_true16_half_math_decompiles", "family": "amdgpu_gfx12_w64_true16", "upstream_language": "AMDGPU:LE:64:GFX12-W64", "upstream_args": ["--addr"], "language": "AMDGPU:LE:64:GFX12-W64", "entry": "AMDGPU/amdgcn_gfx12_w64", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/gfx1200_w64_true16.bin"},
+  {"id": "cpython_loops_decompile", "family": "cpython_loops", "upstream_language": "CPython:LE:32:3.12", "language": "CPython:LE:32:3.12", "entry": "CPython/cpython312", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "cpython/loops.bin"},
+  {"id": "cpython_enum_new_decompiles", "family": "cpython_enum_new", "upstream_language": "CPython:LE:32:3.12", "language": "CPython:LE:32:3.12", "entry": "CPython/cpython312", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "cpython/enum_new.bin"},
+  {"id": "cpython_listappend_returns_list", "family": "cpython_listappend", "upstream_language": "CPython:LE:32:3.12", "language": "CPython:LE:32:3.12", "entry": "CPython/cpython312", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "cpython/listappend.bin"},
+  {"id": "cpython_attrs_decompile", "family": "cpython_attrs", "upstream_language": "CPython:LE:32:3.12", "language": "CPython:LE:32:3.12", "entry": "CPython/cpython312", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "cpython/attrs.bin"},
+  {"id": "kvx_counted_loop_decompiles", "family": "kvx", "upstream_language": "KVX:LE:64:kv3-1", "upstream_args": ["--addr"], "language": "KVX:LE:64:kv3-1", "entry": "KVX/kvx_kv3_1", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "kvx/bundles.bin", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "kvx_extension_syllable_reaches_its_instruction", "family": "kvx", "upstream_language": "KVX:LE:64:kv3-1", "upstream_args": ["--addr"], "language": "KVX:LE:64:kv3-1", "entry": "KVX/kvx_kv3_1", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x24", "fixture": "kvx/bundles.bin", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "kvx_compare_and_conditional_move_decompile", "family": "kvx", "upstream_language": "KVX:LE:64:kv3-1", "upstream_args": ["--addr"], "language": "KVX:LE:64:kv3-1", "entry": "KVX/kvx_kv3_1", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x58", "fixture": "kvx/bundles.bin", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "kvx_bundle_reads_before_it_writes", "family": "kvx", "upstream_language": "KVX:LE:64:kv3-1", "upstream_args": ["--addr"], "language": "KVX:LE:64:kv3-1", "entry": "KVX/kvx_kv3_1", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x64", "fixture": "kvx/bundles.bin", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "kvx_scaled_index_load_decompiles", "family": "kvx", "upstream_language": "KVX:LE:64:kv3-1", "upstream_args": ["--addr"], "language": "KVX:LE:64:kv3-1", "entry": "KVX/kvx_kv3_1", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x74", "fixture": "kvx/bundles.bin", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "kvx_bundle_longer_than_16_bytes_decompiles", "family": "kvx_wide", "upstream_language": "KVX:LE:64:kv3-1", "upstream_args": ["--addr"], "language": "KVX:LE:64:kv3-1", "entry": "KVX/kvx_kv3_1", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "kvx_wide", "xfail": {"decode": "runtime limit: the KVX context needs word 14, and the runtime's packed context keeps 8 32-bit words (`packed context word index 14 is out of range`). The KVX .sla is the one Unlace runs"}},
+  {"id": "x86_32_vcomxsd_is_an_ordered_compare", "family": "x86_32_avx10", "upstream_language": "x86:LE:32:default:gcc", "language": "x86:LE:32:default", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_32_avx10", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_bsr_zero_source_keeps_the_destination", "family": "x86_64_issue548", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_issue548"},
+  {"id": "x86_rex_before_a_prefix_is_ignored", "family": "x86_64_issue548", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_64_issue548"},
+  {"id": "x86_movsxd_r16_decodes", "family": "x86_64_issue548", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x20", "image": "x86_64_issue548", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug", "decomp": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "starcore_add_returns_the_sum", "family": "starcore", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "starcore/sets.bin"},
+  {"id": "starcore_prefixed_set_loads_through_r0", "family": "starcore", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0xc", "fixture": "starcore/sets.bin"},
+  {"id": "starcore_indexed_load_decompiles", "family": "starcore", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x18", "fixture": "starcore/sets.bin"},
+  {"id": "starcore_call_decompiles", "family": "starcore", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x1e", "fixture": "starcore/sets.bin", "xfail": {"decode": "`instruction bit read out of range at bit 24` decoding the instruction after `inc d0`; the StarCore .sla is the one Unlace decodes, so this is a Fission runtime gap. Not root-caused"}},
+  {"id": "starcore_compare_and_branch_select_the_maximum", "family": "starcore_max", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "starcore/max.bin", "xfail": {"decode": "`instruction bit read out of range at bit 24` decoding the instruction after `inc d0`; the StarCore .sla is the one Unlace decodes, so this is a Fission runtime gap. Not root-caused"}},
+  {"id": "starcore_long_loop_lpmarkb_back_edge", "family": "starcore_loops", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "fixture": "starcore/loops.bin"},
+  {"id": "starcore_nested_loops", "family": "starcore_loops", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x20", "fixture": "starcore/loops.bin"},
+  {"id": "starcore_short_loop_lpmarka_back_edge", "family": "starcore_loops", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x40", "fixture": "starcore/loops.bin"},
+  {"id": "starcore_cont_ends_the_iteration_early", "family": "starcore_loops", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x70", "fixture": "starcore/loops.bin", "xfail": {"decode": "`instruction bit read out of range at bit 24` decoding the instruction after `inc d0`; the StarCore .sla is the one Unlace decodes, so this is a Fission runtime gap. Not root-caused"}},
+  {"id": "starcore_two_set_short_loop_back_edge", "family": "starcore_loops", "upstream_language": "StarCore:LE:32:SC140", "upstream_args": ["--addr"], "language": "StarCore:LE:32:SC140", "entry": "StarCore/sc140", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x50", "fixture": "starcore/loops.bin"},
+  {"id": "xenon_vmx128_vector_math_decompiles", "family": "ppc_xenon_vmx128", "upstream_language": "PowerPC:BE:64:Xenon", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "ppc64le_power10_prefixed_immediates_decompile", "family": "ppc64le_power10", "upstream_language": "PowerPC:LE:64:A2ALT", "language": "PowerPC:LE:64:A2ALT", "entry": "PowerPC/ppc_64_isa_altivec_le", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1000", "image": "ppc64le_power10", "xfail": {"decode": "no PowerPC constructor matches these bytes. Fission's PowerPC spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own PowerPC spec additions (ppc_isa31.sinc (Power ISA 3.1 prefixed forms, setbc)), which were not imported. A spec gap, not a lift bug", "decomp": "no PowerPC constructor matches these bytes. Fission's PowerPC spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own PowerPC spec additions (ppc_isa31.sinc (Power ISA 3.1 prefixed forms, setbc)), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "ppc64le_power10_setbc_decompiles", "family": "ppc64le_power10", "upstream_language": "PowerPC:LE:64:A2ALT", "language": "PowerPC:LE:64:A2ALT", "entry": "PowerPC/ppc_64_isa_altivec_le", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1020", "image": "ppc64le_power10", "xfail": {"decode": "no PowerPC constructor matches these bytes. Fission's PowerPC spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own PowerPC spec additions (ppc_isa31.sinc (Power ISA 3.1 prefixed forms, setbc)), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "ppc64le_power10_prefixed_vector_copy_decompiles", "family": "ppc64le_power10", "upstream_language": "PowerPC:LE:64:A2ALT", "language": "PowerPC:LE:64:A2ALT", "entry": "PowerPC/ppc_64_isa_altivec_le", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1030", "image": "ppc64le_power10", "xfail": {"decode": "no PowerPC constructor matches these bytes. Fission's PowerPC spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own PowerPC spec additions (ppc_isa31.sinc (Power ISA 3.1 prefixed forms, setbc)), which were not imported. A spec gap, not a lift bug", "decomp": "no PowerPC constructor matches these bytes. Fission's PowerPC spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own PowerPC spec additions (ppc_isa31.sinc (Power ISA 3.1 prefixed forms, setbc)), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "s1c6200_add_with_carry_test_decompiles", "family": "s1c6200", "upstream_language": "S1C6200:BE:16:default", "upstream_args": ["--addr"], "language": "S1C6200:BE:16:default", "entry": "S1C6200/s1c6200", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "s1c6200"},
+  {"id": "s1c6200_call_within_the_page_decompiles", "family": "s1c6200", "upstream_language": "S1C6200:BE:16:default", "upstream_args": ["--addr"], "language": "S1C6200:BE:16:default", "entry": "S1C6200/s1c6200", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x8", "image": "s1c6200"},
+  {"id": "s1c6200_decimal_mode_add_is_adjusted", "family": "s1c6200", "upstream_language": "S1C6200:BE:16:default", "upstream_args": ["--addr"], "language": "S1C6200:BE:16:default", "entry": "S1C6200/s1c6200", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "image": "s1c6200"},
+  {"id": "x86_vpbroadcastb_disp8_is_not_scaled", "family": "x86_64_avx512_disp8", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_avx512_disp8"},
+  {"id": "propeller2_conditional_arithmetic_decompiles", "family": "propeller2", "upstream_language": "propeller2:LE:32:default", "language": "propeller2:LE:32:default", "entry": "Propeller/propeller2", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x4f4", "fixture": "propeller2/flexspin_hub.bin"},
+  {"id": "propeller2_hub_loop_decompiles", "family": "propeller2", "upstream_language": "propeller2:LE:32:default", "language": "propeller2:LE:32:default", "entry": "Propeller/propeller2", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x514", "fixture": "propeller2/flexspin_hub.bin"},
+  {"id": "propeller2_calls_decompile", "family": "propeller2", "upstream_language": "propeller2:LE:32:default", "language": "propeller2:LE:32:default", "entry": "Propeller/propeller2", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x548", "fixture": "propeller2/flexspin_hub.bin"},
+  {"id": "s1c88_compare_and_exchange_decompiles", "family": "s1c88", "upstream_language": "S1C88:LE:16:default", "upstream_args": ["--addr"], "language": "S1C88:LE:16:default", "entry": "S1C88/s1c88", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "s1c88"},
+  {"id": "s1c88_cars_call_decompiles", "family": "s1c88", "upstream_language": "S1C88:LE:16:default", "upstream_args": ["--addr"], "language": "S1C88:LE:16:default", "entry": "S1C88/s1c88", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x8", "image": "s1c88"},
+  {"id": "s1c88_djr_loop_sums_bytes", "family": "s1c88", "upstream_language": "S1C88:LE:16:default", "upstream_args": ["--addr"], "language": "S1C88:LE:16:default", "entry": "S1C88/s1c88", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "image": "s1c88"},
+  {"id": "tlcs870c_add_compare_store", "family": "tlcs870c", "upstream_language": "TLCS870C:LE:16:default", "language": "TLCS870C:LE:16:default", "entry": "TLCS870/tlcs870c", "runtime_status": "registered_compile_only", "base": "0xe000", "address": "0xe000", "fixture": "tlcs870c/funcs.bin"},
+  {"id": "tlcs870c_word_add", "family": "tlcs870c", "upstream_language": "TLCS870C:LE:16:default", "language": "TLCS870C:LE:16:default", "entry": "TLCS870/tlcs870c", "runtime_status": "registered_compile_only", "base": "0xe000", "address": "0xe020", "fixture": "tlcs870c/funcs.bin"},
+  {"id": "tlcs870c_call", "family": "tlcs870c", "upstream_language": "TLCS870C:LE:16:default", "language": "TLCS870C:LE:16:default", "entry": "TLCS870/tlcs870c", "runtime_status": "registered_compile_only", "base": "0xe000", "address": "0xe040", "fixture": "tlcs870c/funcs.bin"},
+  {"id": "tlcs870c_signed_max", "family": "tlcs870c", "upstream_language": "TLCS870C:LE:16:default", "language": "TLCS870C:LE:16:default", "entry": "TLCS870/tlcs870c", "runtime_status": "registered_compile_only", "base": "0xe000", "address": "0xe060", "fixture": "tlcs870c/funcs.bin"},
+  {"id": "x86_rounding_form_keeps_512_bits", "family": "x86_64_avx512_round", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_avx512_round"},
+  {"id": "lua51_loop_decompiles", "family": "lua51_loop", "upstream_language": "Lua:LE:32:5.1", "language": "Lua:LE:32:5.1", "entry": "Lua/lua51", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "lua5x/loop_51.bin"},
+  {"id": "lua51_loadnil_decompiles", "family": "lua51_loadnil", "upstream_language": "Lua:LE:32:5.1", "language": "Lua:LE:32:5.1", "entry": "Lua/lua51", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "lua5x/loadnil_51.bin"},
+  {"id": "lua52_loop_decompiles", "family": "lua52_loop", "upstream_language": "Lua:LE:32:5.2", "language": "Lua:LE:32:5.2", "entry": "Lua/lua52", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "lua5x/loop_52.bin"},
+  {"id": "lua53_loop_decompiles", "family": "lua53_loop", "upstream_language": "Lua:LE:32:5.3", "language": "Lua:LE:32:5.3", "entry": "Lua/lua53", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "lua5x/loop_53.bin"},
+  {"id": "lua53_bitops_decompile", "family": "lua53_bitops", "upstream_language": "Lua:LE:32:5.3", "language": "Lua:LE:32:5.3", "entry": "Lua/lua53", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "lua5x/bitops_53.bin"},
+  {"id": "evm_erc20_runtime_dispatch", "family": "evm_erc20_runtime", "upstream_language": "EVM:BE:32:Cancun", "upstream_args": ["--option", "evmcalls", "off"], "language": "EVM:BE:32:Cancun", "entry": "EVM/evm", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "evm/erc20_runtime_opt.bin"},
+  {"id": "evm_erc20_calls_dispatch", "family": "evm_erc20_calls", "upstream_language": "EVM:BE:32:Cancun", "upstream_args": ["--option", "evmcalls", "on"], "language": "EVM:BE:32:Cancun", "entry": "EVM/evm", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "evm/erc20_runtime_opt.bin"},
+  {"id": "evm_erc20_calls_transfer_topic", "family": "evm_erc20_calls", "upstream_language": "EVM:BE:32:Cancun", "upstream_args": ["--option", "evmcalls", "on"], "language": "EVM:BE:32:Cancun", "entry": "EVM/evm", "runtime_status": "registered_compile_only", "base": "0", "address": "0x3e7", "fixture": "evm/erc20_runtime_opt.bin"},
+  {"id": "evm_erc20_calls_checked_sub", "family": "evm_erc20_calls", "upstream_language": "EVM:BE:32:Cancun", "upstream_args": ["--option", "evmcalls", "on"], "language": "EVM:BE:32:Cancun", "entry": "EVM/evm", "runtime_status": "registered_compile_only", "base": "0", "address": "0x61c", "fixture": "evm/erc20_runtime_opt.bin"},
+  {"id": "cpython_tailcallframe_no_tail_call", "family": "cpython_tailcallframe", "upstream_language": "CPython:LE:32:3.12", "language": "CPython:LE:32:3.12", "entry": "CPython/cpython312", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "cpython/ipaddress_format.bin"},
+  {"id": "lua54_allones_and_decompile", "family": "lua54_allones_and", "upstream_language": "Lua:LE:32:5.4", "language": "Lua:LE:32:5.4", "entry": "Lua/lua54", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "lua5x/lua54_allones_and.bin"},
+  {"id": "m7700_compare_and_branch_clamps", "family": "m7700", "upstream_language": "M7700:LE:24:default", "upstream_args": ["--addr"], "language": "M7700:LE:24:default", "entry": "M7700/m7700", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "m7700"},
+  {"id": "m7700_jsr_call_decompiles", "family": "m7700", "upstream_language": "M7700:LE:24:default", "upstream_args": ["--addr"], "language": "M7700:LE:24:default", "entry": "M7700/m7700", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "image": "m7700"},
+  {"id": "m7700_sem_store_is_one_byte", "family": "m7700", "upstream_language": "M7700:LE:24:default", "upstream_args": ["--addr"], "language": "M7700:LE:24:default", "entry": "M7700/m7700", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x20", "image": "m7700"},
+  {"id": "multos_mel_full_forms_decompile", "family": "multos_mel", "upstream_language": "MULTOS:BE:16:MEL", "language": "MULTOS:BE:16:MEL", "entry": "MULTOS/mel", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "multos/apdu_handler.bin"},
+  {"id": "multos_mel_compact_forms_decompile", "family": "multos_mel", "upstream_language": "MULTOS:BE:16:MEL", "language": "MULTOS:BE:16:MEL", "entry": "MULTOS/mel", "runtime_status": "registered_compile_only", "base": "0", "address": "0x40", "fixture": "multos/apdu_handler.bin"},
+  {"id": "x86_mov_dr_ignores_mod", "family": "x86_64_movdr_mod", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_movdr_mod", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug", "decomp": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "javacard_short_loop_decompiles", "family": "javacard_sum", "upstream_language": "JavaCard:BE:16:3.1", "language": "JavaCard:BE:16:3.1", "entry": "JavaCard/javacard", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "javacard/sum.bin"},
+  {"id": "javacard_int_field_decompiles", "family": "javacard_field", "upstream_language": "JavaCard:BE:16:3.1", "language": "JavaCard:BE:16:3.1", "entry": "JavaCard/javacard", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "javacard/field.bin"},
+  {"id": "javacard_all_straight_line_opcodes_decode", "family": "javacard_coverage", "upstream_language": "JavaCard:BE:16:3.1", "language": "JavaCard:BE:16:3.1", "entry": "JavaCard/javacard", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "javacard/coverage.bin"},
+  {"id": "ignition_loop_decompiles", "family": "v8ignition_loop", "upstream_language": "V8Ignition:LE:32:13.6", "language": "V8Ignition:LE:32:13.6", "entry": "V8Ignition/ignition_v8_13", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "v8ignition/loop.bin"},
+  {"id": "ignition_properties_decompile", "family": "v8ignition_props", "upstream_language": "V8Ignition:LE:32:13.6", "language": "V8Ignition:LE:32:13.6", "entry": "V8Ignition/ignition_v8_13", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "v8ignition/props.bin"},
+  {"id": "ignition_wide_operands_decode", "family": "v8ignition_wide", "upstream_language": "V8Ignition:LE:32:13.6", "language": "V8Ignition:LE:32:13.6", "entry": "V8Ignition/ignition_v8_13", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "v8ignition/wide.bin"},
+  {"id": "meta_fpu_arithmetic_decompiles", "family": "meta_fpu", "upstream_language": "META:LE:32:default", "language": "META:LE:32:default", "entry": "META/metag", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "meta_fpu"},
+  {"id": "meta_fpu_conversion_compare_decompiles", "family": "meta_fpu", "upstream_language": "META:LE:32:default", "language": "META:LE:32:default", "entry": "META/metag", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x18", "image": "meta_fpu"},
+  {"id": "meta_dsp_operations_decompile", "family": "meta_dsp", "upstream_language": "META:LE:32:default", "language": "META:LE:32:default", "entry": "META/metag", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "meta_dsp"},
+  {"id": "m7900_compare_and_branch_clamps", "family": "m7900", "upstream_language": "M7900:LE:24:default", "upstream_args": ["--addr"], "language": "M7900:LE:24:default", "entry": "M7900/m7900", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "m7900"},
+  {"id": "m7900_jsr_call_decompiles", "family": "m7900", "upstream_language": "M7900:LE:24:default", "upstream_args": ["--addr"], "language": "M7900:LE:24:default", "entry": "M7900/m7900", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "image": "m7900"},
+  {"id": "m7900_sem_store_is_one_byte", "family": "m7900", "upstream_language": "M7900:LE:24:default", "upstream_args": ["--addr"], "language": "M7900:LE:24:default", "entry": "M7900/m7900", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x20", "image": "m7900"},
+  {"id": "amdgpu_real_gfx900_f64_division_decompiles", "family": "amdgpu_real_gfx900", "upstream_language": "AMDGPU:LE:64:GFX9", "language": "AMDGPU:LE:64:GFX9", "entry": "AMDGPU/amdgcn_gfx9", "runtime_status": "registered_compile_only", "base": "0", "address": "0x22e4", "fixture": "amdgpu/real_gfx900.bin"},
+  {"id": "amdgpu_real_gfx1030_f64_division_decompiles", "family": "amdgpu_real_gfx1030", "upstream_language": "AMDGPU:LE:64:GFX10", "language": "AMDGPU:LE:64:GFX10", "entry": "AMDGPU/amdgcn_gfx10", "runtime_status": "executable_candidate", "base": "0", "address": "0x22f0", "fixture": "amdgpu/real_gfx1030.bin"},
+  {"id": "amdgpu_real_gfx1100_f64_division_decompiles", "family": "amdgpu_real_gfx1100", "upstream_language": "AMDGPU:LE:64:GFX11", "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x2418", "fixture": "amdgpu/real_gfx1100.bin"},
+  {"id": "amdgpu_cmpx_gfx1030_keeps_vcc", "family": "amdgpu_cmpx_gfx1030", "upstream_language": "AMDGPU:LE:64:GFX10", "language": "AMDGPU:LE:64:GFX10", "entry": "AMDGPU/amdgcn_gfx10", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "fixture": "amdgpu/cmpx_gfx1030.bin"},
+  {"id": "amdgpu_cmpx_gfx1100_keeps_vcc", "family": "amdgpu_cmpx_gfx1100", "upstream_language": "AMDGPU:LE:64:GFX11", "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/cmpx_gfx1100.bin"},
+  {"id": "r32c_quick_add_returns", "family": "r32c", "upstream_language": "R32C:LE:32:default", "upstream_args": ["--addr"], "language": "R32C:LE:32:default", "entry": "R32C/r32c", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "r32c"},
+  {"id": "r32c_jsr_call_decompiles", "family": "r32c", "upstream_language": "R32C:LE:32:default", "upstream_args": ["--addr"], "language": "R32C:LE:32:default", "entry": "R32C/r32c", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "image": "r32c"},
+  {"id": "r32c_compare_and_branch_clamps", "family": "r32c", "upstream_language": "R32C:LE:32:default", "upstream_args": ["--addr"], "language": "R32C:LE:32:default", "entry": "R32C/r32c", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x20", "image": "r32c"},
+  {"id": "r32c_byte_store_is_one_byte", "family": "r32c", "upstream_language": "R32C:LE:32:default", "upstream_args": ["--addr"], "language": "R32C:LE:32:default", "entry": "R32C/r32c", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x30", "image": "r32c"},
+  {"id": "mips_msa_load_lane_decompiles", "family": "mips_msa", "upstream_language": "MIPS:BE:32:R6", "language": "MIPS:BE:32:R6", "entry": "MIPS/mips32R6be", "runtime_status": "executable_candidate", "base": "0x10000", "address": "0x10000", "fixture": "mips_msa/load_lane.bin", "xfail": {"decode": "no MIPS constructor matches these bytes. Fission's MIPS spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own MIPS spec additions (mips_msa.sinc, mips_msa_fields.sinc), which were not imported. A spec gap, not a lift bug", "decomp": "no MIPS constructor matches these bytes. Fission's MIPS spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own MIPS spec additions (mips_msa.sinc, mips_msa_fields.sinc), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_vaesenc_ymm_decodes", "family": "x86_64_native_oracle", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_native_oracle", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug", "decomp": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_extractps_stores_a_dword", "family": "x86_64_native_oracle", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_64_native_oracle"},
+  {"id": "x86_fxam_sign_reaches_fnstsw", "family": "x86_64_x87", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_x87"},
+  {"id": "x86_fprem_loop_ends_on_c2", "family": "x86_64_x87", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_64_x87"},
+  {"id": "x86_aaa_adds_0x106_to_ax", "family": "x86_32_legacy", "upstream_language": "x86:LE:32:default:gcc", "language": "x86:LE:32:default", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_32_legacy"},
+  {"id": "x86_addr32_prefix_keeps_the_esp_stack", "family": "x86_32_legacy", "upstream_language": "x86:LE:32:default:gcc", "language": "x86:LE:32:default", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_32_legacy"},
+  {"id": "x86_16_addr32_load_adds_the_segment", "family": "x86_16_addr32", "upstream_language": "x86:LE:16:Real Mode", "language": "x86:LE:16:Real Mode", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_16_addr32"},
+  {"id": "x86_16_addr32_stos_adds_es", "family": "x86_16_addr32", "upstream_language": "x86:LE:16:Real Mode", "language": "x86:LE:16:Real Mode", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_16_addr32"},
+  {"id": "x86_xop_vprotq_rotates", "family": "x86_64_xop", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_xop", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug", "decomp": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_tbm_blcfill_fills_from_lowest_clear_bit", "family": "x86_64_xop", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_64_xop", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug", "decomp": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_xop_vpcomeqd_compares_lanes", "family": "x86_64_xop", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x20", "image": "x86_64_xop", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug", "decomp": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_32_vex_vvvv_bit3_is_ignored", "family": "x86_32_vex_vvvv", "upstream_language": "x86:LE:32:default:gcc", "language": "x86:LE:32:default", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_32_vex_vvvv", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_vpdpbusd_vex_dot_product", "family": "x86_64_avx_vnni", "upstream_language": "x86:LE:64:default:gcc", "language": "x86:LE:64:default", "entry": "x86/x86-64", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_64_avx_vnni", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug", "decomp": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_32_mulx_w1_is_32_bit", "family": "x86_32_fma_w1", "upstream_language": "x86:LE:32:default:gcc", "language": "x86:LE:32:default", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "x86_32_fma_w1", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "x86_32_fma3_decodes", "family": "x86_32_fma_w1", "upstream_language": "x86:LE:32:default:gcc", "language": "x86:LE:32:default", "entry": "x86/x86", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x10", "image": "x86_32_fma_w1", "xfail": {"decode": "no x86 constructor matches these bytes. Fission's x86 spec is Ghidra 12.2's; Unlace, whose row passes with the same bytes, has its own x86 spec additions (amd_xop.sinc, apx*.sinc, amx.sinc and changed ia.sinc/avx*.sinc, among 34 differing files), which were not imported. A spec gap, not a lift bug"}},
+  {"id": "elfroute_avr_o_scale7", "family": "elfroute_avr_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_avr_o_pick", "family": "elfroute_avr_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_avr_elf_chain", "family": "elfroute_avr_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_avr_elf_pick", "family": "elfroute_avr_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_msp430_o_chain", "family": "elfroute_msp430_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_msp430_o_pick", "family": "elfroute_msp430_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_msp430_elf_chain", "family": "elfroute_msp430_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_msp430_elf_lookup", "family": "elfroute_msp430_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_msp430_elf_pick", "family": "elfroute_msp430_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "switchextent_x86_byte_selector_ends_at_own_next_table", "family": "switchextent_x86_byte", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "switchextent_x86_last_table_ends_at_next_functions_table", "family": "switchextent_x86_byte", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_hexagon_o_chain", "family": "elfroute_hexagon_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_hexagon_o_lookup", "family": "elfroute_hexagon_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_hexagon_o_pick", "family": "elfroute_hexagon_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_hexagon_elf_chain", "family": "elfroute_hexagon_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_hexagon_elf_lookup", "family": "elfroute_hexagon_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_hexagon_elf_pick", "family": "elfroute_hexagon_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_lanai_o_chain", "family": "elfroute_lanai_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_lanai_o_lookup", "family": "elfroute_lanai_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_lanai_o_pick", "family": "elfroute_lanai_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_loongarch64_o_chain", "family": "elfroute_loongarch64_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_loongarch64_o_lookup", "family": "elfroute_loongarch64_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_loongarch64_o_pick", "family": "elfroute_loongarch64_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_loongarch64_elf_chain", "family": "elfroute_loongarch64_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_loongarch64_elf_lookup", "family": "elfroute_loongarch64_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_loongarch64_elf_pick", "family": "elfroute_loongarch64_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_s390x_o_chain", "family": "elfroute_s390x_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_s390x_o_lookup", "family": "elfroute_s390x_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_s390x_o_pick", "family": "elfroute_s390x_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_s390x_elf_chain", "family": "elfroute_s390x_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_s390x_elf_lookup", "family": "elfroute_s390x_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_s390x_elf_pick", "family": "elfroute_s390x_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_aarch64_be_o_chain", "family": "elfroute_aarch64_be_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_aarch64_be_o_lookup", "family": "elfroute_aarch64_be_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_aarch64_be_o_pick", "family": "elfroute_aarch64_be_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_aarch64_be_elf_chain", "family": "elfroute_aarch64_be_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_aarch64_be_elf_lookup", "family": "elfroute_aarch64_be_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_aarch64_be_elf_pick", "family": "elfroute_aarch64_be_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_o_chain", "family": "elfroute_sparc64_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_o_lookup", "family": "elfroute_sparc64_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_o_pick", "family": "elfroute_sparc64_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_elf_chain", "family": "elfroute_sparc64_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_elf_lookup", "family": "elfroute_sparc64_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_elf_pick", "family": "elfroute_sparc64_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx900_o_scale7", "family": "elfroute_gfx900_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx900_o_pick", "family": "elfroute_gfx900_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx900_elf_chain", "family": "elfroute_gfx900_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx900_elf_lookup", "family": "elfroute_gfx900_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx900_elf_pick", "family": "elfroute_gfx900_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx1030_o_scale7", "family": "elfroute_gfx1030_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx1030_o_lookup", "family": "elfroute_gfx1030_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx1100_o_scale7", "family": "elfroute_gfx1100_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_gfx1100_o_pick", "family": "elfroute_gfx1100_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "arcv2_conditional_delayed_return_runs_its_slot", "family": "arcv2", "upstream_language": "ARC:LE:32:ARCv2", "upstream_args": ["--addr"], "language": "ARC:LE:32:ARCv2", "entry": "ARC/arcv2_le", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "arcv2_list_sum"},
+  {"id": "arcompact_return_decompiles", "family": "arcompact", "upstream_language": "ARC:LE:32:ARCompact", "upstream_args": ["--addr"], "language": "ARC:LE:32:ARCompact", "entry": "ARC/arcompact_le", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "arcompact_return"},
+  {"id": "elfroute_csky_o_chain", "family": "elfroute_csky_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_csky_o_lookup", "family": "elfroute_csky_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_csky_elf_chain", "family": "elfroute_csky_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_csky_elf_lookup", "family": "elfroute_csky_elf", "upstream_language": null, "upstream_xfail": "g_tab at 0x20000000 prints as the constant base, not g_tab[", "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_csky_elf_pick", "family": "elfroute_csky_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_m68k_o_chain", "family": "elfroute_m68k_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_m68k_o_lookup", "family": "elfroute_m68k_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_m68k_o_pick", "family": "elfroute_m68k_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_m68k_elf_chain", "family": "elfroute_m68k_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_m68k_elf_lookup", "family": "elfroute_m68k_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_m68k_elf_pick", "family": "elfroute_m68k_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_or1k_o_chain", "family": "elfroute_or1k_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_or1k_o_lookup", "family": "elfroute_or1k_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_or1k_o_pick", "family": "elfroute_or1k_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_or1k_elf_chain", "family": "elfroute_or1k_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_or1k_elf_lookup", "family": "elfroute_or1k_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_or1k_elf_pick", "family": "elfroute_or1k_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_xtensa_o_chain", "family": "elfroute_xtensa_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_xtensa_o_lookup", "family": "elfroute_xtensa_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_xtensa_o_pick", "family": "elfroute_xtensa_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_xtensa_elf_chain", "family": "elfroute_xtensa_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_xtensa_elf_lookup", "family": "elfroute_xtensa_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_xtensa_elf_pick", "family": "elfroute_xtensa_elf", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_float_mul_int", "family": "elfroute_sparc64_float", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_float_convert", "family": "elfroute_sparc64_float", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_float_double", "family": "elfroute_sparc64_float", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sparc64_float_two_args", "family": "elfroute_sparc64_float", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sm80_o_chain", "family": "elfroute_sm80_o", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sm80_o_lookup", "family": "elfroute_sm80_o", "upstream_language": null, "upstream_xfail": "the .nv.global data symbols are not named: g_tab prints as 0x400880", "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "elfroute_sm80_o_pick", "family": "elfroute_sm80_o", "upstream_language": null, "upstream_xfail": "the BRX jump table is the opaque sass_BRX op", "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "xtensa_hifi4_flix_loads_feed_the_store", "family": "xtensa_hifi4_rt700", "upstream_language": "Xtensa:LE:32:hifi4_rt700", "upstream_args": ["--addr"], "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "xtensa_hifi4_flix_branch_guards_the_load", "family": "xtensa_hifi4_rt700", "upstream_language": "Xtensa:LE:32:hifi4_rt700", "upstream_args": ["--addr"], "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "xtensa_hifi1_rt700_loads_feed_the_store", "family": "xtensa_hifi1_rt700", "upstream_language": "Xtensa:LE:32:hifi1_rt700", "upstream_args": ["--addr"], "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "xtensa_hifi1_rt700_flix_branch_guards_the_load", "family": "xtensa_hifi1_rt700", "upstream_language": "Xtensa:LE:32:hifi1_rt700", "upstream_args": ["--addr"], "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "xtensa_hifi3_tgl_loads_feed_the_store", "family": "xtensa_hifi3_tgl", "upstream_language": "Xtensa:LE:32:hifi3_tgl", "upstream_args": ["--addr"], "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "xtensa_hifi5_mt8196_loads_feed_the_store", "family": "xtensa_hifi5_mt8196", "upstream_language": "Xtensa:LE:32:hifi5_mt8196", "upstream_args": ["--addr"], "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "amdgpu_permlane_gfx1030_decode", "family": "amdgpu_permlane_gfx1030", "upstream_language": "AMDGPU:LE:64:GFX10", "language": "AMDGPU:LE:64:GFX10", "entry": "AMDGPU/amdgcn_gfx10", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "fixture": "amdgpu/permlane_gfx1030.bin"},
+  {"id": "amdgpu_permlane_gfx1100_decode", "family": "amdgpu_permlane_gfx1100", "upstream_language": "AMDGPU:LE:64:GFX11", "language": "AMDGPU:LE:64:GFX11", "entry": "AMDGPU/amdgcn_gfx11", "runtime_status": "registered_compile_only", "base": "0", "address": "0x0", "fixture": "amdgpu/permlane_gfx1100.bin"},
+  {"id": "xtensa_esp32s3_rom_divsf3_decodes_the_divide_steps", "family": "xtensa_esp32s3_rom_divsf3", "upstream_language": "Xtensa:LE:32:esp32s3", "upstream_args": ["--addr"], "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "s390x_ts_lpdr_ap_decompile", "family": "s390x_hfp_decimal", "upstream_language": "s390x:BE:64:default", "language": "s390x:BE:64:default", "entry": "s390x/s390x", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1000", "image": "s390x_hfp_decimal"},
+  {"id": "ebpf_retindexuse_counter_is_returned", "family": "ebpf_retindexuse", "upstream_language": "eBPF:LE:64:default", "upstream_args": ["--option", "retindexuse", "on"], "language": "eBPF:LE:64:default", "entry": "eBPF/eBPF_le", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "image": "bpf_strlen"},
+  {"id": "s390x_km_writes_its_pairs", "family": "s390x_km_lzrg", "upstream_language": "s390x:BE:64:default", "language": "s390x:BE:64:default", "entry": "s390x/s390x", "runtime_status": "executable_candidate", "base": "0x1000", "address": "0x1000", "image": "s390x_km_lzrg"},
+  {"id": "tricore_tc18_gcc_sar_const", "family": "tricore_tc18_gcc", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_gcc_shr_const", "family": "tricore_tc18_gcc", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_gcc_shl_const", "family": "tricore_tc18_gcc", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_gcc_popcount", "family": "tricore_tc18_gcc", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_gcc_shl_reg", "family": "tricore_tc18_gcc", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_gcc_double_second_arg", "family": "tricore_tc18_gcc_double", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_gcc_double_msub", "family": "tricore_tc18_gcc_double", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_gcc_int_then_double", "family": "tricore_tc18_gcc_double", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_selectmul_min", "family": "tricore_tc18_gcc_selectmul", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18", "--option", "selectmul", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_selectmul_umax_negation", "family": "tricore_tc18_gcc_selectmul", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18", "--option", "selectmul", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_selectmul_sel_reads_the_not_equal", "family": "tricore_tc18_gcc_selectmul", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18", "--option", "selectmul", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "tricore_tc18_selectmul_sel_expressions", "family": "tricore_tc18_gcc_selectmul", "upstream_language": null, "upstream_args": ["--target", "tricore:LE:32:tc18", "--option", "selectmul", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "avr_dx_io_names@avr8:LE:16:avrda", "family": "avr_dx_io", "upstream_language": "avr8:LE:16:avrda", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "avr_dx_io_names@avr8:LE:16:avrdb", "family": "avr_dx_io", "upstream_language": "avr8:LE:16:avrdb", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "avr_dx_io_names@avr8:LE:16:avrdd", "family": "avr_dx_io", "upstream_language": "avr8:LE:16:avrdd", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "avr_dx_io_names@avr8:LE:16:avrdu", "family": "avr_dx_io", "upstream_language": "avr8:LE:16:avrdu", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430_family_names_classic_ports@TI_MSP430:LE:16:f1xx", "family": "msp430_family_names_classic", "upstream_language": "TI_MSP430:LE:16:f1xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430_family_names_classic_ports@TI_MSP430:LE:16:f2xx", "family": "msp430_family_names_classic", "upstream_language": "TI_MSP430:LE:16:f2xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430_family_names_classic_ports@TI_MSP430:LE:16:g2xx", "family": "msp430_family_names_classic", "upstream_language": "TI_MSP430:LE:16:g2xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430_family_names_classic_ports@TI_MSP430:LE:16:f4xx", "family": "msp430_family_names_classic", "upstream_language": "TI_MSP430:LE:16:f4xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430x_family_names_byte_ports@TI_MSP430X:LE:32:f5xx", "family": "msp430x_family_names", "upstream_language": "TI_MSP430X:LE:32:f5xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430x_family_names_byte_ports@TI_MSP430X:LE:32:f6xx", "family": "msp430x_family_names", "upstream_language": "TI_MSP430X:LE:32:f6xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430x_family_names_byte_ports@TI_MSP430X:LE:32:fr2xx", "family": "msp430x_family_names", "upstream_language": "TI_MSP430X:LE:32:fr2xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430x_family_names_byte_ports@TI_MSP430X:LE:32:fr5xx", "family": "msp430x_family_names", "upstream_language": "TI_MSP430X:LE:32:fr5xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "msp430x_family_names_byte_ports@TI_MSP430X:LE:32:fr6xx", "family": "msp430x_family_names", "upstream_language": "TI_MSP430X:LE:32:fr6xx", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "pic18_q24_access_bank", "family": "pic18_q_access", "upstream_language": "PIC-18:LE:24:Q24", "skip": "Fission has no SLEIGH language with this id"},
+  {"id": "pic18_classic_access_bank", "family": "pic18_q_access", "upstream_language": "PIC-18:LE:24:PIC-18", "language": "PIC-18:LE:24:PIC-18", "entry": "PIC/pic18", "runtime_status": "executable_candidate", "base": "0x0", "address": "0x0", "image": "pic18_access"},
+  {"id": "ebpf_retindexuse_default_counter_is_returned", "family": "ebpf_retindexuse_default", "upstream_language": "eBPF:LE:64:default", "language": "eBPF:LE:64:default", "entry": "eBPF/eBPF_le", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "image": "bpf_strlen"},
+  {"id": "sass_retindexuse_default_counter_is_returned", "family": "sass_retindexuse_default", "upstream_language": null, "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "aarch64_neon_acle_tbl", "family": "aarch64_neon_acle", "upstream_language": "AARCH64:LE:64:v8A", "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "fixture": "aarch64/neon_intrinsics.bin"},
+  {"id": "aarch64_neon_acle_qadd", "family": "aarch64_neon_acle", "upstream_language": "AARCH64:LE:64:v8A", "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x8", "fixture": "aarch64/neon_intrinsics.bin"},
+  {"id": "aarch64_neon_acle_rshr", "family": "aarch64_neon_acle", "upstream_language": "AARCH64:LE:64:v8A", "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x30", "fixture": "aarch64/neon_intrinsics.bin"},
+  {"id": "aarch64_neon_acle_aes", "family": "aarch64_neon_acle", "upstream_language": "AARCH64:LE:64:v8A", "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x24", "fixture": "aarch64/neon_intrinsics.bin"},
+  {"id": "aarch64_neon_fused_fma", "family": "aarch64_neon_fused", "upstream_language": "AARCH64:LE:64:v8A", "upstream_args": ["--option", "neonintrin", "all"], "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x18", "fixture": "aarch64/neon_intrinsics.bin"},
+  {"id": "aarch64_neon_fused_dup", "family": "aarch64_neon_fused", "upstream_language": "AARCH64:LE:64:v8A", "upstream_args": ["--option", "neonintrin", "all"], "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x4c", "fixture": "aarch64/neon_intrinsics.bin"},
+  {"id": "xtensa_carryuse_add_const", "family": "xtensa_gcc_carryuse", "upstream_language": null, "upstream_args": ["--option", "carryuse", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "xtensa_carryuse_add", "family": "xtensa_gcc_carryuse", "upstream_language": null, "upstream_args": ["--option", "carryuse", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "xtensa_carryuse_mul_wide", "family": "xtensa_gcc_carryuse", "upstream_language": null, "upstream_args": ["--option", "carryuse", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "xtensa_carryuse_call8_result", "family": "xtensa_gcc_carryuse", "upstream_language": null, "upstream_args": ["--option", "carryuse", "on"], "skip": "container row (an ELF or object the upstream loader routes), not a raw image"},
+  {"id": "teak_oak_accumulator_store_decompiles@teak:LE:16:default", "family": "teaklite_oakdsp", "upstream_language": "teak:LE:16:default", "language": "teak:LE:16:default", "entry": "TeakLite/teak", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "teak_oak_acc_store"},
+  {"id": "teak_oak_accumulator_store_decompiles@teak:LE:16:modulo", "family": "teaklite_oakdsp", "upstream_language": "teak:LE:16:modulo", "language": "teak:LE:16:modulo", "entry": "TeakLite/teak", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "teak_oak_acc_store"},
+  {"id": "teak_oak_accumulator_store_decompiles@oakdsp:LE:16:default", "family": "teaklite_oakdsp", "upstream_language": "oakdsp:LE:16:default", "language": "oakdsp:LE:16:default", "entry": "TeakLite/oakdsp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "teak_oak_acc_store"},
+  {"id": "teak_oak_accumulator_store_decompiles@oakdsp:LE:16:modulo", "family": "teaklite_oakdsp", "upstream_language": "oakdsp:LE:16:modulo", "language": "oakdsp:LE:16:modulo", "entry": "TeakLite/oakdsp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "teak_oak_acc_store"},
+  {"id": "oakdsp_accumulator_register_move_decompiles@oakdsp:LE:16:default", "family": "oakdsp", "upstream_language": "oakdsp:LE:16:default", "language": "oakdsp:LE:16:default", "entry": "TeakLite/oakdsp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "oakdsp_acc_to_pointer"},
+  {"id": "oakdsp_accumulator_register_move_decompiles@oakdsp:LE:16:modulo", "family": "oakdsp", "upstream_language": "oakdsp:LE:16:modulo", "language": "oakdsp:LE:16:modulo", "entry": "TeakLite/oakdsp", "runtime_status": "registered_compile_only", "base": "0x1000", "address": "0x1000", "image": "oakdsp_acc_to_pointer"},
+  {"id": "tms320c1x_banz_sum", "family": "tms320c1x", "upstream_language": "TMS320C1x:BE:16:default", "language": "TMS320C1x:BE:16:default", "entry": "TMS320C1x/tms320c1x", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "tms320c1x_sum"},
+  {"id": "k78_call_reaches_store_routine", "family": "k78", "upstream_language": "78K0:LE:16:default", "language": "78K0:LE:16:default", "entry": "78K0/78k0", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x0", "image": "k78_routines"},
+  {"id": "k78_immediate_add_then_absolute_store", "family": "k78", "upstream_language": "78K0:LE:16:default", "language": "78K0:LE:16:default", "entry": "78K0/78k0", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x10", "image": "k78_routines"},
+  {"id": "k78_bnz_loop", "family": "k78", "upstream_language": "78K0:LE:16:default", "language": "78K0:LE:16:default", "entry": "78K0/78k0", "runtime_status": "registered_compile_only", "base": "0x0", "address": "0x20", "image": "k78_routines"},
+  {"id": "aarch64_svc_linux_write", "family": "aarch64_svc_names", "upstream_language": "AARCH64:LE:64:v8A", "upstream_args": ["--option", "syscallregs", "on"], "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "fixture": "aarch64/svc_syscalls.bin"},
+  {"id": "aarch64_svc_darwin_write", "family": "aarch64_svc_names", "upstream_language": "AARCH64:LE:64:v8A", "upstream_args": ["--option", "syscallregs", "on"], "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x1c", "fixture": "aarch64/svc_syscalls.bin"},
+  {"id": "aarch64_svc_mach_trap", "family": "aarch64_svc_names", "upstream_language": "AARCH64:LE:64:v8A", "upstream_args": ["--option", "syscallregs", "on"], "language": "AARCH64:LE:64:v8A", "entry": "AARCH64/AARCH64", "runtime_status": "executable_candidate", "base": "0", "address": "0x28", "fixture": "aarch64/svc_syscalls.bin"},
+  {"id": "arm_svc_linux_write", "family": "arm_svc_names", "upstream_language": "ARM:LE:32:v8", "upstream_args": ["--isa", "arm", "--option", "syscallregs", "on"], "language": "ARM:LE:32:v8", "entry": "ARM/ARM8_le", "runtime_status": "executable_candidate", "base": "0", "address": "0x0", "fixture": "arm/svc_syscall.bin"}
+ ]
+}
