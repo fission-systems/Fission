@@ -1008,6 +1008,7 @@ pub(crate) fn render_hir_function_with_provenance(
         aggregate_typedefs,
     } = prepare_print(hir, options);
     adopt_function_aggregate_layouts(&mut printable, &mut decls, &aggregate_typedefs);
+    insert_variant_casts(&mut printable, &aggregate_typedefs);
     // Layouts of one size that disagree about a member print under distinct
     // names for as long as this function is being printed. Always entered,
     // so a table from an enclosing print can never apply to this one.
@@ -1682,7 +1683,12 @@ struct AggregateShapes {
     /// cast, a copy carried through casts. Such a pair is joined into one
     /// layout only when the join loses and narrows no member the body uses
     /// (see `ResolvedComponent::can_join`); two layouts that really disagree
-    /// stay two, which prints valid C (a cast is how C changes pointer types).
+    /// stay two; the printed types then differ, so `insert_variant_casts` spells
+    /// each assignment, return and select arm across them as a pointer cast
+    /// to the destination type (call arguments are left alone: an extern
+    /// prototype already falls back). Edges are joined in a canonical order
+    /// (sorted, endpoints ordered), so the result does not depend on statement
+    /// order.
     flows: Vec<(ShapeNode, ShapeNode)>,
     return_type: Option<NirType>,
     call_arguments: HashMap<(String, usize), NirType>,
@@ -1839,6 +1845,16 @@ impl AggregateShapes {
     /// most.
     fn resolve(mut self) -> AggregateLayouts {
         self.join_linked_variables();
+        // Joins are decided one edge at a time against what the components
+        // hold by then, so the edges go in a canonical order: the result is
+        // then a function of the set of edges, not of statement order.
+        for (a, b) in &mut self.flows {
+            if *b < *a {
+                std::mem::swap(a, b);
+            }
+        }
+        self.flows.sort();
+        self.flows.dedup();
         fn find(parent: &BTreeMap<ShapeNode, ShapeNode>, node: &ShapeNode) -> ShapeNode {
             let mut current = node.clone();
             while let Some(next) = parent.get(&current) {
@@ -2092,8 +2108,10 @@ fn member_agrees(
 }
 
 /// A size-only member (`undefined16`) the body reads or writes by name is a
-/// member of that extent: it agrees only with a member of the same extent, so
-/// that a 16-byte store does not become a 4-byte one. One the body never
+/// member of that extent: it agrees only with a member of the same extent
+/// whose store is a bit copy (an integer, a pointer, or another size-only
+/// member), so that a 16-byte store does not become a 4-byte one or a store of
+/// 8 bytes a conversion to `double`. One the body never
 /// names only records how wide some store was, and gives way.
 fn extent_kept(
     offset: u32,
@@ -2108,7 +2126,13 @@ fn extent_kept(
     if !read.contains(&(offset, name.to_string())) || *other == NirType::Unknown {
         return true;
     }
-    size_only_extent_of(other).or_else(|| type_byte_size(other)) == Some(extent)
+    // The store has to stay a bit copy: a float member would turn it into a
+    // conversion, an aggregate with members into something else again.
+    match other {
+        NirType::Float { .. } => false,
+        NirType::Aggregate { fields, .. } if !fields.is_empty() => false,
+        _ => size_only_extent_of(other).or_else(|| type_byte_size(other)) == Some(extent),
+    }
 }
 
 /// The extent of a size-only member type (an aggregate with no members).
@@ -2383,6 +2407,203 @@ fn adopt_aggregate_layout_in_expr(expr: &mut HirExpr, layouts: &AggregateLayouts
         HirExpr::FieldAccess { base, ty, .. } => {
             adopt_aggregate_layout_in_type(ty, layouts);
             adopt_aggregate_layout_in_expr(base, layouts);
+        }
+    }
+}
+
+/// Where two layouts of one size stayed split although a value flows from one
+/// to the other (an assignment, a return, the arms of a select), the two sides
+/// are pointers to different struct types, and C allows no implicit
+/// conversion between those: spell the conversion as a pointer cast to the
+/// destination type. Types and casts only: no effect changes.
+fn insert_variant_casts(hir: &mut HirFunction, layouts: &AggregateLayouts) {
+    if !layouts.has_conflicting_layouts() {
+        return;
+    }
+    let ctx = VariantCasts {
+        vars: hir
+            .params
+            .iter()
+            .chain(hir.locals.iter())
+            .map(|binding| (binding.name.clone(), binding.ty.clone()))
+            .collect(),
+        ret: hir.return_type.clone(),
+        layouts,
+    };
+    for binding in &mut hir.locals {
+        let ty = binding.ty.clone();
+        if let Some(initializer) = binding.initializer.as_mut() {
+            ctx.coerce(&ty, initializer);
+            ctx.walk_expr(initializer);
+        }
+    }
+    ctx.walk_stmts(&mut hir.body);
+}
+
+struct VariantCasts<'a> {
+    vars: HashMap<String, NirType>,
+    ret: NirType,
+    layouts: &'a AggregateLayouts,
+}
+
+impl VariantCasts<'_> {
+    fn variant_of(&self, ty: &NirType) -> Option<(usize, u32, u32)> {
+        let mut depth = 0;
+        let mut current = ty;
+        while let NirType::Ptr(inner) = current {
+            depth += 1;
+            current = inner;
+        }
+        match current {
+            NirType::Aggregate { size, fields } if depth > 0 && !fields.is_empty() => self
+                .layouts
+                .variants
+                .get(&(*size, aggregate_shape_key(fields)))
+                .map(|variant| (depth, *size, *variant)),
+            _ => None,
+        }
+    }
+
+    fn type_of(&self, expr: &HirExpr) -> NirType {
+        match expr {
+            HirExpr::Var(name) => self.vars.get(name).cloned().unwrap_or(NirType::Unknown),
+            other => expr_type(other),
+        }
+    }
+
+    /// Cast `expr` to `dest` when both are pointers to different layouts of
+    /// one size.
+    fn coerce(&self, dest: &NirType, expr: &mut HirExpr) {
+        let (Some(to), Some(from)) = (self.variant_of(dest), self.variant_of(&self.type_of(expr)))
+        else {
+            return;
+        };
+        if to.0 == from.0 && to.1 == from.1 && to.2 != from.2 {
+            let inner = std::mem::replace(expr, HirExpr::Var(String::new()));
+            *expr = HirExpr::Cast {
+                ty: dest.clone(),
+                expr: Box::new(inner),
+            };
+        }
+    }
+
+    fn lvalue_type(&self, lhs: &HirLValue) -> NirType {
+        match lhs {
+            HirLValue::Var(name) => self.vars.get(name).cloned().unwrap_or(NirType::Unknown),
+            HirLValue::Deref { ty, .. } | HirLValue::FieldAccess { ty, .. } => ty.clone(),
+            HirLValue::Index { elem_ty, .. } => elem_ty.clone(),
+        }
+    }
+
+    fn walk_stmts(&self, stmts: &mut [HirStmt]) {
+        for stmt in stmts {
+            self.walk_stmt(stmt);
+        }
+    }
+
+    fn walk_stmt(&self, stmt: &mut HirStmt) {
+        match stmt {
+            HirStmt::Assign { lhs, rhs, .. } => {
+                let dest = self.lvalue_type(lhs);
+                self.coerce(&dest, rhs);
+                self.walk_expr(rhs);
+            }
+            HirStmt::Return(Some(expr), _) => {
+                self.coerce(&self.ret, expr);
+                self.walk_expr(expr);
+            }
+            HirStmt::Expr(expr, _) | HirStmt::VaStart { va_list: expr, .. } => self.walk_expr(expr),
+            HirStmt::Block(body) => self.walk_stmts(body),
+            HirStmt::While { cond, body, .. } | HirStmt::DoWhile { cond, body, .. } => {
+                self.walk_expr(cond);
+                self.walk_stmts(body);
+            }
+            HirStmt::If {
+                cond,
+                then_body,
+                else_body,
+                ..
+            } => {
+                self.walk_expr(cond);
+                self.walk_stmts(then_body);
+                self.walk_stmts(else_body);
+            }
+            HirStmt::For {
+                init,
+                cond,
+                update,
+                body,
+                ..
+            } => {
+                if let Some(init) = init {
+                    self.walk_stmt(init);
+                }
+                if let Some(cond) = cond {
+                    self.walk_expr(cond);
+                }
+                if let Some(update) = update {
+                    self.walk_stmt(update);
+                }
+                self.walk_stmts(body);
+            }
+            HirStmt::Switch {
+                expr,
+                cases,
+                default,
+                ..
+            } => {
+                self.walk_expr(expr);
+                for case in cases {
+                    self.walk_stmts(&mut case.body);
+                }
+                self.walk_stmts(default);
+            }
+            HirStmt::Label(_)
+            | HirStmt::Goto(_)
+            | HirStmt::Return(None, _)
+            | HirStmt::Break
+            | HirStmt::Continue => {}
+        }
+    }
+
+    fn walk_expr(&self, expr: &mut HirExpr) {
+        match expr {
+            HirExpr::Var(_)
+            | HirExpr::AddressOfGlobal(_)
+            | HirExpr::AddressOfLocal(_)
+            | HirExpr::Const(_, _) => {}
+            HirExpr::Cast { expr, .. }
+            | HirExpr::Unary { expr, .. }
+            | HirExpr::Load { ptr: expr, .. } => self.walk_expr(expr),
+            HirExpr::Binary { lhs, rhs, .. } => {
+                self.walk_expr(lhs);
+                self.walk_expr(rhs);
+            }
+            HirExpr::Call { args, .. } => {
+                for arg in args {
+                    self.walk_expr(arg);
+                }
+            }
+            HirExpr::PtrOffset { base, .. } | HirExpr::FieldAccess { base, .. } => {
+                self.walk_expr(base)
+            }
+            HirExpr::Index { base, index, .. } => {
+                self.walk_expr(base);
+                self.walk_expr(index);
+            }
+            HirExpr::AggregateCopy { src, .. } => self.walk_expr(src),
+            HirExpr::Select {
+                cond,
+                then_expr,
+                else_expr,
+                ty,
+            } => {
+                self.coerce(ty, then_expr);
+                self.coerce(ty, else_expr);
+                self.walk_expr(cond);
+                self.walk_expr(then_expr);
+                self.walk_expr(else_expr);
+            }
         }
     }
 }
@@ -5590,6 +5811,15 @@ mod global_decl_tests {
         locals: Vec<(&str, NirType)>,
         body: Vec<HirStmt>,
     ) -> String {
+        render_function_returning(NirType::Unknown, params, locals, body)
+    }
+
+    fn render_function_returning(
+        return_type: NirType,
+        params: Vec<(&str, NirType)>,
+        locals: Vec<(&str, NirType)>,
+        body: Vec<HirStmt>,
+    ) -> String {
         let binding = |(name, ty): (&str, NirType), origin| {
             aggregate_test_binding(name, NirType::Ptr(Box::new(ty)), origin)
         };
@@ -5605,7 +5835,7 @@ mod global_decl_tests {
                 .enumerate()
                 .map(|(i, l)| binding(l, NirBindingOrigin::StackOffset(-8 * (i as i64 + 1))))
                 .collect(),
-            return_type: NirType::Unknown,
+            return_type,
             body,
             ..HirFunction::default()
         };
@@ -5905,6 +6135,149 @@ mod global_decl_tests {
             },
             Default::default(),
         )
+    }
+
+    fn write_member(base: &str, name: &str, offset: u32, ty: NirType) -> HirStmt {
+        HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::FieldAccess {
+                base: Box::new(HirExpr::Var(base.to_string())),
+                field_name: name.to_string(),
+                offset,
+                ty,
+            },
+            rhs: HirExpr::Var("x".to_string()),
+        }
+    }
+
+    /// A size-only member stored by name is a bit copy of its extent: it must
+    /// not take the type of a `double` member of the same extent, or the store
+    /// would print as an integer-to-double conversion (all four orders).
+    #[test]
+    fn a_named_size_only_store_does_not_become_a_float_conversion() {
+        let stores = agg(16, vec![field(0, "field_0", fieldless_aggregate(8))]);
+        let double = agg(
+            16,
+            vec![
+                field(0, "field_0", NirType::Float { bits: 64 }),
+                field(8, "m", uint_ty(32)),
+            ],
+        );
+        for with_flow in [false, true] {
+            for swap in [false, true] {
+                let mut params = vec![("a", stores.clone()), ("c", double.clone())];
+                if swap {
+                    params.reverse();
+                }
+                let mut body = vec![
+                    write_member("a", "field_0", 0, fieldless_aggregate(8)),
+                    read_member("c", "field_0", 0, NirType::Float { bits: 64 }),
+                ];
+                if with_flow {
+                    body.push(assign("c", "a"));
+                }
+                let rendered = render_function(params, vec![], body);
+                let a = declared_type(&rendered, "a");
+                let c = declared_type(&rendered, "c");
+                assert_ne!(a, c, "flow={with_flow} swap={swap}\n{rendered}");
+                assert!(
+                    !definition_of(&rendered, &a).contains("double"),
+                    "flow={with_flow} swap={swap}\n{rendered}"
+                );
+            }
+        }
+    }
+
+    /// Where a value flows between layouts that stayed split, the two sides
+    /// are different struct pointer types: the assignment, the return and the
+    /// select arm each spell the conversion as a pointer cast to the
+    /// destination type.
+    #[test]
+    fn a_flow_between_split_layouts_is_cast_to_the_destination_type() {
+        let reads = || {
+            vec![
+                read_member("a", "len", 0, uint_ty(32)),
+                read_member("b", "cap", 0, uint_ty(64)),
+            ]
+        };
+        let params = || vec![("a", len_layout()), ("b", cap_layout())];
+
+        let mut body = reads();
+        body.push(assign("b", "a"));
+        let rendered = render_function(params(), vec![], body);
+        let b = declared_type(&rendered, "b");
+        assert_ne!(declared_type(&rendered, "a"), b, "{rendered}");
+        assert!(rendered.contains(&format!("b = ({b} *)a;")), "{rendered}");
+
+        let mut body = reads();
+        body.push(HirStmt::Return(
+            Some(HirExpr::Var("a".into())),
+            Default::default(),
+        ));
+        let rendered =
+            render_function_returning(NirType::Ptr(Box::new(cap_layout())), params(), vec![], body);
+        let b = declared_type(&rendered, "b");
+        assert!(
+            rendered.contains(&format!("return ({b} *)a;")),
+            "{rendered}"
+        );
+
+        let mut body = reads();
+        body.push(assign_var(
+            "b",
+            HirExpr::Select {
+                cond: Box::new(HirExpr::Var("x".into())),
+                then_expr: Box::new(HirExpr::Var("b".into())),
+                else_expr: Box::new(HirExpr::Var("a".into())),
+                ty: NirType::Ptr(Box::new(cap_layout())),
+            },
+        ));
+        let rendered = render_function(params(), vec![], body);
+        let b = declared_type(&rendered, "b");
+        assert!(rendered.contains(&format!("({b} *)a")), "{rendered}");
+        assert!(!rendered.contains(&format!("({b} *)b")), "{rendered}");
+    }
+
+    /// The layouts are a function of the set of flows, not of the order the
+    /// statements come in (a three-way chain, both statement orders).
+    #[test]
+    fn layouts_do_not_depend_on_statement_order() {
+        let neutral = agg(
+            32,
+            vec![
+                field(0, "field_0", uint_ty(16)),
+                field(8, "tag", uint_ty(64)),
+            ],
+        );
+        for swap_params in [false, true] {
+            let mut seen = Vec::new();
+            for swap_stmts in [false, true] {
+                let mut params = vec![
+                    ("a", len_layout()),
+                    ("b", neutral.clone()),
+                    ("c", cap_layout()),
+                ];
+                if swap_params {
+                    params.reverse();
+                }
+                let mut flows = vec![assign("b", "a"), assign("c", "b")];
+                if swap_stmts {
+                    flows.reverse();
+                }
+                let mut body = vec![
+                    read_member("a", "len", 0, uint_ty(32)),
+                    read_member("c", "cap", 0, uint_ty(64)),
+                ];
+                body.extend(flows);
+                let rendered = render_function(params, vec![], body);
+                seen.push((
+                    declared_type(&rendered, "a"),
+                    declared_type(&rendered, "b"),
+                    declared_type(&rendered, "c"),
+                ));
+            }
+            assert_eq!(seen[0], seen[1], "swap_params={swap_params}");
+        }
     }
 
     /// A size-only member the body writes by name is a member of that extent:
