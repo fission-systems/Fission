@@ -252,8 +252,7 @@ impl InitialState {
     }
 
     /// The same slot word with nothing but the value's own bits shaped by
-    /// `ty`: a `bool` is 0 or 1 in its low byte, a narrower integer keeps
-    /// its own bits, and every bit above is the draw. What a caller that
+    /// `ty`: not at all; every bit is the draw. What a caller that
     /// does not extend leaves there (the ABI promises no more), so a
     /// parameter the tree narrows to `u8` while the machine reads all of
     /// it sees bits 8..31 that [`Self::argument_word`] would have cleared.
@@ -268,11 +267,12 @@ impl InitialState {
         } else {
             (1u64 << slot_bits) - 1
         };
-        let shaped = match ty {
-            NirType::Bool => (w & !0xff) | (w & 1),
-            _ => w,
-        };
-        shaped & slot_mask
+        // Nothing of `ty` shapes the word: a byte the tree calls `bool` may
+        // be any byte, and whether the callee ignores bits 1..7 (as the
+        // x86-64 psABI promises them clear) is exactly what a difference
+        // here leaves undecided.
+        let _ = ty;
+        w & slot_mask
     }
 }
 
@@ -285,11 +285,13 @@ pub fn is_extended_narrow(ty: &NirType) -> bool {
 }
 
 /// Whether run `run` hands the machine unextended narrow arguments
-/// ([`InitialState::argument_word_unextended`]). Every fourth drawn run, so
+/// ([`InitialState::argument_word_unextended`]). Run 4 (the first with drawn
+/// arguments, so a short plan has one) and every fourth drawn run after the
+/// edge runs, so
 /// the extended runs keep their full power and a disagreement seen only here
 /// is reported as unresolved, not as a divergence.
 pub fn runs_unextended(run: u32) -> bool {
-    run >= EDGE_RUNS && run % 4 == 3
+    run == 4 || (run >= EDGE_RUNS && run % 4 == 3)
 }
 
 /// Whether one policy dimension reflects a genuine machine/ABI constraint or a
@@ -689,6 +691,11 @@ mod tests {
             s.argument_word(0, &NirType::Bool, 64) >> 32 != 0
         });
         assert!(bool_seen, "bits 32.. of a bool slot come from the draw");
+        let byte_seen = (0..256).filter(|&r| runs_unextended(r)).any(|run| {
+            let s = InitialState::new(DEFAULT_SEED, run);
+            s.argument_word_unextended(0, &NirType::Bool, 64) & 0xff > 1
+        });
+        assert!(byte_seen, "a bool-typed byte reaches 2..255");
         let u8_ty = NirType::Int {
             bits: 8,
             signed: false,
@@ -699,12 +706,12 @@ mod tests {
                 let w = s.argument_word_unextended(i, &u8_ty, 64);
                 assert_eq!(w, s.argument_word(i, &NirType::Unknown, 64), "run {run}");
                 let b = s.argument_word_unextended(i, &NirType::Bool, 64);
-                assert_eq!(b & 0xff, w & 1, "a bool's byte is 0 or 1");
-                assert_eq!(b >> 8, w >> 8, "everything above it is the draw");
+                assert_eq!(b, w, "a bool's byte is any byte here");
             }
         }
         assert!(runs_unextended(19));
         assert!(!runs_unextended(EDGE_RUNS));
+        assert!(runs_unextended(4), "a short plan still has one");
         assert!(!runs_unextended(3), "uniform and edge runs stay as drawn");
     }
 

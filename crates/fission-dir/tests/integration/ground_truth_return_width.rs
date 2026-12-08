@@ -35,6 +35,15 @@ pub(crate) fn check(
     name: &str,
     edit: impl FnOnce(&mut PreHirHirPair),
 ) -> GroundTruthReport {
+    check_runs(fixture, name, RUNS, edit)
+}
+
+pub(crate) fn check_runs(
+    fixture: &str,
+    name: &str,
+    runs: usize,
+    edit: impl FnOnce(&mut PreHirHirPair),
+) -> GroundTruthReport {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("testdata")
         .join(fixture);
@@ -57,7 +66,7 @@ pub(crate) fn check(
         &pair.prehir,
         &pair.hir,
         &RunPlan {
-            runs: RUNS,
+            runs,
             ..RunPlan::default()
         },
         &grounding,
@@ -243,11 +252,28 @@ fn correct_narrow_parameters_stay_equivalent() {
     for (name, tys) in cases {
         for (fixture, retype) in [
             ("return_width_a64_o2.elf", true),
-            ("return_width_gcc_x64_o2.elf", false),
+            ("return_width_gcc_x64_o2.elf", name == "sel"),
         ] {
             // The AArch64 tree of `lt_i16` zero-extends one operand
             // (`(ushort)param_1`) where the source sign-extends: a body
             // defect of its own, not what is checked here.
+            // AArch64 `sel` tests bit 0 (`tst w0, #1`): a byte of 2 is false
+            // to it and true to a bool, which is left undecided, not agreed.
+            if name == "sel" && fixture == "return_width_a64_o2.elf" {
+                let report = check(fixture, name, |pair| {
+                    for (i, ty) in tys.iter().enumerate() {
+                        set_param(pair, i, ty);
+                    }
+                });
+                match report.outcome {
+                    VerifyOutcome::Equivalent { .. } => {}
+                    VerifyOutcome::Inconclusive { reason } => {
+                        assert!(reason.contains("argument width is unresolved"), "{reason}")
+                    }
+                    other => panic!("{fixture} {name}: {other:?}"),
+                }
+                continue;
+            }
             if name == "lt_i16" && retype {
                 continue;
             }
@@ -279,10 +305,55 @@ fn a_callee_relying_on_the_callers_extension_is_not_diverged() {
         set_param(pair, 1, &U32);
     });
     match &report.outcome {
-        VerifyOutcome::Equivalent { .. } => {}
         VerifyOutcome::Inconclusive { reason } => {
-            assert!(reason.contains("argument width is unresolved"), "{reason}")
+            assert!(reason.contains("argument width is unresolved"), "{reason}");
+            assert!(report.denominators.unknown_runs > 0);
         }
-        other => panic!("a correct u8 tree over an extension-relying callee: {other:?}"),
+        other => panic!("expected an unresolved width, got {other:?}"),
+    }
+}
+
+/// A byte parameter wrongly typed `bool` (the machine compares whole bytes;
+/// the tree sees 0 or 1): never Equivalent, on every fixture.
+#[test]
+fn a_byte_parameter_typed_bool_is_not_equivalent() {
+    for fixture in [
+        "return_width_x64_o2.elf",
+        "return_width_a64_o2.elf",
+        "return_width_gcc_x64_o2.elf",
+    ] {
+        let report = check(fixture, "lt_u8", |pair| {
+            set_param(pair, 0, &NirType::Bool);
+            set_param(pair, 1, &U8);
+        });
+        assert_width_not_agreed(fixture, "lt_u8 a as bool", &report);
+    }
+}
+
+/// With a plan too short to reach the scheduled unextended runs, a tree with
+/// a narrow parameter must not be Equivalent either.
+#[test]
+fn a_short_plan_does_not_agree_on_a_narrowed_parameter() {
+    for runs in [1, 3, 4, 19] {
+        let report = check_runs("return_width_x64_o2.elf", "narrow_sum", runs, |pair| {
+            set_param(pair, 1, &U8)
+        });
+        assert!(
+            !matches!(report.outcome, VerifyOutcome::Equivalent { .. }),
+            "{runs} runs: {:?}",
+            report.outcome
+        );
+    }
+}
+
+/// Stronger control: clang x86-64 `lt_u8` / `lt_i16` are already narrow in the
+/// decompiled tree and the callee reads exactly 8 / 16 bits.
+#[test]
+fn clang_x64_narrow_comparisons_stay_equivalent() {
+    for name in ["lt_u8", "lt_i16"] {
+        match check("return_width_x64_o2.elf", name, |_| {}).outcome {
+            VerifyOutcome::Equivalent { checked } => assert_eq!(checked, RUNS, "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
     }
 }

@@ -18,8 +18,9 @@
  *     -nostdlib -static -fuse-ld=lld -Wl,--build-id=none -Wl,-e,_start \
  *     -o return_width_a64_o2.elf return_width_fixture.c
  *
- * and, for the narrow-parameter controls (gcc 13.3.0 extends a narrow
- * argument itself; clang on x86-64 relies on the caller doing it):
+ * and, for the narrow-parameter controls (GCC Ubuntu 13.3.0-6ubuntu2~24.04.1
+ * in the same image `fission-qa-clang18:noble`, linux/amd64 host; gcc extends
+ * a narrow argument itself, clang on x86-64 relies on the caller doing it):
  *
  *   gcc -O2 -ffreestanding -fno-inline -fno-pic -no-pie -nostdlib -static \
  *     -fno-asynchronous-unwind-tables -Wl,--build-id=none -Wl,-e,_start \

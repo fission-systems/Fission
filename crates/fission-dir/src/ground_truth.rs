@@ -1028,6 +1028,7 @@ fn run_ground_truth_suite(
     // the suite held before it: if it ends in a difference, that difference
     // is withdrawn into an unresolved run (see `demote_unextended_run`).
     let mut unextended_pending: Option<UnextendedRun> = None;
+    let mut unextended_ran = false;
     let unextended_param = hir
         .params
         .iter()
@@ -1061,6 +1062,7 @@ fn run_ground_truth_suite(
             && matches!(suite, RunSuiteKind::SyntheticPlan(_))
             && crate::initial_state::runs_unextended(run_idx as u32)
         {
+            unextended_ran = true;
             unextended_pending = Some(UnextendedRun {
                 denominators,
                 divergences: divergences.len(),
@@ -1108,12 +1110,12 @@ fn run_ground_truth_suite(
         let args: Vec<i64> = slots
             .iter()
             .zip(&hir.params)
-            .map(|(&slot, p)| normalize(raw_slots.get(slot).copied().unwrap_or(0) as i64, &p.ty))
+            .map(|(&slot, p)| tree_argument(raw_slots.get(slot).copied().unwrap_or(0), &p.ty))
             .collect();
         let prehir_args: Vec<i64> = prehir_slots
             .iter()
             .zip(&prehir.params)
-            .map(|(&slot, p)| normalize(raw_slots.get(slot).copied().unwrap_or(0) as i64, &p.ty))
+            .map(|(&slot, p)| tree_argument(raw_slots.get(slot).copied().unwrap_or(0), &p.ty))
             .collect();
 
         let setup_res = match &state_opt {
@@ -2659,6 +2661,18 @@ fn run_ground_truth_suite(
                     .unwrap_or_default(),
             ),
         }
+    } else if unextended_param && matches!(suite, RunSuiteKind::SyntheticPlan(_)) && !unextended_ran
+    {
+        // A short plan (`--runs` small) can end before any run leaves a
+        // narrow argument's high bits as the caller had them; then nothing
+        // here could tell a narrowed parameter from a real one.
+        VerifyOutcome::Inconclusive {
+            reason: format!(
+                "the argument width is unresolved: the tree has a parameter narrower than 32 \
+                 bits and none of the {} planned runs left its high bits unextended",
+                denominators.planned_runs
+            ),
+        }
     } else {
         VerifyOutcome::Equivalent {
             checked: denominators.checked_runs,
@@ -3246,6 +3260,17 @@ fn param_slots<'a>(
             slots
         }
         _ => (0..count).collect(),
+    }
+}
+
+/// The register word `raw` as a tree parameter of type `ty` receives it, by
+/// C conversion: an integer is truncated to its width; a `bool` is the byte
+/// the ABI gives it (a byte compared with zero, as a callee that tests the
+/// whole byte does), so a byte the caller left at 2..255 is true.
+fn tree_argument(raw: u64, ty: &NirType) -> i64 {
+    match ty {
+        NirType::Bool => i64::from(raw & 0xff != 0),
+        _ => normalize(raw as i64, ty),
     }
 }
 
