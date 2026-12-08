@@ -2,6 +2,7 @@
 //!
 //! This module provides debugging capabilities on Linux using the ptrace system call.
 
+use crate::debug::platform::linux_host::{linux_ptrace_capabilities, native_control_implemented};
 use crate::debug::platform::proc_identity::{
     LifetimeEvidence, lifetime_evidence, read_proc_start_time,
 };
@@ -34,6 +35,23 @@ fn unsupported_host_registers() -> FissionError {
         "native register access on Linux is implemented for x86-64 hosts only (this host is {})",
         std::env::consts::ARCH
     ))
+}
+
+/// Refuse a software breakpoint on a host this backend has no breakpoint
+/// instruction for. It writes x86 `INT3` (`0xCC`); on any other host that byte
+/// lands in the middle of the tracee's code (on AArch64, over the low byte of
+/// a 4-byte instruction) and the program runs on into a corrupted instruction.
+/// Checked before the tracee's memory is read or written.
+fn ensure_breakpoint_instruction_host() -> FissionResult<()> {
+    if native_control_implemented(std::env::consts::ARCH) {
+        return Ok(());
+    }
+    Err(FissionError::debug(format!(
+        "native software breakpoints on Linux are implemented for x86-64 hosts only \
+         (this host is {}): the breakpoint instruction is x86 INT3, which would corrupt \
+         this host's code",
+        std::env::consts::ARCH
+    )))
 }
 
 /// Linux debugger implementation using ptrace
@@ -159,6 +177,10 @@ impl LinuxDebugger {
             return Ok(None);
         };
 
+        // Only `set_sw_breakpoint` records a software breakpoint, and it
+        // refuses on such a host; the write of `INT3` below is guarded here
+        // as well, before the first byte is touched.
+        ensure_breakpoint_instruction_host()?;
         Self::poke_byte(pid, pc, original)?;
         let stepped = ptrace::step(Pid::from_raw(pid as i32), signal)
             .map_err(|e| FissionError::debug(format!("Step over breakpoint failed: {}", e)))
@@ -448,41 +470,7 @@ pub fn enumerate_processes() -> Vec<ProcessInfo> {
 
 impl ExecutionBackend for LinuxDebugger {
     fn capabilities(&self) -> crate::debug::capabilities::DebugBackendCapabilities {
-        use crate::debug::capabilities::{
-            BackendAvailability, DebugBackendCapabilities, DebugBackendKind, DebugOperation,
-            RuntimeRequirement,
-        };
-
-        DebugBackendCapabilities::new(
-            DebugBackendKind::LinuxPtrace,
-            BackendAvailability::Available,
-            &[
-                DebugOperation::ProcessEnumeration,
-                DebugOperation::Launch,
-                DebugOperation::Attach,
-                DebugOperation::Detach,
-                DebugOperation::ContinueExecution,
-                DebugOperation::PollEvent,
-                DebugOperation::SingleStep,
-                DebugOperation::SoftwareBreakpoints,
-                DebugOperation::RegisterRead,
-                DebugOperation::MemoryRead,
-                DebugOperation::MemoryWrite,
-                DebugOperation::ModuleList,
-            ],
-        )
-        .conditionally_supporting(
-            DebugOperation::Launch,
-            &[RuntimeRequirement::PtracePolicyAllowsLaunch],
-        )
-        .conditionally_supporting(
-            DebugOperation::Attach,
-            &[RuntimeRequirement::PtracePolicyAllowsAttach],
-        )
-        .conditionally_supporting(
-            DebugOperation::ModuleList,
-            &[RuntimeRequirement::TargetProcessAllowsDebugging],
-        )
+        linux_ptrace_capabilities(std::env::consts::ARCH)
     }
 
     fn list_modules(&mut self) -> FissionResult<ModuleListReport> {
@@ -1032,6 +1020,8 @@ impl ExecutionBackend for LinuxDebugger {
         use nix::sys::ptrace;
         use nix::unistd::Pid;
 
+        ensure_breakpoint_instruction_host()?;
+
         let pid = self
             .target_pid
             .ok_or_else(|| FissionError::debug("Not attached"))?;
@@ -1261,11 +1251,9 @@ impl ExecutionBackend for LinuxDebugger {
 
 #[cfg(all(test, target_os = "linux", feature = "interactive_runtime"))]
 mod tests {
-    #[cfg(target_arch = "x86_64")]
     use super::LinuxDebugger;
     use super::derive_elf_load_bias;
     use crate::debug::platform::linux::memory::LinuxProcessMapping;
-    #[cfg(target_arch = "x86_64")]
     use crate::debug::traits::ExecutionBackend;
     #[cfg(target_arch = "x86_64")]
     use crate::debug::types::ModuleAddressTransform;
@@ -1617,7 +1605,6 @@ mod tests {
 
     /// One byte of the tracee's memory as the kernel has it, without the
     /// debugger's view laid over it.
-    #[cfg(target_arch = "x86_64")]
     fn raw_byte(pid: u32, address: u64) -> Result<u8, String> {
         use std::io::{Read, Seek, SeekFrom};
 
@@ -1808,5 +1795,68 @@ mod tests {
             assert_ne!(registers.pc, 0, "round {round}: a stopped tracee has a PC");
             detached.unwrap_or_else(|e| panic!("round {round}: detach failed: {e}"));
         }
+    }
+
+    /// On a host with no breakpoint instruction in this backend,
+    /// `set_sw_breakpoint` refuses before it writes: the tracee's code keeps
+    /// its bytes and no breakpoint is recorded. It used to write x86 `INT3`
+    /// over the low byte of an AArch64 instruction. Registers cannot be read
+    /// on such a host, so the address is the start of the program's code from
+    /// `/proc/<pid>/maps`.
+    #[cfg(not(target_arch = "x86_64"))]
+    #[test]
+    fn a_host_without_int3_refuses_a_software_breakpoint_without_writing() {
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("spawn a child to attach to");
+        let pid = child.id();
+        let outcome = (|| -> Result<(), String> {
+            let mut debugger = LinuxDebugger::new();
+            debugger.attach(pid).map_err(|e| e.to_string())?;
+            let maps =
+                std::fs::read_to_string(format!("/proc/{pid}/maps")).map_err(|e| e.to_string())?;
+            let code = maps
+                .lines()
+                .find_map(|line| {
+                    let mut fields = line.split_whitespace();
+                    let range = fields.next()?;
+                    let permissions = fields.next()?;
+                    let path = fields.nth(3)?;
+                    (permissions.contains('x') && path.starts_with('/'))
+                        .then(|| u64::from_str_radix(range.split('-').next()?, 16).ok())
+                        .flatten()
+                })
+                .ok_or_else(|| format!("no executable file mapping in:\n{maps}"))?;
+            let before = (0..4)
+                .map(|offset| raw_byte(pid, code + offset))
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let refused = match debugger.set_sw_breakpoint(code) {
+                Ok(()) => return Err(format!("a software breakpoint at {code:#x} was accepted")),
+                Err(error) => error.to_string(),
+            };
+            if !refused.contains("x86-64 hosts only") {
+                return Err(format!("refused for another reason: {refused}"));
+            }
+            let after = (0..4)
+                .map(|offset| raw_byte(pid, code + offset))
+                .collect::<Result<Vec<_>, _>>()?;
+            if after != before {
+                return Err(format!(
+                    "the tracee holds {after:02x?} at {code:#x}, not {before:02x?}"
+                ));
+            }
+            if !debugger.list_breakpoints().is_empty() {
+                return Err("a refused breakpoint is listed".to_string());
+            }
+            Ok(())
+        })();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(outcome.is_ok(), "{}", outcome.unwrap_err());
     }
 }

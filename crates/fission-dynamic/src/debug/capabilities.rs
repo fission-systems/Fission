@@ -310,6 +310,20 @@ impl DebugBackendCapabilities {
         self
     }
 
+    /// Mark an operation unsupported for `reason`, whatever it was reported
+    /// as: the backend has the operation in general but not in this build or
+    /// on this host.
+    pub fn unsupporting(mut self, operation: DebugOperation, reason: CapabilityReason) -> Self {
+        if let Some(capability) = self
+            .operations
+            .iter_mut()
+            .find(|capability| capability.operation == operation)
+        {
+            capability.support = OperationSupport::Unsupported { reason };
+        }
+        self
+    }
+
     /// Find an operation's entry in this complete report.
     pub fn operation(&self, operation: DebugOperation) -> Option<&OperationCapability> {
         self.operations

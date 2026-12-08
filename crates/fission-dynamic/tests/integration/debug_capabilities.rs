@@ -70,10 +70,22 @@ fn linux_capabilities_separate_ptrace_permission_from_build_support() {
             requirements: vec![RuntimeRequirement::PtracePolicyAllowsAttach],
         }
     );
-    assert_eq!(
-        support(&report, DebugOperation::SingleStep),
-        &OperationSupport::Supported
-    );
+    // Stepping, breakpoints and registers are x86-64 only; elsewhere the
+    // report says so instead of claiming them.
+    let expected = if cfg!(target_arch = "x86_64") {
+        OperationSupport::Supported
+    } else {
+        OperationSupport::Unsupported {
+            reason: CapabilityReason::NativeDebuggerNotImplemented,
+        }
+    };
+    for operation in [
+        DebugOperation::SingleStep,
+        DebugOperation::SoftwareBreakpoints,
+        DebugOperation::RegisterRead,
+    ] {
+        assert_eq!(support(&report, operation), &expected, "{operation:?}");
+    }
 }
 
 #[cfg(target_os = "macos")]
