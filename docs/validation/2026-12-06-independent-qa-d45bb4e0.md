@@ -30,7 +30,13 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 - CLI smoke: `info`, `list`, `disasm`, `decomp --addr` and `resources status` exit 0. A removed flag gives exit 2 and a `usage_error` envelope.
 - **New: #2137 (P3).** Without `--contract v1`, `decomp` exits 0 when every requested function failed (text and plain `--json`; v0.8.0 the same). The contract and `--name` exit 1.
 - **MSVC x64 (the release's own `fission_cli.exe`):** #2127 fixes #2125 A in `__security_init_cookie` (0x141d354e0), and #2128 fixes #2125 C in `__scrt_common_main_seh` (0x141d34c30), with the `rsi` defs placed as the machine code has them. Neither PR is merged.
-- **Not exercised:** macOS, Windows, rpm, Homebrew, Scoop and AUR installs, and the arm64 and Android assets. The QA verdict below was posted before the tag and still stands for the published release. #2112 ships unfixed and is not listed, and the release body still says the open semantic defects are listed under Known limitations. Both can still be addressed in v1.0.1, and the release body can be edited.
+- **Not exercised:** macOS, Windows, rpm, Homebrew, Scoop and AUR installs, and the arm64 and Android assets.
+- **Whole-corpus `verify --tier ground-truth` sweep on the release asset (2026-12-08):**
+  - Coverage: the same 3,169 functions as the last full sweep (`main` 0bac7176). Same seed and default runs, 3 parallel, 1,416 s.
+  - Results: 3,165 categories unchanged, 4 better, 0 worse.
+  - The 4 better are exactly the AArch64 `bump` builds, from `diverged` (3 native-admissible counterexamples) to `equivalent` (256 runs). This is #1979, fixed by #2071 (merged at de631af0). The printed code gains the dropped `g_counter = (uint)(g_counter + param_1);`, and a 64-run recheck agrees.
+  - Release category totals: 1,046 equivalent, 296 diverged, 596 inconclusive, 55 suspect, 1,079 harness, 96 unsupported, and 1 error. The error is `qa2_gccA64_O2` `sub_c1c`, which also failed to parse on 0bac7176.
+  - Between 0bac7176 and the release, no other verdict moved. The QA verdict below was posted before the tag and still stands for the published release. #2112 ships unfixed and is not listed, and the release body still says the open semantic defects are listed under Known limitations. Both can still be addressed in v1.0.1, and the release body can be edited.
 
 **v1.0.0 re-cut (`cdd2764e4`, #2134 + #2131), assessed 2026-12-08 while Release Tag run 47972895952 was packaging it: FAIL to tag as is** ([#1121 comment](https://github.com/fission-systems/Fission/issues/1121#issuecomment-7503885487)).
 - **CI Heavy on `cdd2764e4` is green.** Native Win32 Debugger passes after #2131, which I checked before it merged. Code Coverage still fails (#2132); the heavy summary treats it as a warning.
