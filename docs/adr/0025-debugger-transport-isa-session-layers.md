@@ -1,8 +1,8 @@
 # ADR 0025: Debugger architecture — transports, a debug-ISA table, one session contract
 
-**Status:** Proposed (design only). The owner approved the three-layer shape on
-2026-12-08. Implementation starts after the v1.0.0 tag, one 1.x minor per step
-(section 7).
+**Status:** Accepted, 2026-12-08. The owner accepted the three-layer shape and
+Q1–Q9 as recommended. Design only: implementation starts after the v1.0.0
+tag, one 1.x minor per step (section 7).
 **Last verified:** 2026-12-08, against `origin/main` at `90e731d15`
 **Related:** [ADR 0001](0001-cli-first-external-surface.md) (the CLI is the
 surface), [ADR 0009](0009-isa-agnostic-semantic-rules.md) (ISA logic is written
@@ -503,7 +503,8 @@ AArch64 natively.**
 
 ## Open questions for the owner
 
-Each has a recommended answer.
+**Decision (2026-12-08):** the owner accepted Q1–Q9 as recommended. The
+recommended answers below are the decisions.
 
 1. **Q1. Where do the program-counter and stack-pointer names come from?**
    `fission-cspec` parses the pspec, but it pulls `fission-midend-core`.
