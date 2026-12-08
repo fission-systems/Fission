@@ -159,14 +159,17 @@ fn returned_movw_movt_pair_is_not_narrowed_to_its_movw_half() {
     );
 }
 
-/// KNOWN FAILING (#2060, not fixed by this PR): the pair sits in a loop LATCH
-/// and the loop HEADER reads the register. The latch's `movt` never shares the
-/// movw's name for the header's read (the header is reached through a back
-/// edge, outside what the same-block join proves), so the header loads from the
-/// movw half alone (`rd = 1000`, address 0x3e8) instead of 0x603e8. Same output
-/// on main.
+/// The pair sits in a loop LATCH and the loop HEADER reads the register as a
+/// load address. The register's name is also bound by the preheader's load, so
+/// the movt's `rd & 0xffff` looked load-derived and the load-address-role check
+/// moved the movt to a fresh temp that nothing reads: the latch printed the
+/// movw half alone (`rd = 1000`, address 0x3e8) instead of 0x603e8.
+///
+/// Runs under the x86-64 preview options, where the name comes from the
+/// partial-GPR join family. Under `Arm32` options the same p-code renders
+/// correctly on main (checked), so this pins the shared invariant, not an
+/// ARM-only failure.
 #[test]
-#[ignore = "#2060: movw/movt pair in a loop latch read by the loop header prints the movw half only"]
 fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
     let r = rd();
     let x = uniq(0x900, 4);
@@ -236,9 +239,11 @@ fn movw_movt_pair_in_a_loop_latch_reaches_the_header_reader() {
         ],
     };
     let code = render_mlil_preview(&func, "latch", 0x1000, &preview_options()).expect("render");
-    // 0x603e8 = 394216; the movw half alone is 1000.
+    // 0x603e8 = 394216; the movw half alone is 1000. The unfolded spelling
+    // keeps both halves (`393216 | ... 1000 ...`). The movt half alone
+    // (393216) is not the value.
     assert!(
-        code.contains("394216") || code.contains("393216"),
+        code.contains("394216") || (code.contains("393216 |") && code.contains("1000")),
         "the latch's full value 0x603e8 must reach the header's read, got:\n{code}"
     );
 }

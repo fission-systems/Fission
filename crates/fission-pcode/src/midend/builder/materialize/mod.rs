@@ -1400,6 +1400,7 @@ impl<'a> PreviewBuilder<'a> {
             })
         };
         let mut lhs_name_is_proven_loop_carried = false;
+        let mut lhs_name_is_proven_join_shared = false;
         let mut lhs_name = if let Some(name) =
             self.instruction_select_half_binding_name(block, op_idx, output)
         {
@@ -1473,6 +1474,7 @@ impl<'a> PreviewBuilder<'a> {
             .live_register_lhs_name_for_partial_gpr_join_family(output)
             .filter(|(n, _)| name_claim_is_safe(self, n))
         {
+            lhs_name_is_proven_join_shared = true;
             self.ensure_live_register_binding(&name, binding_size);
             self.bind_materialized_output_to_existing_name(op, output, &name, true);
             name
@@ -1505,6 +1507,7 @@ impl<'a> PreviewBuilder<'a> {
             // return register gets a fresh temp and the cmov chain cannot compose.
             // When the prior is a full-width primary-return surface (rax) and this
             // write is EAX, alias join already returns that name.
+            lhs_name_is_proven_join_shared = true;
             self.bind_materialized_output_to_existing_name(
                 op,
                 output,
@@ -1573,7 +1576,17 @@ impl<'a> PreviewBuilder<'a> {
         // isn't recognized as `Ptr` until later type inference), leaving the
         // loop's induction variable never reassigned -- an infinite loop at
         // runtime, not merely a readability regression.
+        //
+        // The same holds for a name chosen by a join proof (the same-block
+        // register join, the partial-GPR join family): a reader in another
+        // block reads that name, so a fresh temp leaves the reader naming a
+        // variable whose assignment is the earlier definition. The role sets
+        // are keyed by name, so a bit-field update (`movt`:
+        // `(hi << 16) | (rd & 0xffff)`) reads `rd` under a name that an
+        // unrelated earlier load also bound, and looks load-derived although
+        // it reads this block's own `movw`.
         if !lhs_name_is_proven_loop_carried
+            && !lhs_name_is_proven_join_shared
             && self.materialized_lhs_conflicts_with_load_address_role(&lhs_name, &rhs)
         {
             lhs_name = self.bind_materialized_output_to_fresh_temp(
