@@ -4238,9 +4238,68 @@ guide that matches the version it is about to drive. A unit test checks every
 <code>fission_cli ...</code> line in the guide against the real command tree (subcommands,
 nested subcommands, flags) and every error code it names against the registry,
 so a renamed flag fails CI instead of an agent's session.</p>
+<h3 id="installing-the-guide-for-coding-agents-skill-install">Installing the guide for coding agents (<code>skill --install</code>)<a class="headerlink" href="#installing-the-guide-for-coding-agents-skill-install" title="Permanent link">&para;</a></h3>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-83-1"><a id="__codelineno-83-1" name="__codelineno-83-1" href="#__codelineno-83-1"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w">                        </span><span class="c1"># every agent found in your home directory</span>
+</span><span id="__span-83-2"><a id="__codelineno-83-2" name="__codelineno-83-2" href="#__codelineno-83-2"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--dry-run<span class="w">              </span><span class="c1"># print the paths, write nothing</span>
+</span><span id="__span-83-3"><a id="__codelineno-83-3" name="__codelineno-83-3" href="#__codelineno-83-3"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--dir<span class="w"> </span>.claude/skills<span class="w">   </span><span class="c1"># DIR/fission/SKILL.md instead</span>
+</span><span id="__span-83-4"><a id="__codelineno-83-4" name="__codelineno-83-4" href="#__codelineno-83-4"></a>fission_cli<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--force<span class="w">                </span><span class="c1"># also replace a SKILL.md that differs</span>
+</span><span id="__span-83-5"><a id="__codelineno-83-5" name="__codelineno-83-5" href="#__codelineno-83-5"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>skill<span class="w"> </span>--install<span class="w"> </span>--json
+</span></code></pre></div>
+<p><code>--install</code> writes the same bytes <code>fission_cli skill</code> prints as
+<code>fission/SKILL.md</code> in the user skill directory of each coding agent present on
+the machine. Nothing is downloaded. An agent counts as present when its own
+home directory exists:</p>
+<table>
+<thead>
+<tr>
+<th>Agent</th>
+<th>Present when</th>
+<th>Installs to</th>
+<th>Source (checked 2026-12-08)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Claude Code</td>
+<td><code>~/.claude</code></td>
+<td><code>~/.claude/skills/fission/SKILL.md</code></td>
+<td><a href="https://code.claude.com/docs/en/skills">Skills</a>, "Personal"</td>
+</tr>
+<tr>
+<td>Codex</td>
+<td><code>$CODEX_HOME</code> (default <code>~/.codex</code>)</td>
+<td><code>~/.agents/skills/fission/SKILL.md</code></td>
+<td><a href="https://developers.openai.com/codex/skills">Skills</a>, "USER" (<code>$HOME/.agents/skills</code>)</td>
+</tr>
+<tr>
+<td>OpenCode</td>
+<td><code>$XDG_CONFIG_HOME/opencode</code> (default <code>~/.config/opencode</code>)</td>
+<td><code>&lt;that dir&gt;/skills/fission/SKILL.md</code></td>
+<td><a href="https://opencode.ai/docs/skills">Skills</a>, "Global"</td>
+</tr>
+</tbody>
+</table>
+<p>OpenCode also reads <code>~/.claude/skills</code> and <code>~/.agents/skills</code>, so with several
+agents installed it sees the same guide more than once; the copies are
+identical. With no agent found and no <code>--dir</code>, the command is a usage error
+(exit 2, <code>usage_error</code>). <code>--dir DIR</code> installs into <code>DIR/fission/SKILL.md</code> only
+(for example a project's <code>.claude/skills</code> or <code>.agents/skills</code>), creating
+directories as needed. <code>--dir</code>, <code>--dry-run</code>, <code>--force</code> and <code>--json</code> need
+<code>--install</code>.</p>
+<p>Each target is reported as <code>installed</code>, <code>unchanged</code> (already this build's
+guide, not rewritten) or <code>skipped (differs)</code>: a file that differs from this
+build's guide, such as a local edit or another version's guide, is never
+replaced without <code>--force</code>. A skip is not a failure (exit 0); under
+<code>--json</code> the row says <code>"status": "skipped"</code> with <code>"previous": "differs"</code>, and
+a <code>skill_differs</code> warning reaches the envelope's <code>warnings</code>. With
+<code>--dry-run</code>, each status is what a real run would do and nothing is written.
+The <code>--json</code> payload is <code>{dry_run, force, skill, bytes, targets: [{agent,
+path, previous, status}], warnings}</code>; <code>agent</code> is <code>claude-code</code>, <code>codex</code>,
+<code>opencode</code>, or null for <code>--dir</code>. Schema: <code>fission_cli schema skill</code>
+(<a href="../schemas/cli-skill-data.v1.schema.json"><code>cli-skill-data.v1.schema.json</code></a>).</p>
 <h2 id="mcp-server-mcp">MCP server (<code>mcp</code>)<a class="headerlink" href="#mcp-server-mcp" title="Permanent link">&para;</a></h2>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-83-1"><a id="__codelineno-83-1" name="__codelineno-83-1" href="#__codelineno-83-1"></a>fission_cli<span class="w"> </span>mcp
-</span><span id="__span-83-2"><a id="__codelineno-83-2" name="__codelineno-83-2" href="#__codelineno-83-2"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span>/opt/fission/share/fission<span class="w"> </span>--no-db<span class="w"> </span>mcp
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a>fission_cli<span class="w"> </span>mcp
+</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a>fission_cli<span class="w"> </span>--resource-root<span class="w"> </span>/opt/fission/share/fission<span class="w"> </span>--no-db<span class="w"> </span>mcp
 </span></code></pre></div>
 <p>Serves the CLI's production commands to AI agents as a Model Context Protocol
 server: one JSON-RPC 2.0 message per line on stdin and stdout, protocol revisions
@@ -4464,12 +4523,12 @@ the copy matches). Design:
 <p>For AI agents and scripts that must branch on the result without parsing human
 text. Combine <code>--contract v1</code> (or <code>FISSION_CONTRACT=v1</code>) with the
 command's <code>--json</code> flag. <code>debug session --interactive</code> has a separate JSON
-Lines protocol, <code>schema</code> and <code>skill</code> return their own documents, and <code>mcp</code>
-is a JSON-RPC server that sets the contract on each call it makes. Design: <a href="../proposals/2026-10-26-agent-first-cli-contract/"><code>proposals/2026-10-26-agent-first-cli-contract.md</code></a>.</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-84-1"><a id="__codelineno-84-1" name="__codelineno-84-1" href="#__codelineno-84-1"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
-</span><span id="__span-84-2"><a id="__codelineno-84-2" name="__codelineno-84-2" href="#__codelineno-84-2"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>--fail-on-partial<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--json
-</span><span id="__span-84-3"><a id="__codelineno-84-3" name="__codelineno-84-3" href="#__codelineno-84-3"></a>fission_cli<span class="w"> </span>schema<span class="w">                 </span><span class="c1"># JSON Schema of the response envelope</span>
-</span><span id="__span-84-4"><a id="__codelineno-84-4" name="__codelineno-84-4" href="#__codelineno-84-4"></a>fission_cli<span class="w"> </span>schema<span class="w"> </span>--error-codes<span class="w">   </span><span class="c1"># stable error codes, kinds, exit codes</span>
+Lines protocol, <code>schema</code> and plain <code>skill</code> return their own documents
+(<code>skill --install --json</code> is a contract command), and <code>mcp</code> is a JSON-RPC server that sets the contract on each call it makes. Design: <a href="../proposals/2026-10-26-agent-first-cli-contract/"><code>proposals/2026-10-26-agent-first-cli-contract.md</code></a>.</p>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-85-1"><a id="__codelineno-85-1" name="__codelineno-85-1" href="#__codelineno-85-1"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>list<span class="w"> </span>app.exe<span class="w"> </span>--json
+</span><span id="__span-85-2"><a id="__codelineno-85-2" name="__codelineno-85-2" href="#__codelineno-85-2"></a>fission_cli<span class="w"> </span>--contract<span class="w"> </span>v1<span class="w"> </span>--fail-on-partial<span class="w"> </span>decomp<span class="w"> </span>app.exe<span class="w"> </span>--all<span class="w"> </span>--json
+</span><span id="__span-85-3"><a id="__codelineno-85-3" name="__codelineno-85-3" href="#__codelineno-85-3"></a>fission_cli<span class="w"> </span>schema<span class="w">                 </span><span class="c1"># JSON Schema of the response envelope</span>
+</span><span id="__span-85-4"><a id="__codelineno-85-4" name="__codelineno-85-4" href="#__codelineno-85-4"></a>fission_cli<span class="w"> </span>schema<span class="w"> </span>--error-codes<span class="w">   </span><span class="c1"># stable error codes, kinds, exit codes</span>
 </span></code></pre></div>
 <ul>
 <li>stdout is exactly one JSON document, success or failure; logs stay on stderr.</li>
