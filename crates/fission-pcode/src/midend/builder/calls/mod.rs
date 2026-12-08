@@ -2,7 +2,7 @@
 
 pub(super) use super::*;
 
-mod call_recovery;
+pub(in crate::midend::builder) mod call_recovery;
 pub(super) mod stack_address_sight;
 
 /// The stack frame the direct callee of call `op` proves from its own body:
