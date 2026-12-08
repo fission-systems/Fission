@@ -28,5 +28,6 @@ Short, durable decisions complement [`docs/architecture/ARCHITECTURE.md`](../arc
 | [0022](0022-one-binary-embedded-resources.md) | One binary — SLEIGH spec source and small packs embedded, FID external and optional with local `fid build`, packs built by Rust only, `utils/` removed |
 | [0023](0023-independent-proof-replay-shares-its-statement.md) | Independent kernels check the proof, not the statement: replay profiles name their kernels, count designs not binaries, never vote, and share the exporter, semantics and statement comparison (Accepted 2026-12-03: an optional external adapter only; #1349) |
 | [0024](0024-studio-browser-workbench.md) | Fission Studio is a browser workbench over `fission-wasm`; the no-GUI rule covers native front ends, and the CLI and its JSON contract stay the primary surface |
+| [0025](0025-debugger-transport-isa-session-layers.md) | Debugger architecture: transports (ptrace, Mach, Win32, emulator, rr; later gdb RSP and KDNET), a per-architecture debug-ISA table drawn from SLEIGH, and the unchanged `ExecutionBackend`/`debug` contract; new targets are additive 1.x minors (Proposed, design only) |
 
 New decisions: copy [`0000-template.md`](0000-template.md), bump the next number, link from this table.
