@@ -13,7 +13,7 @@ use super::printer::{
     AggregateShapeKey, AggregateVariantScope, AggregateVariantTable, aggregate_shape_key,
     aggregate_type_name, aggregate_variant_of, aggregate_variant_type_name, call_argument_type,
     is_aggregate_type_name, print_inferred_extern, print_unknown_arity_extern,
-    surface_type_definition_source,
+    surface_type_definition_source, type_byte_size,
 };
 use super::{
     HirExpr, HirFunction, HirLValue, HirStmt, MlilPreviewOptions, NirBinding, NirBindingOrigin,
@@ -1677,9 +1677,12 @@ struct AggregateShapes {
     /// The recovered type of each parameter and local, to tell which shape a
     /// member read through a variable belongs to.
     var_types: HashMap<String, NirType>,
-    /// Pairs of shapes the function treats as one value: where C needs the two
-    /// pointer types to be one type (assignment, return, an argument of the
-    /// same callee, the arms of a select), the shapes have to be one layout.
+    /// Pairs of shapes the function treats as one value: an assignment, a
+    /// return, an argument of the same callee, the arms of a select, a pointer
+    /// cast, a copy carried through casts. Such a pair is joined into one
+    /// layout only when the join loses and narrows no member the body uses
+    /// (see `ResolvedComponent::can_join`); two layouts that really disagree
+    /// stay two, which prints valid C (a cast is how C changes pointer types).
     flows: Vec<(ShapeNode, ShapeNode)>,
     return_type: Option<NirType>,
     call_arguments: HashMap<(String, usize), NirType>,
@@ -1826,8 +1829,10 @@ impl AggregateShapes {
 
     /// Cluster the shapes of each size into layouts.
     ///
-    /// Shapes the function treats as one value (see `flows`) are one
-    /// component and share a layout whatever they say; components are then
+    /// Shapes the function treats as one value (see `flows`) are joined into
+    /// one component when the join loses or narrows no member the body uses
+    /// (`ResolvedComponent::can_join`); shapes that really disagree stay in
+    /// separate components. Components are then
     /// visited fullest first (most members, then by key) and join the first
     /// layout they agree with. The result is a function of the shape set and
     /// the flows alone, and the plain `struct sN` is the layout that says the
@@ -1841,43 +1846,54 @@ impl AggregateShapes {
             }
             current
         }
-        let mut parent: BTreeMap<ShapeNode, ShapeNode> = BTreeMap::new();
-        for (a, b) in &self.flows {
-            let (ra, rb) = (find(&parent, a), find(&parent, b));
-            if ra != rb {
-                let (low, high) = if ra < rb { (ra, rb) } else { (rb, ra) };
-                parent.insert(high, low);
-            }
-        }
-        // size -> component representative -> its shapes.
-        let mut by_size: BTreeMap<u32, BTreeMap<ShapeNode, Vec<ResolvedShape>>> = BTreeMap::new();
-        for size in &self.copied {
-            by_size.entry(*size).or_default();
-        }
+        // One component per shape, then the flow edges join the components
+        // whose join loses nothing the body uses.
+        let mut components: BTreeMap<ShapeNode, ResolvedComponent> = BTreeMap::new();
         for (node, shape) in self.shapes {
             let size = node.0;
             let mut effective = shape.fields;
             for (offset, member) in shape.accessed {
                 merge_member(size, &mut effective, offset, member);
             }
-            let component = find(&parent, &node);
-            by_size
-                .entry(size)
-                .or_default()
-                .entry(component)
-                .or_default()
-                .push(ResolvedShape {
-                    key: node.1,
+            components.insert(
+                node.clone(),
+                ResolvedComponent {
+                    keys: vec![node.1],
                     members: effective,
                     read: shape.read,
-                });
+                },
+            );
+        }
+        let mut parent: BTreeMap<ShapeNode, ShapeNode> = BTreeMap::new();
+        for (a, b) in &self.flows {
+            let (ra, rb) = (find(&parent, a), find(&parent, b));
+            if ra == rb || ra.0 != rb.0 {
+                continue;
+            }
+            let (low, high) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            let size = low.0;
+            let joinable = match (components.get(&low), components.get(&high)) {
+                (Some(low), Some(high)) => low.can_join(size, high),
+                _ => false,
+            };
+            if joinable && let Some(high_component) = components.remove(&high) {
+                if let Some(low_component) = components.get_mut(&low) {
+                    low_component.join(size, high_component);
+                }
+                parent.insert(high, low);
+            }
+        }
+        // size -> its components.
+        let mut by_size: BTreeMap<u32, Vec<ResolvedComponent>> = BTreeMap::new();
+        for size in &self.copied {
+            by_size.entry(*size).or_default();
+        }
+        for (node, component) in components {
+            by_size.entry(node.0).or_default().push(component);
         }
         let mut out = AggregateLayouts::default();
         for (size, components) in by_size {
-            let mut components: Vec<ResolvedComponent> = components
-                .into_values()
-                .map(|shapes| ResolvedComponent::new(size, shapes))
-                .collect();
+            let mut components = components;
             components.sort_by(|a, b| {
                 b.members
                     .len()
@@ -1945,13 +1961,6 @@ impl AggregateShapes {
     }
 }
 
-/// One shape's members (declared and read) and the names read through it.
-struct ResolvedShape {
-    key: AggregateShapeKey,
-    members: Members,
-    read: AccessedNames,
-}
-
 /// The shapes joined by value flow, with the members they share.
 struct ResolvedComponent {
     keys: Vec<AggregateShapeKey>,
@@ -1960,43 +1969,55 @@ struct ResolvedComponent {
 }
 
 impl ResolvedComponent {
-    /// Shapes of one value must be one layout, so their members are merged
-    /// even where they disagree: fullest shape first, a member that says
-    /// less (a size-only member, which only records a store's width) giving
-    /// way to one that says more, otherwise the first member standing.
-    fn new(size: u32, mut shapes: Vec<ResolvedShape>) -> Self {
-        shapes.sort_by(|a, b| {
-            b.members
-                .len()
-                .cmp(&a.members.len())
-                .then_with(|| a.key.cmp(&b.key))
-        });
-        let mut component = ResolvedComponent {
-            keys: Vec::new(),
-            members: Members::new(),
-            read: AccessedNames::new(),
-        };
-        for shape in shapes {
-            component.keys.push(shape.key);
-            component.read.extend(shape.read);
-            for (offset, member) in shape.members {
-                match component.members.get_mut(&offset) {
-                    None => {
-                        component.members.insert(offset, member);
+    /// Whether the body reads or writes the member at `offset` by its name.
+    fn accessed(&self, offset: u32, member: &(String, NirType)) -> bool {
+        self.read.contains(&(offset, member.0.clone()))
+    }
+
+    /// Whether joining `other` into `self` loses or narrows no member the body
+    /// uses: where both sides use the member at an offset by name, the two
+    /// have to be the same member (name, type, and, for a size-only member,
+    /// extent). A member only one side uses simply wins over the other's.
+    fn can_join(&self, size: u32, other: &Self) -> bool {
+        other
+            .members
+            .iter()
+            .all(|(offset, member)| match self.members.get(offset) {
+                Some(held) if self.accessed(*offset, held) && other.accessed(*offset, member) => {
+                    member_agrees(size, *offset, held, &self.read, member, &other.read)
+                }
+                _ => true,
+            })
+    }
+
+    /// Join `other` into `self` (after `can_join`): at an offset both have, the
+    /// member the body uses wins; otherwise the one that says more, else the
+    /// first.
+    fn join(&mut self, size: u32, other: Self) {
+        let ResolvedComponent {
+            keys,
+            members,
+            read,
+        } = other;
+        for (offset, member) in members {
+            let incoming_used = read.contains(&(offset, member.0.clone()));
+            match self.members.get(&offset) {
+                None => {
+                    self.members.insert(offset, member);
+                }
+                Some(held) => {
+                    let held_used = self.accessed(offset, held);
+                    if incoming_used && !held_used {
+                        self.members.insert(offset, member);
+                    } else if !(held_used && !incoming_used) {
+                        merge_member(size, &mut self.members, offset, member);
                     }
-                    Some(held) if says_less(size, &held.1, &member.1) => {
-                        if !is_placeholder_member_name(&member.0, offset)
-                            || is_placeholder_member_name(&held.0, offset)
-                        {
-                            held.0 = member.0;
-                        }
-                        held.1 = member.1;
-                    }
-                    Some(_) => merge_member(size, &mut component.members, offset, member),
                 }
             }
         }
-        component
+        self.keys.extend(keys);
+        self.keys.sort();
+        self.read.extend(read);
     }
 }
 
@@ -2066,6 +2087,36 @@ fn member_agrees(
 ) -> bool {
     names_agree(offset, (name, a_read), (other_name, b_read))
         && member_types_agree(size, ty, other_ty)
+        && extent_kept(offset, name, ty, a_read, other_ty)
+        && extent_kept(offset, other_name, other_ty, b_read, ty)
+}
+
+/// A size-only member (`undefined16`) the body reads or writes by name is a
+/// member of that extent: it agrees only with a member of the same extent, so
+/// that a 16-byte store does not become a 4-byte one. One the body never
+/// names only records how wide some store was, and gives way.
+fn extent_kept(
+    offset: u32,
+    name: &str,
+    ty: &NirType,
+    read: &AccessedNames,
+    other: &NirType,
+) -> bool {
+    let Some(extent) = size_only_extent_of(ty) else {
+        return true;
+    };
+    if !read.contains(&(offset, name.to_string())) || *other == NirType::Unknown {
+        return true;
+    }
+    size_only_extent_of(other).or_else(|| type_byte_size(other)) == Some(extent)
+}
+
+/// The extent of a size-only member type (an aggregate with no members).
+fn size_only_extent_of(ty: &NirType) -> Option<u32> {
+    match ty {
+        NirType::Aggregate { size, fields } if fields.is_empty() => Some(*size),
+        _ => None,
+    }
 }
 
 /// Whether `ty` says strictly less than `other` about the same member.
@@ -5830,6 +5881,122 @@ mod global_decl_tests {
             ],
         );
         assert!(!rendered.contains("_variant_"), "{rendered}");
+    }
+
+    fn read_member(base: &str, name: &str, offset: u32, ty: NirType) -> HirStmt {
+        HirStmt::Expr(
+            HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Var(base.to_string())),
+                field_name: name.to_string(),
+                offset,
+                ty,
+            },
+            Default::default(),
+        )
+    }
+
+    fn call_with(target: &str, arg: &str) -> HirStmt {
+        HirStmt::Expr(
+            HirExpr::Call {
+                origin: None,
+                target: target.into(),
+                args: vec![HirExpr::Var(arg.to_string())],
+                ty: uint_ty(32),
+            },
+            Default::default(),
+        )
+    }
+
+    /// A size-only member the body writes by name is a member of that extent:
+    /// it must not agree with a narrower typed member, or the 16-byte store
+    /// would print as a 4-byte one (in either parameter order).
+    #[test]
+    fn a_size_only_member_written_by_name_keeps_its_extent() {
+        let typed = agg(32, vec![field(0, "field_0", uint_ty(32))]);
+        let stores = agg(32, vec![field(0, "field_0", fieldless_aggregate(16))]);
+        let store = HirStmt::Assign {
+            origin: Default::default(),
+            lhs: HirLValue::FieldAccess {
+                base: Box::new(HirExpr::Var("b".to_string())),
+                field_name: "field_0".to_string(),
+                offset: 0,
+                ty: fieldless_aggregate(16),
+            },
+            rhs: HirExpr::Var("x".to_string()),
+        };
+        for params in [
+            vec![("a", typed.clone()), ("b", stores.clone())],
+            vec![("b", stores.clone()), ("a", typed.clone())],
+        ] {
+            let rendered = render_function(params, vec![], vec![store.clone()]);
+            let b_type = declared_type(&rendered, "b");
+            assert!(
+                definition_of(&rendered, &b_type).contains("undefined16 field_0"),
+                "b's {b_type} must keep the 16-byte member: {rendered}"
+            );
+        }
+    }
+
+    /// Two layouts that really disagree about members the body reads stay two
+    /// layouts even when a call argument (`free(a); free(b)`) or a cast joins
+    /// them: merging would leave one of the members undeclared.
+    #[test]
+    fn conflicting_layouts_joined_by_a_call_or_cast_stay_split() {
+        let rendered = render_function(
+            vec![("a", len_layout()), ("b", cap_layout())],
+            vec![],
+            vec![
+                read_member("a", "len", 0, uint_ty(32)),
+                read_member("b", "cap", 0, uint_ty(64)),
+                call_with("free", "a"),
+                call_with("free", "b"),
+            ],
+        );
+        assert!(rendered.contains("_variant_"), "{rendered}");
+        assert!(rendered.contains("uint len;"), "{rendered}");
+        assert!(rendered.contains("cap;"), "{rendered}");
+
+        let through_cast = HirStmt::Expr(
+            HirExpr::FieldAccess {
+                base: Box::new(HirExpr::Cast {
+                    ty: NirType::Ptr(Box::new(cap_layout())),
+                    expr: Box::new(HirExpr::Var("a".to_string())),
+                }),
+                field_name: "cap".to_string(),
+                offset: 0,
+                ty: uint_ty(64),
+            },
+            Default::default(),
+        );
+        let rendered = render_function(
+            vec![("a", len_layout())],
+            vec![],
+            vec![read_member("a", "len", 0, uint_ty(32)), through_cast],
+        );
+        assert!(rendered.contains("uint len;"), "{rendered}");
+        assert!(rendered.contains("cap;"), "{rendered}");
+    }
+
+    /// When a flow joins two layouts that name one offset differently, the
+    /// member the body uses is the one declared, whichever layout was first.
+    #[test]
+    fn a_joined_layout_declares_the_member_the_body_uses() {
+        for params in [
+            vec![("a", len_layout()), ("b", cap_layout())],
+            vec![("b", cap_layout()), ("a", len_layout())],
+        ] {
+            let rendered = render_function(
+                params,
+                vec![],
+                vec![read_member("a", "len", 0, uint_ty(32)), assign("b", "a")],
+            );
+            assert!(!rendered.contains("_variant_"), "{rendered}");
+            let ty = declared_type(&rendered, "a");
+            assert!(
+                definition_of(&rendered, &ty).contains("uint len;"),
+                "{rendered}"
+            );
+        }
     }
 
     /// A placeholder read through a nested member (`a->inner.field_0`) is a

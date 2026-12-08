@@ -277,6 +277,11 @@ thread_local! {
 
 /// While alive, same-sized layouts of one function that cannot share a
 /// definition print under distinct names (see `layered`'s clustering).
+///
+/// Functions that report type names beside the printed code take a reference
+/// to one, so their callers have to have entered a scope first. That is a
+/// convention checked by the signature, not a proof: `enter` is crate-visible
+/// and can be called with any table.
 pub(crate) struct AggregateVariantScope(Option<AggregateVariantTable>);
 
 impl AggregateVariantScope {
