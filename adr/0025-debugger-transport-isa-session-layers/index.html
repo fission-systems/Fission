@@ -1,0 +1,2530 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
+      
+      
+      
+        <link rel="canonical" href="https://docs.fission-systems.dev/adr/0025-debugger-transport-isa-session-layers/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/images/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+    
+    
+      
+        <title>ADR 0025: Debugger architecture — transports, a debug-ISA table, one session contract - Fission</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.ec1eaa64.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.ab4e12ef.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#adr-0025-debugger-architecture-transports-a-debug-isa-table-one-session-contract" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+<header class="md-header" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="Fission" class="md-header__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            Fission
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              ADR 0025: Debugger architecture — transports, a debug-ISA table, one session contract
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m14.3 16-.7-2h-3.2l-.7 2H7.8L11 7h2l3.2 9zM20 8.69V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12zm-9.15 3.96h2.3L12 9z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_2" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="indigo" data-md-color-accent="indigo"  aria-label="Switch to system preference"  type="radio" name="__palette" id="__palette_2">
+    
+      <label class="md-header__button md-icon" title="Switch to system preference" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 18c-.89 0-1.74-.2-2.5-.55C11.56 16.5 13 14.42 13 12s-1.44-4.5-3.5-5.45C10.26 6.2 11.11 6 12 6a6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+            
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../.." class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../PROJECT_MAP/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Project Map
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../CLI/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  CLI Guide
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Architecture
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../BENCHMARK_FRESHBENCH/" class="md-tabs__link">
+          
+  
+  
+  Benchmarks
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../EVALUATION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Evaluation
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../BREAK_FISSION/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Break Fission
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../contributing/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Contributing
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../MALWARE_SAMPLE_POLICY/" class="md-tabs__link">
+          
+  
+  
+  Developer Policies
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../changelog/v1.0.0/" class="md-tabs__link">
+          
+  
+  
+  Release Notes
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="Fission" class="md-nav__button md-logo" aria-label="Fission" data-md-component="logo">
+      
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3m0 3.54C9.64 9.35 6.5 8 3 8v11c3.5 0 6.64 1.35 9 3.54 2.36-2.19 5.5-3.54 9-3.54V8c-3.5 0-6.64 1.35-9 3.54"/></svg>
+
+    </a>
+    Fission
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/fission-systems/Fission" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    fission-systems/Fission
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../PROJECT_MAP/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Project Map
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CLI/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI Guide
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/ARCHITECTURE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Architecture
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Benchmarks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Benchmarks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BENCHMARK_FRESHBENCH/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    FreshBench
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../QUALITY_METRICS/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Quality metrics
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../EVALUATION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Evaluation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../BREAK_FISSION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Break Fission
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Developer Policies
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Developer Policies
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../MALWARE_SAMPLE_POLICY/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Malware Sample Policy
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../VERSIONING/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Versioning
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../CI_RELEASE_GATES/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CI and release gates
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../RELEASE/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../DISTRIBUTION/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Distribution channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+      
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+          
+        
+        <input class="md-nav__toggle md-toggle md-toggle--indeterminate" type="checkbox" id="__nav_10" >
+        
+          
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Release Notes
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Release Notes
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v1.0.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 1.0.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.8.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.8.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.7.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.7.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.6.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.6.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.5.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.5.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.4.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.4.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.3.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.3.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.1/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.1
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.2.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.2.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.9/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.9
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.8/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.8
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.7/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.7
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.6/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.6
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.5/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.5
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.4/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.4
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.3/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.3
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../changelog/v0.1.2/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Fission 0.1.2
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#title" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Title
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Context
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Context">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-each-backend-supports" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What each backend supports
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#where-the-architecture-code-is" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Where the architecture code is
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#unsafe" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        unsafe
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#already-isa-agnostic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Already ISA-agnostic
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#static-and-dynamic" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Static and dynamic
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decision
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Decision">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#1-three-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        1. Three layers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-the-debug-isa-table" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. The debug-ISA table
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-the-transport-boundary" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. The transport boundary
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#4-kernel-debugging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        4. Kernel debugging
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#5-in-tree-transports-versus-rfc-0001-providers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        5. In-tree transports versus RFC 0001 providers
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#6-static-and-dynamic-stay-separate-crates" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        6. Static and dynamic stay separate crates
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#7-migration-order-one-minor-each" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Migration order, one minor each
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Consequences">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#positive" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Positive
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#costs-and-risks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Costs and risks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#not-decided-here" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Not decided here
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#open-questions-for-the-owner" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Open questions for the owner
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+  
+
+
+<h1 id="adr-0025-debugger-architecture-transports-a-debug-isa-table-one-session-contract">ADR 0025: Debugger architecture — transports, a debug-ISA table, one session contract<a class="headerlink" href="#adr-0025-debugger-architecture-transports-a-debug-isa-table-one-session-contract" title="Permanent link">&para;</a></h1>
+<p><strong>Status:</strong> Accepted, 2026-12-08. The owner accepted the three-layer shape and
+Q1–Q9 as recommended. Design only: implementation starts after the v1.0.0
+tag, one 1.x minor per step (section 7).
+<strong>Last verified:</strong> 2026-12-08, against <code>origin/main</code> at <code>90e731d15</code>
+<strong>Related:</strong> <a href="../0001-cli-first-external-surface/">ADR 0001</a> (the CLI is the
+surface), <a href="../0009-isa-agnostic-semantic-rules/">ADR 0009</a> (ISA logic is written
+once, ISA differences live in tables), <a href="../0017-ghidra-is-not-an-oracle/">ADR 0017</a>
+(correctness comes from native execution and manuals),
+<a href="../../VERSIONING/"><code>docs/VERSIONING.md</code></a> (1.x is additive),
+fission-systems/fission-plugin-api RFC 0001
+(<code>docs/rfcs/0001-general-extension-protocol.md</code>, accepted 2026-12-08)</p>
+<h2 id="title">Title<a class="headerlink" href="#title" title="Permanent link">&para;</a></h2>
+<p>Split the debugger into three layers: <strong>transports</strong> that control a target, a
+per-architecture <strong>debug-ISA table</strong>, and the existing <strong>session and contract</strong>
+(<code>ExecutionBackend</code>, the <code>debug</code> JSON contract, the TTD timeline). Add targets
+as transports and architectures as table rows, never as new <code>cfg(target_arch)</code>
+branches.</p>
+<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
+<p>Fission is a static and dynamic binary-analysis platform. The owner wants the
+native debuggers kept and generalized across architecture × OS, including
+kernel debugging. Today each OS backend carries its own copy of the
+architecture facts, and the copies cover different architectures.</p>
+<p>Everything below was measured at <code>90e731d15</code>. Paths are relative to
+<code>crates/fission-dynamic/src/debug/</code> unless they start with <code>crates/</code>, <code>docs/</code>
+or <code>.github/</code>.</p>
+<h3 id="what-each-backend-supports">What each backend supports<a class="headerlink" href="#what-each-backend-supports" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Backend (<code>DebugBackendKind</code>)</th>
+<th>Host OS</th>
+<th>Target ISA</th>
+<th>How the ISA is chosen</th>
+<th>Evidence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>linux_ptrace</code></td>
+<td>Linux and Android (<code>platform/mod.rs:57-66</code>)</td>
+<td>Registers: x86-64 only. Other hosts get "native register access on Linux is implemented for x86-64 hosts only"</td>
+<td>Compile time, <code>cfg(target_arch)</code></td>
+<td><code>platform/linux/debugger.rs:26-37</code>, <code>:111-117</code>, <code>:1216-1221</code></td>
+</tr>
+<tr>
+<td><code>macos_native</code> (ptrace + Mach task port)</td>
+<td>macOS</td>
+<td>x86-64, AArch64, whichever the build is for</td>
+<td>Compile time, <code>cfg(target_arch)</code></td>
+<td><code>platform/macos/regs.rs:10-31</code>, <code>:91-100</code>, <code>:116</code>, <code>:184</code></td>
+</tr>
+<tr>
+<td><code>windows_native</code> (Win32 Debug API)</td>
+<td>Windows, x86-64 build only (<code>.github/workflows/cd.yml:55</code>)</td>
+<td>x64, and x86 under WOW64. No ARM64.</td>
+<td>Run time, <code>is_wow64</code> from <code>IsWow64Process2</code></td>
+<td><code>platform/windows/debugger/mod.rs:40</code>, <code>:146</code>, <code>register.rs:13</code>, <code>execution.rs:270</code></td>
+</tr>
+<tr>
+<td><code>emulator</code></td>
+<td>any, wasm included</td>
+<td>Any language <code>fission_emulator::arch::ArchInfo::from_language_id</code> accepts: x86, x86-64, AArch64, ARM, MIPS, PowerPC, s390x, Alpha, MicroBlaze, Nios II, SuperH, …</td>
+<td>Run time, the SLEIGH language id of the loaded binary</td>
+<td><code>emulator_backend.rs:242-246</code>, <code>crates/fission-emulator/src/arch/mod.rs:915-955</code></td>
+</tr>
+<tr>
+<td>rr (<code>TimeTravelDebugger</code>, not an <code>ExecutionBackend</code>)</td>
+<td>Linux</td>
+<td>Whatever gdb reports</td>
+<td>Run time (<code>detect_target_arch</code>)</td>
+<td><code>rr/trace.rs:409-417</code> spawns <code>rr replay -i</code> (GDB/MI), <code>:599</code>, <code>:704</code></td>
+</tr>
+</tbody>
+</table>
+<p>There is a defect behind the first row: <strong>the Linux backend's capability report
+does not match its behavior on non-x86-64 hosts.</strong> <code>capabilities()</code>
+(<code>platform/linux/debugger.rs:450-486</code>) reports the backend <code>available</code> and
+reports <code>software_breakpoints</code>, <code>single_step</code> and <code>register_read</code> as supported,
+on any host. On an AArch64 host, <code>set_sw_breakpoint</code> still writes <code>0xCC</code> into
+the low byte of the instruction word (<code>:1061-1062</code>; also the step-off path,
+<code>:172</code>), which corrupts a 4-byte A64 instruction, and every register operation
+fails. Release builds ship this backend for <code>aarch64-unknown-linux-gnu</code> and
+<code>aarch64-linux-android</code> (<code>.github/workflows/cd.yml:41</code>, <code>:46</code>;
+<code>crates/fission-cli/Cargo.toml:40-41</code> turns <code>debugger</code> on by default). I have
+not checked whether a CLI path reaches the breakpoint write before a register
+read fails. Q3 asks whether to fix this before 1.1.</p>
+<p>The user-facing text is out of date as well. <code>debug --help</code>
+(<code>crates/fission-cli/src/cli/args/debug.rs:12</code>), <code>traits.rs:16</code> and
+<code>platform/mod.rs:20</code> all still say macOS native control is a stub or not
+implemented. <code>docs/CLI.md:460-465</code> is correct.</p>
+<h3 id="where-the-architecture-code-is">Where the architecture code is<a class="headerlink" href="#where-the-architecture-code-is" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>57 <code>cfg(target_arch)</code> attributes, in two files:</strong> <code>platform/macos/regs.rs</code>
+  has 37 and <code>platform/linux/debugger.rs</code> has 20. No other file in
+  <code>fission-dynamic</code> or <code>fission-cli</code> has one.</li>
+<li><strong>Windows has none, because it hard-codes x86.</strong></li>
+<li>20 lines under <code>platform/windows/</code> contain the <code>0xCC</code> literal (tests
+    included). In 19 of them it is the <code>INT3</code> byte. The 20th
+    (<code>debugger/mod.rs:3180</code>) is a test address offset.</li>
+<li>The trap flag is set as <code>EFlags | 0x100</code> (<code>execution.rs:29</code>, <code>:288</code>,
+    <code>:320</code>).</li>
+<li>The context flags are <code>CONTEXT_AMD64</code> (<code>mod.rs:69</code>).</li>
+<li>Windows does not call <code>classify_trap</code>.</li>
+<li>Hardware breakpoints are written to DR0–DR3 (<code>register.rs:206-303</code>).
+    <code>ExecutionBackend</code> has no method for them, and the CLI refuses <code>hw-bp</code>
+    (<code>crates/fission-cli/src/cli/oneshot/debug.rs:525-536</code>).</li>
+<li><strong>The same constant is spelled out in several places:</strong></li>
+<li>PC advance after a breakpoint: <code>platform/linux/debugger.rs:66</code> and
+    <code>platform/macos/regs.rs:26-31</code>.</li>
+<li>Breakpoint bytes: <code>macos/regs.rs:21-24</code>, Linux <code>:172</code> and <code>:1062</code>, and the
+    19 Windows lines.</li>
+<li>Single-step bit: <code>macos/regs.rs:91-100</code> and <code>windows/debugger/execution.rs</code>.</li>
+<li>Step-off-breakpoint logic is written three times: Linux
+    <code>step_over_breakpoint</code> (<code>:142</code>), macOS <code>begin_step</code>/<code>finish_step</code>
+    (<code>:238</code>, <code>:288</code>) and Windows <code>step_off_breakpoint</code> (<code>execution.rs:70</code>).</li>
+<li><strong>Register naming has two hand-written sources:</strong></li>
+<li>GDB register numbering for x86, x86-64 and AArch64, used by rr, in
+    <code>crates/fission-ttd/src/types.rs:229-277</code>;</li>
+<li>the emulator's <code>ArchInfo</code> <code>pc_reg</code>, <code>sp_reg</code> and <code>gp_regs</code>
+    (<code>crates/fission-emulator/src/arch/mod.rs:131-161</code>).</li>
+</ul>
+<h3 id="unsafe"><code>unsafe</code><a class="headerlink" href="#unsafe" title="Permanent link">&para;</a></h3>
+<p><code>grep -w unsafe</code> finds 165 lines in <code>crates/fission-dynamic/src</code>. 160 of them
+are in <code>debug/platform/</code>: 111 for Windows, 45 for macOS (<code>mach.rs</code> has 44) and
+4 for Linux. The other 5 (<code>memory.rs:2248-2313</code>) are inside the
+<code>#[cfg(test)]</code> module that starts at <code>memory.rs:1155</code>. So all production
+<code>unsafe</code> is in the OS transports. (Earlier the same day the count was 158 of
+163; <code>main</code> has moved since.)</p>
+<h3 id="already-isa-agnostic">Already ISA-agnostic<a class="headerlink" href="#already-isa-agnostic" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong><code>classify_trap</code></strong> (<code>platform/trap.rs:34-47</code>) decides breakpoint versus step
+  from two inputs: how the thread was resumed, and where it stopped. The only
+  per-ISA input is <code>pc_advance</code>. Linux (<code>:991</code>) and macOS (<code>:343</code>) call it.</li>
+<li><strong><code>overlay_original_bytes</code></strong> (<code>trap.rs:55-76</code>) does not depend on the ISA.</li>
+<li><strong><code>RegisterState</code></strong> (<code>crates/fission-ttd/src/types.rs:28-33</code>) is keyed by
+  name and holds values wider than 64 bits (<code>RegisterValue::Wide</code>). Any SLEIGH
+  register name fits without a schema change.</li>
+<li><strong>The capability report</strong> has an open shape. <code>backend</code>, <code>reason</code> and
+  <code>requirements</code> are free strings, and every object has
+  <code>additionalProperties: true</code> (<code>docs/schemas/cli-debug-data.v1.schema.json:13</code>,
+  <code>:21</code>, <code>:49</code>, <code>:64</code>).</li>
+<li><strong>SLEIGH already exposes the register file.</strong>
+  <code>fission_sleigh::runtime::try_register_map_for_load_spec</code>
+  (<code>crates/fission-sleigh/src/runtime/mod.rs:261</code>) returns name → (space,
+  offset, size), read from the compiled <code>.sla</code>. <code>fission-dynamic</code> already
+  depends on <code>fission-sleigh</code>.</li>
+<li><strong>The program-counter name is in the pspec</strong> (<code>&lt;programcounter&gt;</code>), but it is
+  parsed in <code>fission-cspec</code> (<code>crates/fission-cspec/src/pspec.rs:46-49</code>).
+  <code>fission-cspec</code> depends on <code>fission-midend-core</code>, which <code>fission-dynamic</code>
+  does not depend on today. See Q1.</li>
+</ul>
+<h3 id="static-and-dynamic">Static and dynamic<a class="headerlink" href="#static-and-dynamic" title="Permanent link">&para;</a></h3>
+<p><code>fission-dynamic</code>'s normal dependency closure (<code>cargo tree -e normal</code>) contains
+<code>fission-{core,emulator,evidence,loader,pcode-ir,resources,signatures,slacomp,sleigh,sleigh-specs,solver,ttd,util}</code>.
+It contains no <code>fission-static</code>, <code>fission-pcode</code>, <code>fission-decompiler</code>,
+<code>fission-midend-*</code> or <code>fission-analysis-*</code>. No static crate depends on
+<code>fission-dynamic</code>; only leaf consumers (<code>fission-cli</code>, <code>fission-script</code>) depend
+on both.</p>
+<p>The check that was meant to enforce this,
+<code>scripts/check_no_fission_analysis_dependency.sh</code>, is <strong>no longer on main</strong>.
+"chore: keep only scripts/test/ in git tracking" (<code>f0b8c5453</code>) removed it. The
+boundary holds by convention only.</p>
+<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
+<h3 id="1-three-layers">1. Three layers<a class="headerlink" href="#1-three-layers" title="Permanent link">&para;</a></h3>
+<div class="language-text highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a> fission_cli debug … (JSON contract v1)      TTD timeline (fission-ttd)
+</span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>              │                                        ▲
+</span><span id="__span-0-3"><a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>   ┌──────────▼────────────────────────────────────────┴──────────┐
+</span><span id="__span-0-4"><a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>   │ 3. Session: ExecutionBackend (unchanged public trait)         │
+</span><span id="__span-0-5"><a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>   │    breakpoint table, step-off, classify_trap, overlay,        │
+</span><span id="__span-0-6"><a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>   │    capability derivation, timeline recording: written once    │
+</span><span id="__span-0-7"><a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>   └──────────┬──────────────────────────────┬────────────────────┘
+</span><span id="__span-0-8"><a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>              │ crate-private Transport      │ uses
+</span><span id="__span-0-9"><a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>   ┌──────────▼───────────┐       ┌──────────▼──────────────────────┐
+</span><span id="__span-0-10"><a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>   │ 1. Transports         │       │ 2. Debug-ISA table               │
+</span><span id="__span-0-11"><a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>   │ ptrace · Mach · Win32 │       │ one row per SLEIGH language      │
+</span><span id="__span-0-12"><a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>   │ emulator · rr         │       │ family; register file from .sla; │
+</span><span id="__span-0-13"><a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>   │ gdb-remote (1.2)      │       │ breakpoint/step/hw-bp by hand    │
+</span><span id="__span-0-14"><a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>   │ kdnet (1.3)           │       └──────────────────────────────────┘
+</span><span id="__span-0-15"><a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>   │ debug/1 provider (RFC)│
+</span><span id="__span-0-16"><a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>   └───────────────────────┘
+</span></code></pre></div>
+<p>The ISA is a property of the <strong>target</strong>, known at run time. It comes from the
+loaded binary's language id, the Mach task's CPU type, <code>IsWow64Process2</code>, or a
+remote stub's <code>target.xml</code>. It is never assumed to be the host's. Some OS API
+types exist on only one host architecture (Linux <code>user_regs_struct</code> is the
+example). <code>cfg(target_arch)</code> stays only around those, inside that transport's
+register-layout module.</p>
+<h3 id="2-the-debug-isa-table">2. The debug-ISA table<a class="headerlink" href="#2-the-debug-isa-table" title="Permanent link">&para;</a></h3>
+<p>There is one row per SLEIGH language family (x86-64, x86, AArch64, ARM/Thumb,
+RISC-V, MIPS, PowerPC, …), keyed by language id. Adding an architecture means
+adding a row and its register layouts. It means no new control flow in a
+transport or the session (ADR 0009).</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Meaning</th>
+<th>Source</th>
+<th>Where it lives today</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>language_id</code></td>
+<td>key</td>
+<td>SLEIGH</td>
+<td><code>ArchInfo::from_language_id</code> match arms</td>
+</tr>
+<tr>
+<td>register file: names, sizes, (space, offset)</td>
+<td>what <code>RegisterState</code> may contain</td>
+<td><strong>SLEIGH</strong>: <code>try_register_map_for_load_spec</code></td>
+<td>Mach word offsets, <code>user_regs_struct</code>, <code>CONTEXT</code>, gdb numbering, each by hand</td>
+</tr>
+<tr>
+<td>pointer size, endianness</td>
+<td>memory decoding</td>
+<td><strong>SLEIGH</strong> language definition</td>
+<td><code>ArchInfo</code></td>
+</tr>
+<tr>
+<td>program-counter name</td>
+<td><code>RegisterState::pc</code></td>
+<td><strong>SLEIGH pspec</strong> <code>&lt;programcounter&gt;</code> (Q1)</td>
+<td><code>ArchInfo::pc_reg</code>, <code>macos/regs.rs</code></td>
+</tr>
+<tr>
+<td>stack-pointer name</td>
+<td><code>stack-peek/pop/push</code></td>
+<td><strong>cspec</strong> <code>&lt;stackpointer&gt;</code> (Q1)</td>
+<td><code>ArchInfo::sp_reg</code>, Windows <code>stack.rs</code></td>
+</tr>
+<tr>
+<td>software breakpoint encodings, per mode (ARM vs Thumb, compressed RISC-V)</td>
+<td>bytes the session writes</td>
+<td><strong>by hand</strong>, from the architecture manual</td>
+<td><code>macos/regs.rs:21-24</code>, Linux <code>:1062</code>, Windows (19 lines)</td>
+</tr>
+<tr>
+<td>breakpoint alignment and length</td>
+<td>rejects a misaligned <code>bp</code></td>
+<td>by hand</td>
+<td>none (bug class)</td>
+</tr>
+<tr>
+<td><code>pc_advance</code> after a breakpoint trap</td>
+<td>input to <code>classify_trap</code></td>
+<td>by hand (<code>INT3</code> 1, <code>BRK</code> 0)</td>
+<td><code>linux/debugger.rs:66</code>, <code>macos/regs.rs:26-31</code></td>
+</tr>
+<tr>
+<td>single-step mechanism</td>
+<td><code>TrapFlag {register, bit}</code>, <code>DebugStateBit {register, bit}</code>, or <code>Software</code></td>
+<td>by hand. <code>Software</code> computes successor addresses from the <strong>SLEIGH lift</strong> of the current instruction, so it is written once for every ISA without hardware stepping</td>
+<td><code>macos/regs.rs:91-100</code>, <code>windows/…/execution.rs</code></td>
+</tr>
+<tr>
+<td>trap syndrome decoding</td>
+<td>which architectural exception code means breakpoint, step or watchpoint (x86 <code>#BP</code>=3, <code>#DB</code>=1; AArch64 ESR EC <code>0x3C</code>, <code>0x32</code>, …)</td>
+<td>by hand, from the manual</td>
+<td><code>macos/regs.rs:42-75</code></td>
+</tr>
+<tr>
+<td>hardware breakpoints and watchpoints</td>
+<td>slot count, legal lengths and alignment, kinds (exec, write, read/write), control encoding (DR7; DBGBCR/DBGWCR)</td>
+<td>by hand; a transport may report a smaller live slot count</td>
+<td><code>windows/…/register.rs:206-303</code></td>
+</tr>
+<tr>
+<td>flag bits</td>
+<td><code>get-flag</code> and <code>set-flag</code> names to bit positions</td>
+<td>by hand</td>
+<td>Windows <code>register.rs</code></td>
+</tr>
+</tbody>
+</table>
+<p><strong>Register layouts are not part of the ISA row.</strong> A layout is a list of (SLEIGH
+name, byte offset, size) for one (transport, ISA) pair: Mach thread state,
+<code>user_regs_struct</code>/<code>NT_PRSTATUS</code>, <code>CONTEXT</code>/<code>WOW64_CONTEXT</code>. These are written
+by hand as data. The <code>gdb-remote</code> transport builds its layout at run time from
+the stub's <code>target.xml</code> (<code>qXfer:features:read</code>), with a small per-ISA alias
+table from gdb names to SLEIGH names. That table replaces the numbering
+functions in <code>fission-ttd</code>.</p>
+<p><strong>Conformance tests run for every row on every host, with no process:</strong></p>
+<ul>
+<li>Each breakpoint encoding, lifted through SLEIGH, must be one instruction of
+  the stated length whose p-code is a trap or breakpoint user-op. A typo in the
+  hand-written bytes fails here.</li>
+<li>Every layout name must exist in the language's <code>.sla</code> register map with the
+  same size.</li>
+<li>The program-counter name must equal the pspec's <code>&lt;programcounter&gt;</code>.</li>
+<li><code>classify_trap</code> gets table-driven cases for every row's <code>pc_advance</code>.</li>
+</ul>
+<h3 id="3-the-transport-boundary">3. The transport boundary<a class="headerlink" href="#3-the-transport-boundary" title="Permanent link">&para;</a></h3>
+<p><code>ExecutionBackend</code> (<code>traits.rs:39</code>) stays the only public debugging trait. Its
+methods and their default "not supported" errors are unchanged. Below it, a
+<strong>crate-private</strong> <code>Transport</code> trait carries only what differs between OS APIs
+and wire protocols. It is not part of any contract, so 1.x minors can change
+it.</p>
+<p>A transport provides:</p>
+<ul>
+<li><strong>Target description:</strong> OS, language id (or the facts to resolve one),
+  pointer size, and target kind: <code>process</code>, <code>kernel</code> or <code>bare_metal</code>.</li>
+<li><strong>Run control:</strong> resume a context set with continue or step, interrupt,
+  kill, detach, and wait for the next stop with a timeout.</li>
+<li><strong>Stops:</strong> <code>{reason, context, pc, …}</code>. The reason is breakpoint, watchpoint,
+  step, interrupt, signal, exception, exited or detached. That is RFC 0001's
+  <code>debug.stopped</code> set, so a <code>debug/1</code> provider maps onto it 1:1. Module-load
+  and thread events, which <code>DebugEvent</code> already carries (<code>types.rs:151-161</code>), are an additive
+  <code>module</code> or <code>thread</code> reason on top. RFC 0001 would add them to <code>debug/1</code> as
+  a namespace minor.</li>
+<li><strong>Contexts:</strong> threads for a process, CPUs for a kernel or bare-metal target.</li>
+<li><strong>Memory:</strong> exact and partial reads and writes. The <code>virtual</code> space is
+  required. <code>physical</code> is optional and advertised.</li>
+<li><strong>Registers:</strong> raw reads and writes in the transport's layout. The session
+  maps them to <code>RegisterState</code> through the layout.</li>
+<li><strong>Breakpoint kinds,</strong> in two styles:</li>
+<li><em>session-inserted</em> software breakpoints: the transport writes memory. The
+    session writes the ISA row's bytes and owns overlay, step-off and
+    <code>classify_trap</code>.</li>
+<li><em>transport-inserted</em> breakpoints: RSP <code>Z0</code>–<code>Z4</code>, KD breakpoints, DR
+    registers. A transport-inserted software breakpoint reports the stop PC
+    already rewound, so <code>pc_advance</code> does not apply. The transport declares
+    which style it uses.</li>
+</ul>
+<p>The session layer holds the logic that is written three times today: the
+breakpoint table, step-off-breakpoint, trap classification, overlay of original
+bytes, and timeline recording after the PC rewind. Today's backends move onto
+it one at a time. <code>NativeSession&lt;T: Transport&gt;</code> implements <code>ExecutionBackend</code>
+for each.</p>
+<p><strong>Capabilities report the OS × arch × transport matrix honestly.</strong>
+<code>capabilities()</code> stops being a hand-written list per backend. It is derived:</p>
+<ol>
+<li>An operation is <code>supported</code> only when the transport implements it <strong>and</strong>
+   the target's ISA row has every field the operation needs:</li>
+<li>software breakpoints need encodings;</li>
+<li><code>single_step</code> needs a step mechanism;</li>
+<li>register read and write need a layout for this (transport, ISA) pair;</li>
+<li>hardware breakpoints need slots.</li>
+<li>A known gap stays an explicit <code>unsupported</code> with a typed reason. One new
+   reason, <code>architecture_not_supported_by_transport</code>, covers today's AArch64
+   Linux case. It is never <code>supported</code> followed by a run-time error.</li>
+<li>Before attach, a side-effect-free query does not know the target ISA. It
+   reports for the host ISA when the transport is native. For a remote
+   <code>--target</code> it marks ISA-dependent operations <code>conditional</code> on a new
+   requirement, <code>target_architecture_in_debug_table</code>.</li>
+<li>The report gains two additive fields:</li>
+<li><code>transport</code>: <code>ptrace</code>, <code>mach</code>, <code>win32</code>, <code>emulator</code>, <code>rr</code>, <code>gdb_remote</code>,
+     <code>kdnet</code> or <code>provider</code>;</li>
+<li><code>target</code>: <code>{os, architecture, language_id, kind}</code> once known.</li>
+</ol>
+<p><code>host</code> keeps its meaning. <code>backend</code> gains the new values <code>gdb_remote</code>,
+   <code>kdnet</code> and <code>provider</code>; existing values do not change.</p>
+<h3 id="4-kernel-debugging">4. Kernel debugging<a class="headerlink" href="#4-kernel-debugging" title="Permanent link">&para;</a></h3>
+<p><strong>The RSP path (1.2): one client, many targets.</strong> The <code>gdb_remote</code> transport
+is a pure-Rust gdb Remote Serial Protocol client with <code>#![forbid(unsafe_code)]</code>
+on its module. It uses only <code>std::net</code>, over TCP and Unix sockets. The packets
+it needs:</p>
+<ul>
+<li><code>qSupported</code>, <code>QStartNoAckMode</code>, <code>?</code>;</li>
+<li><code>qXfer:features:read:target.xml</code>, which gives the register layout and
+  architecture;</li>
+<li><code>g</code>/<code>G</code>/<code>p</code>/<code>P</code>, <code>m</code>/<code>M</code>/<code>x</code>/<code>X</code>, <code>Z0</code>–<code>Z4</code>/<code>z</code>;</li>
+<li><code>vCont</code>/<code>c</code>/<code>s</code>, <code>T</code>/<code>S</code>/<code>W</code>/<code>X</code> stop replies;</li>
+<li><code>qfThreadInfo</code>/<code>qsThreadInfo</code>, <code>Hg</code>/<code>Hc</code>.</li>
+</ul>
+<p>The same client reaches:</p>
+<ul>
+<li>QEMU system emulation (<code>-s -S</code>, every architecture QEMU emulates; vCPUs
+  appear as threads; physical memory through <code>Qqemu.PhyMemMode</code> where QEMU
+  advertises it);</li>
+<li>QEMU user mode (<code>qemu-&lt;arch&gt; -g</code>);</li>
+<li>kgdb (through <code>agent-proxy</code> or a TCP serial bridge; see Q6);</li>
+<li><code>gdbserver</code> and <code>lldb-server gdbserver</code> (remote user processes on Linux,
+  Android and others, any ISA in the table);</li>
+<li>OpenOCD, J-Link GDB Server and pyOCD (JTAG/SWD bare metal);</li>
+<li><code>rr replay -s</code> (Q2).</li>
+</ul>
+<p>So one transport adds other architectures, other OSes and the Linux kernel.
+What that adds on top of the ISA table is protocol code, and none of it is
+<code>unsafe</code>.</p>
+<p><strong>The KDNET path (1.3).</strong> The <code>kdnet</code> transport is the Windows kernel debugger
+over UDP, also pure Rust and <code>std::net</code>. It needs AES-256 and HMAC-SHA256
+written in-house (no new dependency; SHA-256 already exists in-tree, more than
+once). Targets are x64 and ARM64 Windows kernels. Both rows are in the 1.1
+table, so ARM64 kernel debugging is table work plus a layout for the KD context
+record. Microsoft does not publish the KD wire protocol in full. Q5 covers
+which references implementers may read.</p>
+<p><strong>The <code>debug</code> contract (all additive, a 1.x minor):</strong></p>
+<ul>
+<li><strong><code>debug --target &lt;url&gt;</code>.</strong> A new global flag beside <code>--emulator</code>. It
+  conflicts with <code>--emulator</code>, with <code>--attach</code> and with a launch path.</li>
+<li><code>gdb-remote://host:port</code> or <code>gdb-remote+unix:///path</code>;</li>
+<li><code>kdnet://bind-address:port</code>.</li>
+<li><strong><code>--target-key-file &lt;path&gt;</code></strong> (or <code>FISSION_KDNET_KEY</code>) carries the KDNET
+  key, never the URL, so the key stays out of process lists and shell history.</li>
+<li><strong><code>--target-arch &lt;language-id&gt;</code></strong> is an override for stubs that send no
+  <code>target.xml</code> architecture.</li>
+<li><strong>Sessions.</strong> A kernel session is one <code>debug session --interactive</code>
+  invocation, which RFC 0001 Q4 already accepted. No daemon.</li>
+<li><strong>Output.</strong> Stop events gain <code>context: {kind: "cpu" | "thread", id}</code>.
+  Register names are SLEIGH names, as they already are for the emulator. The
+  capability report gains <code>transport</code> and <code>target</code> (section 3).</li>
+<li><strong>Unchanged:</strong> existing flags, fields and values.</li>
+</ul>
+<p>RFC 0001's <code>--provider &lt;id&gt; --provider-target &lt;json&gt;</code> stays as accepted. It
+is the provider path, and <code>--target</code> is the in-tree path.</p>
+<p><code>modules</code> on a kernel target is <code>unsupported</code> unless the stub offers
+<code>qXfer:libraries</code>. Kernel symbols come from statically loading <code>vmlinux</code> or
+<code>ntoskrnl</code> (section 6), not from the transport.</p>
+<h3 id="5-in-tree-transports-versus-rfc-0001-providers">5. In-tree transports versus RFC 0001 providers<a class="headerlink" href="#5-in-tree-transports-versus-rfc-0001-providers" title="Permanent link">&para;</a></h3>
+<p>A transport is <strong>in-tree</strong> when all three hold:</p>
+<ol>
+<li>its protocol or OS API is documented well enough to implement in Rust with
+   <code>std</code> (plus the existing <code>nix</code>, <code>libc</code> and <code>windows</code> crates for the three
+   OS APIs);</li>
+<li>it needs no vendor SDK, driver or licensed library;</li>
+<li>CI can test it against a free emulator, a free server or recorded
+   transcripts.</li>
+</ol>
+<p>Everything else is a <strong><code>debug/1</code> provider</strong>, out of process. Examples are
+probes behind a vendor SDK (a TRACE32 API, an EXDI driver) and anything that
+needs FFI to a closed library.</p>
+<p><strong>This refines RFC 0001.</strong> Its §9.1 example and milestone P4 put gdbstub kernel
+debugging in a <code>kd-gdbstub</code> provider. Under this ADR, RSP is in-tree for two
+reasons:</p>
+<ul>
+<li>it is the multiplier: one client covers QEMU, kgdb, gdbserver,
+  lldb-server, OpenOCD and J-Link;</li>
+<li>it needs the debug-ISA table, which lives in Fission.</li>
+</ul>
+<p>A vendor probe that ships an RSP server is therefore reached in-tree with no
+provider. The <code>debug/1</code> namespace and P5 (<code>ProviderExecutionBackend</code>) are
+unchanged. Q7 asks what becomes of P4.</p>
+<h3 id="6-static-and-dynamic-stay-separate-crates">6. Static and dynamic stay separate crates<a class="headerlink" href="#6-static-and-dynamic-stay-separate-crates" title="Permanent link">&para;</a></h3>
+<p>Dynamic facts reach static analysis <strong>only as artifacts</strong>: files the static
+side reads as optional hints. Examples are resolved indirect-branch targets,
+coverage, module bases seen at run time, and the TTD timeline export.
+<code>fission-dynamic</code> never depends on <code>fission-static</code>, <code>fission-pcode</code>,
+<code>fission-decompiler</code>, <code>fission-midend-*</code> or <code>fission-analysis-*</code>, and none of
+those depends on it. The static side must run correctly with no dynamic
+artifact present.</p>
+<p>The debug-ISA table needs only <code>fission-sleigh</code>, which is already a
+dependency. It does not pull <code>fission-cspec</code>, because that would bring
+<code>fission-midend-core</code> into the debugger (Q1).</p>
+<p>Because the enforcement script was removed, 1.1 restores it as
+<code>scripts/check/static_dynamic_boundary.sh</code>, wired into the Fast Gate. It reads
+<code>cargo metadata</code>, fails if the normal-dependency closure crosses in either
+direction, and allows only leaf consumers (<code>fission-cli</code>, <code>fission-script</code>,
+<code>fission-wasm</code>) to depend on both sides.</p>
+<h3 id="7-migration-order-one-minor-each">7. Migration order, one minor each<a class="headerlink" href="#7-migration-order-one-minor-each" title="Permanent link">&para;</a></h3>
+<p>Each step lands as its own PRs after the v1.0.0 tag, on the usual Fast Gate.
+None of them removes or renames a flag, field or value.</p>
+<p><strong>1.1: extract the architecture layer with no behavior change, then add Linux
+AArch64 natively.</strong></p>
+<ul>
+<li><strong>Work.</strong></li>
+<li>Add a <code>debug/isa/</code> module with rows for x86-64, x86 and AArch64, and the
+     layouts for Mach, <code>user_regs_struct</code> and <code>CONTEXT</code>/<code>WOW64_CONTEXT</code>.</li>
+<li>Replace the 57 <code>cfg(target_arch)</code> attributes and the 19 Windows <code>INT3</code>
+     byte uses with table lookups.</li>
+<li>Move Windows to <code>classify_trap</code>.</li>
+<li>Move step-off into the session layer.</li>
+<li>Derive capabilities (section 3).</li>
+<li>Linux AArch64: registers through <code>PTRACE_GETREGSET</code> with <code>NT_PRSTATUS</code>
+     (<code>nix::libc</code>, no new dependency), breakpoints from the row (<code>BRK #0</code>,
+     <code>pc_advance</code> 0), and <code>PTRACE_SINGLESTEP</code>.</li>
+<li>Restore the static/dynamic boundary check.</li>
+<li><strong>Tests.</strong></li>
+<li>The section 2 conformance tests, on every host.</li>
+<li>A golden snapshot of <code>debug capabilities --json</code> taken before the
+    extraction, on x86-64 Linux, macOS on both arches, and Windows, must be
+    byte-identical afterwards. Only the new additive fields may appear.</li>
+<li>Live suites, unchanged and green:<ul>
+<li>Linux <code>linux_debug_launch</code> (premerge, <code>reusable-premerge.yml:48</code>);</li>
+<li>macOS <code>macos_live</code> (<code>scripts/macos/run-live-debugger-tests.sh</code>; manual,
+  since it needs a signed binary);</li>
+<li>Windows <code>windows_live</code> for x64 and WOW64, and <code>debug_session_cli</code>
+  <code>windows_native_*</code> (<code>ci-heavy.yml:95-104</code>);</li>
+<li><code>cargo nextest run -p fission-dynamic --features interactive_runtime</code>.</li>
+</ul>
+</li>
+<li>A new premerge job runs <code>linux_debug_launch</code> on a GitHub <code>ubuntu-24.04-arm</code>
+    runner.</li>
+<li>The Android target is compile-checked only. That is stated, not claimed
+    as tested.</li>
+<li>A negative control: set one row's <code>pc_advance</code> wrong and watch a live
+    breakpoint test fail, then restore it.</li>
+<li><strong>Must not regress:</strong></li>
+<li>x86-64 and WOW64 behavior;</li>
+<li>TTD snapshots recorded after the PC rewind;</li>
+<li><code>read_memory</code> overlay of original bytes;</li>
+<li>the <code>unsafe</code> count in <code>debug/platform</code> (it may only go down);</li>
+<li>zero new crates in <code>Cargo.lock</code>.</li>
+</ul>
+<p><strong>1.2: the RSP transport.</strong></p>
+<ul>
+<li><strong>Work.</strong></li>
+<li>The <code>gdb_remote</code> transport with <code>#![forbid(unsafe_code)]</code>.</li>
+<li><code>--target gdb-remote://…</code>, <code>--target-arch</code>, and <code>context</code> in stop events.</li>
+<li>New <code>riscv64</code>, <code>arm</code>/<code>thumb</code> and <code>mips</code> rows, each with only its
+    conformance tests.</li>
+<li><strong>Tests.</strong></li>
+<li>Codec unit tests: checksum, <code>}</code> escaping, run-length decoding, and
+    truncated or garbled packets.</li>
+<li>Transcript replay: exchanges recorded from QEMU and gdbserver, checked in
+    and replayed against an in-process fake stub.</li>
+<li>Live per-PR: <code>qemu-x86_64 -g</code> and <code>qemu-aarch64 -g</code> on a static test
+    program. <code>gdbserver</code> is installed with apt; it is a test tool, not a crate
+    dependency.</li>
+<li>A differential test (nightly, ptrace-capable runner): stop the same binary
+    at the same breakpoint under native ptrace and under gdbserver, and require
+    the shared registers to be equal name by name.</li>
+<li>Nightly: <code>qemu-system-x86_64</code> and <code>qemu-system-aarch64</code> with a tiny
+    in-repo bare test image, for CPU contexts, hardware breakpoints and
+    physical reads.</li>
+<li>A negative control: corrupt one transcript checksum and watch the replay
+    refuse it.</li>
+<li><strong>Must not regress:</strong> 1.1's suites and snapshots. rr keeps working (through
+  GDB/MI, unless Q2 moves it). There are no new dependencies.</li>
+</ul>
+<p><strong>1.3: KDNET.</strong></p>
+<ul>
+<li><strong>Work.</strong></li>
+<li>The <code>kdnet</code> transport.</li>
+<li>In-house AES-256 and HMAC-SHA256.</li>
+<li><code>--target kdnet://…</code> and <code>--target-key-file</code>.</li>
+<li>The KD context layouts for x64 and ARM64.</li>
+<li><strong>Tests.</strong></li>
+<li>Crypto against published vectors: FIPS-197 AES and RFC 4231 HMAC-SHA256.</li>
+<li>KD packet codec unit tests.</li>
+<li>Transcript replay of a recorded session.</li>
+<li>Live, nightly or manual: a Windows VM with <code>bcdedit /dbgsettings net</code>
+    (Q8).</li>
+<li>A negative control: a wrong key must fail the handshake with a typed
+    error, not hang.</li>
+<li><strong>Must not regress:</strong> 1.1 and 1.2 suites, and the <code>unsafe</code> count.</li>
+</ul>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<h3 id="positive">Positive<a class="headerlink" href="#positive" title="Permanent link">&para;</a></h3>
+<ul>
+<li>An architecture costs a table row, a layout and conformance tests. An OS or
+  remote target costs one transport. Neither touches the session, the CLI or
+  the JSON contract.</li>
+<li>The capability report stops claiming support it does not have.</li>
+<li>One <code>unsafe</code>-free RSP client brings remote processes, kernels and bare metal
+  on every architecture in the table.</li>
+<li>rr, <code>debug/1</code> providers and native backends share one stop model and one
+  register naming (SLEIGH).</li>
+</ul>
+<h3 id="costs-and-risks">Costs and risks<a class="headerlink" href="#costs-and-risks" title="Permanent link">&para;</a></h3>
+<ul>
+<li>The 1.1 extraction touches all three native backends at once. The byte-
+  identical capability snapshot and the unchanged live suites are what keep it
+  "no behavior change". macOS live tests are manual, so the PR must report that
+  run explicitly.</li>
+<li>KDNET depends on a partly undocumented protocol and on crypto code written
+  in-house. Both carry review cost, and live testing needs a VM outside per-PR
+  CI.</li>
+<li><code>fission-dynamic</code> still depends on <code>fission-plugin</code> through
+  <code>interactive_runtime</code> (<code>crates/fission-dynamic/Cargo.toml:26-31</code>). The
+  planned deletion of that crate after the tag has to remove it from that
+  feature too.</li>
+</ul>
+<h3 id="not-decided-here">Not decided here<a class="headerlink" href="#not-decided-here" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Non-stop RSP mode, tracepoints, and reverse execution over RSP (<code>bs</code>/<code>bc</code>)
+  beyond rr.</li>
+<li>A persistent debug daemon (RFC 0001 Q4 said no for 1.x).</li>
+<li>macOS kernel debugging (KDP).</li>
+</ul>
+<h2 id="open-questions-for-the-owner">Open questions for the owner<a class="headerlink" href="#open-questions-for-the-owner" title="Permanent link">&para;</a></h2>
+<p><strong>Decision (2026-12-08):</strong> the owner accepted Q1–Q9 as recommended. The
+recommended answers below are the decisions.</p>
+<ol>
+<li><strong>Q1. Where do the program-counter and stack-pointer names come from?</strong>
+   <code>fission-cspec</code> parses the pspec, but it pulls <code>fission-midend-core</code>.
+   <strong>Recommended:</strong> take them from the emulator's <code>ArchInfo</code>, which is already
+   in the closure and keyed by the same language id. Add a test-only
+   dev-dependency on <code>fission-cspec</code> that asserts <code>ArchInfo</code> agrees with the
+   pspec and cspec for every row. That keeps one source in production and no
+   midend crate in the debugger.</li>
+<li><strong>Q2. Should rr move from GDB/MI (<code>rr replay -i</code>, which needs gdb
+   installed) to the RSP client (<code>rr replay -s</code>)?</strong> <strong>Recommended:</strong> yes, as a
+   separate PR after 1.2. It removes gdb as a run-time requirement and the
+   hand-written GDB numbering in <code>fission-ttd</code>. <code>TimeTravelDebugger</code> stays.</li>
+<li><strong>Q3. Should the AArch64 Linux capability defect be fixed before 1.1?</strong>
+   <strong>Recommended:</strong> yes, as a 1.0.x patch. On non-x86-64 Linux hosts, report
+   breakpoints, stepping and registers as <code>unsupported</code>
+   (<code>native_debugger_not_implemented</code>, an existing reason), and make
+   <code>set_sw_breakpoint</code> refuse instead of writing <code>0xCC</code>. No new field or value,
+   so it is a patch.</li>
+<li><strong>Q4. Is a new value in an existing open string field a minor change?</strong> The
+   fields are <code>backend</code>, <code>reason</code>, <code>requirements</code>, and the new <code>transport</code>.
+   <strong>Recommended:</strong> yes. Add it to <code>VERSIONING.md</code> in the same note as RFC 0001
+   Q12 (new error codes are minor). Clients treat an unknown value as unknown.</li>
+<li><strong>Q5. What may KDNET implementers read?</strong> <strong>Recommended:</strong> Microsoft's
+   public documentation and published headers. GPL sources may be read but
+   never copied, with every structure's source recorded in a <code>PROVENANCE.md</code>,
+   as the GPL-read encodings rule already requires for SLEIGH. <code>vendor/</code>
+   stays read-only.</li>
+<li><strong>Q6. Should there be a serial transport for kgdb?</strong> It needs <code>termios</code>,
+   which means <code>unsafe</code>. <strong>Recommended:</strong> not in 1.2. Use TCP only, and
+   document serial-to-TCP bridges (<code>agent-proxy</code>, QEMU <code>-serial tcp:</code>).
+   Revisit if users ask.</li>
+<li><strong>Q7. What happens to RFC 0001 milestone P4 (<code>kd-gdbstub</code> reference
+   provider)?</strong> <strong>Recommended:</strong> keep it only as a <code>debug/1</code> protocol
+   conformance fixture in fission-plugin-api, renamed so it does not read as
+   Fission's kernel-debug path. Amend RFC 0001 §9.1 to point at this ADR.</li>
+<li><strong>Q8. Where does KDNET run live?</strong> <strong>Recommended:</strong> a nightly job against
+   an Azure Windows VM, gated on a repository secret, plus transcript replay
+   in every PR. No live kernel in per-PR CI.</li>
+<li><strong>Q9. When does native Windows ARM64 (<code>aarch64-pc-windows-msvc</code>) ship?</strong>
+   <strong>Recommended:</strong> after 1.1, as a 1.4 candidate. It needs an ARM64
+   <code>CONTEXT</code> layout plus a release target and a CI runner. The ISA row
+   already exists then.</li>
+</ol>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.tabs", "navigation.sections", "navigation.expand", "navigation.top", "search.suggest", "search.highlight", "content.code.copy"], "search": "../../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.d7400e89.min.js"></script>
+      
+    
+  </body>
+</html>

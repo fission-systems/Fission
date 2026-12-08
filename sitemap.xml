@@ -209,6 +209,10 @@
          <lastmod>2026-12-08</lastmod>
     </url>
     <url>
+         <loc>https://docs.fission-systems.dev/adr/0025-debugger-transport-isa-session-layers/</loc>
+         <lastmod>2026-12-08</lastmod>
+    </url>
+    <url>
          <loc>https://docs.fission-systems.dev/architecture/ARCHITECTURE/</loc>
          <lastmod>2026-12-08</lastmod>
     </url>

@@ -6,7 +6,7 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="A decompiler CLI for agents and scripts. ELF, PE and Mach-O to C, with a JSON contract and emulator-checked output.">
+        <meta name="description" content="A binary analysis toolkit for agents and scripts. Disassemble, decompile, emulate, fuzz and verify ELF, PE and Mach-O binaries through a JSON contract and an MCP server.">
       
       
       
@@ -1706,6 +1706,10 @@
 <tr>
 <td><a href="0024-studio-browser-workbench/">0024</a></td>
 <td>Fission Studio is a browser workbench over <code>fission-wasm</code>; the no-GUI rule covers native front ends, and the CLI and its JSON contract stay the primary surface</td>
+</tr>
+<tr>
+<td><a href="0025-debugger-transport-isa-session-layers/">0025</a></td>
+<td>Debugger architecture: transports (ptrace, Mach, Win32, emulator, rr; later gdb RSP and KDNET), a per-architecture debug-ISA table drawn from SLEIGH, and the unchanged <code>ExecutionBackend</code>/<code>debug</code> contract; new targets are additive 1.x minors (Accepted 2026-12-08: owner accepted Q1–Q9 as recommended; design only)</td>
 </tr>
 </tbody>
 </table>
