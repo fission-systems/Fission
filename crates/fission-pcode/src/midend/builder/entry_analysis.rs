@@ -982,22 +982,23 @@ pub(super) struct BlockStackPointerTable {
 /// unproven coordinate and keeps the old reading.
 ///
 /// A call's return-address push comes back at the callee's return. What the
-/// callee releases beyond it is, in order: the stack delta its own body
-/// proves (the fact `stack_address_sight` reads, through
-/// `callee_stack_frame_of_call`); the cspec's default prototype
-/// (`extrapop`, which for `x86gcc.cspec` is the return address alone); and
-/// otherwise, assumed, what the caller's own code says: nothing beyond the
-/// return address where the caller releases the arguments itself, right
-/// after the call or in one release with later calls' that matches what
-/// was pushed ([`x86_caller_cleanup_after`]), or the bytes a `ret` settles
-/// for a block's one such call. Where neither says, the block holds one
-/// coordinate past that call, the one before its pushes, as the stack
-/// pointer was read before it was tracked: a slot written before the pushes
-/// and read after the call keeps one name. The hold is never below the
-/// reading that has each unknown callee pop nothing, the lowest the stack
-/// pointer can be. The sites past an
-/// assumed pop are named from it but are not proven
-/// ([`BlockStackPointerTable::assumed`]).
+/// callee releases beyond it is proven only by its own body (the stack
+/// delta `stack_address_sight` reads too, through
+/// `callee_return_stack_delta`). Otherwise, the cspec's default prototype
+/// included, it is assumed from what the caller's own code says: nothing
+/// beyond the return address where the caller releases at least what it
+/// reserved for the call, right after it, or in one release with later
+/// calls' that matches what was pushed ([`x86_caller_cleanup_after`]), or
+/// the bytes a `ret` settles for a block's one such call. Where neither
+/// says, the block holds one coordinate past that call, the one before what
+/// was reserved for it, as the stack pointer was read before it was
+/// tracked: a slot written before the pushes and read after the call keeps
+/// one name. The hold is never below the reading that has each unknown
+/// callee pop nothing, the lowest the stack pointer can be. The sites past
+/// an assumed pop are named from it but are not proven
+/// ([`BlockStackPointerTable::assumed`]), and a join one of whose
+/// predecessors ends at an assumed coordinate is unproven, never a
+/// conflict.
 ///
 /// The joins whose predecessors disagree, and the blocks past them, are
 /// returned beside the coordinates
@@ -1326,7 +1327,7 @@ impl<'a> BlockStackWalker<'a> {
             .iter()
             .find(|op| matches!(op.opcode, PcodeOpcode::Call | PcodeOpcode::CallInd))?;
         // The delta counts the popped return address too.
-        callee_return_stack_delta(self.type_context, self.options, call)?
+        callee_return_stack_delta(self.type_context, call)?
             .checked_sub(i64::from(self.options.pointer_size))
             .filter(|&bytes| bytes >= 0)
     }
@@ -1352,10 +1353,12 @@ impl<'a> BlockStackWalker<'a> {
         let mut assumed_pops = 0_usize;
         let mut last_assumed: Option<(u64, i64, i64, Option<i64>)> = None;
         let mut ret_check = None;
-        // The coordinate before the pushes since the previous call or other
-        // stack-pointer move: the bytes pushed for a call are counted from
-        // here. Never above the post-prologue depth, where the caller's own
-        // frame and saved registers are.
+        // The coordinate before the stack pointer was moved down for the
+        // next call, by pushes and `sub esp, k` (GCC's alignment pad), since
+        // the previous call or other stack-pointer move: the bytes reserved
+        // for a call are counted from here. Never above the post-prologue
+        // depth, where the caller's own frame and saved registers are; below
+        // it, bytes pushed before it are still on the stack.
         let mut pushed_from = start.min(0);
         // The first call whose pop nothing pins: from which op on the block
         // holds one coordinate, and which.
@@ -1483,11 +1486,14 @@ impl<'a> BlockStackWalker<'a> {
                                         .then_some(0)
                                 });
                             if released.is_none() {
-                                let pending = pushed_from
-                                    .checked_sub(coordinate)
-                                    .map(|bytes| bytes.max(0));
+                                let area = pushed_from.checked_sub(coordinate).map(|bytes| {
+                                    CallArgumentArea {
+                                        reserved: bytes.max(0),
+                                        alone: pushed_from >= 0,
+                                    }
+                                });
                                 if let Some((_, release)) =
-                                    x86_caller_cleanup_after(block, call_idx, pending, |vn| {
+                                    x86_caller_cleanup_after(block, call_idx, area, |vn| {
                                         self.is_stack_pointer(vn)
                                     })
                                 {
@@ -1514,8 +1520,9 @@ impl<'a> BlockStackWalker<'a> {
                 }
                 None => None,
             };
-            // A push leaves `pushed_from` where it was; a call or any other
-            // move of the stack pointer starts the count again.
+            // A push or other move down leaves `pushed_from` where it was; a
+            // call or any other move of the stack pointer starts the count
+            // again.
             let pushes = instruction.iter().any(|op| {
                 op.opcode == PcodeOpcode::Store
                     && op
@@ -1524,9 +1531,10 @@ impl<'a> BlockStackWalker<'a> {
                         .is_some_and(|address| self.is_stack_pointer(address))
             });
             let moves = instruction.iter().any(|op| self.writes_stack_pointer(op));
+            let reserves = entry.zip(state).is_some_and(|(entry, at)| at < entry);
             if let Some(at) = state
                 && (matches!(effect, Some(CallStackEffect::ReturnAddress { .. }))
-                    || moves && !pushes)
+                    || moves && !pushes && !reserves)
             {
                 pushed_from = at.min(0);
             }
@@ -1894,6 +1902,18 @@ pub(super) fn stack_pointer_constant_adjustment(
     }
 }
 
+/// What the caller moved the stack pointer down by for one call
+/// ([`x86_caller_cleanup_after`]).
+#[derive(Clone, Copy)]
+pub(super) struct CallArgumentArea {
+    /// The bytes, pushed or reserved by `sub esp, k`, since the previous
+    /// call or other stack-pointer move.
+    pub(super) reserved: i64,
+    /// Whether nothing the caller pushed before them is still on the stack:
+    /// they were counted from the post-prologue depth.
+    pub(super) alone: bool,
+}
+
 /// The bytes the caller releases for the call at `call_idx`, read off its
 /// own code, and the op that releases them.
 ///
@@ -1903,28 +1923,35 @@ pub(super) fn stack_pointer_constant_adjustment(
 /// releases both calls' arguments, and is read for the second). A `pop`
 /// also raises the stack pointer, but it restores a register as often as it
 /// discards an argument, so it is not counted; a push or `sub esp` is no
-/// release.
+/// release. With `area`, `k` short of the bytes reserved for this call is
+/// no cleanup of them: the callee took back the rest (GCC's `sub esp, 4`
+/// and three pushes for `div`, then `add esp, 0xc` past its `ret 4`).
 ///
-/// With `pending`, the bytes the caller pushed for this call, a release
-/// deferred past later calls is read too: MSVC releases several calls'
-/// arguments with one `add` (`push 1; call [printf]; push eax; call
-/// [printf]; add esp, 8`). Where nothing but pushes and calls moves the
-/// stack pointer between this call and an `add esp, k` (before any other
-/// control flow), and `k` is exactly `pending` plus every byte pushed in
-/// between, each callee in between popped nothing beyond its return
-/// address, this one too: `pending` is released, by that `add`. Where `k`
-/// is any other amount it says nothing about this call (a `stdcall` callee
-/// popped its own arguments, and the `add` releases a later call's).
+/// With `area` reserved `alone`, a release deferred past later calls is
+/// read too: MSVC releases several calls' arguments with one `add` (`push
+/// 1; call [printf]; push eax; call [printf]; add esp, 8`). Where nothing
+/// but pushes and calls moves the stack pointer between this call and an
+/// `add esp, k` (before any other control flow), and `k` is exactly the
+/// reserved bytes plus every byte pushed in between, each callee in
+/// between popped nothing beyond its return address, this one too: the
+/// reserved bytes are released, by that `add`. Where `k` is any other
+/// amount it says nothing about this call (a `stdcall` callee popped its
+/// own arguments, and the `add` releases a later call's). Where bytes
+/// pushed before the area are still on the stack (in a predecessor, or for
+/// a call before whose pop is proven), `k` may release those instead, and
+/// the sum says nothing either. A user-defined op (`CallOther`) ends the
+/// scan: it is no call whose return address comes back, and what it does
+/// to the stack is not known.
 pub(super) fn x86_caller_cleanup_after(
     block: &crate::pcode::PcodeBasicBlock,
     call_idx: usize,
-    pending: Option<i64>,
+    area: Option<CallArgumentArea>,
     is_stack_pointer: impl Fn(&Varnode) -> bool,
 ) -> Option<(i64, usize)> {
     let call = block.ops.get(call_idx)?;
     // What the caller has pushed and not released, from this call's
     // arguments on, and whether the deferred reading went past anything.
-    let mut pushed = pending;
+    let mut pushed = area.filter(|area| area.alone).map(|area| area.reserved);
     let mut deferred = false;
     let mut first = call_idx + 1;
     while block
@@ -1943,6 +1970,12 @@ pub(super) fn x86_caller_cleanup_after(
                 .count();
         let instruction = &block.ops[first..end];
         first = end;
+        if instruction
+            .iter()
+            .any(|op| op.opcode == PcodeOpcode::CallOther)
+        {
+            return None;
+        }
         if instruction.iter().any(|op| op.opcode.is_call()) {
             // Its return address is pushed and popped within: only the
             // deferred reading goes past it.
@@ -1974,12 +2007,14 @@ pub(super) fn x86_caller_cleanup_after(
             return None;
         }
         if !deferred {
-            return Some((adjustment, index));
+            return area
+                .is_none_or(|area| adjustment >= area.reserved)
+                .then_some((adjustment, index));
         }
         return (Some(adjustment) == pushed)
-            .then_some(pending)
+            .then_some(area)
             .flatten()
-            .map(|pending| (pending, index));
+            .map(|area| (area.reserved, index));
     }
     None
 }
@@ -3137,8 +3172,8 @@ mod tests {
         cdecl.cspec_extrapop = Some(4);
         assert_eq!(
             coordinate(&table_for(&cdecl, None), 1, probe_idx),
-            Some(-8),
-            "the default prototype pops only the return address"
+            None,
+            "the default prototype is no proof of what the callee pops"
         );
         assert_eq!(
             coordinate(&table_for(&cdecl, Some((12, 12))), 1, probe_idx),
