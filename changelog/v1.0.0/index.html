@@ -1886,7 +1886,7 @@
 
 
 <h1 id="fission-v100">Fission v1.0.0<a class="headerlink" href="#fission-v100" title="Permanent link">&para;</a></h1>
-<!-- release-candidate: 97f8d254a67285c72c106ae26f342fc6e8173d74 previous: v0.8.0 generated-by: scripts/release/draft_notes.py -->
+<!-- release-candidate: 90e731d158886658407e5fdf3e37314587c4798e previous: v0.8.0 generated-by: scripts/release/draft_notes.py -->
 
 <!-- maintainer:summary -->
 <p>Fission is a binary analysis toolkit for agents and scripts. It loads ELF, PE and Mach-O files and lifts their machine code to p-code with its own SLEIGH compiler. On top of that it provides disassembly, cross-references, call graphs, function identification, type recovery and a decompiler to C. It also includes a p-code emulator that runs one function or a whole program in a sandbox, coverage-guided fuzzing, <code>verify</code>, which checks decompiled output against the machine code, and a live debugger for Windows programs. Everything is available through one command line and an MCP server.</p>
@@ -1896,7 +1896,7 @@
 <p>1.0 is a promise about the interface, not a claim that every output is correct. The open semantic defects are listed under <em>Known limitations</em> below. Each is a confirmed case where the decompiled C computes something other than the machine code. <code>fission_cli verify</code> checks a function's output against its machine code, and fixes ship in patch releases. <a href="https://github.com/fission-systems/Fission/blob/main/docs/BREAK_FISSION.md">Break Fission</a> if you find another.</p>
 <!-- /maintainer:summary -->
 
-<p>90 pull requests merged since v0.8.0.</p>
+<p>92 pull requests merged since v0.8.0.</p>
 <h2 id="installing">Installing<a class="headerlink" href="#installing" title="Permanent link">&para;</a></h2>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-0-1"><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="c1"># Homebrew (macOS, Linux)</span>
 </span><span id="__span-0-2"><a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>brew<span class="w"> </span>install<span class="w"> </span>fission-systems/tap/fission-cli
@@ -2086,8 +2086,9 @@ notices</code> prints the third-party notices of the data compiled into it.
 <li>builder: measure join webs whose last writes reach readers under another name (#2060 stage 0) (#2083)</li>
 <li>builder: name join webs with one fresh name, validated rebuild (Refs #2060) (#2087)</li>
 <li>detector: packer names as data are not evidence of packing (#2121)</li>
+<li>fission-dynamic: seek the TTD stdout-cursor tests to the measured exit step (#2131)</li>
 </ul>
-<p>Needs a label (no managed label and no conventional title prefix): #1828, #1885, #1892, #1923, #1926, #1953, #1960, #1977, #1992, #1993, #1995, #1996, #2043, #2055, #2083, #2087, #2121.</p>
+<p>Needs a label (no managed label and no conventional title prefix): #1828, #1885, #1892, #1923, #1926, #1953, #1960, #1977, #1992, #1993, #1995, #1996, #2043, #2055, #2083, #2087, #2121, #2131.</p>
 <h2 id="measured-evidence">Measured evidence<a class="headerlink" href="#measured-evidence" title="Permanent link">&para;</a></h2>
 <p>Quoted verbatim from each PR's Benchmark, Measurement or Correctness Evidence section. Each number was measured by that PR, under its own load; nothing here is added up or compared across PRs. Benchmark scores measure similarity to the source, not correctness (ADR 0019).</p>
 <p>From #1594 (Measured effect: decompile diff over checked-in fixtures (main 3342ab53f vs this head)):</p>
@@ -2411,11 +2412,13 @@ notices</code> prints the third-party notices of the data compiled into it.
 <li>decompiler (x86-32 -O2): an address-taken local built in the outgoing-argument area loses its initialization; f(&amp;v) prints as f(&amp;local, a) or f(a) (#1998)</li>
 <li>decompiler: <code>xor dl, dl</code> partial-register clear is lost (unroll-by-8 shape diverges: iVar77 = param_3 + iVar83) (#2062)</li>
 <li>presentation: inline_single_use_pure_assigns counts uses only in the current statement list; a loop definition read after the loop is inlined away and the polish is dropped (#2065)</li>
+<li>CI coverage: coverage_summary.py rejects llvm-cov LCOV when a line belongs to more than one function (LF sums per function); no coverage measured since 2026-11-25 (#2132)</li>
+<li>decomp --addr at a non-executable address (ELF header, .rodata, .init_array) prints a C function with ok:true and no warning (#2133)</li>
 </ul>
 <!-- /maintainer:limitations -->
 
 <p><a href="https://github.com/fission-systems/Fission/compare/v0.8.0...v1.0.0">Compare with v0.8.0</a></p>
-<!-- excluded: #1901 (bot author), #1911 (bot author), #1919 (bot author), #1922 (bot author), #2120 (bot author) -->
+<!-- excluded: #1901 (bot author), #1911 (bot author), #1919 (bot author), #1922 (bot author), #2120 (bot author), #2129 (bot author) -->
 
 
 
