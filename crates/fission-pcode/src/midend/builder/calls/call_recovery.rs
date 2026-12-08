@@ -96,7 +96,10 @@ impl<'a> PreviewBuilder<'a> {
             .unwrap_or(fallback)
     }
 
-    fn is_callee_saved_register_varnode(&self, vn: &Varnode) -> bool {
+    pub(in crate::midend::builder) fn is_callee_saved_register_varnode(
+        &self,
+        vn: &Varnode,
+    ) -> bool {
         if is_register_varnode(vn) && !self.options.cspec_unaffected_offsets.is_empty() {
             if self.options.cspec_unaffected_offsets.contains(&vn.offset) {
                 return true;

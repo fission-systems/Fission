@@ -1279,7 +1279,7 @@ impl<'a> PreviewBuilder<'a> {
     /// as the scope for its inputs. Unique-space varnodes can be reused by
     /// separate instructions, so carrying only the value key can select a
     /// later definition when a call argument walks through register copies.
-    fn resolve_fixed_frame_stack_address_at(
+    pub(in crate::midend::builder) fn resolve_fixed_frame_stack_address_at(
         &self,
         ptr: &Varnode,
         use_site: LoweringSite,

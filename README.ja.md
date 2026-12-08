@@ -5,9 +5,9 @@
   <img src="https://raw.githubusercontent.com/fission-systems/Fission/main/image/fission-logo.svg" alt="Fission" width="760" />
 </picture>
 
-**エージェントとスクリプトのために作られた逆コンパイラ CLI。**
+**エージェントとスクリプトのために作られたバイナリ解析ツールキット。**
 
-ELF・PE・Mach-O を C へ · バージョン管理された JSON 契約と MCP サーバー · 実行して検査した出力
+ELF・PE・Mach-O · 逆アセンブル、逆コンパイル、エミュレーション、ファジング、検証 · バージョン管理された JSON 契約と MCP サーバー
 
 [![CI](https://github.com/fission-systems/Fission/actions/workflows/ci.yml/badge.svg)](https://github.com/fission-systems/Fission/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/fission-systems/Fission?sort=semver)](https://github.com/fission-systems/Fission/releases/latest)
@@ -27,9 +27,12 @@ ELF・PE・Mach-O を C へ · バージョン管理された JSON 契約と MCP
 
 ---
 
-Fission は ELF・PE・Mach-O バイナリを C に逆コンパイルします。機械語は Ghidra の
-Sleigh プロセッサ仕様で lift し、それ以降(IR、型復元、制御フローの構造化、
-C 出力)はすべて Fission 自身の Rust コードが担います。主なインターフェースは
+Fission は ELF・PE・Mach-O バイナリを解析します。機械語は Ghidra の
+Sleigh プロセッサ仕様で lift し、それ以降はすべて Fission 自身の Rust コードが
+担います。逆アセンブル、相互参照とコールグラフ、関数の識別と型復元、C への
+逆コンパイラ、関数ひとつやプログラム全体をサンドボックスで動かすエミュレータ、
+カバレッジ誘導型ファジング、そして逆コンパイルした C を機械語と照らし合わせて
+検査する `verify` がそこに含まれます。主なインターフェースは
 `fission_cli` コマンドラインで、エージェントやスクリプト向けにバージョン管理
 された JSON 契約を備えています。ネイティブのデスクトップ GUI は意図的に持ちません。
 [Fission Studio](https://studio.fission-systems.dev) は同じエンジンを WebAssembly に
@@ -57,8 +60,8 @@ C 出力)はすべて Fission 自身の Rust コードが担います。主な�
   ([仕組み](https://fission-systems.dev/blog/checking-a-decompiler-by-running-it.html))。
 - **独自の Rust パイプライン。** Sleigh プロセッサ仕様はデータとして読み、lift 以降は
   すべて Fission 自身のコードです。Ghidra は実行しません。
-- **逆コンパイラ以上のもの。** 逆アセンブル、相互参照、コールグラフ、パッチ、
-  スクリプト、エミュレータのサンドボックス、デバッガ、そして元に戻す・やり直しに
+- **解析の流れ全体。** 逆アセンブル、相互参照、コールグラフ、パッチ、
+  スクリプト、エミュレータのサンドボックス、ファザー、デバッガ、そして元に戻す・やり直しに
   対応した解析プロジェクト(名前、シグネチャ、メモ)。
 - **どこでも動きます。** Linux、macOS、Windows、Android(Termux)、そして
   ブラウザ。Homebrew、deb/rpm、Nix、Cargo、インストールスクリプトで導入できます。
