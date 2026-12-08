@@ -61,3 +61,89 @@ fn a_relative_table_switches_on_the_index_with_slot_numbers() {
     // The table load is the dispatch, not a value the switch reads.
     assert!(!code.contains("8192"), "{code}");
 }
+
+/// The text of the `switch` in `code`: its selector and each `case` label with
+/// the first `return` after it.
+fn switch_selector_and_cases(code: &str) -> (String, Vec<(String, String)>) {
+    let mut selector = None;
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for line in code.lines().map(str::trim) {
+        if let Some(rest) = line
+            .strip_prefix("switch (")
+            .and_then(|rest| rest.strip_suffix(") {"))
+        {
+            selector = Some(rest.to_owned());
+        } else if let Some(label) = line.strip_prefix("case ").and_then(|l| l.strip_suffix(':')) {
+            cases.push((label.to_owned(), String::new()));
+        } else if let Some(arm) = cases.last_mut()
+            && arm.1.is_empty()
+            && let Some(value) = line.strip_prefix("return ")
+        {
+            arm.1 = value.trim_end_matches(';').to_owned();
+        }
+    }
+    (
+        selector.unwrap_or_else(|| panic!("no switch recovered:\n{code}")),
+        cases,
+    )
+}
+
+/// At -O0 on PE x64 the index is spilled to the rsp frame and reloaded
+/// (`mov rax, [rsp]`) in the block that loads the relative table, so the
+/// block's own lowering shows the dispatch as a variable. The switch must still
+/// be on the index, with the table's slot numbers as case values: not on the
+/// jump target (every label would then be a successor ordinal of an address),
+/// and not on a read through a stack pointer nothing assigns.
+#[test]
+fn a_relative_table_indexed_from_a_stack_reload_switches_on_the_index() {
+    // See `x64_pe_o0_stack_reload_switch.c`.
+    let fixture = "x64_pe_o0_stack_reload_switch.pe";
+
+    // `swa`: `switch (x)` over 0..=5, returning 11, 22, ... 66.
+    let code = decompile_fixture(fixture, "0x140001000");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    assert_eq!(selector, "param_1", "{code}");
+    for (slot, value) in [
+        ("1", "22"),
+        ("2", "33"),
+        ("3", "44"),
+        ("4", "55"),
+        ("5", "66"),
+    ] {
+        assert!(
+            cases.contains(&(slot.to_owned(), value.to_owned())),
+            "slot {slot} must return {value}:\n{code}"
+        );
+    }
+
+    // `swb`: `switch (x)` over 3..=9 with slot numbers `x - 3`. The selector
+    // is the local holding that index, not the jump target.
+    let code = decompile_fixture(fixture, "0x140001090");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    assert!(
+        selector.starts_with("local_") && code.contains(&format!("{selector} = ")),
+        "the selector must be the index local:\n{code}"
+    );
+    let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["0", "1", "2", "3", "4", "6"], "{code}");
+    assert_eq!(cases[0].1, "param_2 + 1", "{code}");
+    assert_eq!(cases[2].1, "param_2 - 3", "{code}");
+    assert_eq!(cases[5].1, "0 - param_2", "{code}");
+
+    // `swc`: `switch (x & 7)`, `r = 1, 4, 9, 16, 25, _, 49`.
+    let code = decompile_fixture(fixture, "0x140001140");
+    let (selector, cases) = switch_selector_and_cases(&code);
+    assert!(
+        selector.starts_with("local_") && code.contains(&format!("{selector} = ")),
+        "the selector must be the index local:\n{code}"
+    );
+    let labels: Vec<_> = cases.iter().map(|(label, _)| label.as_str()).collect();
+    assert_eq!(labels, ["0", "1", "2", "3", "4", "6"], "{code}");
+    // Slot 0 assigns 1, slot 6 assigns 49.
+    assert!(code.contains("case 0:\n            local_8 = 1;"), "{code}");
+    assert!(
+        code.contains("case 6:\n            local_8 = 49;"),
+        "{code}"
+    );
+    assert!(!code.contains("rsp"), "{code}");
+}

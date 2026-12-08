@@ -427,23 +427,33 @@ impl<'a> PreviewBuilder<'a> {
             self.dispatch_entry_constants =
                 Some((facts.outcome == AnalysisOutcome::Converged).then_some(facts));
         }
-        let facts = self.dispatch_entry_constants.as_ref()?.as_ref()?;
-        let byte_order = if self.options.is_big_endian {
-            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Big
-        } else {
-            fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Little
+        // A block whose inputs are all unknown (an index reloaded from the
+        // frame, a table address formed in the block itself) has no constants
+        // to restore, but is still rebuilt: its lowerings above showed the
+        // dispatch value as a variable, and the rebuild is used only when it
+        // shows a table.
+        let entry_constants: Vec<(Varnode, u64)> = match self
+            .dispatch_entry_constants
+            .as_ref()
+            .and_then(Option::as_ref)
+        {
+            Some(facts) => {
+                let byte_order = if self.options.is_big_endian {
+                    fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Big
+                } else {
+                    fission_pcode_ir::pcode::optimizer::passes::ByteOrder::Little
+                };
+                inputs
+                    .into_iter()
+                    .filter_map(|vn| {
+                        facts
+                            .constant_at_entry(pcode_idx, &vn, byte_order)
+                            .map(|value| (vn, value))
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
         };
-        let entry_constants: Vec<(Varnode, u64)> = inputs
-            .into_iter()
-            .filter_map(|vn| {
-                facts
-                    .constant_at_entry(pcode_idx, &vn, byte_order)
-                    .map(|value| (vn, value))
-            })
-            .collect();
-        if entry_constants.is_empty() {
-            return None;
-        }
         let mut visiting = HashSet::default();
         let expr = self.rebuild_dispatch_value(
             pcode_idx,
@@ -549,6 +559,34 @@ impl<'a> PreviewBuilder<'a> {
                     _ => PreHirBinaryOp::Shl,
                 };
                 Some(binary(op, lhs, rhs, ty))
+            }
+            // A read of a frame slot is the local that slot is, as it is
+            // everywhere else; spelled as a load through the stack pointer it
+            // would name a register nothing assigns. Only while the slot
+            // cannot have been rewritten between the read and the end of the block.
+            PcodeOpcode::Load
+                if def.inputs.len() == 2
+                    && !block.ops[def_idx + 1..].iter().any(|op| {
+                        matches!(
+                            op.opcode,
+                            PcodeOpcode::Store
+                                | PcodeOpcode::Call
+                                | PcodeOpcode::CallInd
+                                | PcodeOpcode::CallOther
+                        )
+                    })
+                    && let Some((slot, _)) = self.with_lowering_site(
+                        LoweringSite {
+                            block_idx: pcode_idx,
+                            op_idx: def_idx,
+                        },
+                        |this| {
+                            let slot_ty = this.memory_load_type_for_output(&def, vn);
+                            this.try_stack_slot_lvalue_for_memory_op(&def, &def.inputs[1], slot_ty)
+                        },
+                    ) =>
+            {
+                Some(PreHirExpr::Var(slot))
             }
             PcodeOpcode::Load if def.inputs.len() == 2 => Some(PreHirExpr::Load {
                 ptr: Box::new(operand(self, 1, visiting)?),
