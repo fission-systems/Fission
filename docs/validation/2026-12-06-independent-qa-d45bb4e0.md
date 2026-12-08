@@ -338,6 +338,7 @@ Checked against `verify`, which needs #1978's register names fixed (a local rena
 | #2133 | P2 | CLI | `decomp --addr` at a non-executable address (ELF header, `.rodata`, `.init_array`) prints a C function with `ok: true` and no warning |
 | #2137 | P3 | CLI exit status | Without `--contract v1`, `decomp` exits 0 when no requested function was decompiled (text and `--json`); the contract and `--name` exit 1 |
 | #2138 | P3 | Test quality (`fission-sleigh` smoke) | Unlace smoke check (a) uses a word address as a byte offset; 12 word-addressed rows pass on padding or a neighbouring function |
+| #2140 | P1 | Switch recovery (PE x64 -O0) | A relative jump table indexed from an rsp-frame stack reload prints as a `switch` on the jump target (#790 shape); every case but one is wrong; `verify` says `inconclusive`. Pre-existing |
 
 Every P0/P1 decompiler issue also reproduces on v0.8.0. Each issue names whether PreHIR is already wrong (lift/build) or only HIR (presentation), so the owner is known before anyone opens the code. AArch64 issues carry P1 labels because AArch64 is a best-effort cell. Their defects are P0-class.
 
@@ -561,6 +562,22 @@ Inputs are the host's stripped system binaries, read only. The cwd has no `fissi
   - The tier returned no `diverged` on any of the 168 builds.
 - Across 4 ISAs: 412 `equivalent` results. 73 of them have wrong printed C, and at least 32 of the 73 are false proofs about the printed code.
 
+- **PE x64 and PE x86** (release v1.0.0 asset, 2026-12-08; 172 scalar function builds of `qa1.c`/`qa2.c` at -O0/-O2; [addendum 5](https://github.com/fission-systems/Fission/issues/2032#issuecomment-7505641992)). The oracle is new: each PE build's own machine code, mapped at ImageBase+VA in a Linux harness and called with `ms_abi`/`cdecl` (`compile-and-run/pescalar.py`). Calibration: 126 builds give 0 wrong.
+
+  | symbolic result | printed C right | printed C wrong | harness limit |
+  |---|---|---|---|
+  | `equivalent` | 52 | **11** | 0 |
+  | `inconclusive` | 8 | 1 | 0 |
+  | `unsupported` | 66 | 24 | 8 |
+
+  - All 11 wrong `equivalent` results are `proven`, `universal`, with 0 assumptions. Each was traced to a filed class:
+    - #2005: PE32 `mul64`/`mix64`/`neg64` `edx:eax` returns (6 builds);
+    - #2029: `sat_sub`, `clamp` and `nested` signedness, plus `sum_to` with `shld` printed as a signed shift;
+    - #2057: `mixed_args` short zero-extended.
+  - Ground truth on the same builds: 5 wrong builds are `equivalent`, 21 wrong are `diverged`, and 5 right builds are `diverged` (false divergences on `bswap16`, `sdiv7`, `umulhi` and `rotl`).
+  - The symbolic tier gave no `diverged` result on any of the 172 builds.
+  - **New: #2140 (P1).** PE x64 -O0 relative jump tables print as a `switch` on the jump target. It is wrong in `qa1` `sw` and in 3 of 3 synthetic switch functions, while -O1/-O2 are right. Both tiers miss it: `inconclusive`/`unsupported`. It is pre-existing in v0.8.0.
+
 ## Harness correction (2026-12-07)
 
 `compile-and-run/scalar.py` (from b1948649) and `fp/fpscalar.py` cleared bit 0 of every function address. Only Thumb needs that. An x86 function that starts at an odd address (common at gcc -O0/-O1/-Os) was decompiled at the wrong address and counted as "does not compile". The fix clears bit 0 only for `arm`/`thumb` builds.
@@ -666,7 +683,7 @@ Independent checks:
 ## Not evaluated / partial
 
 - Installation on macOS and Windows, and the rpm, Homebrew, Scoop and `apt install` paths (Linux x86-64 `install.sh`, `.deb` contents and `install-resources.sh` were exercised; see above).
-- Symbolic tier: swept on x86-64, x86-32, AArch64 and ARM32/Thumb (section "Symbolic tier" above). Not on PE.
+- Symbolic tier: swept on x86-64, x86-32, AArch64, ARM32/Thumb and, since 2026-12-08, PE x64/x86 (section "Symbolic tier" above).
 - FreshBench M1 (285,875 rows). This pass makes no similarity claim.
 - Local tests beyond the six core crates above. (Doctests and the optional-feature suites were run on 95368c61; see "Regression tests".)
 - Correctness on large or real-world binaries. They were only decompiled, timed, cancelled and run with forced timeouts. A `verify --all` sample on gzip was stopped after 30 minutes with 23/77 rows (#2002), so there is no real-binary verdict comparison against v0.8.0.
