@@ -2647,7 +2647,8 @@ impl<'a> PreviewBuilder<'a> {
         block: &crate::pcode::PcodeBasicBlock,
         call_idx: usize,
     ) -> Option<i64> {
-        x86_caller_cleanup_after(block, call_idx, |vn| self.is_x86_32_esp(vn))
+        x86_caller_cleanup_after(block, call_idx, None, |vn| self.is_x86_32_esp(vn))
+            .map(|(released, _)| released)
     }
 
     /// Lower a staged store RHS to a frozen value for cdecl CallInd args.
