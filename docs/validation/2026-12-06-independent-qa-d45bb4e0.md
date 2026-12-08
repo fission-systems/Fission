@@ -11,6 +11,8 @@ An independent verification pass over decompiler correctness, reliability, CLI c
 
 ## Release-readiness grid
 
+**v1.0.0 was tagged at `cdd2764e4` and published 2026-12-08 03:03 UTC (40 assets).** The QA verdict below was posted before the tag and still stands for the published release. #2112 ships unfixed and is not listed, and the release body still says the open semantic defects are listed under Known limitations. Both can still be addressed in v1.0.1, and the release body can be edited.
+
 **v1.0.0 re-cut (`cdd2764e4`, #2134 + #2131), assessed 2026-12-08 while Release Tag run 47972895952 was packaging it: FAIL to tag as is** ([#1121 comment](https://github.com/fission-systems/Fission/issues/1121#issuecomment-7503885487)).
 - **CI Heavy on `cdd2764e4` is green.** Native Win32 Debugger passes after #2131, which I checked before it merged. Code Coverage still fails (#2132); the heavy summary treats it as a warning.
 - **The decompiler is the same as `83372f941`.** `git diff 83372f941 cdd2764e4 -- crates` touches only `crates/fission-dynamic/src/debug/emulator_backend.rs` (test code), so every measurement below on `83372f941` applies to the tag. #2112 ships, and #2117 is still open.
